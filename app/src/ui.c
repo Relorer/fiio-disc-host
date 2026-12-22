@@ -64,7 +64,7 @@ static lv_obj_t *toggle_http;
 static lv_obj_t *toggle_ftp;
 static bool qr_show_http = true;
 static lv_obj_t *speed_label;
-static lv_obj_t *link_label;
+static lv_obj_t *version_label;
 static lv_obj_t *no_ip_group;
 static lv_obj_t *no_ip_glyph;
 static lv_obj_t *no_ip_title;
@@ -77,7 +77,7 @@ static lv_obj_t *exit_shade;
 
 /* The QR sits straight on the white backdrop, so the backdrop itself acts
  * as the quiet zone; only a thin module-wide margin is drawn. */
-enum { QR_QUIET = 2, QR_BOX = 186, QR_TOP = 86 };
+enum { QR_QUIET = 2, QR_BOX = 200, QR_TOP = 64 };
 
 static lv_img_dsc_t qr_descriptor;
 static lv_color_t *qr_buffer;
@@ -122,14 +122,51 @@ static void wifi_settings_clicked(lv_event_t *event)
     radio_ui_open(main_screen, font_body);
 }
 
+/* Rotate a rendered text line in memory so it reads bottom-to-top on the
+ * right edge (same trick the podcasts app uses for its version badge). */
+static void draw_vertical(lv_obj_t *canvas, lv_color_t *rotated, int width, int height,
+                          const char *text, uint32_t fg, uint32_t bg, const lv_font_t *font)
+{
+    lv_color_t *line = lv_mem_alloc(width * height * sizeof(*line));
+    if (!line)
+        return;
+    lv_canvas_set_buffer(canvas, line, width, height, LV_IMG_CF_TRUE_COLOR);
+    lv_canvas_fill_bg(canvas, lv_color_hex(bg), LV_OPA_COVER);
+    lv_draw_label_dsc_t style;
+    lv_draw_label_dsc_init(&style);
+    style.font = font;
+    style.color = lv_color_hex(fg);
+    style.align = LV_TEXT_ALIGN_CENTER;
+    lv_canvas_draw_text(canvas, 0, (height - font->line_height) / 2, width, &style, text);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            rotated[x * height + (height - 1 - y)] = line[y * width + x];
+    lv_canvas_set_buffer(canvas, rotated, height, width, LV_IMG_CF_TRUE_COLOR);
+    lv_mem_free(line);
+}
+
+/* Version badge on the right edge, like the podcasts home screen. */
+static void draw_version(void)
+{
+    enum { height = 20, max_width = 16 * sizeof(APP_VERSION) };
+    static lv_color_t rotated[max_width * height];
+    int width = lv_txt_get_width(APP_VERSION, sizeof(APP_VERSION) - 1,
+                                 &lv_font_montserrat_14, 0, LV_TEXT_FLAG_NONE) + 4;
+    if (width <= max_width)
+        draw_vertical(version_label, rotated, width, height, APP_VERSION,
+                      COL_EDGE, COL_BG, &lv_font_montserrat_14);
+}
+
 static void build_main_screen(void)
 {
     main_screen = new_screen();
 
-    /* Wi-Fi / IP row at the very top; tapping it opens the Wi-Fi page. */
+    /* Wi-Fi / link row at the very top; tapping it opens the Wi-Fi page.
+     * It shows the address of the selected tab (never the bare IP) or a
+     * connection status message while there is no address yet. */
     wifi_row = lv_obj_create(main_screen);
     lv_obj_remove_style_all(wifi_row);
-    lv_obj_set_size(wifi_row, 240, 26);
+    lv_obj_set_size(wifi_row, 320, 26);
     lv_obj_align(wifi_row, LV_ALIGN_TOP_MID, 0, 34);
     lv_obj_set_style_bg_opa(wifi_row, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_CLICKABLE);
@@ -144,22 +181,15 @@ static void build_main_screen(void)
     lv_label_set_text(wifi_text, "...");
     lv_obj_set_style_text_font(wifi_text, font_body, 0);
     lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
-    lv_obj_set_size(wifi_text, 190, LV_SIZE_CONTENT);
+    lv_obj_set_size(wifi_text, 270, LV_SIZE_CONTENT);
     lv_label_set_long_mode(wifi_text, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(wifi_text, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(wifi_text);
 
-    /* The single link row: shows the address of the selected tab right
-     * under the IP; the toggle repaints it (colour + text). */
-    link_label = lv_label_create(main_screen);
-    lv_label_set_text(link_label, "");
-    lv_obj_set_style_text_font(link_label, font_body, 0);
-    lv_obj_set_style_text_color(link_label, lv_color_hex(COL_LINK), 0);
-    lv_obj_set_size(link_label, 320, LV_SIZE_CONTENT);
-    lv_label_set_long_mode(link_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(link_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(link_label, LV_ALIGN_TOP_MID, 0, 60);
-    lv_obj_add_flag(link_label, LV_OBJ_FLAG_HIDDEN);
+    /* Version badge on the right edge, like the podcasts home screen. */
+    version_label = lv_canvas_create(main_screen);
+    draw_version();
+    lv_obj_align(version_label, LV_ALIGN_CENTER, 170, 0);
 
     /* QR code, drawn straight on the backdrop (no card, no border). */
     qr_image = lv_img_create(main_screen);
@@ -348,22 +378,21 @@ static void refresh_qr(void)
         qr_hide();
 }
 
-/* Repaints the single top link row for the selected tab: the address of
- * the running server in its tab colour, or the failure notice. */
+/* Repaints the top link row for the selected tab: the address of the
+ * running server in black, or the failure notice. */
 static void update_link_label(void)
 {
     servers_status servers;
     servers_get_status(&servers);
     bool running = qr_show_http ? servers.http_running : servers.ftp_running;
     if (running) {
-        lv_label_set_text(link_label, qr_show_http ? http_url : ftp_url);
-        lv_obj_set_style_text_color(link_label,
-                                    lv_color_hex(qr_show_http ? COL_LINK : COL_OK), 0);
+        lv_label_set_text(wifi_text, qr_show_http ? http_url : ftp_url);
+        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_TEXT), 0);
     } else {
-        lv_label_set_text(link_label,
+        lv_label_set_text(wifi_text,
                           qr_show_http ? "HTTP server failed to start"
                                        : "FTP server failed to start");
-        lv_obj_set_style_text_color(link_label, lv_color_hex(COL_WARN), 0);
+        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_WARN), 0);
     }
 }
 
@@ -430,9 +459,12 @@ static void update_connection(void)
     else if (radio_ui_connecting())
         icon_color = COL_WARN;
     lv_obj_set_style_text_color(wifi_icon, lv_color_hex(icon_color), 0);
-    lv_obj_set_style_text_color(wifi_text,
-                                lv_color_hex(has_ip ? COL_TEXT : COL_MUTED), 0);
-    lv_label_set_text(wifi_text, has_ip ? ip : (radio_ui_connecting() ? "Connecting..." : "Wi-Fi not connected"));
+    if (!has_ip) {
+        /* With an address present the row is owned by update_link_label(). */
+        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
+        lv_label_set_text(wifi_text,
+                          radio_ui_connecting() ? "Connecting..." : "Wi-Fi not connected");
+    }
 
     /* Body layout switches between the QR view and the "connect first"
      * view; refresh_qr() below paints the QR the toggle selects. */
@@ -441,7 +473,6 @@ static void update_connection(void)
         lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(toggle_http, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(toggle_ftp, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(link_label, LV_OBJ_FLAG_HIDDEN);
         if (changed)
             update_link_label();
         refresh_qr();
@@ -450,7 +481,6 @@ static void update_connection(void)
         lv_obj_clear_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(toggle_http, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(toggle_ftp, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(link_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
         char note[224];
         if (servers.http_running && servers.ftp_running)
