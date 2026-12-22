@@ -77,7 +77,7 @@ static lv_obj_t *exit_shade;
 
 /* The QR sits straight on the white backdrop, so the backdrop itself acts
  * as the quiet zone; only a thin module-wide margin is drawn. */
-enum { QR_QUIET = 2, QR_BOX = 200, QR_TOP = 64 };
+enum { QR_QUIET = 2, QR_BOX = 224, QR_TOP = 68 };
 
 static lv_img_dsc_t qr_descriptor;
 static lv_color_t *qr_buffer;
@@ -201,7 +201,7 @@ static void build_main_screen(void)
     for (int i = 0; i < 2; ++i) {
         pills[i] = lv_btn_create(main_screen);
         lv_obj_set_size(pills[i], 76, 22);
-        lv_obj_set_pos(pills[i], 100 + i * 84, 296);
+        lv_obj_set_pos(pills[i], 100 + i * 84, 312);
         lv_obj_set_style_radius(pills[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_shadow_width(pills[i], 0, 0);
         lv_obj_set_style_pad_all(pills[i], 0, 0);
@@ -225,7 +225,7 @@ static void build_main_screen(void)
     lv_obj_set_size(speed_label, 320, LV_SIZE_CONTENT);
     lv_label_set_long_mode(speed_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(speed_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 276);
+    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 294);
     lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
 
     /* "No Wi-Fi" group. */
