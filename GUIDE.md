@@ -1,0 +1,112 @@
+# Developer guide
+
+Everything here assumes the workspace root is
+`C:\soft\custom\fiio-disc-transferer` on Windows with **WSL2 Ubuntu-24.04**
+installed. The MIPS toolchain in `sdk/toolchain` is a Linux binary, so all
+firmware builds run inside WSL; the UI preview and the QR/server host tests
+run on either side.
+
+## Build the firmware 2.73 package
+
+Two build flavours, same sources:
+
+1. **Toolchain sysroot** (fast iteration):
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\wsl_build.ps1
+   ```
+
+   Copies `sdk/ app/ scripts/` into `~/fiio-disc-transferer` inside WSL and
+   runs `scripts/build_wsl.sh` there (Linux-native filesystem — the MIPS
+   toolchain is slow over `/mnt/c`). The package lands in
+   `app/build/tfcard/apps/fiio-disc-transferer/` on the Windows side.
+
+2. **Firmware sysroot** (release flow, mirrors the fiio-disc-podcasts
+   releases): `scripts/build_v273.sh` compiles with the `n8` compiler
+   (NaN2008, glibc 2.28) from the shared dependency snapshot
+   `~/fiio-disc-podcasts-deps` (`n8/`, `v273/`, `target/`) and links only
+   the firmware's own shared libraries. Override locations with
+   `FIO_DISC_TRANSFERER_DEPS` / `FIO_DISC_TRANSFERER_SDK` /
+   `FIO_DISC_TRANSFERER_BUILD_DIR`.
+
+Both produce `app/build/tfcard/apps/fiio-disc-transferer/` containing
+`fiio-disc-transferer`, `libdisc_hw.so.1`, `libtinyalsa.so.1`, `app.json`,
+`icon.png`, `disc-demo.sh` and licence texts. `make verify` checks the ELF
+(MIPS o32, NaN2008, interpreter `/lib/ld-linux-mipsn8.so.1`, GLIBC ≤ 2.28,
+`RPATH=$ORIGIN`).
+
+### Firmware 2.73 gotchas
+
+- The binary is linked `-nostdlib` with the compat objects
+  `app/compat/v273/entry.S` + `init.c` (`disc_entry`/`disc_init`); the
+  Debian sysroot crt/libgcc are legacy ABI and cannot mix with nan2008
+  objects.
+- LVGL and FreeType are vendored as nan2008 static libs
+  (`sdk/third_party/*/lib/*-nan2008.a`), built from the dependency
+  snapshot.
+- 64-bit atomics are unavailable on MIPS o32, so the transfer counters use
+  a mutex-guarded `uint64` (`transfer_stats.c`) instead.
+- Firmware 2.73 kills `wpa_supplicant`/`udhcpc` when a third-party app
+  launches. `radio_ui.c` + `disc-demo.sh` (Wi-Fi-only port of the podcasts
+  helper) restart them; `radio_ui_restore_wifi()` runs at launch and the
+  Wi-Fi row on the screen opens the system panel.
+- `make` does not track flag changes — run `make clean` after editing the
+  Makefile.
+
+## Source layout
+
+| Path | Purpose |
+| --- | --- |
+| `app/src/main.c` | fbdev/evdev/touch bootstrap, servers before `lv_init` |
+| `app/src/ui.c` | main screen: QR card, links, speed row, Wi-Fi row, exit dialog |
+| `app/src/http_server.c` | HTTP/1.1 server: GET/HEAD/PUT/DELETE/MKCOL/OPTIONS, Range, drag-&-drop upload page |
+| `app/src/ftp_server.c` | FTP server: PASV/PORT, LIST/NLST/MLSD, RETR/STOR, SIZE/MDTM, MKD/RMD/DELE, RNFR/RNTO |
+| `app/src/servers.c` | start/stop bundle with port fallbacks |
+| `app/src/transfer_stats.c` | mutex-guarded byte counters for the live speed |
+| `app/src/qr.c` | own QR encoder (byte mode, ECC M, versions 1–10, 8 masks) |
+| `app/src/pathutil.c` | chroot-safe path resolution (`..` clamp + realpath) |
+| `app/src/net_info.c` | WLAN IPv4 discovery (`getifaddrs`, prefers wlan0) |
+| `app/src/radio_ui.c`, `disc-demo.sh` | Wi-Fi helper port (firmware 2.73) |
+| `app/compat/v273/` | firmware startup shim |
+| `scripts/preview/` | Windows LVGL preview (stub display + hooks) |
+| `scripts/tests/` | QR and server host tests |
+
+## Tests
+
+- **Syntax gate:** `bash scripts/check_sources.sh` (WSL) — compiles every
+  `app/src/*.c` with `-Wall -Wextra -Werror`.
+- **QR encoder:** compare against the `python-qrcode` reference:
+
+  ```powershell
+  C:\msys64\ucrt64\bin\gcc.exe -O2 -Wall -Wextra -Werror -DQR_TEST_HOOKS -I app/src scripts/tests/test_qr.c app/src/qr.c -o build/test_qr.exe
+  python scripts\tests\compare_qr.py build\test_qr.exe
+  ```
+
+  Checks version, interleaved codeword stream, mask choice and the full
+  matrix for 16 payloads + the over-capacity rejection.
+- **HTTP/FTP servers (host, x86_64):** `bash scripts/tests/run_server_tests.sh`
+  (WSL) compiles the servers natively, starts them against a temporary
+  share and exercises them with `curl` and `python3 ftplib` (listing, GET,
+  Range/416, PUT, DELETE, MKCOL, traversal blocking; FTP login/LIST/RETR/
+  STOR/SIZE/MDTM/MKD/RMD/DELE/rename/MLSD).
+
+## Windows LVGL preview
+
+`preview.ps1` builds the real UI against a stub display (no servers, no
+player storage) and shows it in a 360×360 window with zoom and PNG capture
+(F12). Requires MSYS2 UCRT64 gcc (`C:\msys64\ucrt64`) and Pillow.
+`python scripts/preview/capture.py` saves headless screenshots of every
+state (idle, live speed, servers down, no Wi-Fi) to `preview/`.
+Hooks: `preview_set_ip`, `preview_set_servers`, `preview_push_speed`
+(declare `argtypes` in ctypes — plain `str` args get passed as `wchar_t*`).
+
+## Check on the player
+
+1. Put the package folder on the TF card under `/apps/fiio-disc-transferer/`.
+2. Tap `app.json` in the stock File browser.
+3. Connect the phone/computer to the same Wi-Fi, scan the QR or open the
+   shown address; copy a file both ways and watch the speed row.
+
+Long-press the exit key (or the back gesture) confirms the exit dialog; the
+servers are stopped and the Wi-Fi helper is restored before the process
+ends.

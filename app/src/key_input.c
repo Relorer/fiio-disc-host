@@ -1,0 +1,48 @@
+#include "key_input.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "disc_hw.h"
+#include "screen_control.h"
+
+static int key_fd = -1;
+
+bool key_input_open(void)
+{
+    key_fd = disc_hw_keys_open();
+    return key_fd >= 0;
+}
+
+void key_input_close(void)
+{
+    if (key_fd < 0)
+        return;
+    close(key_fd);
+    key_fd = -1;
+}
+
+void key_input_poll(void)
+{
+    if (key_fd < 0)
+        return;
+    for (unsigned int count = 0; count < 32; ++count) {
+        unsigned int code;
+        int value;
+        int result = disc_hw_keys_read(key_fd, &code, &value);
+        if (result != 1) {
+            if (result != -EAGAIN && result != -EINTR) {
+                key_input_close();
+                break;
+            }
+            break;
+        }
+        disc_hw_key key = disc_hw_key_from_code(code);
+        if (value != 1)
+            continue;
+        if (key == DISC_HW_KEY_POWER)
+            screen_control_toggle();
+    }
+}

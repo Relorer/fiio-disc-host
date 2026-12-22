@@ -1,0 +1,135 @@
+ifeq ($(OS),Windows_NT)
+$(error Build inside Linux (WSL2 or Docker). The MIPS toolchain is a Linux x86_64 binary. See ../scripts/WSL_SETUP.md)
+endif
+
+# fiio-disc-transferer: HTTP + FTP file server app for the Fiio Snowsky Disc
+# (360x360 round screen). The app exposes the TF card over the local network
+# so computers and phones can browse, download and upload files.
+# Build from this directory:  make package
+# The SDK (toolchain, LVGL, FreeType, tinyalsa, libdisc_hw) is expected at ../sdk.
+
+SDK_ROOT ?= ../sdk
+THIRD_PARTY := $(SDK_ROOT)/third_party
+
+TOOLCHAIN := $(SDK_ROOT)/toolchain/bin/mips-linux-gnu-
+ifeq ($(wildcard $(TOOLCHAIN)gcc),)
+CROSS_COMPILE ?= mips-linux-gnu-
+else
+CROSS_COMPILE ?= $(TOOLCHAIN)
+endif
+CC := $(CROSS_COMPILE)gcc
+
+LVGL ?= $(THIRD_PARTY)/lvgl
+FREETYPE ?= $(THIRD_PARTY)/freetype
+LV_DRIVERS ?= $(THIRD_PARTY)/lv_drivers
+DISC_HW ?= $(SDK_ROOT)
+
+CPPFLAGS += -I$(LVGL)/include -I$(LVGL)/include/lvgl/src
+CPPFLAGS += -I$(FREETYPE)/include/freetype2
+CPPFLAGS += -I$(LV_DRIVERS) -I$(LV_DRIVERS)/display -I$(LV_DRIVERS)/indev
+CPPFLAGS += -I$(DISC_HW)/include
+CPPFLAGS += -D_GNU_SOURCE -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE
+CPPFLAGS += -DMAKE_SCREEN_RESOLUTION=2 -DMAKE_FBIO_WAITFORVSYNC -DLV_MAKE_BY_MIPS
+# Firmware 2.73 runs glibc 2.28 built for the MIPS NaN2008 FP ABI; binaries
+# without it fail the verify step below (and crash on float arguments).
+NAN2008 := -mnan=2008
+CFLAGS += -O2 -Wall -Wextra -Werror -pthread $(NAN2008) -MMD -MP
+LDLIBS += -pthread -lm -ldl
+
+# Hooks used by scripts/build_v273.sh to inject the firmware sysroot
+# include paths and the explicit firmware library list for -nostdlib links.
+CPPFLAGS += $(EXTRA_CPPFLAGS)
+LDLIBS += $(EXTRA_LDLIBS)
+
+# The Debian sysroot's crt files and libgcc are legacy-ABI and cannot be
+# merged with NaN2008 objects, so the link is -nostdlib: the compat/v273
+# disc_entry/disc_init objects provide the startup (same flow as the
+# firmware 2.73 release builds), and the runtime libraries are listed
+# explicitly. libdisc_hw/libtinyalsa ship next to the app ($ORIGIN rpath).
+# The firmware loader is /lib/ld-linux-mipsn8.so.1 (glibc 2.28).
+SDK_SYSROOT := $(SDK_ROOT)/toolchain/usr/mipsel-linux-gnu
+DYNAMIC_LINKER ?= /lib/ld-linux-mipsn8.so.1
+STARTUP_OBJECTS ?= build/disc-entry.o build/disc-init.o
+LDFLAGS += -nostdlib -rdynamic -no-pie
+LDFLAGS += -Wl,-e,disc_entry -Wl,--dynamic-linker=$(DYNAMIC_LINKER) -Wl,--disable-new-dtags
+LDLIBS += -lgcc_s -lc -lm -lpthread -ldl
+LDLIBS += -Wl,-rpath-link,$(SDK_SYSROOT)/lib -Wl,-rpath-link,$(SDK_ROOT)/lib
+
+APP := fiio-disc-transferer
+TARGET := build/$(APP)
+PACKAGE_DIR := build/tfcard/apps/$(APP)
+OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_stats.o \
+           build/servers.o build/http_server.o build/ftp_server.o build/pathutil.o \
+           build/qr.o build/key_input.o build/screen_control.o build/status_bar.o \
+           build/text_keyboard.o build/radio_ui.o build/fbdev.o build/evdev.o
+
+DISC_HW_LIB := $(DISC_HW)/lib/libdisc_hw.so.1
+# Firmware 2.73 needs the NaN2008 builds of the static libraries; the plain
+# liblvgl.a / libfreetype.a in the SDK tree are legacy-ABI and cannot be
+# linked with -mnan=2008 objects. The -nan2008 variants are vendored from
+# the dependency snapshot (see GUIDE.md).
+LVGL_LIB ?= $(LVGL)/lib/liblvgl-nan2008.a
+FREETYPE_LIB ?= $(FREETYPE)/lib/libfreetype-nan2008.a
+# libdisc_hw uses tinyalsa internally, so the shared library must ship with
+# the app even though the transferer itself never plays audio.
+TINYALSA_LIB ?= $(THIRD_PARTY)/tinyalsa/lib/libtinyalsa.so.1.1.1
+LIBS := $(LVGL_LIB) $(FREETYPE_LIB) $(DISC_HW_LIB) $(TINYALSA_LIB)
+
+.PHONY: all package clean verify
+
+all: $(TARGET)
+
+package: verify app.json icon.png src/disc-demo.sh
+	mkdir -p $(PACKAGE_DIR)/licenses
+	install -m 0755 $(TARGET) $(PACKAGE_DIR)/$(APP)
+	install -m 0755 $(DISC_HW_LIB) $(PACKAGE_DIR)/libdisc_hw.so.1
+	install -m 0755 $(TINYALSA_LIB) $(PACKAGE_DIR)/libtinyalsa.so.1
+	install -m 0644 app.json $(PACKAGE_DIR)/app.json
+	install -m 0644 icon.png $(PACKAGE_DIR)/icon.png
+	install -m 0755 src/disc-demo.sh $(PACKAGE_DIR)/disc-demo.sh
+	install -m 0644 $(LVGL)/LICENSE $(PACKAGE_DIR)/licenses/LVGL.txt
+	install -m 0644 $(FREETYPE)/FTL.TXT $(PACKAGE_DIR)/licenses/FreeType.txt
+	install -m 0644 $(LV_DRIVERS)/LICENSE $(PACKAGE_DIR)/licenses/LVGL-drivers.txt
+	@echo "Package ready: $(PACKAGE_DIR)"
+	@echo "Copy the $(APP) folder to the TF card: /apps/$(APP)/ then tap app.json in File browser."
+
+verify: $(TARGET)
+	@set -e; \
+	for binary in $(TARGET) $(DISC_HW_LIB) $(TINYALSA_LIB); do \
+	    if ! LC_ALL=C $(CROSS_COMPILE)readelf -h "$$binary" | \
+	        awk '/Flags:/ { found = 1; if ($$0 !~ /nan2008/) bad = 1 } END { exit !found || bad }'; then \
+	        printf '%s\n' "Incompatible MIPS ABI: $$binary must be built for NaN2008." >&2; \
+	        exit 1; \
+	    fi; \
+	done; \
+	file $(TARGET); \
+	$(CROSS_COMPILE)readelf -V $(TARGET) | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 3
+
+$(TARGET): $(STARTUP_OBJECTS) $(OBJECTS) $(LIBS) Makefile
+	$(CC) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN' $(STARTUP_OBJECTS) $(OBJECTS) $(LIBS) $(LDLIBS) -o $@
+
+build/%.o: src/%.c | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -c $< -o $@
+
+# compat/v273 startup objects (firmware 2.73 launches apps through
+# disc_entry; see compat/v273/entry.S and init.c).
+build/disc-entry.o: compat/v273/entry.S | build
+	$(CC) $(NAN2008) -c $< -o $@
+
+build/disc-init.o: compat/v273/init.c | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+# Upstream lv_drivers are not -Werror clean.
+build/fbdev.o: $(LV_DRIVERS)/display/fbdev.c | build
+	$(CC) $(CPPFLAGS) $(filter-out -Wextra -Werror,$(CFLAGS)) -c $< -o $@
+
+build/evdev.o: $(LV_DRIVERS)/indev/evdev.c | build
+	$(CC) $(CPPFLAGS) $(filter-out -Wextra -Werror,$(CFLAGS)) -c $< -o $@
+
+build:
+	mkdir -p $@
+
+clean:
+	rm -rf build
+
+-include $(OBJECTS:.o=.d)

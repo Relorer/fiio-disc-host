@@ -1,0 +1,9 @@
+{
+    "schema_version": 1,
+    "name": "Transfer",
+    "icon": "icon.png",
+    "executable": "fiio-disc-transferer",
+    "audio_mode": "self",
+    "power_manage": "y",
+    "long_press_exit": "y"
+}

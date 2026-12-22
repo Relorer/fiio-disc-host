@@ -1,0 +1,71 @@
+# Transfer — file transferer for FiiO Snowsky Disc
+
+A third-party app for the **FiiO Snowsky Disc** music player (firmware 2.73).
+The moment it starts, it exposes the player's TF card ("CD card") over the
+local network:
+
+- **HTTP server** (port 8080, fallback 8081) — browse, download and
+  drag-&-drop upload from any browser or file manager;
+- **FTP server** (port 21, fallback 2121) — full read/write access for FTP
+  clients (WinSCP, FileZilla, `curl`, `lftp`, …);
+- on the round 360×360 screen: the **HTTP link as a QR code**, the plain
+  HTTP/FTP addresses, the Wi-Fi status row (tap it to open the system Wi-Fi
+  panel) and the **live transfer speed** (shown whenever it is above zero).
+
+Both servers are chrooted to the whole TF card, so a computer sees exactly
+the files on the card — copy music to the player or pull recordings off it
+without unplugging anything.
+
+## Install
+
+1. Copy the prepared package folder `app/build/tfcard/apps/fiio-disc-transferer/`
+   (built by `scripts/wsl_build.ps1` or `scripts/build_v273.sh`, see
+   [GUIDE.md](GUIDE.md)) onto the TF card so that the card contains
+   `/apps/fiio-disc-transferer/app.json`.
+2. On the player open the stock **File** browser, navigate to that folder and
+   tap `app.json`. The app starts; the Wi-Fi helper connects the player to
+   the network automatically (firmware 2.73 kills the network daemons when a
+   third-party app launches — the app restores them itself).
+3. Scan the QR code with your phone or open the shown `http://…` address on
+   your computer. Both must be on the same LAN/Wi-Fi network.
+
+## Using the share
+
+| Task | How |
+| --- | --- |
+| Browse & download | Open `http://<player-ip>:8080/` in a browser |
+| Upload | Drag files onto the browser page (HTTP PUT), or `curl -T file.mp3 http://<ip>:8080/` |
+| FTP access | `ftp://<player-ip>:21/` — any username/password is accepted |
+| Speed | Shown on the player screen while a transfer is running |
+
+Uploads are written to a `.part` file first and renamed on completion, so a
+reader never sees a half-written file. Directory traversal outside the card
+root is refused (HTTP 403 / FTP 550).
+
+## Configuration
+
+Environment variables (all optional):
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `TRANSFER_HTTP_PORT` | preferred HTTP port | `8080` |
+| `TRANSFER_FTP_PORT` | preferred FTP port | `21` |
+| `TRANSFER_ROOT` | share root | whole TF card (`/tmp/sdcard`) |
+
+CLI flags: `--touch`, `--root <path>`, `--http-port <n>`, `--ftp-port <n>`.
+
+When a preferred port is busy the server falls back to the alternate one
+(HTTP 8081, FTP 2121); the screen shows the port that actually bound.
+
+## Repository layout
+
+- `app/src/` — C sources (LVGL 8.4 UI, HTTP/FTP servers, QR encoder, Wi-Fi
+  helper port);
+- `app/compat/v273/` — firmware startup shim (`disc_entry`/`disc_init`);
+- `sdk/` — toolchain, LVGL/FreeType/lv_drivers sources and prebuilt
+  nan2008 static libs (nested project, own history);
+- `scripts/` — build, preview and test scripts;
+- `preview/` — UI screenshots captured by the Windows preview.
+
+Development, build and test instructions live in [GUIDE.md](GUIDE.md).
+Русская версия — [README.ru.md](README.ru.md).

@@ -1,0 +1,24 @@
+# Nested projects — each has its own git history and remote
+/sdk/
+
+# FiiO proprietary firmware — must never be published
+/firmware-v273/
+
+# Build artifacts
+app/build/
+*.o
+*.d
+*.a
+*.exe
+
+# Logs
+*.log
+
+# OS / editor
+Thumbs.db
+desktop.ini
+.vs/
+.idea/
+
+/ci/*.tar.gz
+/ci/*.part.*
