@@ -149,6 +149,22 @@ mlsd = []
 ftp.retrlines("MLSD", mlsd.append)
 check("MLSD works", len(mlsd) > 0)
 
+# Windows shell pattern: CWD into a folder, then LIST with NO argument must
+# list that folder (not the share root). Regression for the Explorer bug
+# where every subfolder showed the root contents.
+ftp.sendcmd("CWD /Music")
+sub = []
+ftp.retrlines("LIST", sub.append)
+check("bare LIST after CWD lists cwd",
+      any("Sub" in l for l in sub) and not any("hello.txt" in l for l in sub))
+sub2 = []
+ftp.retrlines("NLST", sub2.append)
+check("bare NLST after CWD lists cwd", sub2 == ["Sub"])
+ftp.sendcmd("CDUP")
+
+opts = ftp.sendcmd("OPTS UTF8 ON")
+check("OPTS UTF8 ON accepted", opts.startswith("2"))
+
 # traversal must not escape the root
 try:
     listing = []

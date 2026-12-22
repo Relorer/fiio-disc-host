@@ -399,7 +399,11 @@ static void command_list(ftp_session *session, const char *arg, int kind, const 
     const char *path = skip_options(arg);
     char vpath[PATH_MAX];
     char full[PATH_MAX];
-    if (!resolve_command_path(session, path ? path : "/", vpath, sizeof(vpath), full,
+    /* LIST/NLST without an argument lists the current directory (the Windows
+     * shell relies on this: it sends CWD first, then a bare LIST). */
+    if (!path || !*path)
+        path = session->cwd;
+    if (!resolve_command_path(session, path, vpath, sizeof(vpath), full,
                               sizeof(full)))
         return;
     struct stat info;
@@ -863,6 +867,9 @@ static void run_session(int control_fd, const char *root)
         }
         for (size_t i = 0; command[i]; ++i)
             command[i] = (char)toupper((unsigned char)command[i]);
+#ifdef FTP_DEBUG_LOG
+        fprintf(stderr, "FTP[%d] CMD %s [%s]\n", (int)(control_fd & 0xff), command, argument);
+#endif
 
         if (strcmp(command, "USER") == 0) {
             if (session.logged_in) {
@@ -909,6 +916,14 @@ static void run_session(int control_fd, const char *root)
             reply(&session, "200 Switching to stream mode.");
         } else if (strcmp(command, "STRU") == 0 && strcasecmp(argument, "F") == 0) {
             reply(&session, "200 File structure accepted.");
+        } else if (strcmp(command, "OPTS") == 0) {
+            /* Windows sends "OPTS UTF8 ON" right after login; accept it so
+             * clients keep their UTF-8 handling enabled. */
+            if (strcasecmp(argument, "UTF8 ON") == 0 ||
+                strcasecmp(argument, "UTF8 OFF") == 0)
+                reply(&session, "200 OPTS reply.");
+            else
+                reply(&session, "502 Command not implemented.");
         } else if (strcmp(command, "PWD") == 0) {
             command_pwd(&session);
         } else if (strcmp(command, "CWD") == 0) {
