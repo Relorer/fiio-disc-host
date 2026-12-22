@@ -1459,9 +1459,14 @@ static void build_drawer(void)
                          font_body, true);
     lv_obj_set_height(drawer_pin_keys.matrix, 146);
     lv_obj_align(drawer_pin_keys.matrix, LV_ALIGN_TOP_MID, 0, 128);
+    /* Same shape as the podcasts app's search button: pill, no shadow. */
     lv_obj_t *pin_save = lv_btn_create(drawer_pin_view);
-    lv_obj_set_size(pin_save, 154, 40);
+    lv_obj_clear_flag(pin_save, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(pin_save, 154, 42);
     lv_obj_align(pin_save, LV_ALIGN_TOP_MID, 0, 282);
+    lv_obj_set_style_radius(pin_save, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(pin_save, 0, 0);
+    lv_obj_set_style_pad_all(pin_save, 0, 0);
     lv_obj_set_style_bg_color(pin_save, lv_color_hex(COL_ACCENT), 0);
     lv_obj_set_style_bg_color(pin_save, lv_color_hex(COL_ACCENT_HI), LV_STATE_PRESSED);
     lv_obj_add_event_cb(pin_save, drawer_pin_save_clicked, LV_EVENT_CLICKED, NULL);
