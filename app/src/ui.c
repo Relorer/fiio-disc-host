@@ -76,7 +76,9 @@ static lv_obj_t *servers_note;
 /* Exit dialog. */
 static lv_obj_t *exit_shade;
 
-enum { QR_QUIET = 4, QR_BOX = 150, QR_TOP = 84 };
+/* The QR sits straight on the white backdrop, so the backdrop itself acts
+ * as the quiet zone; only a thin module-wide margin is drawn. */
+enum { QR_QUIET = 2, QR_BOX = 156, QR_TOP = 80 };
 
 static lv_img_dsc_t qr_descriptor;
 static lv_color_t *qr_buffer;
@@ -285,10 +287,7 @@ static void qr_refresh(const char *url)
         return;
     }
     int total = modules + 2 * QR_QUIET;
-    int scale = QR_BOX / total;
-    if (scale < 2)
-        scale = 2;
-    int px = total * scale;
+    int px = QR_BOX;
     if (px != qr_buffer_px) {
         lv_img_cache_invalidate_src(&qr_descriptor);
         lv_color_t *grown = realloc(qr_buffer, (size_t)px * px * sizeof(*grown));
@@ -307,15 +306,20 @@ static void qr_refresh(const char *url)
     lv_color_t black = lv_color_black();
     for (size_t i = 0; i < (size_t)px * px; ++i)
         qr_buffer[i] = white;
+    /* Fractional module pitch: the edges of every module snap to whole
+     * pixels, so the symbol fills the whole box for any version. */
     for (int y = 0; y < modules; ++y) {
         for (int x = 0; x < modules; ++x) {
             if (!matrix[(size_t)y * modules + x])
                 continue;
-            lv_color_t *row = qr_buffer + (size_t)(QR_QUIET + y) * scale * px +
-                              (QR_QUIET + x) * scale;
-            for (int dy = 0; dy < scale; ++dy) {
-                for (int dx = 0; dx < scale; ++dx)
-                    row[dy * px + dx] = black;
+            int y0 = (int)((long)(QR_QUIET + y) * px / total);
+            int y1 = (int)((long)(QR_QUIET + y + 1) * px / total);
+            int x0 = (int)((long)(QR_QUIET + x) * px / total);
+            int x1 = (int)((long)(QR_QUIET + x + 1) * px / total);
+            for (int yy = y0; yy < y1; ++yy) {
+                lv_color_t *row = qr_buffer + (size_t)yy * px;
+                for (int xx = x0; xx < x1; ++xx)
+                    row[xx] = black;
             }
         }
     }
