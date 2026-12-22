@@ -20,5 +20,6 @@ desktop.ini
 .vs/
 .idea/
 
+/build/
 /ci/*.tar.gz
 /ci/*.part.*

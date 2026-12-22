@@ -250,7 +250,7 @@ static void send_status(int fd, int status, const char *reason, const char *cont
     char head[768];
     int written = snprintf(head, sizeof(head),
                            "HTTP/1.1 %d %s\r\n"
-                           "Server: FiiO-Disc-Transfer/%s\r\n"
+                           "Server: FiiO-Disc-Transmitter/%s\r\n"
                            "Content-Type: %s\r\n"
                            "Content-Length: %lld\r\n"
                            "Connection: close\r\n"
@@ -483,7 +483,7 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         "@media (max-width:480px){td.size,th.size{display:none}}"
         "</style></head><body><main>");
 
-    buffer_string(html, "<h1>FiiO Disc Transfer</h1>");
+    buffer_string(html, "<h1>FiiO Disc Transmitter</h1>");
     append_crumbs(html, vpath);
     buffer_printf(html, "<p class=\"meta\">%s free of %s</p>", free_text, total_text);
 
@@ -523,7 +523,7 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         }
     }
     buffer_string(html, "</tbody></table></main>"
-        "<footer>Served by FiiO Disc Transfer over Wi-Fi. Uploads use HTTP PUT.</footer>"
+        "<footer>Served by FiiO Disc Transmitter over Wi-Fi. Uploads use HTTP PUT.</footer>"
         "<script>"
         "var dir=decodeURIComponent(location.pathname);"
         "var drop=document.getElementById('drop'),fileInput=document.getElementById('file'),"
@@ -862,7 +862,7 @@ static void handle_connection(int fd, const char *root)
                 char head[320];
                 int written = snprintf(head, sizeof(head),
                                        "HTTP/1.1 200 OK\r\n"
-                                       "Server: FiiO-Disc-Transfer/%s\r\n"
+                                       "Server: FiiO-Disc-Transmitter/%s\r\n"
                                        "Content-Type: text/html; charset=utf-8\r\n"
                                        "Content-Length: %zu\r\n"
                                        "Cache-Control: no-store\r\n"

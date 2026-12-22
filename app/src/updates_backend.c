@@ -7,7 +7,7 @@
  *             SHA-256 (OpenSSL via dlopen), chmod 0755, back up the running
  *             binary and rename the part file over it.
  *
- * The repository to poll is configurable: env TRANSFER_UPDATE_REPO, then the
+ * The repository to poll is configurable: env TRANSMITTER_UPDATE_REPO, then the
  * file APP_DATA_ROOT "/update-source", then the APP_UPDATE_REPO macro.
  * The firmware-sysroot build (build_v273.sh) defines UPDATES_HAVE_CURL and
  * links libcurl; other builds fall back to demo releases so the whole flow
@@ -25,10 +25,10 @@
 #include <unistd.h>
 
 #ifndef APP_UPDATE_REPO
-#define APP_UPDATE_REPO "Relorer/fiio-disc-transferer"
+#define APP_UPDATE_REPO "Relorer/fiio-disc-transmitter"
 #endif
 #ifndef APP_UPDATE_ASSET
-#define APP_UPDATE_ASSET "fiio-disc-transferer-fw273-v1.bin"
+#define APP_UPDATE_ASSET "fiio-disc-transmitter-fw273-v1.bin"
 #endif
 
 /* Canonical status keys: they must match status_translations[] in
@@ -38,7 +38,7 @@
 #define UPDATE_STATUS_NO_RELEASES "No releases found."
 #define UPDATE_STATUS_WAITING "Waiting to download..."
 #define UPDATE_STATUS_DOWNLOADING "Downloading"
-#define UPDATE_STATUS_INSTALLED "Installed. Close and reopen Transfer."
+#define UPDATE_STATUS_INSTALLED "Installed. Close and reopen Transmitter."
 #define UPDATE_STATUS_FAILED "Update failed. Check Wi-Fi and card space."
 #define UPDATE_STATUS_NO_CURL "Cannot start update."
 
@@ -349,7 +349,7 @@ static int version_number(const char *tag)
 
 static const char *repo_name(void)
 {
-    const char *env = getenv("TRANSFER_UPDATE_REPO");
+    const char *env = getenv("TRANSMITTER_UPDATE_REPO");
     if (env && *env)
         return env;
     static char line[128];
@@ -434,14 +434,14 @@ static bool curl_fetch(const char *url, sink_t *body, FILE *file, unsigned total
     if (!curl)
         return false;
     char ca_path[160];
-    snprintf(ca_path, sizeof(ca_path), APP_TF_ROOT "/apps/fiio-disc-transferer/ca-certificates.crt");
+    snprintf(ca_path, sizeof(ca_path), APP_TF_ROOT "/apps/fiio-disc-transmitter/ca-certificates.crt");
     bool ok;
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
     curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Transfer/" APP_VERSION);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Transmitter/" APP_VERSION);
     if (access(ca_path, R_OK) == 0)
         curl_easy_setopt(curl, CURLOPT_CAINFO, ca_path);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
@@ -636,7 +636,7 @@ static bool install_release(void)
 {
     const release_t *release = &updates.items[release_index];
     char path[192], part[200], url[352];
-    snprintf(path, sizeof(path), APP_TF_ROOT "/apps/fiio-disc-transferer/fiio-disc-transferer");
+    snprintf(path, sizeof(path), APP_TF_ROOT "/apps/fiio-disc-transmitter/fiio-disc-transmitter");
     snprintf(part, sizeof(part), "%s.part", path);
     snprintf(url, sizeof(url),
              "https://github.com/%s/releases/download/%s/%s", repo_name(), release->tag,

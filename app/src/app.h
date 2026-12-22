@@ -1,13 +1,13 @@
-#ifndef FIO_DISC_TRANSFERER_APP_H
-#define FIO_DISC_TRANSFERER_APP_H
+#ifndef FIO_DISC_TRANSMITTER_APP_H
+#define FIO_DISC_TRANSMITTER_APP_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
 #define APP_VERSION "0.0.1"
-#define APP_NAME "Transfer"
+#define APP_NAME "Transmitter"
 #define APP_TF_ROOT "/tmp/sdcard"
-#define APP_DATA_ROOT APP_TF_ROOT "/apps/fiio-disc-transferer/data"
+#define APP_DATA_ROOT APP_TF_ROOT "/apps/fiio-disc-transmitter/data"
 
 /* The share exposed over HTTP and FTP is the whole TF card. */
 #define APP_SHARE_ROOT APP_TF_ROOT

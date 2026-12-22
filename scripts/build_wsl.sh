@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the fiio-disc-transferer package for the Fiio Snowsky Disc.
+# Builds the fiio-disc-transmitter package for the Fiio Snowsky Disc.
 #
 # Run this INSIDE Linux (WSL2, Docker, or a plain Linux box) from a
 # Linux-native copy of this workspace. The MIPS toolchain in sdk/toolchain is
@@ -8,12 +8,12 @@
 # Typical flow from Windows (PowerShell):
 #
 #   wsl -- bash -lc '
-#     rm -rf ~/fiio-disc-transferer
-#     mkdir -p ~/fiio-disc-transferer
-#     cp -r /mnt/c/soft/custom/fiio-disc-transferer/sdk \
-#           /mnt/c/soft/custom/fiio-disc-transferer/app \
-#           /mnt/c/soft/custom/fiio-disc-transferer/scripts ~/fiio-disc-transferer/
-#     bash ~/fiio-disc-transferer/scripts/build_wsl.sh
+#     rm -rf ~/fiio-disc-transmitter
+#     mkdir -p ~/fiio-disc-transmitter
+#     cp -r /mnt/c/soft/custom/fiio-disc-transmitter/sdk \
+#           /mnt/c/soft/custom/fiio-disc-transmitter/app \
+#           /mnt/c/soft/custom/fiio-disc-transmitter/scripts ~/fiio-disc-transmitter/
+#     bash ~/fiio-disc-transmitter/scripts/build_wsl.sh
 #   '
 #
 # (scripts/wsl_build.ps1 automates exactly that.)

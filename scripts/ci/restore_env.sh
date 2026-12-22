@@ -7,9 +7,9 @@
 # then regenerates the n8 compiler wrappers so they point at the extracted
 # paths on this machine. Build afterwards with:
 #
-#   FIO_DISC_TRANSFERER_DEPS=<env-root>/deps \
-#   FIO_DISC_TRANSFERER_SDK=<env-root>/sdk \
-#   FIO_DISC_TRANSFERER_BUILD_DIR=<some-dir> \
+#   FIO_DISC_TRANSMITTER_DEPS=<env-root>/deps \
+#   FIO_DISC_TRANSMITTER_SDK=<env-root>/sdk \
+#   FIO_DISC_TRANSMITTER_BUILD_DIR=<some-dir> \
 #   sh scripts/build_v273.sh
 set -eu
 
@@ -21,7 +21,7 @@ SDK="$ROOT/sdk"
 
 (
     cd "$WS/ci"
-    base=https://github.com/Relorer/fiio-disc-transferer/releases/download/build-deps-v1
+    base=https://github.com/Relorer/fiio-disc-transmitter/releases/download/build-deps-v1
     for file in deps.tar.gz sdk.tar.gz; do
         digest=$(awk -v name="$file" '$2 == name {print $1}' SHA256SUMS)
         verify() {

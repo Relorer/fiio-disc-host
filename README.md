@@ -1,4 +1,4 @@
-# Transfer — file transferer for FiiO Snowsky Disc
+# Transmitter — file transmitter for FiiO Snowsky Disc
 
 A third-party app for the **FiiO Snowsky Disc** music player (firmware 2.73).
 The moment it starts, it exposes the player's TF card ("CD card") over the
@@ -18,10 +18,10 @@ without unplugging anything.
 
 ## Install
 
-1. Copy the prepared package folder `app/build/tfcard/apps/fiio-disc-transferer/`
+1. Copy the prepared package folder `app/build/tfcard/apps/fiio-disc-transmitter/`
    (built by `scripts/wsl_build.ps1` or `scripts/build_v273.sh`, see
    [GUIDE.md](GUIDE.md)) onto the TF card so that the card contains
-   `/apps/fiio-disc-transferer/app.json`.
+   `/apps/fiio-disc-transmitter/app.json`.
 2. On the player open the stock **File** browser, navigate to that folder and
    tap `app.json`. The app starts; the Wi-Fi helper connects the player to
    the network automatically (firmware 2.73 kills the network daemons when a
@@ -48,17 +48,17 @@ The settings drawer (swipe down from the top) mirrors the Podcasts app:
 interface language (10 languages incl. CJK) and on-screen keyboard layouts;
 the choice persists on the card. Tapping the vertical version number on the
 right opens the **Updates** page: GitHub release check
-(`Relorer/fiio-disc-transferer`), release list and install with progress
+(`Relorer/fiio-disc-transmitter`), release list and install with progress
 (download → SHA-256 verify → replace the binary, keeping a backup).
 
 Environment variables (all optional):
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `TRANSFER_HTTP_PORT` | preferred HTTP port | `8080` |
-| `TRANSFER_FTP_PORT` | preferred FTP port | `21` |
-| `TRANSFER_ROOT` | share root | whole TF card (`/tmp/sdcard`) |
-| `TRANSFER_UPDATE_REPO` | GitHub repo polled for updates | `Relorer/fiio-disc-transferer` |
+| `TRANSMITTER_HTTP_PORT` | preferred HTTP port | `8080` |
+| `TRANSMITTER_FTP_PORT` | preferred FTP port | `21` |
+| `TRANSMITTER_ROOT` | share root | whole TF card (`/tmp/sdcard`) |
+| `TRANSMITTER_UPDATE_REPO` | GitHub repo polled for updates | `Relorer/fiio-disc-transmitter` |
 
 CLI flags: `--touch`, `--root <path>`, `--http-port <n>`, `--ftp-port <n>`.
 

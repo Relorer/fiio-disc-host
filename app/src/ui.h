@@ -1,12 +1,12 @@
-#ifndef FIO_DISC_TRANSFERER_UI_H
-#define FIO_DISC_TRANSFERER_UI_H
+#ifndef FIO_DISC_TRANSMITTER_UI_H
+#define FIO_DISC_TRANSMITTER_UI_H
 
 #include <stdint.h>
 
 #include "lvgl/lvgl.h"
 
 /*
- * LVGL round-screen UI of fiio-disc-transferer (360x360).
+ * LVGL round-screen UI of fiio-disc-transmitter (360x360).
  *
  * The main screen shows the HTTP link as a QR code, the HTTP and FTP URLs
  * and the live transfer speed whenever bytes are flowing. Tapping the Wi-Fi

@@ -37,7 +37,7 @@ static lv_font_t *load_ft(const char *path, uint16_t px)
 static void init_fonts(void)
 {
 #ifdef _WIN32
-    const char *path = getenv("TRANSFER_PREVIEW_FONT");
+    const char *path = getenv("TRANSMITTER_PREVIEW_FONT");
     if (!path || !*path || access(path, R_OK) != 0)
         path = "C:/Windows/Fonts/msyh.ttc";
 #else
@@ -218,6 +218,7 @@ static void build_main_screen(void)
     version_label = lv_canvas_create(main_screen);
     draw_version();
     lv_obj_align(version_label, LV_ALIGN_CENTER, 170, 0);
+    lv_obj_add_flag(version_label, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(version_label, updates_open_event, LV_EVENT_CLICKED, NULL);
 
     /* QR code, drawn straight on the backdrop (no card, no border). */
@@ -453,12 +454,17 @@ static void sad_refresh(void)
     lv_obj_invalidate(sad_canvas);
 }
 
-/* Shows the QR of whichever server the toggle selects. */
+/* Shows the QR of whichever server the toggle selects. Re-encodes only when
+ * the address actually changed: update_connection() runs every second and a
+ * full QR encode + blit each tick janks the drawer animation and taps. */
+static char shown_qr_url[96];
+
 static void refresh_qr(void)
 {
     if (!current_ip[0]) {
         qr_hide();
         sad_hide();
+        shown_qr_url[0] = '\0';
         return;
     }
     servers_status servers;
@@ -466,9 +472,15 @@ static void refresh_qr(void)
     bool running = qr_show_http ? servers.http_running : servers.ftp_running;
     if (running) {
         sad_hide();
-        qr_refresh(qr_show_http ? http_url : ftp_url);
+        const char *url = qr_show_http ? http_url : ftp_url;
+        if (shown_qr_url[0] && !strcmp(shown_qr_url, url) &&
+            !lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN))
+            return;
+        snprintf(shown_qr_url, sizeof(shown_qr_url), "%s", url);
+        qr_refresh(url);
     } else {
         qr_hide();
+        shown_qr_url[0] = '\0';
         sad_refresh();
     }
 }
@@ -1295,6 +1307,73 @@ static void render_updates(void)
 /* Exit dialog                                                         */
 /* ------------------------------------------------------------------ */
 
+/* The pull-out edge tab with the exit chevrons (ported from the podcasts
+ * app): swiping right from the left edge slides a white tab in and, past
+ * EXIT_SWIPE, opens the exit confirmation. */
+enum { EDGE_DIAMETER = 144 };
+static lv_obj_t *exit_edge;
+static lv_obj_t *edge_chevrons;
+static int32_t edge_pull;
+
+static void set_edge_pull(void *object, int32_t pull)
+{
+    edge_pull = pull;
+    lv_obj_set_x(object, pull - EDGE_DIAMETER);
+    lv_obj_set_x(edge_chevrons, EDGE_DIAMETER - pull / 2 - 9);
+    if (pull >= 14)
+        lv_obj_clear_flag(edge_chevrons, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(edge_chevrons, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void hide_edge(lv_anim_t *animation)
+{
+    (void)animation;
+    lv_obj_add_flag(exit_edge, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void ui_edge_swipe_progress(unsigned distance)
+{
+    /* Only the main-screen exit gesture needs the large animated overlay. */
+    if (drawer_shown || lv_scr_act() != main_screen || (!distance && !edge_pull))
+        return;
+    lv_anim_del(exit_edge, set_edge_pull);
+    if (!distance) {
+        set_edge_pull(exit_edge, 0);
+        lv_obj_add_flag(exit_edge, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    /* Resistance increases as the tab approaches its maximum pull. */
+    set_edge_pull(exit_edge, 64 * distance / (distance + 64));
+    lv_obj_clear_flag(exit_edge, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void ui_edge_swipe_release(bool activate)
+{
+    if (activate)
+        navigate_back(NULL);
+    if (!edge_pull)
+        return;
+
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, exit_edge);
+    lv_anim_set_exec_cb(&animation, set_edge_pull);
+    lv_anim_set_values(&animation, edge_pull, 0);
+    lv_anim_set_time(&animation, 300);
+    lv_anim_set_path_cb(&animation, lv_anim_path_overshoot);
+    lv_anim_set_ready_cb(&animation, hide_edge);
+    lv_anim_start(&animation);
+}
+
+static bool ui_back_on_swipe(void)
+{
+    if (!drawer_shown && lv_scr_act() == main_screen)
+        return false;
+    navigate_back(NULL);
+    return true;
+}
+
 static void cancel_exit(lv_event_t *event)
 {
     (void)event;
@@ -1373,7 +1452,7 @@ static void build_exit_dialog(void)
     exit_question = question;
     lv_label_set_text(question, "");
     lv_obj_set_style_text_font(question, font_title, 0);
-    lv_obj_set_style_text_color(question, lv_color_hex(COL_TEXT), 0);
+    lv_obj_set_style_text_color(question, lv_color_hex(COL_EXIT_TEXT), 0);
     lv_obj_set_size(question, 220, LV_SIZE_CONTENT);
     lv_label_set_long_mode(question, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(question, LV_TEXT_ALIGN_CENTER, 0);
@@ -1387,6 +1466,31 @@ static void build_exit_dialog(void)
                     cancel_exit),
         0);
     lv_obj_add_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
+
+    exit_edge = lv_obj_create(layer);
+    lv_obj_remove_style_all(exit_edge);
+    lv_obj_clear_flag(exit_edge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(exit_edge, EDGE_DIAMETER, EDGE_DIAMETER);
+    lv_obj_align(exit_edge, LV_ALIGN_LEFT_MID, -EDGE_DIAMETER, 0);
+    lv_obj_set_style_radius(exit_edge, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(exit_edge, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(exit_edge, 191, 0);
+
+    edge_chevrons = lv_obj_create(exit_edge);
+    lv_obj_remove_style_all(edge_chevrons);
+    lv_obj_clear_flag(edge_chevrons, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(edge_chevrons, 20, 20);
+    lv_obj_set_y(edge_chevrons, (EDGE_DIAMETER - 20) / 2);
+    static const lv_point_t chevron[] = {{1, 2}, {7, 10}, {1, 18}};
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t *stroke = lv_line_create(edge_chevrons);
+        lv_line_set_points(stroke, chevron, 3);
+        lv_obj_set_style_line_width(stroke, 2, 0);
+        lv_obj_set_style_line_color(stroke, lv_color_hex(0x666666), 0);
+        lv_obj_set_style_line_rounded(stroke, true, 0);
+        lv_obj_set_x(stroke, i * 8);
+    }
+    lv_obj_add_flag(exit_edge, LV_OBJ_FLAG_HIDDEN);
 }
 
 void ui_add_back_arrow(lv_obj_t *screen)
@@ -1413,18 +1517,54 @@ void ui_add_back_arrow(lv_obj_t *screen)
 /* Touch and pointer plumbing                                          */
 /* ------------------------------------------------------------------ */
 
-enum { EDGE_WIDTH = 25, BACK_SWIPE = 48, DRAG_THRESHOLD = 7 };
+enum { DRAG_THRESHOLD = 7 };
 
 void ui_configure_pointer(lv_disp_t *display, lv_indev_drv_t *driver)
 {
+    // Match pointer and momentum updates to the LCD refresh interval.
     driver->scroll_limit = DRAG_THRESHOLD;
     lv_timer_set_period(driver->read_timer, 16);
     lv_timer_set_period(display->refr_timer, 16);
 }
 
+static lv_obj_t *active_scroll_list(void)
+{
+    return on_updates_screen ? updates_list : NULL;
+}
+
+static bool starts_on_list(lv_point_t point)
+{
+    if (drawer_shown || !lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN))
+        return false;
+    lv_obj_t *list = active_scroll_list();
+    for (lv_obj_t *obj = lv_indev_search_obj(lv_scr_act(), &point); obj;
+         obj = lv_obj_get_parent(obj))
+        if (obj == list)
+            return true;
+    return false;
+}
+
+// evdev coalesces events. Smooth the vertical coordinate in fixed point,
+// preserving the drag threshold and bounding lag during fast flicks.
+static int smooth_drag_y(int previous, int raw, uint32_t elapsed)
+{
+    int target = raw * 256;
+    int dt = (int)LV_CLAMP(1, elapsed, 64);
+    int delta = target - previous;
+    int lag = delta * 14 / (dt + 14);
+    return target - LV_CLAMP(-18 * 256, lag, 18 * 256);
+}
+
+/* One-to-one port of the podcasts app gesture handler: top-zone drawer
+ * drags, list drag smoothing, the left-edge exit swipe with the pull-out
+ * chevron tab and the wait_release consumption rules. */
 void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 {
     enum {
+        screen_size = 360,
+        EDGE_WIDTH = 25,
+        BACK_SWIPE = 48,
+        EXIT_SWIPE = 76,
         TOP_ZONE = 46,
         MAX_VERTICAL_DRIFT = 32,
         DRAWER_DRAG_NONE = 0,
@@ -1432,34 +1572,41 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
         DRAWER_DRAG_CLOSE,
     };
     static bool pressed;
-    static bool from_edge, from_top, consumed;
+    static bool from_edge, from_top, consumed, on_list, dragging;
+    static int filtered_y;
     static lv_point_t start;
     static int drawer_drag, drawer_drag_origin;
     static uint32_t press_tick;
+    static uint32_t last_touch;
 
     lv_point_t point = data->point;
 
     /* LVGL rotates the raw coordinates after this callback. */
     if (driver->disp->driver->rotated == LV_DISP_ROT_180) {
-        point.x = 360 - 1 - point.x;
-        point.y = 360 - 1 - point.y;
+        point.x = screen_size - 1 - point.x;
+        point.y = screen_size - 1 - point.y;
     }
 
     if (data->state == LV_INDEV_STATE_PRESSED) {
+        uint32_t elapsed = lv_tick_elaps(last_touch);
+        last_touch = lv_tick_get();
         if (!pressed) {
             start = point;
-            press_tick = lv_tick_get();
-            consumed = false;
+            press_tick = last_touch;
+            on_list = starts_on_list(point);
+            dragging = false;
             drawer_drag = DRAWER_DRAG_NONE;
             drawer_drag_origin = 0;
-            int x = point.x - 180;
-            int y = point.y - 180;
-            int inner_radius = 180 - EDGE_WIDTH;
-            from_edge = !drawer_shown && point.x < 60 &&
+            filtered_y = point.y * 256;
+            int x = point.x - screen_size / 2;
+            int y = point.y - screen_size / 2;
+            int inner_radius = screen_size / 2 - EDGE_WIDTH;
+            from_edge = x < -screen_size / 3 &&
                         x * x + y * y >= inner_radius * inner_radius;
-            from_top = !drawer_shown &&
-                       lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN) &&
-                       point.y <= TOP_ZONE && abs(point.x - 180) <= 125;
+            from_top = !drawer_shown && lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN) &&
+                       point.y <= TOP_ZONE && abs(point.x - screen_size / 2) <= 125;
+        } else if (abs(point.y - start.y) > MAX_VERTICAL_DRIFT) {
+            from_edge = false;
         }
         int distance = point.x - start.x;
         int dy = point.y - start.y;
@@ -1480,17 +1627,33 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
                 lv_indev_wait_release(lv_indev_get_act());
                 drawer_drag = DRAWER_DRAG_OPEN;
                 drawer_drag_origin = 0;
+                on_list = false;
                 from_edge = false;
                 drawer_begin_pull();
                 drawer_set_offset_value(dy);
             }
         }
-        if (drawer_drag == DRAWER_DRAG_NONE && from_edge && !consumed) {
-            if (distance > 8)
+        if (drawer_drag == DRAWER_DRAG_NONE) {
+            if (on_list && !consumed &&
+                (dragging ||
+                 (abs(dy) >= DRAG_THRESHOLD && abs(dy) > abs(distance)))) {
+                from_edge = false;
+                filtered_y = smooth_drag_y(filtered_y, point.y, elapsed);
+                if (!dragging && abs(filtered_y - start.y * 256) < DRAG_THRESHOLD * 256)
+                    filtered_y = (start.y + (dy > 0 ? DRAG_THRESHOLD : -DRAG_THRESHOLD)) * 256;
+                dragging = true;
+                int y = (filtered_y + 128) / 256;
+                data->point.y =
+                    driver->disp->driver->rotated == LV_DISP_ROT_180 ? screen_size - 1 - y : y;
+            }
+            if (from_edge && !consumed && distance > 8)
                 lv_indev_wait_release(lv_indev_get_act());
-            if (distance >= BACK_SWIPE) {
-                navigate_back(NULL);
+            if (!consumed && from_edge && distance >= BACK_SWIPE && ui_back_on_swipe()) {
                 consumed = true;
+            } else if (!consumed && from_edge && distance > 0) {
+                ui_edge_swipe_progress((unsigned)distance);
+            } else if (pressed && !consumed) {
+                ui_edge_swipe_progress(0);
             }
         }
         pressed = true;
@@ -1513,18 +1676,24 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
             } else if (!drawer_shown && from_top && dy >= DRAG_THRESHOLD * 3 && vertical) {
                 lv_indev_wait_release(lv_indev_get_act());
                 from_edge = false;
+                on_list = false;
                 drawer_begin_pull();
                 drawer_set_offset_value(dy);
                 drawer_finish_drag(drawer_drag_should_open(true, dy, gesture_elapsed));
-            } else if (from_edge && abs(dy) <= MAX_VERTICAL_DRIFT &&
-                       distance >= BACK_SWIPE) {
-                navigate_back(NULL);
+            } else {
+                bool valid = from_edge && abs(point.y - start.y) <= MAX_VERTICAL_DRIFT;
+                if (valid && distance >= BACK_SWIPE)
+                    lv_indev_wait_release(lv_indev_get_act());
+                bool went_back = valid && distance >= BACK_SWIPE && ui_back_on_swipe();
+                if (!went_back)
+                    ui_edge_swipe_release(valid && distance >= EXIT_SWIPE);
             }
         }
+        consumed = false;
         pressed = false;
         from_edge = false;
         from_top = false;
-        consumed = false;
+        drawer_drag = DRAWER_DRAG_NONE;
     }
 }
 
@@ -1554,6 +1723,14 @@ void ui_preview_updates(int open, int release)
     } else {
         updates_back();
     }
+}
+
+void ui_preview_exit(int open)
+{
+    if (open)
+        lv_obj_clear_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
 }
 #endif
 

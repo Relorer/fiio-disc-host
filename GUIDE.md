@@ -1,7 +1,7 @@
 # Developer guide
 
 Everything here assumes the workspace root is
-`C:\soft\custom\fiio-disc-transferer` on Windows with **WSL2 Ubuntu-24.04**
+`C:\soft\custom\fiio-disc-transmitter` on Windows with **WSL2 Ubuntu-24.04**
 installed. The MIPS toolchain in `sdk/toolchain` is a Linux binary, so all
 firmware builds run inside WSL; the UI preview and the QR/server host tests
 run on either side.
@@ -16,21 +16,21 @@ Two build flavours, same sources:
    powershell -ExecutionPolicy Bypass -File scripts\wsl_build.ps1
    ```
 
-   Copies `sdk/ app/ scripts/` into `~/fiio-disc-transferer` inside WSL and
+   Copies `sdk/ app/ scripts/` into `~/fiio-disc-transmitter` inside WSL and
    runs `scripts/build_wsl.sh` there (Linux-native filesystem — the MIPS
    toolchain is slow over `/mnt/c`). The package lands in
-   `app/build/tfcard/apps/fiio-disc-transferer/` on the Windows side.
+   `app/build/tfcard/apps/fiio-disc-transmitter/` on the Windows side.
 
 2. **Firmware sysroot** (release flow, mirrors the fiio-disc-podcasts
    releases): `scripts/build_v273.sh` compiles with the `n8` compiler
    (NaN2008, glibc 2.28) from the shared dependency snapshot
    `~/fiio-disc-podcasts-deps` (`n8/`, `v273/`, `target/`) and links only
    the firmware's own shared libraries. Override locations with
-   `FIO_DISC_TRANSFERER_DEPS` / `FIO_DISC_TRANSFERER_SDK` /
-   `FIO_DISC_TRANSFERER_BUILD_DIR`.
+   `FIO_DISC_TRANSMITTER_DEPS` / `FIO_DISC_TRANSMITTER_SDK` /
+   `FIO_DISC_TRANSMITTER_BUILD_DIR`.
 
-Both produce `app/build/tfcard/apps/fiio-disc-transferer/` containing
-`fiio-disc-transferer`, `libdisc_hw.so.1`, `libtinyalsa.so.1`, `app.json`,
+Both produce `app/build/tfcard/apps/fiio-disc-transmitter/` containing
+`fiio-disc-transmitter`, `libdisc_hw.so.1`, `libtinyalsa.so.1`, `app.json`,
 `icon.png`, `disc-demo.sh` and licence texts. `make verify` checks the ELF
 (MIPS o32, NaN2008, interpreter `/lib/ld-linux-mipsn8.so.1`, GLIBC ≤ 2.28,
 `RPATH=$ORIGIN`).
@@ -110,7 +110,7 @@ package for TLS.
 
 ## Check on the player
 
-1. Put the package folder on the TF card under `/apps/fiio-disc-transferer/`.
+1. Put the package folder on the TF card under `/apps/fiio-disc-transmitter/`.
 2. Tap `app.json` in the stock File browser.
 3. Connect the phone/computer to the same Wi-Fi, scan the QR or open the
    shown address; copy a file both ways and watch the speed row.

@@ -8,6 +8,6 @@
 # Usage:  powershell -ExecutionPolicy Bypass -File scripts\check_sources.ps1
 
 $ErrorActionPreference = 'Stop'
-wsl bash -lc "sh /mnt/c/soft/custom/fiio-disc-transferer/scripts/check_sources.sh"
+wsl bash -lc "sh /mnt/c/soft/custom/fiio-disc-transmitter/scripts/check_sources.sh"
 if ($LASTEXITCODE -ne 0) { throw "syntax check failed ($LASTEXITCODE)" }
 Write-Host "All sources pass the syntax check."

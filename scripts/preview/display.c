@@ -162,4 +162,10 @@ EXPORT void preview_updates(int open, int release)
 {
     ui_preview_updates(open, release);
 }
+
+void ui_preview_exit(int open);
+EXPORT void preview_exit(int open)
+{
+    ui_preview_exit(open);
+}
 #endif

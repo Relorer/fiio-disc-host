@@ -1,5 +1,5 @@
 #!/bin/sh
-# Release build of fiio-disc-transferer against the firmware 2.73 sysroot,
+# Release build of fiio-disc-transmitter against the firmware 2.73 sysroot,
 # mirroring the flow used for the fiio-disc-podcasts releases:
 #
 #  - the "n8" compiler from the shared dependency snapshot (NaN2008, glibc
@@ -10,16 +10,16 @@
 #
 # Expects the dependency snapshot from the fiio-disc-podcasts project
 # (~/fiio-disc-podcasts-deps with n8/, v273/ and target/). Override the
-# locations with FIO_DISC_TRANSFERER_DEPS / FIO_DISC_TRANSFERER_SDK /
-# FIO_DISC_TRANSFERER_BUILD_DIR.
+# locations with FIO_DISC_TRANSMITTER_DEPS / FIO_DISC_TRANSMITTER_SDK /
+# FIO_DISC_TRANSMITTER_BUILD_DIR.
 set -eu
 
 workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-deps=${FIO_DISC_TRANSFERER_DEPS:-"$HOME/fiio-disc-podcasts-deps"}
-sdk=${FIO_DISC_TRANSFERER_SDK:-"$HOME/fiio-disc-transferer/sdk"}
+deps=${FIO_DISC_TRANSMITTER_DEPS:-"$HOME/fiio-disc-podcasts-deps"}
+sdk=${FIO_DISC_TRANSMITTER_SDK:-"$HOME/fiio-disc-transmitter/sdk"}
 fw=$deps/v273
 n8=$deps/n8
-app=${FIO_DISC_TRANSFERER_BUILD_DIR:-"$HOME/fiio-disc-transferer-v273-app"}
+app=${FIO_DISC_TRANSMITTER_BUILD_DIR:-"$HOME/fiio-disc-transmitter-v273-app"}
 
 if [ ! -x "$n8/bin/cc" ]; then
     echo "ERROR: n8 compiler missing at $n8/bin/cc." >&2
@@ -28,10 +28,10 @@ if [ ! -x "$n8/bin/cc" ]; then
 fi
 if [ ! -d "$sdk/third_party/lvgl" ]; then
     # Fall back to the Windows checkout directly.
-    sdk=/mnt/c/soft/custom/fiio-disc-transferer/sdk
+    sdk=/mnt/c/soft/custom/fiio-disc-transmitter/sdk
 fi
 if [ ! -d "$sdk/third_party/lvgl" ]; then
-    echo "ERROR: SDK not found (looked in $sdk and /mnt/c/soft/custom/fiio-disc-transferer/sdk)." >&2
+    echo "ERROR: SDK not found (looked in $sdk and /mnt/c/soft/custom/fiio-disc-transmitter/sdk)." >&2
     exit 1
 fi
 
@@ -64,7 +64,7 @@ make -j "${BUILD_JOBS:-4}" package SDK_ROOT="$sdk" CC="$n8/bin/cc" CXX="$n8/bin/
     EXTRA_CPPFLAGS="-DUPDATES_HAVE_CURL -I$deps/target/usr/include/mipsel-linux-gnu -I$deps/target/usr/include" \
     EXTRA_LDLIBS="-Wl,-rpath-link,$fw/lib -Wl,-rpath-link,$fw/usr/lib $fw/usr/lib/libcurl.so.4 $fw/usr/lib/libexpat.so.1 $fw/usr/lib/libstdc++.so.6 $fw/lib/libgcc_s.so.1 $fw/lib/libc.so.6 $fw/lib/libm.so.6 $fw/lib/libpthread.so.0 $fw/lib/libdl.so.2"
 
-pkg="$app/build/tfcard/apps/fiio-disc-transferer"
+pkg="$app/build/tfcard/apps/fiio-disc-transmitter"
 mkdir -p "$pkg/licenses"
 install -m 0644 /etc/ssl/certs/ca-certificates.crt "$pkg/ca-certificates.crt"
 install -m 0644 "$sdk/third_party/freetype/FTL.TXT" "$pkg/licenses/FreeType.txt"

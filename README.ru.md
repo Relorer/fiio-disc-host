@@ -1,4 +1,4 @@
-# Transfer — файловый трансферер для FiiO Snowsky Disc
+# Transmitter — файловый трансмиттер для FiiO Snowsky Disc
 
 Стороннее приложение для плеера **FiiO Snowsky Disc** (прошивка 2.73).
 Сразу при запуске оно открывает TF-карту плеера («CD-карту») в локальную
@@ -21,10 +21,10 @@
 ## Установка
 
 1. Скопируйте готовую папку пакета
-   `app/build/tfcard/apps/fiio-disc-transferer/` (собирается скриптами
+   `app/build/tfcard/apps/fiio-disc-transmitter/` (собирается скриптами
    `scripts/wsl_build.ps1` или `scripts/build_v273.sh`, см.
    [GUIDE.md](GUIDE.md)) на TF-карту так, чтобы на карте лежал
-   `/apps/fiio-disc-transferer/app.json`.
+   `/apps/fiio-disc-transmitter/app.json`.
 2. На плеере откройте штатный обзор **File**, перейдите в эту папку и тапните
    `app.json`. Приложение запустится; Wi-Fi-хелпер сам подключит плеер к
    сети (прошивка 2.73 убивает сетевые демоны при старте стороннего
@@ -51,19 +51,19 @@
 интерфейса (10 языков, включая CJK) и раскладок экранной клавиатуры; выбор
 сохраняется на карте. Тап по вертикальному номеру версии справа открывает
 страницу **Updates**: проверка обновлений на GitHub
-(`Relorer/fiio-disc-transferer`), список релизов и установка с прогрессом
+(`Relorer/fiio-disc-transmitter`), список релизов и установка с прогрессом
 (скачивание → проверка SHA-256 → замена бинарника с резервной копией).
-Другой репозиторий задаётся переменной `TRANSFER_UPDATE_REPO` или файлом
-`apps/fiio-disc-transferer/data/update-source`.
+Другой репозиторий задаётся переменной `TRANSMITTER_UPDATE_REPO` или файлом
+`apps/fiio-disc-transmitter/data/update-source`.
 
 Переменные окружения (все необязательные):
 
 | Переменная | Значение | По умолчанию |
 | --- | --- | --- |
-| `TRANSFER_HTTP_PORT` | предпочитаемый HTTP-порт | `8080` |
-| `TRANSFER_FTP_PORT` | предпочитаемый FTP-порт | `21` |
-| `TRANSFER_ROOT` | корень шары | вся TF-карта (`/tmp/sdcard`) |
-| `TRANSFER_UPDATE_REPO` | репозиторий GitHub для обновлений | `Relorer/fiio-disc-transferer` |
+| `TRANSMITTER_HTTP_PORT` | предпочитаемый HTTP-порт | `8080` |
+| `TRANSMITTER_FTP_PORT` | предпочитаемый FTP-порт | `21` |
+| `TRANSMITTER_ROOT` | корень шары | вся TF-карта (`/tmp/sdcard`) |
+| `TRANSMITTER_UPDATE_REPO` | репозиторий GitHub для обновлений | `Relorer/fiio-disc-transmitter` |
 
 Флаги командной строки: `--touch`, `--root <path>`, `--http-port <n>`,
 `--ftp-port <n>`.

@@ -1,8 +1,8 @@
 {
     "schema_version": 1,
-    "name": "Transfer",
+    "name": "Transmitter",
     "icon": "icon.png",
-    "executable": "fiio-disc-transferer",
+    "executable": "fiio-disc-transmitter",
     "audio_mode": "self",
     "power_manage": "y",
     "long_press_exit": "y"

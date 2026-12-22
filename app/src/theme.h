@@ -20,13 +20,17 @@
 /* Text on saturated-yellow buttons, needs to be dark. */
 #define COL_INK       0x3A2E00
 
-/* Exit confirmation (mimics the stock system dialog, light variant). */
-#define COL_EXIT_BG_TOP 0xFFFFFA
-#define COL_EXIT_BG_B 0xFBF3D6
+/* Exit confirmation: the exact dark palette of the podcasts app's
+ * stock-style exit dialog (only the app name differs). */
+#define COL_EXIT_BG_TOP 0x212B3E
+#define COL_EXIT_BG_B 0x141B29
 #define COL_EXIT_PINK   0xE93A62
 #define COL_EXIT_PINK_HI 0xF55C80
-#define COL_EXIT_SLAB   0xFFD84D
-#define COL_EXIT_SLAB_HI 0xE8BE00
-#define COL_EXIT_HINT   0x6E6A5E
+#define COL_EXIT_SLAB   0x3B465A
+#define COL_EXIT_SLAB_HI 0x4C5972
+#define COL_EXIT_HINT   0xC9D2DE
+/* The question text sits on the dark gradient; the podcasts app uses its
+ * light COL_TEXT there. */
+#define COL_EXIT_TEXT   0xF1F7FF
 
 #endif

@@ -2,7 +2,7 @@ ifeq ($(OS),Windows_NT)
 $(error Build inside Linux (WSL2 or Docker). The MIPS toolchain is a Linux x86_64 binary. See ../scripts/WSL_SETUP.md)
 endif
 
-# fiio-disc-transferer: HTTP + FTP file server app for the Fiio Snowsky Disc
+# fiio-disc-transmitter: HTTP + FTP file server app for the Fiio Snowsky Disc
 # (360x360 round screen). The app exposes the TF card over the local network
 # so computers and phones can browse, download and upload files.
 # Build from this directory:  make package
@@ -55,7 +55,7 @@ LDFLAGS += -Wl,-e,disc_entry -Wl,--dynamic-linker=$(DYNAMIC_LINKER) -Wl,--disabl
 LDLIBS += -lgcc_s -lc -lm -lpthread -ldl
 LDLIBS += -Wl,-rpath-link,$(SDK_SYSROOT)/lib -Wl,-rpath-link,$(SDK_ROOT)/lib
 
-APP := fiio-disc-transferer
+APP := fiio-disc-transmitter
 TARGET := build/$(APP)
 PACKAGE_DIR := build/tfcard/apps/$(APP)
 OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_stats.o \
@@ -72,7 +72,7 @@ DISC_HW_LIB := $(DISC_HW)/lib/libdisc_hw.so.1
 LVGL_LIB ?= $(LVGL)/lib/liblvgl-nan2008.a
 FREETYPE_LIB ?= $(FREETYPE)/lib/libfreetype-nan2008.a
 # libdisc_hw uses tinyalsa internally, so the shared library must ship with
-# the app even though the transferer itself never plays audio.
+# the app even though the transmitter itself never plays audio.
 TINYALSA_LIB ?= $(THIRD_PARTY)/tinyalsa/lib/libtinyalsa.so.1.1.1
 LIBS := $(LVGL_LIB) $(FREETYPE_LIB) $(DISC_HW_LIB) $(TINYALSA_LIB)
 
