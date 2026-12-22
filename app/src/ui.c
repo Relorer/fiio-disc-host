@@ -214,7 +214,7 @@ static void build_main_screen(void)
     wifi_row = lv_obj_create(main_screen);
     lv_obj_remove_style_all(wifi_row);
     lv_obj_set_size(wifi_row, 320, 26);
-    lv_obj_align(wifi_row, LV_ALIGN_TOP_MID, 0, 34);
+    lv_obj_align(wifi_row, LV_ALIGN_TOP_MID, 0, 38);
     lv_obj_set_style_bg_opa(wifi_row, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(wifi_row, LV_OBJ_FLAG_SCROLLABLE);
@@ -253,7 +253,7 @@ static void build_main_screen(void)
     lv_obj_set_width(pin_label, 240);
     lv_label_set_long_mode(pin_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(pin_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(pin_label, LV_ALIGN_TOP_MID, 0, 294);
+    lv_obj_align(pin_label, LV_ALIGN_TOP_MID, 0, 292);
     lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
 
     /* Sad grey creature: shown in the QR spot while a server is down. */
@@ -268,14 +268,14 @@ static void build_main_screen(void)
         pill_hit[i] = lv_obj_create(main_screen);
         lv_obj_remove_style_all(pill_hit[i]);
         lv_obj_set_size(pill_hit[i], 84, 48);
-        lv_obj_set_pos(pill_hit[i], 100 + i * 84 - 4, 316);
+        lv_obj_set_pos(pill_hit[i], 100 + i * 84 - 4, 310);
         lv_obj_clear_flag(pill_hit[i], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(pill_hit[i], qr_toggle_clicked, LV_EVENT_CLICKED,
                             (void *)(intptr_t)i);
         lv_obj_add_flag(pill_hit[i], LV_OBJ_FLAG_HIDDEN);
         pills[i] = lv_btn_create(main_screen);
         lv_obj_set_size(pills[i], 76, 22);
-        lv_obj_set_pos(pills[i], 100 + i * 84, 328);
+        lv_obj_set_pos(pills[i], 100 + i * 84, 322);
         lv_obj_set_style_radius(pills[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_shadow_width(pills[i], 0, 0);
         lv_obj_set_style_pad_all(pills[i], 0, 0);
@@ -299,7 +299,7 @@ static void build_main_screen(void)
     lv_obj_set_size(speed_label, 320, LV_SIZE_CONTENT);
     lv_label_set_long_mode(speed_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(speed_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 310);
+    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 306);
     lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
 
     /* "No Wi-Fi" group. */
@@ -872,7 +872,7 @@ static lv_obj_t *drawer_choice_button(lv_obj_t *parent, int col, int row, const 
     lv_obj_t *button = lv_btn_create(parent);
     lv_obj_clear_flag(button, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     lv_obj_set_size(button, 126, 33);
-    lv_obj_set_pos(button, col ? 186 : 48, 106 + row * 37);
+    lv_obj_set_pos(button, col ? 186 : 48, 86 + row * 37);
     lv_obj_set_style_radius(button, 14, 0);
     lv_obj_set_style_shadow_width(button, 0, 0);
     lv_obj_set_style_pad_all(button, 0, 0);
@@ -1343,7 +1343,7 @@ static void build_drawer(void)
     lv_obj_add_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
 
     drawer_main = drawer_view_container(drawer_panel);
-    lv_obj_t *language_row = drawer_row(drawer_main, 108, drawer_language_row_clicked, "");
+    lv_obj_t *language_row = drawer_row(drawer_main, 88, drawer_language_row_clicked, "");
     drawer_language_label = lv_label_create(language_row);
     lv_label_set_text(drawer_language_label, "");
     lv_obj_set_width(drawer_language_label, 244);
@@ -1351,7 +1351,7 @@ static void build_drawer(void)
     lv_obj_set_style_text_align(drawer_language_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(drawer_language_label, lv_color_hex(COL_TEXT), 0);
     lv_obj_center(drawer_language_label);
-    lv_obj_t *layouts_row = drawer_row(drawer_main, 166, drawer_layouts_row_clicked, "");
+    lv_obj_t *layouts_row = drawer_row(drawer_main, 142, drawer_layouts_row_clicked, "");
     drawer_layouts_label = lv_label_create(layouts_row);
     lv_label_set_text(drawer_layouts_label, "");
     lv_obj_set_width(drawer_layouts_label, 244);
@@ -1359,7 +1359,7 @@ static void build_drawer(void)
     lv_obj_set_style_text_align(drawer_layouts_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(drawer_layouts_label, lv_color_hex(COL_TEXT), 0);
     lv_obj_center(drawer_layouts_label);
-    lv_obj_t *links_row = drawer_row(drawer_main, 224, drawer_links_row_clicked, "");
+    lv_obj_t *links_row = drawer_row(drawer_main, 196, drawer_links_row_clicked, "");
     drawer_links_label = lv_label_create(links_row);
     lv_label_set_text(drawer_links_label, "");
     lv_obj_set_width(drawer_links_label, 244);
@@ -1367,7 +1367,7 @@ static void build_drawer(void)
     lv_obj_set_style_text_align(drawer_links_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(drawer_links_label, lv_color_hex(COL_TEXT), 0);
     lv_obj_center(drawer_links_label);
-    lv_obj_t *access_row = drawer_row(drawer_main, 282, drawer_access_row_clicked, "");
+    lv_obj_t *access_row = drawer_row(drawer_main, 250, drawer_access_row_clicked, "");
     drawer_access_label = lv_label_create(access_row);
     lv_label_set_text(drawer_access_label, "");
     lv_obj_set_width(drawer_access_label, 244);
@@ -1454,8 +1454,9 @@ static void build_drawer(void)
     lv_obj_set_style_text_font(drawer_pin_status, font_small, 0);
     lv_obj_set_style_text_color(drawer_pin_status, lv_color_hex(COL_ERR), 0);
     lv_obj_align(drawer_pin_status, LV_ALIGN_TOP_MID, 0, 106);
+    /* Same keyboard as the podcasts app: layout cycle key included. */
     text_keyboard_create(&drawer_pin_keys, drawer_pin_view, drawer_pin_field,
-                         font_body, false);
+                         font_body, true);
     lv_obj_set_height(drawer_pin_keys.matrix, 146);
     lv_obj_align(drawer_pin_keys.matrix, LV_ALIGN_TOP_MID, 0, 128);
     lv_obj_t *pin_save = lv_btn_create(drawer_pin_view);

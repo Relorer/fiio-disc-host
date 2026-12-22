@@ -33,6 +33,11 @@
  * without a serial cable. Failures here must never affect the update itself. */
 static void update_log(const char *fmt, ...)
 {
+#ifdef _WIN32
+    /* The Windows preview has no card to log to. */
+    (void)fmt;
+    return;
+#else
     mkdir(APP_DATA_ROOT, 0755);
     FILE *file = fopen(APP_DATA_ROOT "/update.log", "a");
     if (!file)
@@ -50,6 +55,7 @@ static void update_log(const char *fmt, ...)
     va_end(args);
     fputc('\n', file);
     fclose(file);
+#endif
 }
 
 #ifndef APP_UPDATE_REPO
