@@ -562,13 +562,7 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         ".crumbs a{color:#8a6a00;text-decoration:none;padding:2px 7px;border-radius:10px}"
         ".crumbs a:hover{background:#fff6d8}"
         ".meta{color:#6e6a5e;font-size:13px;margin:4px 0 14px}"
-        "#drop{border:2px dashed #e4d48e;background:#fffbe8;border-radius:14px;"
-        "padding:12px;text-align:center;color:#6e6a5e;margin-bottom:14px;transition:.15s}"
-        "#drop.hot{border-color:#f5c400;background:#fff6d8;color:#2e2a20}"
-        "#drop .btn{display:inline-block;background:#f5c400;color:#3a2e00;border:0;"
-        "border-radius:999px;padding:6px 16px;margin:0 4px;cursor:pointer;font:inherit}"
-        "#drop .btn:hover{background:#ffd84d}"
-        "#drop input{display:none}"
+        "#file,#dir{display:none}"
         "#progress{display:none;margin-bottom:14px}"
         "#bar{height:8px;background:#fff6d8;border:1px solid #e4d48e;border-radius:4px;"
         "overflow:hidden}"
@@ -636,21 +630,20 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
     buffer_printf(html, "<p class=\"meta\">%s free of %s</p>", free_text, total_text);
 
     buffer_string(html,
-        "<div id=\"drop\">Drop files or folders here, or"
-        " <button class=\"btn\" onclick=\"document.getElementById('file').click()\">"
+        "<div id=\"toolbar\">"
+        "<button class=\"vbtn\" onclick=\"document.getElementById('file').click()\">"
         "choose files</button>"
-        " <button class=\"btn\" onclick=\"document.getElementById('dir').click()\">"
+        "<button class=\"vbtn\" onclick=\"document.getElementById('dir').click()\">"
         "choose folder</button>"
         "<input type=\"file\" id=\"file\" multiple>"
-        "<input type=\"file\" id=\"dir\" webkitdirectory></div>"
+        "<input type=\"file\" id=\"dir\" webkitdirectory>"
+        "<button id=\"btnlist\" class=\"vbtn\" onclick=\"setView('list')\">&#9776; List</button>"
+        "<button id=\"btngrid\" class=\"vbtn\" onclick=\"setView('grid')\">&#9638; Grid</button>"
+        "</div>"
         "<div id=\"progress\"><div id=\"bar\"><div id=\"barfill\"></div></div>"
         "<span id=\"plabel\"></span></div>");
 
     buffer_string(html,
-        "<div id=\"toolbar\">"
-        "<button id=\"btnlist\" class=\"vbtn\" onclick=\"setView('list')\">&#9776; List</button>"
-        "<button id=\"btngrid\" class=\"vbtn\" onclick=\"setView('grid')\">&#9638; Grid</button>"
-        "</div>"
         "<table><thead><tr><th class=\"sel\"></th><th class=\"name\">Name</th>"
         "<th class=\"size\">Size</th><th class=\"date\">Modified</th></tr></thead>"
         "<tbody>");
@@ -775,7 +768,7 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         "function(){failed++;nextDel()})}"
         "nextDel()};"
         "/* ---------- upload (files and folders) ---------- */"
-        "var drop=document.getElementById('drop'),fileInput=document.getElementById('file'),"
+        "var fileInput=document.getElementById('file'),"
         "dirInput=document.getElementById('dir'),prog=document.getElementById('progress'),"
         "fill=document.getElementById('barfill'),label=document.getElementById('plabel');"
         "function put(rel,blob,onprogress){return new Promise(function(res,rej){"
