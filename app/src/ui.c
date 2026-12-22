@@ -130,6 +130,7 @@ static void navigate_back(lv_event_t *event);
 static void qr_toggle_clicked(lv_event_t *event);
 static void update_qr_toggle(void);
 static bool drawer_back_action(void);
+static lv_obj_t *create_back_arrow(lv_obj_t *parent, lv_event_cb_t cb);
 static void updates_open_event(lv_event_t *event);
 
 static lv_obj_t *new_screen(void)
@@ -1261,17 +1262,7 @@ static void build_drawer(void)
     lv_obj_set_style_text_color(drawer_title, lv_color_hex(COL_TEXT), 0);
     lv_obj_align(drawer_title, LV_ALIGN_TOP_MID, 0, 34);
 
-    drawer_back_btn = lv_btn_create(drawer_panel);
-    lv_obj_set_size(drawer_back_btn, 40, 40);
-    lv_obj_align(drawer_back_btn, LV_ALIGN_TOP_LEFT, 8, 6);
-    lv_obj_set_style_bg_opa(drawer_back_btn, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_shadow_width(drawer_back_btn, 0, 0);
-    lv_obj_set_style_pad_all(drawer_back_btn, 0, 0);
-    lv_obj_add_event_cb(drawer_back_btn, drawer_back_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *back_label = lv_label_create(drawer_back_btn);
-    lv_label_set_text(back_label, LV_SYMBOL_LEFT);
-    lv_obj_set_style_text_color(back_label, lv_color_hex(COL_EDGE), 0);
-    lv_obj_center(back_label);
+    drawer_back_btn = create_back_arrow(drawer_panel, drawer_back_clicked);
     lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
 
     drawer_built = true;
@@ -1659,17 +1650,20 @@ static void build_exit_dialog(void)
     lv_obj_add_flag(exit_edge, LV_OBJ_FLAG_HIDDEN);
 }
 
-void ui_add_back_arrow(lv_obj_t *screen)
+/* Podcasts-style back chevron: a thin lv_line corner bracket with a tall
+ * hit area along the left edge. Used by the updates screen and by the
+ * settings drawer subviews. */
+static lv_obj_t *create_back_arrow(lv_obj_t *parent, lv_event_cb_t cb)
 {
     static const lv_point_t arrow[] = {
         {3, 0}, {0, 17}, {3, 34}
     };
-    lv_obj_t *hit = lv_obj_create(screen);
+    lv_obj_t *hit = lv_obj_create(parent);
     lv_obj_remove_style_all(hit);
     lv_obj_set_size(hit, 25, 82);
     lv_obj_align(hit, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_clear_flag(hit, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(hit, navigate_back, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(hit, cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *line = lv_line_create(hit);
     lv_line_set_points(line, arrow, sizeof(arrow) / sizeof(arrow[0]));
     lv_obj_set_pos(line, 7, 24);
@@ -1677,6 +1671,12 @@ void ui_add_back_arrow(lv_obj_t *screen)
     lv_obj_set_style_line_rounded(line, true, 0);
     lv_obj_set_style_line_color(line, lv_color_hex(COL_EDGE), 0);
     lv_obj_clear_flag(line, LV_OBJ_FLAG_CLICKABLE);
+    return hit;
+}
+
+void ui_add_back_arrow(lv_obj_t *screen)
+{
+    create_back_arrow(screen, navigate_back);
 }
 
 /* ------------------------------------------------------------------ */
