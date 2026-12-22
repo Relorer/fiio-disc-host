@@ -30,6 +30,28 @@ head -c 3145728 /dev/urandom > "$SHARE/Music/Album One/01 intro.mp3"
 head -c 8388608 /dev/urandom > "$SHARE/Music/Album One/02 night drive.mp3"
 head -c 2097152 /dev/urandom > "$SHARE/Music/Album Two/live set.m4a"
 head -c 15728640 /dev/urandom > "$SHARE/Podcasts/episode 12.mp3"
+head -c 4194304 /dev/urandom > "$SHARE/Music/clip.mp4"
+python3 - <<'PYEOF'
+import zlib, struct
+
+def png(path, rgb):
+    w = h = 96
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data +
+                struct.pack(">I", zlib.crc32(kind + data)))
+
+    body = (b"\x89PNG\r\n\x1a\n" +
+            chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    open(path, "wb").write(body)
+
+share = "/tmp/fiio-web-share"
+png(share + "/Music/track01.jpg", (245, 196, 0))
+png(share + "/Music/clip.jpg", (138, 106, 0))
+png(share + "/Music/Album One/folder.jpg", (47, 125, 50))
+PYEOF
 gcc -O1 -g -w -pthread -I app/src \
     scripts/tests/test_servers.c app/src/http_server.c app/src/ftp_server.c \
     app/src/pathutil.c app/src/transfer_stats.c -o /tmp/fiio-web-server
@@ -86,6 +108,7 @@ def main():
         shot(base + "/", "web-01-listing.png")
         shot(base + "/Music/", "web-02-folder.png")
         shot(base + "/#sel=all", "web-03-selection.png")
+        shot(base + "/Music/#view=grid", "web-04-grid.png")
     finally:
         server.kill()
         try:

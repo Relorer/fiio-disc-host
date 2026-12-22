@@ -418,6 +418,79 @@ static const char *icon_for_name(const char *name, bool directory)
     return "\xf0\x9f\x93\x84"; /* 📄 */
 }
 
+static bool is_image_name(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot)
+        return false;
+    static const char *exts[] = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", NULL};
+    for (int i = 0; exts[i]; ++i)
+        if (!strcasecmp(dot, exts[i]))
+            return true;
+    return false;
+}
+
+/* Explorer-style preview for a listing row: images preview themselves,
+ * other files pick up a sidecar cover next to them (same basename with an
+ * image extension) or a directory-level folder.jpg/cover.jpg/poster.jpg.
+ * The directory-level lookup is memoized per render. */
+static bool cat_path(char *out, size_t out_size, const char *a, const char *b)
+{
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    if (la + lb + 1 > out_size)
+        return false;
+    memcpy(out, a, la);
+    memcpy(out + la, b, lb + 1);
+    return true;
+}
+
+static bool cover_for(const char *dir_full, const char *dir_vpath,
+                      const listing_entry *entry, char *memo_dir, char *memo_file,
+                      bool *memo_done, char *out, size_t out_size)
+{
+    if (is_image_name(entry->name))
+        return cat_path(out, out_size, dir_vpath, entry->name);
+    if (strcmp(memo_dir, dir_vpath) != 0) {
+        snprintf(memo_dir, PATH_MAX, "%s", dir_vpath);
+        memo_file[0] = '\0';
+        *memo_done = false;
+    }
+    char candidate[PATH_MAX];
+    if (!*memo_done) {
+        *memo_done = true;
+        static const char *names[] = {"folder.jpg", "folder.png", "cover.jpg",
+                                      "cover.png", "poster.jpg", NULL};
+        for (int i = 0; names[i] && !memo_file[0]; ++i) {
+            if (snprintf(candidate, sizeof(candidate), "%s/%s", dir_full, names[i])
+                    >= (int)sizeof(candidate))
+                continue;
+            struct stat info;
+            if (stat(candidate, &info) == 0 && S_ISREG(info.st_mode))
+                snprintf(memo_file, 256, "%s", names[i]);
+        }
+    }
+    char base[280];
+    snprintf(base, sizeof(base), "%s", entry->name);
+    char *dot = strrchr(base, '.');
+    size_t stem = dot ? (size_t)(dot - base) : strlen(base);
+    static const char *exts[] = {".jpg", ".jpeg", ".png", ".webp", NULL};
+    for (int i = 0; exts[i]; ++i) {
+        if (snprintf(candidate, sizeof(candidate), "%s/%.*s%s", dir_full,
+                     (int)stem, base, exts[i]) >= (int)sizeof(candidate))
+            continue;
+        struct stat info;
+        if (stat(candidate, &info) == 0 && S_ISREG(info.st_mode)) {
+            char suffix[300];
+            snprintf(suffix, sizeof(suffix), "%.*s%s", (int)stem, base, exts[i]);
+            return cat_path(out, out_size, dir_vpath, suffix);
+        }
+    }
+    if (memo_file[0])
+        return cat_path(out, out_size, dir_vpath, memo_file);
+    return false;
+}
+
 static void append_crumbs(text_buffer *html, const char *vpath)
 {
     buffer_string(html, "<nav class=\"crumbs\"><a href=\"/\">Card</a>");
@@ -515,6 +588,32 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         "td.name a:hover{text-decoration:underline}"
         "tr.dir td.name a{font-weight:600}"
         ".ico{margin-right:6px}"
+        "#toolbar{display:flex;gap:8px;justify-content:flex-end;margin:0 0 8px}"
+        ".vbtn{border:1px solid #e4d48e;background:#ffffff;color:#6e6a5e;"
+        "border-radius:999px;padding:5px 14px;cursor:pointer;font:inherit;font-size:13px}"
+        ".vbtn.on{background:#f5c400;border-color:#f5c400;color:#3a2e00}"
+        "#grid{display:none;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));"
+        "gap:10px;padding:4px 0 10px}"
+        "body.grid #grid{display:grid}"
+        "body.grid table{display:none}"
+        ".tile{position:relative;border-radius:12px;padding:8px 6px 6px;text-align:center;"
+        "cursor:pointer;user-select:none}"
+        ".tile:hover{background:#fffbe8}"
+        ".tile.selected{background:#fff3bc}"
+        ".tile .thumb{width:104px;height:78px;margin:0 auto 6px;border-radius:6px;"
+        "background:#fff6d8;border:1px solid #e4d48e;display:flex;align-items:center;"
+        "justify-content:center;overflow:hidden}"
+        ".tile .thumb img{width:100%;height:100%;object-fit:cover;display:block}"
+        ".tile .thumb .ico{font-size:42px}"
+        ".tile .tname{font-size:12px;line-height:1.3;word-break:break-all;"
+        "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;"
+        "overflow:hidden;color:#2e2a20}"
+        ".tile input{position:absolute;top:4px;left:4px;margin:0}"
+        "#dropveil{position:fixed;top:0;left:0;right:0;bottom:0;"
+        "background:rgba(255,251,232,.94);border:3px dashed #f5c400;display:none;"
+        "align-items:center;justify-content:center;font-size:22px;color:#8a6a00;"
+        "z-index:9;pointer-events:none}"
+        "body.dropping #dropveil{display:flex}"
         "#selectbar{position:fixed;left:0;right:0;bottom:0;background:#fff6d8;"
         "border-top:1px solid #e4d48e;padding:10px 16px;display:flex;gap:10px;"
         "align-items:center;justify-content:center;transform:translateY(110%);"
@@ -548,6 +647,10 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         "<span id=\"plabel\"></span></div>");
 
     buffer_string(html,
+        "<div id=\"toolbar\">"
+        "<button id=\"btnlist\" class=\"vbtn\" onclick=\"setView('list')\">&#9776; List</button>"
+        "<button id=\"btngrid\" class=\"vbtn\" onclick=\"setView('grid')\">&#9638; Grid</button>"
+        "</div>"
         "<table><thead><tr><th class=\"sel\"></th><th class=\"name\">Name</th>"
         "<th class=\"size\">Size</th><th class=\"date\">Modified</th></tr></thead>"
         "<tbody>");
@@ -557,6 +660,9 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
     if (!listed) {
         buffer_string(html, "<tr><td colspan=\"4\">Cannot read this folder</td></tr>");
     } else {
+        char memo_dir[PATH_MAX] = {0};
+        char memo_file[256];
+        bool memo_done = false;
         for (size_t i = 0; i < count; ++i) {
             const listing_entry *entry = &entries[i];
             char size_text[32] = "-";
@@ -564,13 +670,25 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
             if (!entry->directory)
                 format_size(entry->size, size_text, sizeof(size_text));
             format_mtime(entry->modified, date_text, sizeof(date_text));
+            char cover_path[PATH_MAX] = {0};
+            bool has_cover = !entry->directory &&
+                             cover_for(full_path, vpath, entry, memo_dir, memo_file,
+                                       &memo_done, cover_path, sizeof(cover_path));
             buffer_string(html, "<tr data-name=\"");
             buffer_escape(html, entry->name, strlen(entry->name));
-            buffer_printf(html, "\" data-dir=\"%d\"><td class=\"sel\">"
-                           "<input type=\"checkbox\" tabindex=\"-1\"></td>"
-                           "<td class=\"name\"><span class=\"ico\">%s</span><a href=\"",
+            buffer_printf(html, "\" data-dir=\"%d\" data-icon=\"%s\"",
                           entry->directory ? 1 : 0,
                           icon_for_name(entry->name, entry->directory));
+            if (has_cover) {
+                buffer_string(html, " data-cover=\"");
+                buffer_url_encode(html, cover_path, strlen(cover_path));
+                buffer_string(html, "\"");
+            }
+            buffer_printf(html,
+                           "><td class=\"sel\">"
+                           "<input type=\"checkbox\" tabindex=\"-1\"></td>"
+                           "<td class=\"name\"><span class=\"ico\">%s</span><a href=\"",
+                           icon_for_name(entry->name, entry->directory));
             buffer_url_encode(html, entry->name, strlen(entry->name));
             if (entry->directory)
                 buffer_string(html, "/");
@@ -581,36 +699,65 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
                           size_text, date_text);
         }
     }
-    buffer_string(html, "</tbody></table></main>"
+    buffer_string(html, "</tbody></table><div id=\"grid\"></div></main>"
         "<div id=\"selectbar\"><span class=\"count\" id=\"selcount\"></span>"
         "<button id=\"dlbtn\">Download</button>"
         "<button id=\"delbtn\">Delete</button>"
         "<button id=\"clearbtn\">Clear</button></div>"
+        "<div id=\"dropveil\">Release to upload here</div>"
         "<footer>Served by FiiO Disc Transmitter over Wi-Fi.</footer>"
         "<script>"
         "var dir=decodeURIComponent(location.pathname);"
         "function join(p){return dir+(dir.charAt(dir.length-1)=='/'?'':'/')+p}"
         "function rowPath(tr){return dir+tr.dataset.name+(tr.dataset.dir=='1'?'/':'')}"
-        "/* ---------- selection ---------- */"
+        "/* ---------- selection (rows and grid tiles stay in sync) ---------- */"
         "var rows=[].slice.call(document.querySelectorAll('tr[data-name]'));"
         "var bar=document.getElementById('selectbar'),count=document.getElementById('selcount'),"
-        "lastIndex=-1;"
+        "grid=document.getElementById('grid'),tiles={},lastIndex=-1;"
         "function box(tr){return tr.querySelector('input')}"
-        "function setRow(tr,on){box(tr).checked=on;tr.classList.toggle('selected',on)}"
+        "function setRow(tr,on){box(tr).checked=on;tr.classList.toggle('selected',on);"
+        "var t=tiles[tr.dataset.name];if(t){t.classList.toggle('selected',on);"
+        "var tb=t.querySelector('input');if(tb)tb.checked=on}}"
         "function selectedRows(){return rows.filter(function(tr){return box(tr).checked})}"
         "function refresh(){var n=selectedRows().length;"
         "bar.classList.toggle('show',n>0);count.textContent=n+' selected'}"
-        "rows.forEach(function(tr,idx){"
-        "tr.addEventListener('click',function(e){"
-        "if(e.target.tagName=='A')return;"
-        "if(e.target.tagName=='INPUT'){tr.classList.toggle('selected',e.target.checked);"
-        "lastIndex=idx;refresh();return}"
-        "e.preventDefault();"
+        "function handleSelect(tr,idx,e){"
         "if(e.shiftKey&&lastIndex>=0){"
         "var a=Math.min(lastIndex,idx),b=Math.max(lastIndex,idx);"
         "for(var i=a;i<=b;i++)setRow(rows[i],true);"
         "}else setRow(tr,!box(tr).checked);"
-        "lastIndex=idx;refresh()})});"
+        "lastIndex=idx;refresh()}"
+        "rows.forEach(function(tr,idx){"
+        "tr.addEventListener('click',function(e){"
+        "if(e.target.tagName=='A')return;"
+        "if(e.target.tagName=='INPUT'){setRow(tr,e.target.checked);lastIndex=idx;"
+        "refresh();return}"
+        "e.preventDefault();handleSelect(tr,idx,e)})});"
+        "/* ---------- grid view: tiles with cover previews ---------- */"
+        "rows.forEach(function(tr,idx){"
+        "var tile=document.createElement('div');tile.className='tile';"
+        "var tb=document.createElement('input');tb.type='checkbox';tb.tabIndex=-1;"
+        "var thumb=document.createElement('div');thumb.className='thumb';"
+        "if(tr.dataset.cover){var img=document.createElement('img');img.loading='lazy';"
+        "img.src=tr.dataset.cover;thumb.appendChild(img)}"
+        "else{var ico=document.createElement('span');ico.className='ico';"
+        "ico.textContent=tr.dataset.icon||'';thumb.appendChild(ico)}"
+        "var nm=document.createElement('div');nm.className='tname';"
+        "nm.textContent=tr.dataset.name;"
+        "tile.appendChild(tb);tile.appendChild(thumb);tile.appendChild(nm);"
+        "grid.appendChild(tile);tiles[tr.dataset.name]=tile;"
+        "tb.addEventListener('click',function(e){e.stopPropagation();"
+        "setRow(tr,tb.checked);lastIndex=idx;refresh()});"
+        "tile.addEventListener('click',function(e){"
+        "if(e.target.tagName=='INPUT')return;handleSelect(tr,idx,e)})});"
+        "function setView(v){document.body.classList.toggle('grid',v=='grid');"
+        "try{localStorage.setItem('view',v)}catch(e){}"
+        "document.getElementById('btnlist').classList.toggle('on',v!='grid');"
+        "document.getElementById('btngrid').classList.toggle('on',v=='grid')}"
+        "var savedView='list';"
+        "try{savedView=localStorage.getItem('view')||'list'}catch(e){}"
+        "if(location.hash.indexOf('view=grid')>=0)savedView='grid';"
+        "setView(savedView);"
         "document.getElementById('clearbtn').onclick=function(){"
         "rows.forEach(function(tr){setRow(tr,false)});lastIndex=-1;refresh()};"
         "document.getElementById('dlbtn').onclick=function(){"
@@ -683,11 +830,14 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         "if(f)ps.push(Promise.resolve([{rel:f.name,file:f}]))}}"
         "return Promise.all(ps).then(function(arrs){var out=[];"
         "arrs.forEach(function(a){out.push.apply(out,a)});return out})}"
-        "['dragenter','dragover'].forEach(function(t){document.addEventListener(t,function(e){"
-        "e.preventDefault();drop.classList.add('hot')})});"
-        "['dragleave','drop'].forEach(function(t){document.addEventListener(t,function(e){"
-        "e.preventDefault();drop.classList.remove('hot')})});"
+        "var dragDepth=0;"
+        "document.addEventListener('dragenter',function(e){e.preventDefault();dragDepth++;"
+        "document.body.classList.add('dropping')});"
+        "document.addEventListener('dragover',function(e){e.preventDefault()});"
+        "document.addEventListener('dragleave',function(e){e.preventDefault();"
+        "if(--dragDepth<=0){dragDepth=0;document.body.classList.remove('dropping')}});"
         "document.addEventListener('drop',function(e){"
+        "e.preventDefault();dragDepth=0;document.body.classList.remove('dropping');"
         "if(!e.dataTransfer)return;"
         "if(e.dataTransfer.items&&e.dataTransfer.items.length)"
         "itemsToFiles(e.dataTransfer.items).then(upload);"
