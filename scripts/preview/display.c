@@ -31,6 +31,7 @@ void radio_ui_restore_wifi(lv_obj_t *parent, const lv_font_t *font)
     (void)parent;
     (void)font;
 }
+void radio_ui_refresh_language(void) {}
 
 /* ---- servers stub with a preview hook ---- */
 static servers_status stub_servers = {

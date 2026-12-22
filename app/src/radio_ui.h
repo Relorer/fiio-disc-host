@@ -17,6 +17,7 @@
 
 void radio_ui_open(lv_obj_t *parent, const lv_font_t *font);
 void radio_ui_restore_wifi(lv_obj_t *parent, const lv_font_t *font);
+void radio_ui_refresh_language(void);
 bool radio_ui_connecting(void);
 bool radio_ui_back(void);
 void radio_ui_poll(void);

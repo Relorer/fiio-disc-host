@@ -6,11 +6,13 @@
 #include <unistd.h>
 
 #include "app.h"
+#include "localization.h"
 #include "net_info.h"
 #include "qr.h"
 #include "radio_ui.h"
 #include "servers.h"
 #include "status_bar.h"
+#include "text_keyboard.h"
 #include "theme.h"
 #include "transfer_stats.h"
 
@@ -74,6 +76,7 @@ static lv_obj_t *servers_note;
 
 /* Exit dialog. */
 static lv_obj_t *exit_shade;
+static lv_obj_t *exit_question;
 
 /* The QR sits straight on the white backdrop, so the backdrop itself acts
  * as the quiet zone; only a thin module-wide margin is drawn. */
@@ -391,8 +394,7 @@ static void update_link_label(void)
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_TEXT), 0);
     } else {
         lv_label_set_text(wifi_text,
-                          qr_show_http ? "HTTP server failed to start"
-                                       : "FTP server failed to start");
+                          qr_show_http ? T(HTTP_START_FAILED) : T(FTP_START_FAILED));
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_WARN), 0);
     }
 }
@@ -464,7 +466,7 @@ static void update_connection(void)
         /* With an address present the row is owned by update_link_label(). */
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
         lv_label_set_text(wifi_text,
-                          radio_ui_connecting() ? "Connecting..." : "Wi-Fi not connected");
+                          radio_ui_connecting() ? T(CONNECTING) : T(WIFI_NOT_CONNECTED));
     }
 
     /* Body layout switches between the QR view and the "connect first"
@@ -485,12 +487,12 @@ static void update_connection(void)
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
         char note[224];
         if (servers.http_running && servers.ftp_running)
-            snprintf(note, sizeof(note), "HTTP :%d and FTP :%d ready",
-                     servers.http_port, servers.ftp_port);
+            snprintf(note, sizeof(note), T(SERVERS_READY), servers.http_port,
+                     servers.ftp_port);
         else if (servers.error[0])
             snprintf(note, sizeof(note), "%s", servers.error);
         else
-            snprintf(note, sizeof(note), "Servers starting...");
+            snprintf(note, sizeof(note), "%s", T(SERVERS_STARTING));
         lv_label_set_text(servers_note, note);
         lv_obj_set_style_text_color(servers_note,
                                     lv_color_hex(servers_failed ? COL_WARN : COL_MUTED), 0);
@@ -558,12 +560,14 @@ static void update_speed(void)
 /* Settings drawer: shade pulled down from the top edge                */
 /* ------------------------------------------------------------------ */
 
-enum { DRAWER_HEIGHT = 360 };
-enum { DRAWER_VIEW_MAIN = 0, DRAWER_VIEW_ABOUT };
+enum { DRAWER_HEIGHT = 360, DRAWER_COLUMNS = 2 };
+enum { DRAWER_VIEW_MAIN = 0, DRAWER_VIEW_LANGUAGE, DRAWER_VIEW_LAYOUTS };
 
 static lv_obj_t *drawer_shade, *drawer_panel, *drawer_title, *drawer_back_btn;
-static lv_obj_t *drawer_main, *drawer_about;
-static lv_obj_t *drawer_about_root, *drawer_about_http, *drawer_about_ftp;
+static lv_obj_t *drawer_main, *drawer_language_view, *drawer_layouts_view;
+static lv_obj_t *drawer_language_label, *drawer_layouts_label;
+static lv_obj_t *drawer_language_btn[LANG_COUNT];
+static lv_obj_t *drawer_layout_btn[LANG_COUNT];
 static bool drawer_built;
 static bool drawer_shown;
 static int drawer_view = DRAWER_VIEW_MAIN;
@@ -592,6 +596,7 @@ static void drawer_anim_ready(lv_anim_t *animation)
     if (!drawer_shown) {
         lv_obj_add_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
+        status_bar_set_visible(true);
     }
 }
 
@@ -602,6 +607,7 @@ static void drawer_animate(bool open, bool instant)
     if (instant) {
         lv_anim_del(drawer_panel, drawer_anim_exec);
         drawer_shown = open;
+        status_bar_set_visible(!open);
         if (open) {
             lv_obj_clear_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
@@ -635,31 +641,146 @@ static void drawer_animate(bool open, bool instant)
     lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
     lv_anim_set_ready_cb(&animation, drawer_anim_ready);
     lv_anim_start(&animation);
+    if (open)
+        status_bar_set_visible(false);
 }
 
-static void drawer_refresh_about(void)
+/* Repaints every label whose text depends on the active language. */
+static void apply_text_language(void)
+{
+    lv_label_set_text(no_ip_title, T(WIFI_NOT_CONNECTED));
+    lv_label_set_text(no_ip_hint, T(SAME_NETWORK_HINT));
+    lv_obj_t *button_label = lv_obj_get_child(wifi_settings_button, 0);
+    lv_label_set_text(button_label, T(WIFI_SETTINGS));
+    static char question_text[64];
+    snprintf(question_text, sizeof(question_text), T(EXIT_CONFIRM), APP_NAME);
+    if (exit_question)
+        lv_label_set_text(exit_question, question_text);
+}
+
+static void drawer_update_title(void);
+
+static void fit_label_font(lv_obj_t *label, const char *text, const lv_font_t *preferred,
+                           const lv_font_t *fallback, lv_coord_t width)
+{
+    lv_label_set_text(label, text);
+    const lv_font_t *font = preferred;
+    if (font && fallback && lv_txt_get_width(text, (uint32_t)strlen(text), font, 0,
+                                             LV_TEXT_FLAG_NONE) > width)
+        font = fallback;
+    if (font && font_small && font != font_small &&
+        lv_txt_get_width(text, (uint32_t)strlen(text), font, 0, LV_TEXT_FLAG_NONE) > width)
+        font = font_small;
+    if (font)
+        lv_obj_set_style_text_font(label, font, 0);
+}
+
+static lv_obj_t *drawer_choice_button(lv_obj_t *parent, int col, int row, const char *text,
+                                      lv_event_cb_t cb, int data)
+{
+    lv_obj_t *button = lv_btn_create(parent);
+    lv_obj_clear_flag(button, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(button, 126, 33);
+    lv_obj_set_pos(button, col ? 186 : 48, 106 + row * 37);
+    lv_obj_set_style_radius(button, 14, 0);
+    lv_obj_set_style_shadow_width(button, 0, 0);
+    lv_obj_set_style_pad_all(button, 0, 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(COL_CARD_HI), LV_STATE_PRESSED);
+    lv_obj_t *label = lv_label_create(button);
+    lv_obj_set_width(label, 116);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(COL_TEXT), 0);
+    fit_label_font(label, text, font_body, font_small, 114);
+    lv_obj_center(label);
+    lv_obj_add_event_cb(button, cb, LV_EVENT_CLICKED, (void *)(intptr_t)data);
+    return button;
+}
+
+static void style_choice_button(lv_obj_t *button, bool selected)
+{
+    if (!button)
+        return;
+    lv_obj_set_style_bg_color(button, lv_color_hex(selected ? COL_ACCENT : COL_BG), 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(selected ? COL_ACCENT_HI : COL_CARD_HI),
+                              LV_STATE_PRESSED);
+    lv_obj_t *label = lv_obj_get_child(button, 0);
+    if (label)
+        lv_obj_set_style_text_color(label, lv_color_hex(selected ? COL_INK : COL_TEXT), 0);
+}
+
+static void update_drawer_language_buttons(void)
+{
+    language_t active = localization_language();
+    for (int i = 0; i < LANG_COUNT; ++i)
+        style_choice_button(drawer_language_btn[i], i == (int)active);
+}
+
+static void update_drawer_layout_buttons(void)
+{
+    for (int i = 0; i < LANG_COUNT; ++i)
+        style_choice_button(drawer_layout_btn[i], text_keyboard_layout_selected((language_t)i));
+}
+
+static void drawer_refresh_language(void)
 {
     if (!drawer_built)
         return;
-    servers_status servers;
-    servers_get_status(&servers);
-    char line[96];
-    snprintf(line, sizeof(line), "Share root: %s", APP_SHARE_ROOT);
-    lv_label_set_text(drawer_about_root, line);
-    snprintf(line, sizeof(line), "HTTP :%d  %s", servers.http_port,
-             servers.http_running ? "running" : "failed");
-    lv_label_set_text(drawer_about_http, line);
-    snprintf(line, sizeof(line), "FTP :%d  %s", servers.ftp_port,
-             servers.ftp_running ? "running" : "failed");
-    lv_label_set_text(drawer_about_ftp, line);
+    drawer_update_title();
+    if (drawer_language_label) {
+        char language_text[128];
+        snprintf(language_text, sizeof(language_text), T(LANGUAGE_CURRENT),
+                 localization_native_name(localization_language()));
+        fit_label_font(drawer_language_label, language_text, font_body, font_small, 244);
+    }
+    if (drawer_layouts_label)
+        fit_label_font(drawer_layouts_label, T(KEYBOARD_LAYOUTS), font_body, font_small, 244);
+    update_drawer_language_buttons();
+    update_drawer_layout_buttons();
+}
+
+/* Repaints everything that depends on the language or keyboard layout. */
+static void refresh_layout_ui(void)
+{
+    if (drawer_built) {
+        update_drawer_layout_buttons();
+        drawer_refresh_language();
+    }
+    radio_ui_refresh_language();
+    apply_text_language();
+    update_link_label();
+    update_connection();
+}
+
+static void drawer_language_clicked(lv_event_t *e)
+{
+    language_t language = (language_t)(intptr_t)lv_event_get_user_data(e);
+    if (language == localization_language())
+        return;
+    localization_set_language(language, true);
+    text_keyboard_set_language(language);
+    refresh_layout_ui();
+    apply_text_language();
+}
+
+static void drawer_layout_clicked(lv_event_t *e)
+{
+    language_t layout = (language_t)(intptr_t)lv_event_get_user_data(e);
+    if (text_keyboard_toggle_layout(layout))
+        refresh_layout_ui();
 }
 
 static void drawer_update_title(void)
 {
     if (!drawer_title)
         return;
-    lv_label_set_text(drawer_title,
-                      drawer_view == DRAWER_VIEW_ABOUT ? "About" : "Settings");
+    const char *text = T(SETTINGS);
+    if (drawer_view == DRAWER_VIEW_LANGUAGE)
+        text = T(LANGUAGE);
+    else if (drawer_view == DRAWER_VIEW_LAYOUTS)
+        text = T(KEYBOARD_LAYOUTS);
+    fit_label_font(drawer_title, text, font_title, font_body, 236);
 }
 
 static void drawer_set_view(int view)
@@ -671,12 +792,14 @@ static void drawer_set_view(int view)
         lv_obj_clear_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
-    if (view == DRAWER_VIEW_ABOUT) {
-        lv_obj_clear_flag(drawer_about, LV_OBJ_FLAG_HIDDEN);
-        drawer_refresh_about();
-    } else {
-        lv_obj_add_flag(drawer_about, LV_OBJ_FLAG_HIDDEN);
-    }
+    if (view == DRAWER_VIEW_LANGUAGE)
+        lv_obj_clear_flag(drawer_language_view, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(drawer_language_view, LV_OBJ_FLAG_HIDDEN);
+    if (view == DRAWER_VIEW_LAYOUTS)
+        lv_obj_clear_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
     if (view == DRAWER_VIEW_MAIN)
         lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
     else
@@ -691,13 +814,15 @@ static void drawer_begin_pull(void)
     lv_anim_del(drawer_panel, drawer_anim_exec);
     lv_obj_clear_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
+    status_bar_set_visible(false);
     drawer_set_offset_value(0);
     drawer_shown = true;
     drawer_view = DRAWER_VIEW_MAIN;
-    lv_obj_add_flag(drawer_about, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(drawer_language_view, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
-    drawer_update_title();
+    drawer_refresh_language();
 }
 
 static bool drawer_drag_should_open(bool opening, int dy, uint32_t elapsed)
@@ -746,20 +871,21 @@ static bool drawer_back_action(void)
     return true;
 }
 
-static void drawer_wifi_row_clicked(lv_event_t *e)
+static void drawer_language_row_clicked(lv_event_t *e)
 {
     (void)e;
-    drawer_animate(false, false);
-    radio_ui_open(main_screen, font_body);
+    drawer_refresh_language();
+    drawer_set_view(DRAWER_VIEW_LANGUAGE);
 }
 
-static void drawer_about_row_clicked(lv_event_t *e)
+static void drawer_layouts_row_clicked(lv_event_t *e)
 {
     (void)e;
-    drawer_set_view(DRAWER_VIEW_ABOUT);
+    drawer_refresh_language();
+    drawer_set_view(DRAWER_VIEW_LAYOUTS);
 }
 
-static void drawer_row(lv_obj_t *parent, lv_coord_t y, lv_event_cb_t cb, const char *text)
+static lv_obj_t *drawer_row(lv_obj_t *parent, lv_coord_t y, lv_event_cb_t cb, const char *text)
 {
     lv_obj_t *row = lv_btn_create(parent);
     lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
@@ -779,6 +905,7 @@ static void drawer_row(lv_obj_t *parent, lv_coord_t y, lv_event_cb_t cb, const c
     lv_obj_set_style_text_font(label, font_body, 0);
     lv_obj_set_style_text_color(label, lv_color_hex(COL_TEXT), 0);
     lv_obj_center(label);
+    return row;
 }
 
 static lv_obj_t *drawer_view_container(lv_obj_t *parent)
@@ -789,19 +916,6 @@ static lv_obj_t *drawer_view_container(lv_obj_t *parent)
     lv_obj_set_pos(view, 0, 0);
     lv_obj_clear_flag(view, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     return view;
-}
-
-static lv_obj_t *drawer_info_label(lv_obj_t *parent, lv_coord_t y)
-{
-    lv_obj_t *label = lv_label_create(parent);
-    lv_label_set_text(label, "");
-    lv_obj_set_width(label, 300);
-    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(label, font_small, 0);
-    lv_obj_set_style_text_color(label, lv_color_hex(COL_MUTED), 0);
-    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
-    return label;
 }
 
 static void build_drawer(void)
@@ -830,14 +944,37 @@ static void build_drawer(void)
     lv_obj_add_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
 
     drawer_main = drawer_view_container(drawer_panel);
-    drawer_row(drawer_main, 108, drawer_wifi_row_clicked, "Wi-Fi settings");
-    drawer_row(drawer_main, 166, drawer_about_row_clicked, "About");
+    lv_obj_t *language_row = drawer_row(drawer_main, 108, drawer_language_row_clicked, "");
+    drawer_language_label = lv_label_create(language_row);
+    lv_label_set_text(drawer_language_label, "");
+    lv_obj_set_width(drawer_language_label, 244);
+    lv_label_set_long_mode(drawer_language_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(drawer_language_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(drawer_language_label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_center(drawer_language_label);
+    lv_obj_t *layouts_row = drawer_row(drawer_main, 166, drawer_layouts_row_clicked, "");
+    drawer_layouts_label = lv_label_create(layouts_row);
+    lv_label_set_text(drawer_layouts_label, "");
+    lv_obj_set_width(drawer_layouts_label, 244);
+    lv_label_set_long_mode(drawer_layouts_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(drawer_layouts_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(drawer_layouts_label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_center(drawer_layouts_label);
 
-    drawer_about = drawer_view_container(drawer_panel);
-    drawer_about_root = drawer_info_label(drawer_about, 130);
-    drawer_about_http = drawer_info_label(drawer_about, 170);
-    drawer_about_ftp = drawer_info_label(drawer_about, 210);
-    lv_obj_add_flag(drawer_about, LV_OBJ_FLAG_HIDDEN);
+    drawer_language_view = drawer_view_container(drawer_panel);
+    drawer_layouts_view = drawer_view_container(drawer_panel);
+    for (int i = 0; i < LANG_COUNT; ++i) {
+        int col = i % DRAWER_COLUMNS;
+        int row = i / DRAWER_COLUMNS;
+        drawer_language_btn[i] = drawer_choice_button(
+            drawer_language_view, col, row, localization_native_name((language_t)i),
+            drawer_language_clicked, i);
+        drawer_layout_btn[i] = drawer_choice_button(
+            drawer_layouts_view, col, row, localization_native_name((language_t)i),
+            drawer_layout_clicked, i);
+    }
+    lv_obj_add_flag(drawer_language_view, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *handle = lv_btn_create(drawer_panel);
     lv_obj_set_size(handle, 84, 28);
@@ -879,6 +1016,7 @@ static void build_drawer(void)
     drawer_shown = false;
     drawer_view = DRAWER_VIEW_MAIN;
     drawer_set_view(DRAWER_VIEW_MAIN);
+    drawer_refresh_language();
 }
 
 /* ------------------------------------------------------------------ */
@@ -956,7 +1094,8 @@ static void build_exit_dialog(void)
     lv_obj_set_style_shadow_width(panel, 0, 0);
 
     lv_obj_t *question = lv_label_create(panel);
-    lv_label_set_text(question, "Exit " APP_NAME "?");
+    exit_question = question;
+    lv_label_set_text(question, "");
     lv_obj_set_style_text_font(question, font_title, 0);
     lv_obj_set_style_text_color(question, lv_color_hex(COL_TEXT), 0);
     lv_obj_set_size(question, 220, LV_SIZE_CONTENT);
@@ -1125,12 +1264,15 @@ void ui_preview_drawer(int open, int view)
 
 void ui_create(void)
 {
+    localization_init();
+    text_keyboard_settings_init();
     init_fonts();
     build_main_screen();
     build_exit_dialog();
     status_bar_create();
     build_drawer();
     lv_scr_load(main_screen);
+    apply_text_language();
     update_connection();
     radio_ui_restore_wifi(main_screen, font_body);
 }

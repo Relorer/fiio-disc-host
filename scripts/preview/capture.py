@@ -121,7 +121,7 @@ def main():
     lib.preview_drawer(1, 1)
     for _ in range(20):
         frame = step(60) or frame
-    save("08-drawer-about", frame)
+    save("08-drawer-language", frame)
 
     lib.preview_drawer(0, -1)
     for _ in range(20):

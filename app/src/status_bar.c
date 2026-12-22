@@ -16,6 +16,7 @@
 static lv_obj_t *battery_icon;
 static lv_obj_t *battery_bolt;
 static lv_obj_t *battery_label;
+static lv_obj_t *bar_obj;
 static uint32_t battery_updated_at;
 
 /* 电量计只有 capacity，没有 status 节点。原厂界面把 current_now 大于 0 当作正在充电。 */
@@ -61,6 +62,7 @@ void status_bar_create(void)
 {
     // 圆屏只有半径 180 的可见区域，状态条收成顶部居中的小胶囊，不贴两侧边角。
     lv_obj_t *bar = lv_obj_create(lv_layer_top());
+    bar_obj = bar;
     lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(bar, STATUS_BAR_WIDTH, STATUS_BAR_HEIGHT);
     lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, STATUS_BAR_TOP);
@@ -91,6 +93,17 @@ void status_bar_create(void)
     lv_obj_set_style_text_font(battery_label, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(battery_label, lv_color_hex(COL_TEXT), 0);
     lv_label_set_text(battery_label, "--");
+}
+
+/* Hides the battery pill while the settings drawer covers the top edge. */
+void status_bar_set_visible(bool visible)
+{
+    if (!bar_obj)
+        return;
+    if (visible)
+        lv_obj_clear_flag(bar_obj, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(bar_obj, LV_OBJ_FLAG_HIDDEN);
 }
 
 void status_bar_update(void)
