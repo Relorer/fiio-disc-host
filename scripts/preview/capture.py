@@ -98,6 +98,19 @@ def main():
         frame = step(100) or frame
     save("05-main-no-wifi", frame)
 
+    # Tap the FTP pill: the top link must switch to the FTP address and
+    # the QR must re-render for it.
+    lib.preview_set_servers(1, 8080, 1, 21, b"")
+    lib.preview_set_ip(b"192.168.1.34")
+    for _ in range(8):
+        frame = step(100) or frame
+    lib.preview_pointer(222, 307, 1)
+    frame = step(50) or frame
+    lib.preview_pointer(222, 307, 0)
+    for _ in range(8):
+        frame = step(100) or frame
+    save("06-ftp-tab", frame)
+
     print(f"saved {saved} screenshots to {SHOTS}")
     return 0
 
