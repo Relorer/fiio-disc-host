@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -87,7 +88,6 @@ static lv_obj_t *no_ip_group;
 static lv_obj_t *no_ip_glyph;
 static lv_obj_t *no_ip_title;
 static lv_obj_t *no_ip_hint;
-static lv_obj_t *wifi_settings_button;
 static lv_obj_t *servers_note;
 
 /* Exit dialog. */
@@ -103,6 +103,9 @@ enum { QR_QUIET = 2, QR_BOX = 224, QR_TOP = 68 };
 static lv_img_dsc_t qr_descriptor;
 static lv_color_t *qr_buffer;
 static int qr_buffer_px;
+
+static lv_obj_t *sad_canvas;
+static lv_color_t *sad_buffer;
 
 static char current_ip[48];
 static char http_url[96];
@@ -142,12 +145,6 @@ static lv_obj_t *new_screen(void)
 }
 
 static void wifi_row_clicked(lv_event_t *event)
-{
-    (void)event;
-    radio_ui_open(main_screen, font_body);
-}
-
-static void wifi_settings_clicked(lv_event_t *event)
 {
     (void)event;
     radio_ui_open(main_screen, font_body);
@@ -228,6 +225,10 @@ static void build_main_screen(void)
     qr_image = lv_img_create(main_screen);
     lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
 
+    /* Sad grey creature: shown in the QR spot while a server is down. */
+    sad_canvas = lv_canvas_create(main_screen);
+    lv_obj_add_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
+
     /* HTTP/FTP QR toggle: two pills, the active one filled yellow. */
     lv_obj_t *pills[2] = {0};
     const char *pill_text[2] = {"HTTP", "FTP"};
@@ -258,7 +259,7 @@ static void build_main_screen(void)
     lv_obj_set_size(speed_label, 320, LV_SIZE_CONTENT);
     lv_label_set_long_mode(speed_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(speed_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 294);
+    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 292);
     lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
 
     /* "No Wi-Fi" group. */
@@ -288,21 +289,7 @@ static void build_main_screen(void)
     lv_obj_set_width(no_ip_hint, 250);
     lv_label_set_long_mode(no_ip_hint, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(no_ip_hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(no_ip_hint, LV_ALIGN_TOP_MID, 0, 78);
-
-    wifi_settings_button = lv_btn_create(no_ip_group);
-    lv_obj_set_size(wifi_settings_button, 170, 42);
-    lv_obj_align(wifi_settings_button, LV_ALIGN_TOP_MID, 0, 118);
-    lv_obj_set_style_radius(wifi_settings_button, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(wifi_settings_button, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_set_style_bg_color(wifi_settings_button, lv_color_hex(COL_ACCENT_HI), LV_STATE_PRESSED);
-    lv_obj_set_style_shadow_width(wifi_settings_button, 0, 0);
-    lv_obj_add_event_cb(wifi_settings_button, wifi_settings_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *button_label = lv_label_create(wifi_settings_button);
-    lv_label_set_text(button_label, "Wi-Fi settings");
-    lv_obj_set_style_text_font(button_label, font_body, 0);
-    lv_obj_set_style_text_color(button_label, lv_color_hex(COL_INK), 0);
-    lv_obj_center(button_label);
+    lv_obj_align(no_ip_hint, LV_ALIGN_TOP_MID, 0, 92);
 
     servers_note = lv_label_create(main_screen);
     lv_label_set_text(servers_note, "");
@@ -395,20 +382,114 @@ static void update_qr_toggle(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Sad creature: the QR-spot mascot while a server failed to start      */
+/* ------------------------------------------------------------------ */
+
+#define SAD_BODY 0x8E8A84u  /* warm grey fur */
+#define SAD_DARK 0x57534Cu  /* ears inner, outline */
+#define SAD_INK 0x454138u   /* mouth and brows */
+#define SAD_TEAR 0x9CC4E4u  /* one small tear */
+
+static void sad_plot(int x, int y, uint32_t color)
+{
+    if (x < 0 || y < 0 || x >= QR_BOX || y >= QR_BOX)
+        return;
+    sad_buffer[(size_t)y * QR_BOX + x] = lv_color_hex(color);
+}
+
+static void sad_disc(int cx, int cy, int radius, uint32_t color)
+{
+    int r2 = radius * radius;
+    for (int dy = -radius; dy <= radius; ++dy)
+        for (int dx = -radius; dx <= radius; ++dx)
+            if (dx * dx + dy * dy <= r2)
+                sad_plot(cx + dx, cy + dy, color);
+}
+
+/* Thick slanted line (the sad brows), 4 px tall. */
+static void sad_brow(int x0, int y0, int x1, int y1, uint32_t color)
+{
+    int steps = abs(x1 - x0) > abs(y1 - y0) ? abs(x1 - x0) : abs(y1 - y0);
+    if (!steps)
+        steps = 1;
+    for (int i = 0; i <= steps; ++i) {
+        int x = x0 + (x1 - x0) * i / steps;
+        int y = y0 + (y1 - y0) * i / steps;
+        for (int t = 0; t < 4; ++t)
+            sad_plot(x, y + t, color);
+    }
+}
+
+static void sad_hide(void)
+{
+    if (sad_canvas)
+        lv_obj_add_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void sad_refresh(void)
+{
+    if (!sad_buffer) {
+        sad_buffer = malloc((size_t)QR_BOX * QR_BOX * sizeof(*sad_buffer));
+        if (!sad_buffer)
+            return;
+        lv_canvas_set_buffer(sad_canvas, sad_buffer, QR_BOX, QR_BOX, LV_IMG_CF_TRUE_COLOR);
+        lv_obj_set_pos(sad_canvas, (360 - QR_BOX) / 2, QR_TOP);
+    }
+    for (size_t i = 0; i < (size_t)QR_BOX * QR_BOX; ++i)
+        sad_buffer[i] = lv_color_hex(0xFFFFFF);
+
+    /* Ears first so the body overlaps their inner half. */
+    sad_disc(70, 66, 19, SAD_BODY);
+    sad_disc(154, 66, 19, SAD_BODY);
+    sad_disc(70, 66, 9, SAD_DARK);
+    sad_disc(154, 66, 9, SAD_DARK);
+    /* Feet poking out under the round body. */
+    sad_disc(86, 198, 11, SAD_DARK);
+    sad_disc(138, 198, 11, SAD_DARK);
+    /* Body with a darker rim. */
+    sad_disc(112, 124, 70, SAD_DARK);
+    sad_disc(112, 124, 67, SAD_BODY);
+    /* Eyes: whites, pupils looking down, brows tilted up inside. */
+    sad_disc(86, 108, 14, 0xFFFFFF);
+    sad_disc(138, 108, 14, 0xFFFFFF);
+    sad_disc(86, 113, 6, SAD_INK);
+    sad_disc(138, 113, 6, SAD_INK);
+    sad_brow(66, 84, 98, 76, SAD_INK);
+    sad_brow(126, 76, 158, 84, SAD_INK);
+    /* Frown: the top arc of a circle centred below the mouth. */
+    for (int dx = -26; dx <= 26; ++dx) {
+        int y = 190 - (int)(sqrt((double)(34 * 34 - dx * dx)) + 0.5);
+        for (int t = 0; t < 4; ++t)
+            sad_plot(112 + dx, y + t, SAD_INK);
+    }
+    /* A single tear under the right eye. */
+    sad_plot(150, 121, SAD_TEAR);
+    sad_plot(150, 122, SAD_TEAR);
+    sad_disc(150, 127, 4, SAD_TEAR);
+
+    lv_obj_clear_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_invalidate(sad_canvas);
+}
+
 /* Shows the QR of whichever server the toggle selects. */
 static void refresh_qr(void)
 {
     if (!current_ip[0]) {
         qr_hide();
+        sad_hide();
         return;
     }
     servers_status servers;
     servers_get_status(&servers);
     bool running = qr_show_http ? servers.http_running : servers.ftp_running;
-    if (running)
+    if (running) {
+        sad_hide();
         qr_refresh(qr_show_http ? http_url : ftp_url);
-    else
+    } else {
         qr_hide();
+        sad_refresh();
+    }
 }
 
 /* Repaints the top link row for the selected tab: the address of the
@@ -514,6 +595,7 @@ static void update_connection(void)
         lv_obj_add_flag(toggle_http, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(toggle_ftp, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
+        sad_hide();
         char note[224];
         if (servers.http_running && servers.ftp_running)
             snprintf(note, sizeof(note), T(SERVERS_READY), servers.http_port,
@@ -679,8 +761,6 @@ static void apply_text_language(void)
 {
     lv_label_set_text(no_ip_title, T(WIFI_NOT_CONNECTED));
     lv_label_set_text(no_ip_hint, T(SAME_NETWORK_HINT));
-    lv_obj_t *button_label = lv_obj_get_child(wifi_settings_button, 0);
-    lv_label_set_text(button_label, T(WIFI_SETTINGS));
     static char question_text[64];
     snprintf(question_text, sizeof(question_text), T(EXIT_CONFIRM), APP_NAME);
     if (exit_question)
@@ -1516,6 +1596,8 @@ void ui_destroy(void)
     free(qr_buffer);
     qr_buffer = NULL;
     qr_buffer_px = 0;
+    free(sad_buffer);
+    sad_buffer = NULL;
     for (int i = 0; i < 3; ++i) {
         if (owned_fonts[i]) {
             lv_ft_font_destroy(owned_fonts[i]);
