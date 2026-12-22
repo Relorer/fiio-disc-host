@@ -91,6 +91,13 @@ Both produce `app/build/tfcard/apps/fiio-disc-transmitter/` containing
   share and exercises them with `curl` and `python3 ftplib` (listing, GET,
   Range/416, PUT, DELETE, MKCOL, traversal blocking; FTP login/LIST/RETR/
   STOR/SIZE/MDTM/MKD/RMD/DELE/rename/MLSD).
+- **ZIP download:** `bash scripts/tests/run_zip_tests.sh` (WSL) checks the
+  `/__zip?p=...` endpoint the web page's multi-select Download uses: single
+  file, recursive folder, multi-select and traversal containment (validated
+  with Python's `zipfile`).
+- **Web page screenshots:** `python scripts/preview/capture_web.py` starts
+  the native server in WSL against a fixture share and saves `preview/web-*.png`
+  (listing, folder, selection state) via headless Edge.
 
 ## Windows LVGL preview
 

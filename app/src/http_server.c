@@ -394,6 +394,30 @@ static bool read_directory(const char *full_path, listing_entry **out, size_t *c
     return true;
 }
 
+/* Explorer-style leading icon for a listing row. */
+static const char *icon_for_name(const char *name, bool directory)
+{
+    if (directory)
+        return "\xf0\x9f\x93\x81"; /* 📁 */
+    const char *dot = strrchr(name, '.');
+    if (dot) {
+        static const char *audio[] = {".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg",
+                                      ".opus", ".wma", NULL};
+        static const char *video[] = {".mp4", ".mkv", ".avi", ".mov", ".webm", NULL};
+        static const char *image[] = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", NULL};
+        for (int i = 0; audio[i]; ++i)
+            if (!strcasecmp(dot, audio[i]))
+                return "\xf0\x9f\x8e\xb5"; /* 🎵 */
+        for (int i = 0; video[i]; ++i)
+            if (!strcasecmp(dot, video[i]))
+                return "\xf0\x9f\x8e\xac"; /* 🎬 */
+        for (int i = 0; image[i]; ++i)
+            if (!strcasecmp(dot, image[i]))
+                return "\xf0\x9f\x96\xbc"; /* 🖼 */
+    }
+    return "\xf0\x9f\x93\x84"; /* 📄 */
+}
+
 static void append_crumbs(text_buffer *html, const char *vpath)
 {
     buffer_string(html, "<nav class=\"crumbs\"><a href=\"/\">Card</a>");
@@ -455,52 +479,83 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
     buffer_escape(html, vpath, strlen(vpath));
     buffer_string(html,
         "</title><style>"
-        ":root{color-scheme:dark}body{margin:0;background:#101a29;color:#f1f7ff;"
+        ":root{color-scheme:light}"
+        "body{margin:0;background:#ffffff;color:#2e2a20;"
         "font:15px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
-        "main{max-width:860px;margin:0 auto;padding:16px}"
-        "h1{font-size:20px;margin:8px 0 2px}"
+        "main{max-width:900px;margin:0 auto;padding:0 16px 40px}"
+        "h1{font-size:20px;margin:14px 0 2px}"
+        "h1 .dot{color:#f5c400}"
         ".crumbs{margin:6px 0;font-size:14px;word-break:break-all}"
-        ".crumbs a{color:#54aeff;text-decoration:none}.crumbs a:hover{text-decoration:underline}"
-        ".meta{color:#8b9db2;font-size:13px;margin:4px 0 14px}"
-        "#drop{border:2px dashed #355170;border-radius:12px;padding:14px;text-align:center;"
-        "color:#aec4db;margin-bottom:14px;transition:.15s}"
-        "#drop.hot{border-color:#54aeff;color:#f1f7ff;background:#192a3f}"
-        "#drop label{color:#54aeff;cursor:pointer;text-decoration:underline}"
+        ".crumbs a{color:#8a6a00;text-decoration:none;padding:2px 7px;border-radius:10px}"
+        ".crumbs a:hover{background:#fff6d8}"
+        ".meta{color:#6e6a5e;font-size:13px;margin:4px 0 14px}"
+        "#drop{border:2px dashed #e4d48e;background:#fffbe8;border-radius:14px;"
+        "padding:12px;text-align:center;color:#6e6a5e;margin-bottom:14px;transition:.15s}"
+        "#drop.hot{border-color:#f5c400;background:#fff6d8;color:#2e2a20}"
+        "#drop .btn{display:inline-block;background:#f5c400;color:#3a2e00;border:0;"
+        "border-radius:999px;padding:6px 16px;margin:0 4px;cursor:pointer;font:inherit}"
+        "#drop .btn:hover{background:#ffd84d}"
         "#drop input{display:none}"
         "#progress{display:none;margin-bottom:14px}"
-        "#bar{height:8px;background:#192a3f;border-radius:4px;overflow:hidden}"
-        "#barfill{height:100%;width:0;background:#54aeff;transition:width .1s}"
-        "#plabel{font-size:12px;color:#8b9db2}"
+        "#bar{height:8px;background:#fff6d8;border:1px solid #e4d48e;border-radius:4px;"
+        "overflow:hidden}"
+        "#barfill{height:100%;width:0;background:#f5c400;transition:width .1s}"
+        "#plabel{font-size:12px;color:#6e6a5e}"
         "table{width:100%;border-collapse:collapse}"
-        "th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#8b9db2;"
-        "text-align:left;padding:6px 8px;border-bottom:1px solid #355170}"
-        "td{padding:7px 8px;border-bottom:1px solid #192a3f;vertical-align:middle}"
-        "td.size,td.date{white-space:nowrap;color:#aec4db;font-size:13px}"
+        "th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#6e6a5e;"
+        "text-align:left;padding:6px 8px;border-bottom:2px solid #f5c400}"
+        "td{padding:7px 8px;border-bottom:1px solid #f3ecd2;vertical-align:middle}"
+        "tr[data-name]{cursor:pointer;user-select:none}"
+        "tr[data-name]:hover{background:#fffbe8}"
+        "tr.selected{background:#fff3bc}"
+        "td.sel{width:30px}"
+        "td.size,td.date{white-space:nowrap;color:#6e6a5e;font-size:13px}"
         "td.name{word-break:break-all}"
-        "tr.dir a{color:#f2c14e}tr.file a{color:#54aeff}"
-        "a{color:#54aeff;text-decoration:none}a:hover{text-decoration:underline}"
-        "footer{max-width:860px;margin:18px auto 30px;padding:0 16px;color:#8b9db2;font-size:12px}"
+        "td.name a{color:#8a6a00;text-decoration:none}"
+        "td.name a:hover{text-decoration:underline}"
+        "tr.dir td.name a{font-weight:600}"
+        ".ico{margin-right:6px}"
+        "#selectbar{position:fixed;left:0;right:0;bottom:0;background:#fff6d8;"
+        "border-top:1px solid #e4d48e;padding:10px 16px;display:flex;gap:10px;"
+        "align-items:center;justify-content:center;transform:translateY(110%);"
+        "transition:transform .15s}"
+        "#selectbar.show{transform:none}"
+        "#selectbar .count{font-size:14px;margin-right:6px}"
+        "#selectbar button{border:0;border-radius:999px;padding:7px 18px;cursor:pointer;"
+        "font:inherit}"
+        "#dlbtn{background:#f5c400;color:#3a2e00}"
+        "#dlbtn:hover{background:#ffd84d}"
+        "#delbtn{background:#ffffff;color:#b3261e;border:1px solid #e4d48e}"
+        "#clearbtn{background:transparent;color:#6e6a5e}"
+        "footer{max-width:900px;margin:18px auto 24px;padding:0 16px;color:#6e6a5e;"
+        "font-size:12px}"
         "@media (max-width:480px){td.size,th.size{display:none}}"
         "</style></head><body><main>");
 
-    buffer_string(html, "<h1>FiiO Disc Transmitter</h1>");
+    buffer_string(html, "<h1><span class=\"dot\">●</span> FiiO Disc Transmitter</h1>");
     append_crumbs(html, vpath);
     buffer_printf(html, "<p class=\"meta\">%s free of %s</p>", free_text, total_text);
 
     buffer_string(html,
-        "<div id=\"drop\">Drop files here or <label for=\"file\">choose files</label>"
-        "<input type=\"file\" id=\"file\" multiple></div>"
+        "<div id=\"drop\">Drop files or folders here, or"
+        " <button class=\"btn\" onclick=\"document.getElementById('file').click()\">"
+        "choose files</button>"
+        " <button class=\"btn\" onclick=\"document.getElementById('dir').click()\">"
+        "choose folder</button>"
+        "<input type=\"file\" id=\"file\" multiple>"
+        "<input type=\"file\" id=\"dir\" webkitdirectory></div>"
         "<div id=\"progress\"><div id=\"bar\"><div id=\"barfill\"></div></div>"
         "<span id=\"plabel\"></span></div>");
 
     buffer_string(html,
-        "<table><thead><tr><th class=\"name\">Name</th><th class=\"size\">Size</th>"
-        "<th class=\"date\">Modified</th></tr></thead><tbody>");
+        "<table><thead><tr><th class=\"sel\"></th><th class=\"name\">Name</th>"
+        "<th class=\"size\">Size</th><th class=\"date\">Modified</th></tr></thead>"
+        "<tbody>");
     if (strcmp(vpath, "/") != 0)
-        buffer_string(html, "<tr class=\"dir\"><td class=\"name\" colspan=\"3\">"
-                            "<a href=\"../\">..</a></td></tr>");
+        buffer_string(html, "<tr class=\"up\"><td class=\"sel\"></td>"
+                            "<td class=\"name\" colspan=\"3\"><a href=\"../\">..</a></td></tr>");
     if (!listed) {
-        buffer_string(html, "<tr><td colspan=\"3\">Cannot read this folder</td></tr>");
+        buffer_string(html, "<tr><td colspan=\"4\">Cannot read this folder</td></tr>");
     } else {
         for (size_t i = 0; i < count; ++i) {
             const listing_entry *entry = &entries[i];
@@ -509,9 +564,13 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
             if (!entry->directory)
                 format_size(entry->size, size_text, sizeof(size_text));
             format_mtime(entry->modified, date_text, sizeof(date_text));
-            buffer_string(html, "<tr class=\"");
-            buffer_string(html, entry->directory ? "dir" : "file");
-            buffer_string(html, "\"><td class=\"name\"><a href=\"");
+            buffer_string(html, "<tr data-name=\"");
+            buffer_escape(html, entry->name, strlen(entry->name));
+            buffer_printf(html, "\" data-dir=\"%d\"><td class=\"sel\">"
+                           "<input type=\"checkbox\" tabindex=\"-1\"></td>"
+                           "<td class=\"name\"><span class=\"ico\">%s</span><a href=\"",
+                          entry->directory ? 1 : 0,
+                          icon_for_name(entry->name, entry->directory));
             buffer_url_encode(html, entry->name, strlen(entry->name));
             if (entry->directory)
                 buffer_string(html, "/");
@@ -523,41 +582,431 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         }
     }
     buffer_string(html, "</tbody></table></main>"
-        "<footer>Served by FiiO Disc Transmitter over Wi-Fi. Uploads use HTTP PUT.</footer>"
+        "<div id=\"selectbar\"><span class=\"count\" id=\"selcount\"></span>"
+        "<button id=\"dlbtn\">Download</button>"
+        "<button id=\"delbtn\">Delete</button>"
+        "<button id=\"clearbtn\">Clear</button></div>"
+        "<footer>Served by FiiO Disc Transmitter over Wi-Fi.</footer>"
         "<script>"
         "var dir=decodeURIComponent(location.pathname);"
+        "function join(p){return dir+(dir.charAt(dir.length-1)=='/'?'':'/')+p}"
+        "function rowPath(tr){return dir+tr.dataset.name+(tr.dataset.dir=='1'?'/':'')}"
+        "/* ---------- selection ---------- */"
+        "var rows=[].slice.call(document.querySelectorAll('tr[data-name]'));"
+        "var bar=document.getElementById('selectbar'),count=document.getElementById('selcount'),"
+        "lastIndex=-1;"
+        "function box(tr){return tr.querySelector('input')}"
+        "function setRow(tr,on){box(tr).checked=on;tr.classList.toggle('selected',on)}"
+        "function selectedRows(){return rows.filter(function(tr){return box(tr).checked})}"
+        "function refresh(){var n=selectedRows().length;"
+        "bar.classList.toggle('show',n>0);count.textContent=n+' selected'}"
+        "rows.forEach(function(tr,idx){"
+        "tr.addEventListener('click',function(e){"
+        "if(e.target.tagName=='A')return;"
+        "if(e.target.tagName=='INPUT'){tr.classList.toggle('selected',e.target.checked);"
+        "lastIndex=idx;refresh();return}"
+        "e.preventDefault();"
+        "if(e.shiftKey&&lastIndex>=0){"
+        "var a=Math.min(lastIndex,idx),b=Math.max(lastIndex,idx);"
+        "for(var i=a;i<=b;i++)setRow(rows[i],true);"
+        "}else setRow(tr,!box(tr).checked);"
+        "lastIndex=idx;refresh()})});"
+        "document.getElementById('clearbtn').onclick=function(){"
+        "rows.forEach(function(tr){setRow(tr,false)});lastIndex=-1;refresh()};"
+        "document.getElementById('dlbtn').onclick=function(){"
+        "var paths=selectedRows().map(rowPath);if(!paths.length)return;"
+        "location.href='/__zip?'+paths.map(function(p){return 'p='+encodeURIComponent(p)}).join('&')};"
+        "document.getElementById('delbtn').onclick=function(){"
+        "var sel=selectedRows();if(!sel.length)return;"
+        "if(!confirm('Delete '+sel.length+' item(s)?'))return;"
+        "var failed=0,i=0;"
+        "function nextDel(){"
+        "if(i>=sel.length){if(failed)alert(failed+' item(s) not deleted "
+        "(non-empty folders need FTP)');location.reload();return}"
+        "var tr=sel[i];i++;"
+        "fetch(rowPath(tr),{method:'DELETE'}).then(function(r){if(!r.ok)failed++;nextDel()},"
+        "function(){failed++;nextDel()})}"
+        "nextDel()};"
+        "/* ---------- upload (files and folders) ---------- */"
         "var drop=document.getElementById('drop'),fileInput=document.getElementById('file'),"
-        "prog=document.getElementById('progress'),fill=document.getElementById('barfill'),"
-        "label=document.getElementById('plabel');"
-        "function put(name,blob,onprogress){return new Promise(function(res,rej){"
-        "var x=new XMLHttpRequest();x.open('PUT',dir+(dir.charAt(dir.length-1)=='/'?'':'/')+"
-        "encodeURIComponent(name),true);x.upload.onprogress=function(e){"
+        "dirInput=document.getElementById('dir'),prog=document.getElementById('progress'),"
+        "fill=document.getElementById('barfill'),label=document.getElementById('plabel');"
+        "function put(rel,blob,onprogress){return new Promise(function(res,rej){"
+        "var x=new XMLHttpRequest();"
+        "x.open('PUT',dir+rel.split('/').map(encodeURIComponent).join('/'),true);"
+        "x.upload.onprogress=function(e){"
         "if(e.lengthComputable&&onprogress)onprogress(e.loaded,e.total)};"
         "x.onload=function(){x.status>=200&&x.status<300?res():rej(x.status)};"
         "x.onerror=function(){rej(0)};x.send(blob)})}"
-        "function upload(files){if(!files||!files.length)return;prog.style.display='block';"
+        "function ensureDirs(rel){"
+        "var parts=rel.split('/');parts.pop();var acc='';var chain=[];"
+        "parts.forEach(function(p){acc+=p+'/';chain.push(acc)});"
+        "return chain.reduce(function(pr,d){"
+        "return pr.then(function(){return fetch(join(d),{method:'MKCOL'}).then(function(){},function(){})})},"
+        "Promise.resolve())}"
+        "function upload(list){"
+        "if(!list||!list.length)return;prog.style.display='block';"
         "var total=0,done=0,i=0;"
-        "for(i=0;i<files.length;i++)total+=files[i].size;"
+        "list.forEach(function(it){total+=it.file.size});"
         "function next(){"
-        "if(i>=files.length){label.textContent='Done - reloading...';"
+        "if(i>=list.length){label.textContent='Done - reloading...';"
         "setTimeout(function(){location.reload()},600);return}"
-        "var f=files[i];i++;"
-        "label.textContent='Uploading '+f.name;"
-        "put(f.name,f,function(loaded,t){var p=(done+loaded)/total*100;"
-        "fill.style.width=p+'%';"
-        "label.textContent='Uploading '+f.name+' ('+Math.round(p)+'%)';})"
-        ".then(function(){done+=f.size;next()},function(){"
-        "label.textContent='Upload failed: '+f.name;setTimeout(next,1200)})}"
+        "var it=list[i];i++;"
+        "label.textContent='Uploading '+it.rel;"
+        "ensureDirs(it.rel).then(function(){return put(it.rel,it.file,function(loaded,t){"
+        "var p=(done+loaded)/(total||1)*100;fill.style.width=p+'%';"
+        "label.textContent='Uploading '+it.rel+' ('+Math.round(p)+'%)';})})"
+        ".then(function(){done+=it.file.size;next()},function(){"
+        "label.textContent='Upload failed: '+it.rel;setTimeout(next,800)})}"
         "next()}"
-        "fileInput.onchange=function(){upload(fileInput.files);fileInput.value=''};"
+        "function fromInput(files){"
+        "var out=[];for(var i=0;i<files.length;i++){var f=files[i];"
+        "out.push({rel:f.webkitRelativePath||f.name,file:f})}return out}"
+        "fileInput.onchange=function(){upload(fromInput(fileInput.files));fileInput.value=''};"
+        "dirInput.onchange=function(){upload(fromInput(dirInput.files));dirInput.value=''};"
+        "function walk(entry,prefix){"
+        "return new Promise(function(res){"
+        "if(entry.isFile){entry.file(function(f){res([{rel:prefix+f.name,file:f}])},"
+        "function(){res([])})}"
+        "else if(entry.isDirectory){"
+        "var reader=entry.createReader(),out=[];"
+        "(function batch(){reader.readEntries(function(list){"
+        "if(!list.length){res(out);return}"
+        "Promise.all(list.map(function(e){return walk(e,prefix+entry.name+'/')}))"
+        ".then(function(arrs){arrs.forEach(function(a){out.push.apply(out,a)});batch()})},"
+        "function(){res(out)})})()}else res([])})}"
+        "function itemsToFiles(items){"
+        "var ps=[];for(var i=0;i<items.length;i++){var it=items[i];"
+        "var en=it.webkitGetAsEntry?it.webkitGetAsEntry():null;"
+        "if(en)ps.push(walk(en,''));"
+        "else{var f=it.getAsFile?it.getAsFile():null;"
+        "if(f)ps.push(Promise.resolve([{rel:f.name,file:f}]))}}"
+        "return Promise.all(ps).then(function(arrs){var out=[];"
+        "arrs.forEach(function(a){out.push.apply(out,a)});return out})}"
         "['dragenter','dragover'].forEach(function(t){document.addEventListener(t,function(e){"
         "e.preventDefault();drop.classList.add('hot')})});"
         "['dragleave','drop'].forEach(function(t){document.addEventListener(t,function(e){"
         "e.preventDefault();drop.classList.remove('hot')})});"
-        "document.addEventListener('drop',function(e){if(e.dataTransfer)upload(e.dataTransfer.files)});"
+        "document.addEventListener('drop',function(e){"
+        "if(!e.dataTransfer)return;"
+        "if(e.dataTransfer.items&&e.dataTransfer.items.length)"
+        "itemsToFiles(e.dataTransfer.items).then(upload);"
+        "else upload(fromInput(e.dataTransfer.files))});"
+        "if(location.hash=='#sel=all'){rows.forEach(function(tr){setRow(tr,true)});refresh()}"
         "</script></body></html>");
 
     free(entries);
+}
+
+/* ------------------------------------------------------------------ */
+/* ZIP download (/__zip?p=...): explorer-style multi-select download   */
+/* ------------------------------------------------------------------ */
+
+/* Standard CRC-32 (polynomial 0xEDB88320), table built lazily. */
+static uint32_t crc32_table[256];
+static bool crc32_ready;
+
+static void crc32_init(void)
+{
+    for (uint32_t i = 0; i < 256; ++i) {
+        uint32_t value = i;
+        for (int bit = 0; bit < 8; ++bit)
+            value = (value & 1) ? 0xEDB88320u ^ (value >> 1) : value >> 1;
+        crc32_table[i] = value;
+    }
+    crc32_ready = true;
+}
+
+static uint32_t crc32_update(uint32_t crc, const unsigned char *data, size_t length)
+{
+    if (!crc32_ready)
+        crc32_init();
+    crc = ~crc;
+    for (size_t i = 0; i < length; ++i)
+        crc = crc32_table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+
+static void buffer_put16(text_buffer *buffer, uint16_t value)
+{
+    char bytes[2] = {(char)(value & 0xFF), (char)((value >> 8) & 0xFF)};
+    buffer_append(buffer, bytes, sizeof(bytes));
+}
+
+static void buffer_put32(text_buffer *buffer, uint32_t value)
+{
+    char bytes[4] = {(char)(value & 0xFF), (char)((value >> 8) & 0xFF),
+                     (char)((value >> 16) & 0xFF), (char)((value >> 24) & 0xFF)};
+    buffer_append(buffer, bytes, sizeof(bytes));
+}
+
+static void zip_dos_time(time_t when, uint16_t *time_out, uint16_t *date_out)
+{
+    struct tm broken;
+    gmtime_r(&when, &broken);
+    int year = broken.tm_year + 1900;
+    if (year < 1980) {
+        *time_out = 0;
+        *date_out = (1 << 5) | 1; /* 1980-01-01 */
+        return;
+    }
+    *time_out = (uint16_t)((broken.tm_sec / 2) | (broken.tm_min << 5) | (broken.tm_hour << 11));
+    *date_out = (uint16_t)(broken.tm_mday | ((broken.tm_mon + 1) << 5) | ((year - 1980) << 9));
+}
+
+/* One central-directory record per archived entry. */
+typedef struct {
+    char *name;
+    uint16_t time, date;
+    uint32_t crc, size, offset;
+} zip_record;
+
+typedef struct {
+    int fd;
+    zip_record *records;
+    uint32_t count, capacity;
+    uint32_t offset; /* stream position of the next local header */
+    bool failed;
+} zip_writer;
+
+/* Streams one file: local header (data-descriptor mode), the bytes, the
+ * descriptor, then records the central-directory entry. */
+static void zip_add_file(zip_writer *zip, const char *full_path, const char *entry_name)
+{
+    if (zip->failed || zip->count >= 20000)
+        return;
+    struct stat info;
+    if (stat(full_path, &info) != 0 || !S_ISREG(info.st_mode))
+        return;
+    uint16_t ztime, zdate;
+    zip_dos_time(info.st_mtime, &ztime, &zdate);
+    size_t name_length = strlen(entry_name);
+
+    text_buffer local = {0};
+    buffer_string(&local, "PK\x03\x04");
+    buffer_put16(&local, 20);
+    buffer_put16(&local, 0x0808); /* UTF-8 names + data descriptor */
+    buffer_put16(&local, 0);      /* stored (no compression) */
+    buffer_put16(&local, ztime);
+    buffer_put16(&local, zdate);
+    buffer_put32(&local, 0);
+    buffer_put32(&local, 0);
+    buffer_put32(&local, 0);
+    buffer_put16(&local, (uint16_t)name_length);
+    buffer_put16(&local, 0);
+    buffer_append(&local, entry_name, name_length);
+    if (local.failed || send_all(zip->fd, local.data, local.length) < 0) {
+        zip->failed = true;
+        free(local.data);
+        return;
+    }
+    uint32_t header_size = (uint32_t)local.length;
+    free(local.data);
+
+    uint32_t crc = 0;
+    uint64_t remaining = (uint64_t)info.st_size;
+    char *chunk = malloc(HTTP_COPY_SIZE);
+    int file = chunk ? open(full_path, O_RDONLY | O_CLOEXEC) : -1;
+    if (!chunk || file < 0) {
+        zip->failed = true;
+        free(chunk);
+        if (file >= 0)
+            close(file);
+        return;
+    }
+    while (remaining) {
+        size_t want = remaining > HTTP_COPY_SIZE ? HTTP_COPY_SIZE : (size_t)remaining;
+        ssize_t got = read(file, chunk, want);
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            got = 0;
+        }
+        if (got == 0)
+            break;
+        crc = crc32_update(crc, (const unsigned char *)chunk, (size_t)got);
+        if (send_all(zip->fd, chunk, (size_t)got) < 0)
+            break;
+        transfer_stats_add_download((uint64_t)got);
+        remaining -= (size_t)got;
+    }
+    close(file);
+    free(chunk);
+    if (remaining) {
+        zip->failed = true;
+        return;
+    }
+
+    text_buffer descriptor = {0};
+    buffer_string(&descriptor, "PK\x07\x08");
+    buffer_put32(&descriptor, crc);
+    buffer_put32(&descriptor, (uint32_t)info.st_size);
+    buffer_put32(&descriptor, (uint32_t)info.st_size);
+    if (descriptor.failed || send_all(zip->fd, descriptor.data, descriptor.length) < 0) {
+        zip->failed = true;
+        free(descriptor.data);
+        return;
+    }
+    free(descriptor.data);
+
+    if (zip->count == zip->capacity) {
+        uint32_t capacity = zip->capacity ? zip->capacity * 2 : 64;
+        zip_record *grown = realloc(zip->records, capacity * sizeof(*grown));
+        if (!grown) {
+            zip->failed = true;
+            return;
+        }
+        zip->records = grown;
+        zip->capacity = capacity;
+    }
+    zip_record *record = &zip->records[zip->count++];
+    record->name = strdup(entry_name);
+    record->time = ztime;
+    record->date = zdate;
+    record->crc = crc;
+    record->size = (uint32_t)info.st_size;
+    record->offset = zip->offset;
+    if (!record->name)
+        zip->failed = true;
+    zip->offset += header_size + (uint32_t)info.st_size + 16;
+}
+
+static void zip_add_directory(zip_writer *zip, const char *full_path, const char *prefix)
+{
+    if (zip->failed)
+        return;
+    listing_entry *entries = NULL;
+    size_t count = 0;
+    if (!read_directory(full_path, &entries, &count))
+        return;
+    for (size_t i = 0; i < count && !zip->failed; ++i) {
+        char child[PATH_MAX];
+        char entry_name[PATH_MAX];
+        if (snprintf(child, sizeof(child), "%s/%s", full_path, entries[i].name)
+                >= (int)sizeof(child))
+            continue;
+        if (entries[i].directory) {
+            if (snprintf(entry_name, sizeof(entry_name), "%s%s/", prefix, entries[i].name)
+                    >= (int)sizeof(entry_name))
+                continue;
+            zip_add_directory(zip, child, entry_name);
+        } else {
+            if (snprintf(entry_name, sizeof(entry_name), "%s%s", prefix, entries[i].name)
+                    >= (int)sizeof(entry_name))
+                continue;
+            zip_add_file(zip, child, entry_name);
+        }
+    }
+    free(entries);
+}
+
+/* GET/HEAD /__zip?p=<urlencoded>&p=... - streams the selected entries as a
+ * stored (uncompressed) ZIP so large music files transfer without any
+ * server-side compression. */
+static void handle_zip(int fd, const char *root, const char *query, bool head_only)
+{
+    char head[384];
+    int written = snprintf(head, sizeof(head),
+                           "HTTP/1.1 200 OK\r\n"
+                           "Server: FiiO-Disc-Transmitter/%s\r\n"
+                           "Content-Type: application/zip\r\n"
+                           "Content-Disposition: attachment; filename=\"download.zip\"\r\n"
+                           "Cache-Control: no-store\r\n"
+                           "Connection: close\r\n\r\n",
+                           APP_VERSION);
+    if (written <= 0 || (size_t)written >= sizeof(head) || send_all(fd, head, (size_t)written) < 0)
+        return;
+    if (head_only)
+        return;
+
+    crc32_init();
+    zip_writer zip = {.fd = fd};
+    if (query) {
+        const char *cursor = query;
+        while ((cursor = strstr(cursor, "p=")) != NULL && !zip.failed) {
+            cursor += 2;
+            const char *end = strchr(cursor, '&');
+            size_t length = end ? (size_t)(end - cursor) : strlen(cursor);
+            if (!length || length >= PATH_MAX) {
+                cursor = end ? end + 1 : cursor + length;
+                continue;
+            }
+            char encoded[PATH_MAX];
+            memcpy(encoded, cursor, length);
+            encoded[length] = '\0';
+            cursor = end ? end + 1 : cursor + length;
+            char vpath[PATH_MAX];
+            if (!url_decode(encoded, vpath, sizeof(vpath)))
+                continue;
+            char full[PATH_MAX];
+            if (!pathutil_resolve(root, vpath, full, sizeof(full)))
+                continue;
+            struct stat info;
+            if (stat(full, &info) != 0)
+                continue;
+            /* Archive root name: the selected item's own basename. */
+            char base[PATH_MAX];
+            snprintf(base, sizeof(base), "%s", vpath);
+            size_t base_length = strlen(base);
+            while (base_length > 1 && base[base_length - 1] == '/')
+                base[--base_length] = '\0';
+            char *slash = strrchr(base, '/');
+            if (slash)
+                memmove(base, slash + 1, strlen(slash + 1) + 1);
+            if (S_ISDIR(info.st_mode)) {
+                char prefix[PATH_MAX + 8];
+                snprintf(prefix, sizeof(prefix), "%s/", base);
+                zip_add_directory(&zip, full, prefix);
+            } else {
+                zip_add_file(&zip, full, base);
+            }
+        }
+    }
+
+    /* Central directory + end record. */
+    text_buffer central = {0};
+    if (!zip.failed) {
+        for (uint32_t i = 0; i < zip.count; ++i) {
+            const zip_record *record = &zip.records[i];
+            size_t name_length = strlen(record->name);
+            buffer_string(&central, "PK\x01\x02");
+            buffer_put16(&central, 20);
+            buffer_put16(&central, 20);
+            buffer_put16(&central, 0x0808);
+            buffer_put16(&central, 0);
+            buffer_put16(&central, record->time);
+            buffer_put16(&central, record->date);
+            buffer_put32(&central, record->crc);
+            buffer_put32(&central, record->size);
+            buffer_put32(&central, record->size);
+            buffer_put16(&central, (uint16_t)name_length);
+            buffer_put16(&central, 0);
+            buffer_put16(&central, 0);
+            buffer_put16(&central, 0);
+            buffer_put16(&central, 0);
+            buffer_put32(&central, 0);
+            buffer_put32(&central, record->offset);
+            buffer_append(&central, record->name, name_length);
+        }
+    }
+    uint32_t cd_size = (uint32_t)central.length;
+    if (!zip.failed) {
+        buffer_string(&central, "PK\x05\x06");
+        buffer_put16(&central, 0);
+        buffer_put16(&central, 0);
+        buffer_put16(&central, (uint16_t)zip.count);
+        buffer_put16(&central, (uint16_t)zip.count);
+        buffer_put32(&central, cd_size);
+        buffer_put32(&central, zip.offset);
+        buffer_put16(&central, 0);
+    }
+    bool ok = !zip.failed && central.data && !central.failed &&
+              send_all(fd, central.data, central.length) >= 0;
+    (void)ok;
+    for (uint32_t i = 0; i < zip.count; ++i)
+        free(zip.records[i].name);
+    free(zip.records);
+    free(central.data);
 }
 
 /* ------------------------------------------------------------------ */
@@ -814,13 +1263,29 @@ static void handle_connection(int fd, const char *root)
         send_simple(fd, 400, "Bad Request", "Use an absolute URL path.");
         return;
     }
-    char *query = strpbrk(target, "?#");
-    if (query)
-        *query = '\0';
+    const char *query = NULL;
+    char *mark = strpbrk(target, "?#");
+    if (mark) {
+        bool is_query = *mark == '?';
+        *mark = '\0';
+        if (is_query)
+            query = mark + 1;
+    }
     char vpath[PATH_MAX];
     if (!url_decode(target, vpath, sizeof(vpath))) {
         free(headers);
         send_simple(fd, 400, "Bad Request", "Path too long.");
+        return;
+    }
+
+    if (strcmp(vpath, "/__zip") == 0) {
+        if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0)
+            handle_zip(fd, root, query, strcmp(method, "HEAD") == 0);
+        else {
+            free(headers);
+            send_simple(fd, 405, "Method Not Allowed", "Use GET.");
+        }
+        free(headers);
         return;
     }
 

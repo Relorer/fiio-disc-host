@@ -1,0 +1,99 @@
+"""Screenshots of the web file browser into preview/ (web-*.png).
+
+Compiles the native HTTP server, starts it in WSL against a fixture share
+(the WSL process stays alive for the whole capture), then captures the
+listing, a folder view and the selection state with headless Edge.
+
+Usage:  python scripts/preview/capture_web.py   (Windows + WSL + Edge)
+"""
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SHOTS = ROOT / "preview"
+PORT = 18088
+EDGE = Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
+
+W = 1000
+H = 720
+
+WS_SCRIPT = r"""set -eu
+cd /mnt/c/soft/custom/fiio-disc-transferer
+SHARE=/tmp/fiio-web-share
+rm -rf "$SHARE"
+mkdir -p "$SHARE/Music/Album One" "$SHARE/Music/Album Two" "$SHARE/Podcasts"
+printf 'x' > "$SHARE/hello.txt"
+head -c 5242880 /dev/urandom > "$SHARE/Music/track01.flac"
+head -c 3145728 /dev/urandom > "$SHARE/Music/Album One/01 intro.mp3"
+head -c 8388608 /dev/urandom > "$SHARE/Music/Album One/02 night drive.mp3"
+head -c 2097152 /dev/urandom > "$SHARE/Music/Album Two/live set.m4a"
+head -c 15728640 /dev/urandom > "$SHARE/Podcasts/episode 12.mp3"
+gcc -O1 -g -w -pthread -I app/src \
+    scripts/tests/test_servers.c app/src/http_server.c app/src/ftp_server.c \
+    app/src/pathutil.c app/src/transfer_stats.c -o /tmp/fiio-web-server
+exec /tmp/fiio-web-server "$SHARE" PORTNUM 18087
+""".replace("PORTNUM", str(PORT))
+
+SCRIPT = ROOT / "build/web_server_start.sh"
+
+
+def wsl_path(win_path):
+    p = win_path.as_posix()
+    return "/mnt/" + p[0].lower() + p[2:].replace(":", "")
+
+
+def shot(url, name):
+    out = SHOTS / name
+    subprocess.check_call([
+        str(EDGE), "--headless=new", "--disable-gpu", "--no-first-run",
+        "--hide-scrollbars", f"--window-size={W},{H}",
+        f"--user-data-dir={ROOT / 'build/edge-tmp'}",
+        f"--screenshot={out}", "--virtual-time-budget=2500", url,
+    ])
+    print(out)
+
+
+def main():
+    if not EDGE.exists():
+        raise SystemExit(f"Edge not found at {EDGE}")
+    SHOTS.mkdir(parents=True, exist_ok=True)
+
+    SCRIPT.parent.mkdir(parents=True, exist_ok=True)
+    SCRIPT.write_text(WS_SCRIPT, newline="\n")
+
+    server = subprocess.Popen(
+        ["wsl", "-d", "Ubuntu-24.04", "--", "bash", wsl_path(SCRIPT)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        # Wait for the server's READY line (compile takes a moment).
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            line = server.stdout.readline()
+            if not line:
+                break
+            if "READY" in line:
+                break
+        else:
+            raise SystemExit("WSL server did not report READY")
+        # Windows cannot reach the WSL loopback (localhost forwarding is
+        # off here), but the WSL NAT address works.
+        ip = subprocess.run(["wsl", "-d", "Ubuntu-24.04", "--", "hostname", "-I"],
+                            capture_output=True, text=True).stdout.split()[0]
+        base = f"http://{ip}:{PORT}"
+        time.sleep(0.3)
+        shot(base + "/", "web-01-listing.png")
+        shot(base + "/Music/", "web-02-folder.png")
+        shot(base + "/#sel=all", "web-03-selection.png")
+    finally:
+        server.kill()
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
