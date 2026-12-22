@@ -388,7 +388,7 @@ static void update_qr_toggle(void)
 
 #define SAD_GRAY 0x666666u /* the exact grey of the reference sprite */
 #define SAD_COLS 22
-#define SAD_SCALE 10
+#define SAD_SCALE 7
 
 /* 22x22 pixel grid copied cell-for-cell from the reference image; '.' is
  * background (the eye reads as the white cell inside the head). */
