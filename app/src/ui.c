@@ -386,34 +386,35 @@ static void update_qr_toggle(void)
 /* while a server failed to start (pale grey silhouette, one eye).     */
 /* ------------------------------------------------------------------ */
 
-#define SAD_GRAY 0xB7B3ABu /* pale grey silhouette */
-#define SAD_COLS 24
-#define SAD_SCALE 9
+#define SAD_GRAY 0x666666u /* the exact grey of the reference sprite */
+#define SAD_COLS 22
+#define SAD_SCALE 10
 
-/* 24x22 pixel grid; 'X' body, 'o' the single white eye pixel. */
+/* 22x22 pixel grid copied cell-for-cell from the reference image; '.' is
+ * background (the eye reads as the white cell inside the head). */
 static const char *const SAD_SPRITE[] = {
-    "...........XXXXXXX......",
-    ".........XXXXXXXXXXXX...",
-    ".........XoXXXXXXXXXXX..",
-    ".........XXXXXXXXXXXXXX.",
-    ".........XXXXXXXXXXXXXX.",
-    ".........XXXX......XXX..",
-    "..........XXX.......XX..",
-    "..........XXXXXXX.......",
-    ".........XXXXXXXX.......",
-    "........XXXXXXXXXX......",
-    "......XXXXXXXXXXXXX.....",
-    ".....XXXXXXXXXXXXXX.....",
-    "....XXXXXXXXXXXXXXXX....",
-    "...XXXXXXXXXXXXXXXX.....",
-    "..XXXXXXXXXXXXXXXX......",
-    "..XXXXXXXXXXXXXXX.......",
-    "...XXXXXXXXXXXXX........",
-    "....XXXXXXXXXXX.........",
-    ".....XXXXXXXXX..........",
-    "......XXX.XXX...........",
-    ".....XXX..XXX...........",
-    "....XXX...XXX...........",
+    "............########..",
+    "...........##.#######.",
+    "...........##########.",
+    "...........##########.",
+    "...........##########.",
+    "...........#####......",
+    "...........########...",
+    ".#........#####.......",
+    ".#......#######.......",
+    ".##....##########.....",
+    ".###..#########.#.....",
+    ".##############.......",
+    ".##############.......",
+    "..############........",
+    "...###########........",
+    "....#########.........",
+    ".....#######..........",
+    "####..###.##..########",
+    "......##...#..........",
+    "...##.#....#..........",
+    "......##...##.......#.",
+    "......................",
 };
 
 static void sad_hide(void)
@@ -440,7 +441,7 @@ static void sad_refresh(void)
     int oy = (QR_BOX - rows * SAD_SCALE) / 2;
     for (int r = 0; r < rows; ++r)
         for (int c = 0; c < SAD_COLS; ++c) {
-            if (SAD_SPRITE[r][c] != 'X')
+            if (SAD_SPRITE[r][c] != '#')
                 continue;
             for (int dy = 0; dy < SAD_SCALE; ++dy)
                 for (int dx = 0; dx < SAD_SCALE; ++dx)
