@@ -140,7 +140,7 @@ X(HTTP_DISABLED, "HTTP-сервер выключен", "HTTP 伺服器已關閉"
 X(FTP_DISABLED, "FTP-сервер выключен", "FTP 伺服器已關閉", "FTP server is off", "FTP サーバーはオフです", "FTP 서버가 꺼져 있습니다", "El servidor FTP está desactivado", "Il server FTP è disattivato", "FTP-Server ist deaktiviert", "Le serveur FTP est désactivé", "FTP-сервер выключен")
 X(ACCESS, "访问", "訪問", "Access", "アクセス", "접근", "Acceso", "Accesso", "Zugriff", "Accès", "Доступ")
 X(REQUIRE_PASSWORD, "需要密码", "需要密碼", "Require password", "パスワードを要求", "비밀번호 사용", "Requiere contraseña", "Richiedi password", "Passwort erforderlich", "Exiger un mot de passe", "Требовать пароль")
-X(PIN_CODE, "PIN-код", "PIN 碼", "PIN code", "PIN コード", "PIN 코드", "Código PIN", "Codice PIN", "PIN-Code", "Code PIN", "PIN-код")
+X(PIN_CODE, "密码", "密碼", "Password", "パスワード", "비밀번호", "Contraseña", "Password", "Passwort", "Mot de passe", "Пароль")
 X(PIN_SAVE, "保存", "儲存", "Save", "保存", "저장", "Guardar", "Salva", "Speichern", "Enregistrer", "Сохранить")
 X(PIN_INVALID, "无效密码", "無效密碼", "Invalid password", "無効なパスワード", "잘못된 비밀번호", "Contraseña no válida", "Password non valida", "Ungültiges Passwort", "Mot de passe invalide", "Неверный пароль")
 X(EXIT_CONFIRM, "退出 %s？", "結束 %s？", "Exit %s?", "%s を終了しますか？", "%s을(를) 종료할까요?", "¿Salir de %s?", "Uscire da %s?", "%s beenden?", "Quitter %s ?", "Выйти из %s?")

@@ -614,7 +614,7 @@ static void update_connection(void)
         snprintf(qr_ftp_url, sizeof(qr_ftp_url), "ftp://%s%s%s:%d", info, secret, host,
                  servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT);
         char pin_text[96];
-        snprintf(pin_text, sizeof(pin_text), "PIN %s", secret);
+        snprintf(pin_text, sizeof(pin_text), "%s", secret);
         lv_label_set_text(pin_label, pin_text);
         lv_obj_clear_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
     } else {
@@ -783,7 +783,6 @@ static void drawer_anim_ready(lv_anim_t *animation)
     if (!drawer_shown) {
         lv_obj_add_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
-        status_bar_set_visible(true);
     }
 }
 
@@ -794,7 +793,6 @@ static void drawer_animate(bool open, bool instant)
     if (instant) {
         lv_anim_del(drawer_panel, drawer_anim_exec);
         drawer_shown = open;
-        status_bar_set_visible(!open);
         if (open) {
             lv_obj_clear_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
@@ -828,8 +826,9 @@ static void drawer_animate(bool open, bool instant)
     lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
     lv_anim_set_ready_cb(&animation, drawer_anim_ready);
     lv_anim_start(&animation);
-    if (open)
-        status_bar_set_visible(false);
+    /* The status bar stays where it is: the drawer lives on the same top
+     * layer and is created later, so it simply covers the bar instead of
+     * hiding it (hiding made the battery blink away). */
 }
 
 /* Repaints every label whose text depends on the active language. */
@@ -1110,7 +1109,6 @@ static void drawer_begin_pull(void)
     lv_anim_del(drawer_panel, drawer_anim_exec);
     lv_obj_clear_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
-    status_bar_set_visible(false);
     drawer_set_offset_value(0);
     drawer_shown = true;
     drawer_view = DRAWER_VIEW_MAIN;
@@ -1414,7 +1412,7 @@ static void build_drawer(void)
     lv_label_set_long_mode(drawer_require_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(drawer_require_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(drawer_require_label, font_body, 0);
-    lv_obj_align(drawer_require_label, LV_ALIGN_TOP_MID, 0, 12);
+    lv_obj_center(drawer_require_label);
     drawer_pin_card = lv_btn_create(drawer_access_view);
     lv_obj_clear_flag(drawer_pin_card, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     lv_obj_set_size(drawer_pin_card, 264, 62);
