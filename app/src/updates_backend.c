@@ -513,6 +513,12 @@ static bool curl_fetch(const char *url, sink_t *body, FILE *file, unsigned total
     }
     CURLcode code = curl_easy_perform(curl);
     ok = code == CURLE_OK;
+    if (!ok) {
+        long http = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+        update_log("fetch failed: %s %s (curl=%d http=%ld)", url,
+                   curl_easy_strerror(code), (int)code, http);
+    }
     curl_easy_cleanup(curl);
     return ok;
 }
