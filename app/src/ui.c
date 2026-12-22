@@ -1374,10 +1374,23 @@ static bool ui_back_on_swipe(void)
     return true;
 }
 
+/* The battery pill must not float over the dark exit confirmation. */
+static void show_exit_dialog(void)
+{
+    status_bar_set_visible(false);
+    lv_obj_clear_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void hide_exit_dialog(void)
+{
+    lv_obj_add_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
+    status_bar_set_visible(true);
+}
+
 static void cancel_exit(lv_event_t *event)
 {
     (void)event;
-    lv_obj_add_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
+    hide_exit_dialog();
 }
 
 static void confirm_exit(lv_event_t *event)
@@ -1392,7 +1405,7 @@ static void navigate_back(lv_event_t *event)
     if (drawer_back_action())
         return;
     if (exit_shade && !lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN)) {
-        cancel_exit(NULL);
+        hide_exit_dialog();
         return;
     }
     if (radio_ui_back())
@@ -1401,7 +1414,7 @@ static void navigate_back(lv_event_t *event)
         updates_back();
         return;
     }
-    lv_obj_clear_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
+    show_exit_dialog();
 }
 
 static lv_obj_t *exit_button(lv_obj_t *parent, const char *text, lv_coord_t y,
@@ -1728,9 +1741,9 @@ void ui_preview_updates(int open, int release)
 void ui_preview_exit(int open)
 {
     if (open)
-        lv_obj_clear_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
+        show_exit_dialog();
     else
-        lv_obj_add_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
+        hide_exit_dialog();
 }
 #endif
 
