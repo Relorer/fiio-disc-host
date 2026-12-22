@@ -386,7 +386,7 @@ static void update_qr_toggle(void)
 /* while a server failed to start (pale grey silhouette, one eye).     */
 /* ------------------------------------------------------------------ */
 
-#define SAD_GRAY 0x666666u /* the exact grey of the reference sprite */
+#define SAD_GRAY COL_EDGE /* same grey as the vertical version badge */
 #define SAD_COLS 22
 #define SAD_SCALE 7
 
