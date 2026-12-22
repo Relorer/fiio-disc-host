@@ -102,6 +102,12 @@ Both produce `app/build/tfcard/apps/fiio-disc-transmitter/` containing
 - **mDNS:** `bash scripts/tests/run_mdns_test.sh` (WSL) runs the responder
   with a fake address and validates the multicast PTR answer (instance name,
   SRV port, A record) with a raw DNS query.
+- **Update JSON parser:** `bash scripts/tests/run_updates_parser_tests.sh`
+  (WSL, ASan) regression suite for the versions-page crash class (array
+  children allocation, escapes at the end of strings, malformed input).
+- **Update live check (optional):** `bash scripts/tests/run_updates_harness.sh`
+  (WSL, needs `libcurl4-openssl-dev`) drives the real backend against GitHub
+  releases under ASan.
 
 ## Windows LVGL preview
 

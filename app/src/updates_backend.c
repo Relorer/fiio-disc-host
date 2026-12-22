@@ -177,6 +177,12 @@ static const char *json_string(json_val *out, const char *p)
             default:
                 ch = esc;
             }
+            /* p already points past the escape sequence: do not advance. */
+            if (!json_push_cp(&value, &used, &capacity, (unsigned char)ch)) {
+                free(value);
+                return NULL;
+            }
+            continue;
         }
         ++p;
         if (!json_push_cp(&value, &used, &capacity, (unsigned char)ch)) {
@@ -212,6 +218,9 @@ static const char *json_array(json_val *out, const char *p)
     out->type = JV_ARR;
     ++p;
     int capacity = 8;
+    out->children = malloc((size_t)capacity * sizeof(*out->children));
+    if (!out->children)
+        return NULL;
     p = json_skip(p);
     if (*p == ']')
         return p + 1;
@@ -224,8 +233,10 @@ static const char *json_array(json_val *out, const char *p)
             out->children = grown;
         }
         p = json_value(&out->children[out->count], p);
-        if (!p)
+        if (!p) {
+            json_free(&out->children[out->count]);
             return NULL;
+        }
         ++out->count;
         p = json_skip(p);
         if (*p == ',') {
@@ -243,12 +254,17 @@ static const char *json_object(json_val *out, const char *p)
     out->type = JV_OBJ;
     ++p;
     int capacity = 8;
+    out->children = malloc((size_t)capacity * sizeof(*out->children));
+    out->keys = malloc((size_t)capacity * sizeof(*out->keys));
+    if (!out->children || !out->keys)
+        return NULL;
     p = json_skip(p);
     if (*p == '}')
         return p + 1;
     for (;;) {
         json_val key;
         memset(&key, 0, sizeof(key));
+        p = json_skip(p);
         p = json_string(&key, p);
         if (!p)
             return NULL;
@@ -261,16 +277,17 @@ static const char *json_object(json_val *out, const char *p)
         if (out->count == capacity) {
             capacity *= 2;
             json_val *grown = realloc(out->children, (size_t)capacity * sizeof(*grown));
+            if (grown)
+                out->children = grown;
             char **keys = realloc(out->keys, (size_t)capacity * sizeof(*keys));
-            if (!grown || !keys) {
-                free(key.str);
+            if (keys)
+                out->keys = keys;
+            if (!grown || !keys)
                 return NULL;
-            }
-            out->children = grown;
-            out->keys = keys;
         }
         p = json_value(&out->children[out->count], p);
         if (!p) {
+            json_free(&out->children[out->count]);
             free(key.str);
             return NULL;
         }
@@ -493,8 +510,7 @@ static bool list_releases(void)
     const char *end = json_value(&root, sink.data);
     free(sink.data);
     if (!end || root.type != JV_ARR) {
-        if (end)
-            json_free(&root);
+        json_free(&root); /* json_value always initializes root first */
         return false;
     }
     memset(&pending, 0, sizeof(pending));
@@ -548,7 +564,7 @@ static bool list_releases(void)
 static bool list_releases(void)
 {
     int current = version_number("v" APP_VERSION);
-    const char *tags[3] = {"v9.9.9", "v0.0.2", "v0.0.1"};
+    const char *tags[3] = {"v9.9.9", "v0.0.3", "v0.0.2"};
     memset(&pending, 0, sizeof(pending));
     for (int i = 0; i < 3; ++i) {
         release_t *item = &pending.items[pending.count++];
