@@ -1,0 +1,80 @@
+name: Build
+
+# Builds the fiio-disc-transferer package for the FiiO Snowsky Disc and makes
+# it downloadable. The MIPS toolchain (nan2008 LVGL/FreeType) and the V2.73
+# sysroot (glibc + libcurl/libstdc++) cannot be rebuilt from public sources,
+# so they are hosted in the build-deps-v1 release and restored here.
+# See scripts/ci/restore_env.sh.
+#
+# Downloads:
+#   - every run uploads a "fiio-disc-transferer" build artifact (Actions page);
+#   - pushing a v* tag additionally creates a GitHub Release with the zip and
+#     the bare binary (the in-app update backend installs that binary; the
+#     GitHub API digest becomes the SHA-256 check).
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/cache@v4
+        with:
+          path: ci/*.tar.gz
+          key: fiio-transferer-${{ hashFiles('ci/SHA256SUMS') }}
+
+      - name: Restore build environment
+        run: sh scripts/ci/restore_env.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fiio-env"
+
+      - name: Build app
+        run: |
+          export FIO_DISC_TRANSFERER_DEPS="$RUNNER_TEMP/fiio-env/deps"
+          export FIO_DISC_TRANSFERER_SDK="$RUNNER_TEMP/fiio-env/sdk"
+          export FIO_DISC_TRANSFERER_BUILD_DIR="$RUNNER_TEMP/fiio-env/appbuild"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || exit 1
+            sed -i "s/^#define APP_VERSION .*/#define APP_VERSION \"${GITHUB_REF_NAME#v}\"/" app/src/app.h
+          fi
+          sh scripts/build_v273.sh
+
+      - name: Package
+        run: |
+          cd "$RUNNER_TEMP/fiio-env/appbuild/build/tfcard/apps"
+          cp fiio-disc-transferer/fiio-disc-transferer "$GITHUB_WORKSPACE/fiio-disc-transferer-fw273-v1.bin"
+          zip -r -X "$GITHUB_WORKSPACE/fiio-disc-transferer.zip" fiio-disc-transferer
+          unzip -l "$GITHUB_WORKSPACE/fiio-disc-transferer.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fiio-disc-transferer
+          path: fiio-disc-transferer.zip
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null || true)
+          if [ -n "$previous" ]; then
+              git log --no-merges --format='- %s' "$previous..HEAD" > "$RUNNER_TEMP/changes.md"
+          else
+              git log --no-merges --format='- %s' -30 > "$RUNNER_TEMP/changes.md"
+          fi
+          gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/fiio-disc-transferer.zip" \
+            "$GITHUB_WORKSPACE/fiio-disc-transferer-fw273-v1.bin" \
+            --title "fiio-disc-transferer $GITHUB_REF_NAME" \
+            --verify-tag --notes-file "$RUNNER_TEMP/changes.md"
