@@ -388,7 +388,6 @@ static void update_qr_toggle(void)
 
 #define SAD_GRAY COL_EDGE /* same grey as the vertical version badge */
 #define SAD_COLS 22
-#define SAD_SCALE 7
 
 /* 22x22 pixel grid copied cell-for-cell from the reference image; '.' is
  * background (the eye reads as the white cell inside the head). */
@@ -437,16 +436,20 @@ static void sad_refresh(void)
     for (size_t i = 0; i < (size_t)QR_BOX * QR_BOX; ++i)
         sad_buffer[i] = white;
     int rows = (int)(sizeof(SAD_SPRITE) / sizeof(SAD_SPRITE[0]));
-    int ox = (QR_BOX - SAD_COLS * SAD_SCALE) / 2;
-    int oy = (QR_BOX - rows * SAD_SCALE) / 2;
+    /* Fractional cell pitch so the sprite fills the same 224x224 box as the
+     * QR code (same trick the QR renderer uses for its modules). */
+    double pitch = (double)QR_BOX / (double)SAD_COLS;
     for (int r = 0; r < rows; ++r)
         for (int c = 0; c < SAD_COLS; ++c) {
             if (SAD_SPRITE[r][c] != '#')
                 continue;
-            for (int dy = 0; dy < SAD_SCALE; ++dy)
-                for (int dx = 0; dx < SAD_SCALE; ++dx)
-                    sad_buffer[(size_t)(oy + r * SAD_SCALE + dy) * QR_BOX +
-                               ox + c * SAD_SCALE + dx] = grey;
+            int x0 = (int)(c * pitch);
+            int x1 = (int)((c + 1) * pitch + 0.5);
+            int y0 = (int)(r * pitch);
+            int y1 = (int)((r + 1) * pitch + 0.5);
+            for (int y = y0; y < y1 && y < QR_BOX; ++y)
+                for (int x = x0; x < x1 && x < QR_BOX; ++x)
+                    sad_buffer[(size_t)y * QR_BOX + x] = grey;
         }
     lv_obj_clear_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
     lv_obj_invalidate(sad_canvas);
