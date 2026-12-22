@@ -23,3 +23,5 @@ desktop.ini
 /build/
 /ci/*.tar.gz
 /ci/*.part.*
+
+__pycache__/

@@ -21,4 +21,8 @@ typedef int (*mdns_get_port_fn)(void);
 void mdns_start(mdns_get_addr_fn get_addr, mdns_get_port_fn get_port);
 void mdns_stop(void);
 
+/* Runtime toggle (the settings drawer): starts/stops the responder using
+ * the callbacks passed to the first mdns_start(). */
+void mdns_set_enabled(bool enabled);
+
 #endif

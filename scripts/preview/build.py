@@ -15,7 +15,7 @@ FT = SDK / "freetype/source"
 HERE = Path(__file__).parent.resolve()
 SOURCES = [SRC / f"{name}.c" for name in ("app", "ui", "status_bar", "text_keyboard",
                                           "qr", "transfer_stats", "localization",
-                                          "updates_backend", "mdns")]
+                                          "updates_backend", "mdns", "link_settings")]
 SOURCES.append(HERE / "display.c")
 DLL = OUT / "preview.dll"
 

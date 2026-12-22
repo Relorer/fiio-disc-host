@@ -18,6 +18,11 @@ void mdns_stop(void)
 {
 }
 
+void mdns_set_enabled(bool enabled)
+{
+    (void)enabled;
+}
+
 #else /* !_WIN32 */
 
 #include <arpa/inet.h>
@@ -320,7 +325,7 @@ static void *mdns_thread(void *unused)
     time_t last_refresh = time(NULL);
     while (responder.running) {
         struct pollfd poll_fd = {.fd = responder.socket_fd, .events = POLLIN};
-        int ready = poll(&poll_fd, 1, 1000);
+        int ready = poll(&poll_fd, 1, 250); /* short tick: stop() joins fast */
         time_t now = time(NULL);
         if (now - last_refresh >= 5) {
             last_refresh = now;
@@ -417,5 +422,16 @@ void mdns_stop(void)
         close(responder.socket_fd);
         responder.socket_fd = -1;
     }
+}
+
+void mdns_set_enabled(bool enabled)
+{
+    if (!enabled) {
+        mdns_stop();
+        return;
+    }
+    if (responder.running || !responder.get_addr)
+        return;
+    mdns_start(responder.get_addr, responder.get_port);
 }
 #endif /* !_WIN32 */

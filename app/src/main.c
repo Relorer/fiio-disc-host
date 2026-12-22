@@ -1,5 +1,6 @@
 #include "app.h"
 #include "key_input.h"
+#include "link_settings.h"
 #include "mdns.h"
 #include "net_info.h"
 #include "radio_ui.h"
@@ -84,9 +85,7 @@ static bool mdns_get_address(char *ip, size_t ip_size, char *iface, size_t iface
 
 static int mdns_get_http_port(void)
 {
-    servers_status servers;
-    servers_get_status(&servers);
-    return servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT;
+    return servers_http_port();
 }
 
 static int run_ui(const char *touch_path, const char *root, int http_port, int ftp_port)
@@ -115,10 +114,17 @@ static int run_ui(const char *touch_path, const char *root, int http_port, int f
         return -1;
     }
 
-    /* The file servers come up with the app, before the UI is interactive. */
+    /* The file servers come up with the app, before the UI is interactive.
+     * The settings drawer can keep any transport switched off between
+     * launches; everything is on by default. */
+    link_settings_init();
+    servers_configure(link_settings_enabled(LINK_HTTP), link_settings_enabled(LINK_FTP));
     servers_start(root, http_port, ftp_port);
-    /* Announce the HTTP service on the LAN (Bonjour/mDNS). */
+    /* Announce the HTTP service on the LAN (Bonjour/mDNS). The responder
+     * always registers its callbacks so the settings drawer can switch it
+     * back on; when the user keeps it off it is stopped again right away. */
     mdns_start(mdns_get_address, mdns_get_http_port);
+    mdns_set_enabled(link_settings_enabled(LINK_MDNS));
 
     lv_init();
     fbdev_init();

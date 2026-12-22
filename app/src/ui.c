@@ -6,7 +6,9 @@
 #include <unistd.h>
 
 #include "app.h"
+#include "link_settings.h"
 #include "localization.h"
+#include "mdns.h"
 #include "net_info.h"
 #include "qr.h"
 #include "radio_ui.h"
@@ -366,11 +368,15 @@ static void qr_refresh(const char *url)
     lv_obj_invalidate(qr_image);
 }
 
-/* Paints the HTTP/FTP pills: the selected one gets the yellow fill. */
+/* Paints the HTTP/FTP pills: the selected one gets the yellow fill; a pill
+ * for a server the user switched off reads dimmed. */
 static void update_qr_toggle(void)
 {
     lv_obj_t *pills[2] = {toggle_http, toggle_ftp};
     bool active[2] = {qr_show_http, !qr_show_http};
+    servers_status servers;
+    servers_get_status(&servers);
+    bool enabled[2] = {servers.http_enabled, servers.ftp_enabled};
     for (int i = 0; i < 2; ++i) {
         lv_obj_set_style_bg_color(pills[i],
                                   lv_color_hex(active[i] ? COL_ACCENT : COL_BG), 0);
@@ -378,7 +384,8 @@ static void update_qr_toggle(void)
         lv_obj_set_style_border_width(pills[i], active[i] ? 0 : 1, 0);
         lv_obj_t *label = lv_obj_get_child(pills[i], 0);
         lv_obj_set_style_text_color(label,
-                                    lv_color_hex(active[i] ? COL_INK : COL_MUTED), 0);
+                                    lv_color_hex(active[i]   ? COL_INK
+                                                   : enabled[i] ? COL_MUTED : COL_EDGE), 0);
     }
 }
 
@@ -469,7 +476,8 @@ static void refresh_qr(void)
     }
     servers_status servers;
     servers_get_status(&servers);
-    bool running = qr_show_http ? servers.http_running : servers.ftp_running;
+    bool enabled = qr_show_http ? servers.http_enabled : servers.ftp_enabled;
+    bool running = enabled && (qr_show_http ? servers.http_running : servers.ftp_running);
     if (running) {
         sad_hide();
         const char *url = qr_show_http ? http_url : ftp_url;
@@ -491,14 +499,18 @@ static void update_link_label(void)
 {
     servers_status servers;
     servers_get_status(&servers);
-    bool running = qr_show_http ? servers.http_running : servers.ftp_running;
+    bool enabled = qr_show_http ? servers.http_enabled : servers.ftp_enabled;
+    bool running = enabled && (qr_show_http ? servers.http_running : servers.ftp_running);
     if (running) {
         lv_label_set_text(wifi_text, qr_show_http ? http_url : ftp_url);
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_TEXT), 0);
     } else {
-        lv_label_set_text(wifi_text,
-                          qr_show_http ? T(HTTP_START_FAILED) : T(FTP_START_FAILED));
-        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_WARN), 0);
+        lv_label_set_text(wifi_text, enabled ? (qr_show_http ? T(HTTP_START_FAILED)
+                                                              : T(FTP_START_FAILED))
+                                             : (qr_show_http ? T(HTTP_DISABLED)
+                                                             : T(FTP_DISABLED)));
+        lv_obj_set_style_text_color(wifi_text,
+                                    lv_color_hex(enabled ? COL_WARN : COL_MUTED), 0);
     }
 }
 
@@ -590,7 +602,9 @@ static void update_connection(void)
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
         sad_hide();
         char note[224];
-        if (servers.http_running && servers.ftp_running)
+        if (!servers.http_enabled && !servers.ftp_enabled)
+            snprintf(note, sizeof(note), "%s", T(SERVERS_STOPPED));
+        else if (servers.http_running && servers.ftp_running)
             snprintf(note, sizeof(note), T(SERVERS_READY), servers.http_port,
                      servers.ftp_port);
         else if (servers.error[0])
@@ -665,13 +679,17 @@ static void update_speed(void)
 /* ------------------------------------------------------------------ */
 
 enum { DRAWER_HEIGHT = 360, DRAWER_COLUMNS = 2 };
-enum { DRAWER_VIEW_MAIN = 0, DRAWER_VIEW_LANGUAGE, DRAWER_VIEW_LAYOUTS };
+enum { DRAWER_VIEW_MAIN = 0, DRAWER_VIEW_LANGUAGE, DRAWER_VIEW_LAYOUTS, DRAWER_VIEW_LINKS };
 
 static lv_obj_t *drawer_shade, *drawer_panel, *drawer_title, *drawer_back_btn;
 static lv_obj_t *drawer_main, *drawer_language_view, *drawer_layouts_view;
-static lv_obj_t *drawer_language_label, *drawer_layouts_label;
+static lv_obj_t *drawer_links_view;
+static lv_obj_t *drawer_language_label, *drawer_layouts_label, *drawer_links_label;
 static lv_obj_t *drawer_language_btn[LANG_COUNT];
 static lv_obj_t *drawer_layout_btn[LANG_COUNT];
+static lv_obj_t *drawer_link_switch[LINK_COUNT];
+static lv_obj_t *drawer_link_label[LINK_COUNT];
+static lv_obj_t *drawer_link_desc[LINK_COUNT];
 static bool drawer_built;
 static bool drawer_shown;
 static int drawer_view = DRAWER_VIEW_MAIN;
@@ -832,6 +850,47 @@ static void update_drawer_layout_buttons(void)
         style_choice_button(drawer_layout_btn[i], text_keyboard_layout_selected((language_t)i));
 }
 
+/* Labels for the connection toggles, in the active language. */
+static const char *link_setting_text(int which)
+{
+    switch (which) {
+    case LINK_HTTP:
+        return T(HTTP_SERVER);
+    case LINK_FTP:
+        return T(FTP_SERVER);
+    default:
+        return T(LAN_DISCOVERY);
+    }
+}
+
+static void update_drawer_links(void)
+{
+    servers_status servers;
+    servers_get_status(&servers);
+    for (int i = 0; i < LINK_COUNT; ++i) {
+        bool on = link_settings_enabled(i);
+        if (drawer_link_label[i])
+            lv_label_set_text(drawer_link_label[i], link_setting_text(i));
+        if (drawer_link_desc[i]) {
+            char desc[128];
+            if (i == LINK_FTP)
+                snprintf(desc, sizeof(desc), T(FTP_SERVER_DESC),
+                         servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT);
+            else if (i == LINK_HTTP)
+                snprintf(desc, sizeof(desc), "%s", T(HTTP_SERVER_DESC));
+            else
+                snprintf(desc, sizeof(desc), "%s", T(LAN_DISCOVERY_DESC));
+            lv_label_set_text(drawer_link_desc[i], desc);
+        }
+        if (!drawer_link_switch[i])
+            continue;
+        if (on)
+            lv_obj_add_state(drawer_link_switch[i], LV_STATE_CHECKED);
+        else
+            lv_obj_clear_state(drawer_link_switch[i], LV_STATE_CHECKED);
+    }
+}
+
 static void drawer_refresh_language(void)
 {
     if (!drawer_built)
@@ -845,8 +904,11 @@ static void drawer_refresh_language(void)
     }
     if (drawer_layouts_label)
         fit_label_font(drawer_layouts_label, T(KEYBOARD_LAYOUTS), font_body, font_small, 244);
+    if (drawer_links_label)
+        fit_label_font(drawer_links_label, T(CONNECTIONS), font_body, font_small, 244);
     update_drawer_language_buttons();
     update_drawer_layout_buttons();
+    update_drawer_links();
 }
 
 /* Repaints everything that depends on the language or keyboard layout. */
@@ -889,6 +951,8 @@ static void drawer_update_title(void)
         text = T(LANGUAGE);
     else if (drawer_view == DRAWER_VIEW_LAYOUTS)
         text = T(KEYBOARD_LAYOUTS);
+    else if (drawer_view == DRAWER_VIEW_LINKS)
+        text = T(CONNECTIONS);
     fit_label_font(drawer_title, text, font_title, font_body, 236);
 }
 
@@ -909,6 +973,10 @@ static void drawer_set_view(int view)
         lv_obj_clear_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
+    if (view == DRAWER_VIEW_LINKS)
+        lv_obj_clear_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
     if (view == DRAWER_VIEW_MAIN)
         lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
     else
@@ -929,6 +997,7 @@ static void drawer_begin_pull(void)
     drawer_view = DRAWER_VIEW_MAIN;
     lv_obj_add_flag(drawer_language_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
     drawer_refresh_language();
@@ -992,6 +1061,72 @@ static void drawer_layouts_row_clicked(lv_event_t *e)
     (void)e;
     drawer_refresh_language();
     drawer_set_view(DRAWER_VIEW_LAYOUTS);
+}
+
+static void drawer_links_row_clicked(lv_event_t *e)
+{
+    (void)e;
+    update_drawer_links();
+    drawer_set_view(DRAWER_VIEW_LINKS);
+}
+
+static void drawer_link_clicked(lv_event_t *e)
+{
+    int which = (int)(intptr_t)lv_event_get_user_data(e);
+    bool on = !link_settings_enabled(which);
+    link_settings_set(which, on);
+    switch (which) {
+    case LINK_HTTP:
+        servers_set_http_enabled(on);
+        break;
+    case LINK_FTP:
+        servers_set_ftp_enabled(on);
+        break;
+    default:
+        mdns_set_enabled(on);
+        break;
+    }
+    update_drawer_links();
+    update_connection();
+    if (current_ip[0])
+        update_link_label();
+}
+
+/* Toggle row in the connections view: label left, switch right. Tapping the
+ * row flips the transport; the switch itself is visual only. */
+static lv_obj_t *drawer_switch_row(lv_obj_t *parent, lv_coord_t y, int which)
+{
+    lv_obj_t *row = lv_btn_create(parent);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(row, 264, 48);
+    lv_obj_set_pos(row, 48, y);
+    lv_obj_set_style_radius(row, 16, 0);
+    lv_obj_set_style_shadow_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_CARD_HI), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(row, drawer_link_clicked, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)which);
+    lv_obj_t *label = lv_label_create(row);
+    lv_label_set_text(label, "");
+    drawer_link_label[which] = label;
+    lv_obj_set_width(label, 190);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(label, font_body, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_align(label, LV_ALIGN_LEFT_MID, 24, 0);
+
+    lv_obj_t *sw = lv_switch_create(row);
+    drawer_link_switch[which] = sw;
+    lv_obj_set_size(sw, 56, 30);
+    lv_obj_align(sw, LV_ALIGN_RIGHT_MID, -22, 0);
+    lv_obj_clear_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(COL_STROKE), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(COL_ACCENT),
+                              LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(0xFFFFFF), LV_PART_KNOB);
+    return row;
 }
 
 static lv_obj_t *drawer_row(lv_obj_t *parent, lv_coord_t y, lv_event_cb_t cb, const char *text)
@@ -1069,6 +1204,14 @@ static void build_drawer(void)
     lv_obj_set_style_text_align(drawer_layouts_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(drawer_layouts_label, lv_color_hex(COL_TEXT), 0);
     lv_obj_center(drawer_layouts_label);
+    lv_obj_t *links_row = drawer_row(drawer_main, 224, drawer_links_row_clicked, "");
+    drawer_links_label = lv_label_create(links_row);
+    lv_label_set_text(drawer_links_label, "");
+    lv_obj_set_width(drawer_links_label, 244);
+    lv_label_set_long_mode(drawer_links_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(drawer_links_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(drawer_links_label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_center(drawer_links_label);
 
     drawer_language_view = drawer_view_container(drawer_panel);
     drawer_layouts_view = drawer_view_container(drawer_panel);
@@ -1084,6 +1227,20 @@ static void build_drawer(void)
     }
     lv_obj_add_flag(drawer_language_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
+
+    drawer_links_view = drawer_view_container(drawer_panel);
+    for (int i = 0; i < LINK_COUNT; ++i) {
+        drawer_switch_row(drawer_links_view, (lv_coord_t)(76 + i * 68), i);
+        lv_obj_t *desc = lv_label_create(drawer_links_view);
+        drawer_link_desc[i] = desc;
+        lv_obj_set_width(desc, 288);
+        lv_label_set_long_mode(desc, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(desc, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(desc, font_small, 0);
+        lv_obj_set_style_text_color(desc, lv_color_hex(COL_MUTED), 0);
+        lv_obj_set_pos(desc, 36, (lv_coord_t)(126 + i * 68));
+    }
+    lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *handle = lv_btn_create(drawer_panel);
     lv_obj_set_size(handle, 84, 28);

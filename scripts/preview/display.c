@@ -36,8 +36,16 @@ void radio_ui_refresh_language(void) {}
 /* ---- servers stub with a preview hook ---- */
 static servers_status stub_servers = {
     .http_running = true, .http_port = 8080,
-    .ftp_running = true, .ftp_port = 21, .error = ""};
+    .ftp_running = true, .ftp_port = 21,
+    .http_enabled = true, .ftp_enabled = true, .error = ""};
 
+void servers_configure(bool http_enabled, bool ftp_enabled)
+{
+    stub_servers.http_enabled = http_enabled;
+    stub_servers.ftp_enabled = ftp_enabled;
+    stub_servers.http_running = http_enabled;
+    stub_servers.ftp_running = ftp_enabled;
+}
 void servers_start(const char *root, int http_port, int ftp_port)
 {
     (void)root;
@@ -45,7 +53,18 @@ void servers_start(const char *root, int http_port, int ftp_port)
     stub_servers.ftp_port = ftp_port;
 }
 void servers_stop(void) {}
+void servers_set_http_enabled(bool enabled)
+{
+    stub_servers.http_enabled = enabled;
+    stub_servers.http_running = enabled;
+}
+void servers_set_ftp_enabled(bool enabled)
+{
+    stub_servers.ftp_enabled = enabled;
+    stub_servers.ftp_running = enabled;
+}
 void servers_get_status(servers_status *out) { *out = stub_servers; }
+int servers_http_port(void) { return stub_servers.http_port; }
 
 EXPORT void preview_set_servers(bool http, int http_port, bool ftp, int ftp_port,
                                 const char *error)

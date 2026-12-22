@@ -61,7 +61,8 @@ Both produce `app/build/tfcard/apps/fiio-disc-transmitter/` containing
 | `app/src/ui.c` | main screen: QR card, links, speed row, Wi-Fi row, exit dialog |
 | `app/src/http_server.c` | HTTP/1.1 server: GET/HEAD/PUT/DELETE/MKCOL/OPTIONS, Range, drag-&-drop upload page |
 | `app/src/ftp_server.c` | FTP server: PASV/PORT, LIST/NLST/MLSD, RETR/STOR, SIZE/MDTM, MKD/RMD/DELE, RNFR/RNTO |
-| `app/src/servers.c` | start/stop bundle with port fallbacks |
+| `app/src/servers.c` | start/stop bundle with port fallbacks and per-server runtime switches |
+| `app/src/link_settings.c` | persisted on/off switches for HTTP, FTP and mDNS (settings drawer, all on by default) |
 | `app/src/transfer_stats.c` | mutex-guarded byte counters for the live speed |
 | `app/src/qr.c` | own QR encoder (byte mode, ECC M, versions 1–10, 8 masks) |
 | `app/src/pathutil.c` | chroot-safe path resolution (`..` clamp + realpath) |

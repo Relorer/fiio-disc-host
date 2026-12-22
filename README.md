@@ -47,7 +47,10 @@ root is refused (HTTP 403 / FTP 550).
 
 The settings drawer (swipe down from the top) mirrors the Podcasts app:
 interface language (10 languages incl. CJK) and on-screen keyboard layouts;
-the choice persists on the card. Tapping the vertical version number on the
+the choice persists on the card. A **Connections** section switches each
+transport on or off — HTTP server, FTP server and mDNS LAN discovery (all
+enabled by default; the state persists on the card too). Tapping the vertical
+version number on the
 right opens the **Updates** page: GitHub release check
 (`Relorer/fiio-disc-transmitter`), release list and install with progress
 (download → SHA-256 verify → replace the binary, keeping a backup).

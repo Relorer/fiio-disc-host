@@ -125,22 +125,27 @@ def main():
         frame = step(60) or frame
     save("08-drawer-language", frame)
 
+    lib.preview_drawer(1, 3)
+    for _ in range(20):
+        frame = step(60) or frame
+    save("09-drawer-connections", frame)
+
     lib.preview_drawer(0, -1)
     for _ in range(20):
         frame = step(60) or frame
-    save("09-drawer-closed", frame)
+    save("10-drawer-closed", frame)
 
     # Updates page (opened through the PREVIEW hook; the demo backend lists
     # fake releases because the preview build has no libcurl).
     lib.preview_updates(1, -1)
     for _ in range(8):
         frame = step(60) or frame
-    save("10-updates", frame)
+    save("11-updates", frame)
 
     lib.preview_updates(1, 0)
     for _ in range(8):
         frame = step(60) or frame
-    save("11-updates-release", frame)
+    save("12-updates-release", frame)
 
     lib.preview_updates(0, -1)
     for _ in range(4):
@@ -148,13 +153,13 @@ def main():
     lib.preview_updates(0, -1)
     for _ in range(8):
         frame = step(60) or frame
-    save("12-back-to-main", frame)
+    save("13-back-to-main", frame)
 
     # Exit confirmation dialog (repo's dark palette).
     lib.preview_exit(1)
     for _ in range(8):
         frame = step(60) or frame
-    save("13-exit-dialog", frame)
+    save("14-exit-dialog", frame)
     lib.preview_exit(0)
     for _ in range(4):
         frame = step(60) or frame
