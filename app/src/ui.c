@@ -96,6 +96,7 @@ static bool servers_failed;
 static void navigate_back(lv_event_t *event);
 static void qr_toggle_clicked(lv_event_t *event);
 static void update_qr_toggle(void);
+static bool drawer_back_action(void);
 
 static lv_obj_t *new_screen(void)
 {
@@ -554,6 +555,333 @@ static void update_speed(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Settings drawer: shade pulled down from the top edge                */
+/* ------------------------------------------------------------------ */
+
+enum { DRAWER_HEIGHT = 360 };
+enum { DRAWER_VIEW_MAIN = 0, DRAWER_VIEW_ABOUT };
+
+static lv_obj_t *drawer_shade, *drawer_panel, *drawer_title, *drawer_back_btn;
+static lv_obj_t *drawer_main, *drawer_about;
+static lv_obj_t *drawer_about_root, *drawer_about_http, *drawer_about_ftp;
+static bool drawer_built;
+static bool drawer_shown;
+static int drawer_view = DRAWER_VIEW_MAIN;
+static int drawer_offset;
+
+static void drawer_set_offset_value(int offset)
+{
+    if (offset < 0)
+        offset = 0;
+    if (offset > DRAWER_HEIGHT)
+        offset = DRAWER_HEIGHT;
+    drawer_offset = offset;
+    lv_obj_set_y(drawer_panel, offset - DRAWER_HEIGHT);
+    lv_obj_set_style_bg_opa(drawer_shade, (lv_opa_t)(offset * 150 / DRAWER_HEIGHT), 0);
+}
+
+static void drawer_anim_exec(void *object, int32_t value)
+{
+    (void)object;
+    drawer_set_offset_value((int)value);
+}
+
+static void drawer_anim_ready(lv_anim_t *animation)
+{
+    (void)animation;
+    if (!drawer_shown) {
+        lv_obj_add_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void drawer_animate(bool open, bool instant)
+{
+    if (!drawer_built)
+        return;
+    if (instant) {
+        lv_anim_del(drawer_panel, drawer_anim_exec);
+        drawer_shown = open;
+        if (open) {
+            lv_obj_clear_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
+            drawer_set_offset_value(DRAWER_HEIGHT);
+        } else {
+            drawer_set_offset_value(0);
+            lv_obj_add_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    int target = open ? DRAWER_HEIGHT : 0;
+    lv_anim_del(drawer_panel, drawer_anim_exec);
+    lv_obj_clear_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
+    drawer_shown = open;
+    if (drawer_offset == target) {
+        drawer_set_offset_value(target);
+        if (!open) {
+            lv_obj_add_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, drawer_panel);
+    lv_anim_set_exec_cb(&animation, drawer_anim_exec);
+    lv_anim_set_values(&animation, drawer_offset, target);
+    lv_anim_set_time(&animation, 220);
+    lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
+    lv_anim_set_ready_cb(&animation, drawer_anim_ready);
+    lv_anim_start(&animation);
+}
+
+static void drawer_refresh_about(void)
+{
+    if (!drawer_built)
+        return;
+    servers_status servers;
+    servers_get_status(&servers);
+    char line[96];
+    snprintf(line, sizeof(line), "Share root: %s", APP_SHARE_ROOT);
+    lv_label_set_text(drawer_about_root, line);
+    snprintf(line, sizeof(line), "HTTP :%d  %s", servers.http_port,
+             servers.http_running ? "running" : "failed");
+    lv_label_set_text(drawer_about_http, line);
+    snprintf(line, sizeof(line), "FTP :%d  %s", servers.ftp_port,
+             servers.ftp_running ? "running" : "failed");
+    lv_label_set_text(drawer_about_ftp, line);
+}
+
+static void drawer_update_title(void)
+{
+    if (!drawer_title)
+        return;
+    lv_label_set_text(drawer_title,
+                      drawer_view == DRAWER_VIEW_ABOUT ? "About" : "Settings");
+}
+
+static void drawer_set_view(int view)
+{
+    drawer_view = view;
+    if (!drawer_built)
+        return;
+    if (view == DRAWER_VIEW_MAIN)
+        lv_obj_clear_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
+    if (view == DRAWER_VIEW_ABOUT) {
+        lv_obj_clear_flag(drawer_about, LV_OBJ_FLAG_HIDDEN);
+        drawer_refresh_about();
+    } else {
+        lv_obj_add_flag(drawer_about, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (view == DRAWER_VIEW_MAIN)
+        lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_clear_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
+    drawer_update_title();
+}
+
+static void drawer_begin_pull(void)
+{
+    if (!drawer_built)
+        return;
+    lv_anim_del(drawer_panel, drawer_anim_exec);
+    lv_obj_clear_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
+    drawer_set_offset_value(0);
+    drawer_shown = true;
+    drawer_view = DRAWER_VIEW_MAIN;
+    lv_obj_add_flag(drawer_about, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
+    drawer_update_title();
+}
+
+static bool drawer_drag_should_open(bool opening, int dy, uint32_t elapsed)
+{
+    int moved = opening ? dy : -dy;
+    if (elapsed < 1)
+        elapsed = 1;
+    bool flick = moved >= 32 && (long)moved * 1000 / (long)elapsed >= 600;
+    if (opening)
+        return drawer_offset * 2 >= DRAWER_HEIGHT || flick;
+    return drawer_offset * 2 >= DRAWER_HEIGHT && !flick;
+}
+
+static void drawer_finish_drag(bool open)
+{
+    drawer_animate(open, false);
+}
+
+static void drawer_shade_clicked(lv_event_t *e)
+{
+    (void)e;
+    drawer_animate(false, false);
+}
+
+static void drawer_handle_clicked(lv_event_t *e)
+{
+    (void)e;
+    drawer_animate(false, false);
+}
+
+static void drawer_back_clicked(lv_event_t *e)
+{
+    (void)e;
+    drawer_set_view(DRAWER_VIEW_MAIN);
+}
+
+static bool drawer_back_action(void)
+{
+    if (!drawer_shown)
+        return false;
+    if (drawer_view != DRAWER_VIEW_MAIN) {
+        drawer_set_view(DRAWER_VIEW_MAIN);
+        return true;
+    }
+    drawer_animate(false, false);
+    return true;
+}
+
+static void drawer_wifi_row_clicked(lv_event_t *e)
+{
+    (void)e;
+    drawer_animate(false, false);
+    radio_ui_open(main_screen, font_body);
+}
+
+static void drawer_about_row_clicked(lv_event_t *e)
+{
+    (void)e;
+    drawer_set_view(DRAWER_VIEW_ABOUT);
+}
+
+static void drawer_row(lv_obj_t *parent, lv_coord_t y, lv_event_cb_t cb, const char *text)
+{
+    lv_obj_t *row = lv_btn_create(parent);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(row, 264, 48);
+    lv_obj_set_pos(row, 48, y);
+    lv_obj_set_style_radius(row, 16, 0);
+    lv_obj_set_style_shadow_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_CARD_HI), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *label = lv_label_create(row);
+    lv_label_set_text(label, text);
+    lv_obj_set_width(label, 244);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(label, font_body, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_center(label);
+}
+
+static lv_obj_t *drawer_view_container(lv_obj_t *parent)
+{
+    lv_obj_t *view = lv_obj_create(parent);
+    lv_obj_remove_style_all(view);
+    lv_obj_set_size(view, 360, DRAWER_HEIGHT);
+    lv_obj_set_pos(view, 0, 0);
+    lv_obj_clear_flag(view, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return view;
+}
+
+static lv_obj_t *drawer_info_label(lv_obj_t *parent, lv_coord_t y)
+{
+    lv_obj_t *label = lv_label_create(parent);
+    lv_label_set_text(label, "");
+    lv_obj_set_width(label, 300);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(label, font_small, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(COL_MUTED), 0);
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
+    return label;
+}
+
+static void build_drawer(void)
+{
+    lv_obj_t *layer = lv_layer_top();
+
+    drawer_shade = lv_obj_create(layer);
+    lv_obj_remove_style_all(drawer_shade);
+    lv_obj_set_size(drawer_shade, 360, 360);
+    lv_obj_set_pos(drawer_shade, 0, 0);
+    lv_obj_set_style_bg_color(drawer_shade, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(drawer_shade, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(drawer_shade, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(drawer_shade, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(drawer_shade, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(drawer_shade, drawer_shade_clicked, LV_EVENT_CLICKED, NULL);
+
+    drawer_panel = lv_obj_create(layer);
+    lv_obj_remove_style_all(drawer_panel);
+    lv_obj_set_size(drawer_panel, 360, DRAWER_HEIGHT);
+    lv_obj_set_pos(drawer_panel, 0, -DRAWER_HEIGHT);
+    lv_obj_set_style_bg_color(drawer_panel, lv_color_hex(COL_CARD), 0);
+    lv_obj_set_style_bg_opa(drawer_panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(drawer_panel, 44, 0);
+    lv_obj_clear_flag(drawer_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
+
+    drawer_main = drawer_view_container(drawer_panel);
+    drawer_row(drawer_main, 108, drawer_wifi_row_clicked, "Wi-Fi settings");
+    drawer_row(drawer_main, 166, drawer_about_row_clicked, "About");
+
+    drawer_about = drawer_view_container(drawer_panel);
+    drawer_about_root = drawer_info_label(drawer_about, 130);
+    drawer_about_http = drawer_info_label(drawer_about, 170);
+    drawer_about_ftp = drawer_info_label(drawer_about, 210);
+    lv_obj_add_flag(drawer_about, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *handle = lv_btn_create(drawer_panel);
+    lv_obj_set_size(handle, 84, 28);
+    lv_obj_align(handle, LV_ALIGN_TOP_MID, 0, 4);
+    lv_obj_set_style_bg_opa(handle, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_shadow_width(handle, 0, 0);
+    lv_obj_set_style_pad_all(handle, 0, 0);
+    lv_obj_add_event_cb(handle, drawer_handle_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *grip = lv_obj_create(handle);
+    lv_obj_remove_style_all(grip);
+    lv_obj_clear_flag(grip, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(grip, 36, 4);
+    lv_obj_set_style_radius(grip, 2, 0);
+    lv_obj_set_style_bg_color(grip, lv_color_hex(COL_EDGE), 0);
+    lv_obj_set_style_bg_opa(grip, LV_OPA_COVER, 0);
+    lv_obj_center(grip);
+
+    drawer_title = lv_label_create(drawer_panel);
+    lv_obj_set_width(drawer_title, 236);
+    lv_label_set_long_mode(drawer_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(drawer_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(drawer_title, lv_color_hex(COL_TEXT), 0);
+    lv_obj_align(drawer_title, LV_ALIGN_TOP_MID, 0, 34);
+
+    drawer_back_btn = lv_btn_create(drawer_panel);
+    lv_obj_set_size(drawer_back_btn, 40, 40);
+    lv_obj_align(drawer_back_btn, LV_ALIGN_TOP_LEFT, 8, 6);
+    lv_obj_set_style_bg_opa(drawer_back_btn, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_shadow_width(drawer_back_btn, 0, 0);
+    lv_obj_set_style_pad_all(drawer_back_btn, 0, 0);
+    lv_obj_add_event_cb(drawer_back_btn, drawer_back_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *back_label = lv_label_create(drawer_back_btn);
+    lv_label_set_text(back_label, LV_SYMBOL_LEFT);
+    lv_obj_set_style_text_color(back_label, lv_color_hex(COL_EDGE), 0);
+    lv_obj_center(back_label);
+    lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
+
+    drawer_built = true;
+    drawer_shown = false;
+    drawer_view = DRAWER_VIEW_MAIN;
+    drawer_set_view(DRAWER_VIEW_MAIN);
+}
+
+/* ------------------------------------------------------------------ */
 /* Exit dialog                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -572,6 +900,8 @@ static void confirm_exit(lv_event_t *event)
 static void navigate_back(lv_event_t *event)
 {
     (void)event;
+    if (drawer_back_action())
+        return;
     if (exit_shade && !lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN)) {
         cancel_exit(NULL);
         return;
@@ -673,9 +1003,18 @@ void ui_configure_pointer(lv_disp_t *display, lv_indev_drv_t *driver)
 
 void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 {
+    enum {
+        TOP_ZONE = 46,
+        MAX_VERTICAL_DRIFT = 32,
+        DRAWER_DRAG_NONE = 0,
+        DRAWER_DRAG_OPEN,
+        DRAWER_DRAG_CLOSE,
+    };
     static bool pressed;
-    static bool from_edge, consumed;
+    static bool from_edge, from_top, consumed;
     static lv_point_t start;
+    static int drawer_drag, drawer_drag_origin;
+    static uint32_t press_tick;
 
     lv_point_t point = data->point;
 
@@ -688,23 +1027,82 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
     if (data->state == LV_INDEV_STATE_PRESSED) {
         if (!pressed) {
             start = point;
+            press_tick = lv_tick_get();
             consumed = false;
+            drawer_drag = DRAWER_DRAG_NONE;
+            drawer_drag_origin = 0;
             int x = point.x - 180;
             int y = point.y - 180;
             int inner_radius = 180 - EDGE_WIDTH;
-            from_edge = point.x < 60 && x * x + y * y >= inner_radius * inner_radius;
+            from_edge = !drawer_shown && point.x < 60 &&
+                        x * x + y * y >= inner_radius * inner_radius;
+            from_top = !drawer_shown &&
+                       lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN) &&
+                       point.y <= TOP_ZONE && abs(point.x - 180) <= 125;
         }
         int distance = point.x - start.x;
-        if (from_edge && !consumed && distance > 8)
-            lv_indev_wait_release(lv_indev_get_act());
-        if (!consumed && from_edge && distance >= BACK_SWIPE) {
-            navigate_back(NULL);
-            consumed = true;
+        int dy = point.y - start.y;
+        if (drawer_drag == DRAWER_DRAG_OPEN) {
+            drawer_set_offset_value(dy);
+        } else if (drawer_drag == DRAWER_DRAG_CLOSE) {
+            drawer_set_offset_value(drawer_drag_origin + dy);
+        } else if (drawer_shown) {
+            if (start.y < DRAWER_HEIGHT && dy <= -DRAG_THRESHOLD &&
+                abs(dy) > abs(distance)) {
+                lv_indev_wait_release(lv_indev_get_act());
+                drawer_drag = DRAWER_DRAG_CLOSE;
+                drawer_drag_origin = drawer_offset;
+                drawer_set_offset_value(drawer_drag_origin + dy);
+            }
+        } else if (from_top && !consumed) {
+            if (dy >= DRAG_THRESHOLD && dy > abs(distance)) {
+                lv_indev_wait_release(lv_indev_get_act());
+                drawer_drag = DRAWER_DRAG_OPEN;
+                drawer_drag_origin = 0;
+                from_edge = false;
+                drawer_begin_pull();
+                drawer_set_offset_value(dy);
+            }
+        }
+        if (drawer_drag == DRAWER_DRAG_NONE && from_edge && !consumed) {
+            if (distance > 8)
+                lv_indev_wait_release(lv_indev_get_act());
+            if (distance >= BACK_SWIPE) {
+                navigate_back(NULL);
+                consumed = true;
+            }
         }
         pressed = true;
     } else {
+        uint32_t gesture_elapsed = lv_tick_elaps(press_tick);
+        if (drawer_drag == DRAWER_DRAG_OPEN || drawer_drag == DRAWER_DRAG_CLOSE) {
+            int dy = point.y - start.y;
+            bool opening = drawer_drag == DRAWER_DRAG_OPEN;
+            drawer_set_offset_value(opening ? dy : drawer_drag_origin + dy);
+            drawer_finish_drag(drawer_drag_should_open(opening, dy, gesture_elapsed));
+        } else if (pressed && !consumed) {
+            int distance = point.x - start.x;
+            int dy = point.y - start.y;
+            bool vertical = abs(dy) > abs(distance);
+            if (drawer_shown && dy <= -DRAG_THRESHOLD * 3 && vertical) {
+                lv_indev_wait_release(lv_indev_get_act());
+                drawer_drag_origin = drawer_offset;
+                drawer_set_offset_value(drawer_drag_origin + dy);
+                drawer_finish_drag(drawer_drag_should_open(false, dy, gesture_elapsed));
+            } else if (!drawer_shown && from_top && dy >= DRAG_THRESHOLD * 3 && vertical) {
+                lv_indev_wait_release(lv_indev_get_act());
+                from_edge = false;
+                drawer_begin_pull();
+                drawer_set_offset_value(dy);
+                drawer_finish_drag(drawer_drag_should_open(true, dy, gesture_elapsed));
+            } else if (from_edge && abs(dy) <= MAX_VERTICAL_DRIFT &&
+                       distance >= BACK_SWIPE) {
+                navigate_back(NULL);
+            }
+        }
         pressed = false;
         from_edge = false;
+        from_top = false;
         consumed = false;
     }
 }
@@ -713,12 +1111,25 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
 
+/* PREVIEW-only hook: deterministic drawer control for the Windows preview
+ * (the synthetic pointer cannot reproduce evdev timing around
+ * lv_indev_wait_release). Not compiled into the firmware build. */
+#ifdef PREVIEW
+void ui_preview_drawer(int open, int view)
+{
+    drawer_animate(open != 0, true);
+    if (view >= 0)
+        drawer_set_view(view);
+}
+#endif
+
 void ui_create(void)
 {
     init_fonts();
     build_main_screen();
     build_exit_dialog();
     status_bar_create();
+    build_drawer();
     lv_scr_load(main_screen);
     update_connection();
     radio_ui_restore_wifi(main_screen, font_body);

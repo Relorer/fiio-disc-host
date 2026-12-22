@@ -111,6 +111,23 @@ def main():
         frame = step(100) or frame
     save("06-ftp-tab", frame)
 
+    # Settings drawer: opened through the PREVIEW hook (deterministic),
+    # then its About view, then closed again.
+    lib.preview_drawer(1, -1)
+    for _ in range(20):
+        frame = step(60) or frame
+    save("07-drawer", frame)
+
+    lib.preview_drawer(1, 1)
+    for _ in range(20):
+        frame = step(60) or frame
+    save("08-drawer-about", frame)
+
+    lib.preview_drawer(0, -1)
+    for _ in range(20):
+        frame = step(60) or frame
+    save("09-drawer-closed", frame)
+
     print(f"saved {saved} screenshots to {SHOTS}")
     return 0
 

@@ -148,3 +148,11 @@ EXPORT void preview_scroll(int delta)
 }
 
 EXPORT int preview_done(void) { return app_exiting(); }
+
+#ifdef PREVIEW
+void ui_preview_drawer(int open, int view);
+EXPORT void preview_drawer(int open, int view)
+{
+    ui_preview_drawer(open, view);
+}
+#endif

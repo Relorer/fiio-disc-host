@@ -28,7 +28,7 @@ def build():
     os.environ["PATH"] = str(gcc.parent) + os.pathsep + os.environ["PATH"]
     if not gcc.exists() or not (LV / "lvgl.h").exists() or not (FT / "src").exists():
         raise SystemExit("Install MSYS2 UCRT64 GCC and restore the local sdk/third_party sources.")
-    flags = ["-std=gnu11", "-O1", "-DLV_CONF_INCLUDE_SIMPLE",
+    flags = ["-std=gnu11", "-O1", "-DLV_CONF_INCLUDE_SIMPLE", "-DPREVIEW",
              "-I" + str(SRC), "-I" + str(FT / "include"), "-I" + str(LV / "src"),
              "-I" + str(SDK / "lvgl/include")]
     ft_files = re.findall(r"^  (src/\w+/\w+\.c)$", (FT / "CMakeLists.txt").read_text(), re.M)
