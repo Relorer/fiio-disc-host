@@ -74,6 +74,14 @@ jobs:
           else
               git log --no-merges --format='- %s' -30 > "$RUNNER_TEMP/changes.md"
           fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              # Re-run on an existing tag (e.g. after a history rewrite):
+              # refresh the assets instead of failing on the existing release.
+              gh release upload "$GITHUB_REF_NAME" \
+                "$GITHUB_WORKSPACE/fiio-disc-transferer.zip" \
+                "$GITHUB_WORKSPACE/fiio-disc-transferer-fw273-v1.bin" --clobber
+              exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/fiio-disc-transferer.zip" \
             "$GITHUB_WORKSPACE/fiio-disc-transferer-fw273-v1.bin" \
             --title "fiio-disc-transferer $GITHUB_REF_NAME" \
