@@ -69,6 +69,7 @@ Both produce `app/build/tfcard/apps/fiio-disc-transmitter/` containing
 | `app/src/radio_ui.c`, `disc-demo.sh` | Wi-Fi helper port (firmware 2.73) |
 | `app/src/localization.c`, `text_keyboard.c` | 10-language UI + per-language keyboard layouts (podcasts port) |
 | `app/src/updates_backend.c` | GitHub releases check/install backend (libcurl on device, demo releases otherwise) |
+| `app/src/mdns.c` | minimal mDNS responder: the player shows up on the LAN as «FiiO Transmitter» (`_http._tcp`, `fiio-transmitter.local`) |
 | `app/compat/v273/` | firmware startup shim |
 | `scripts/preview/` | Windows LVGL preview (stub display + hooks) |
 | `scripts/tests/` | QR and server host tests |
@@ -97,7 +98,10 @@ Both produce `app/build/tfcard/apps/fiio-disc-transmitter/` containing
   with Python's `zipfile`).
 - **Web page screenshots:** `python scripts/preview/capture_web.py` starts
   the native server in WSL against a fixture share and saves `preview/web-*.png`
-  (listing, folder, selection state) via headless Edge.
+  (listing, folder, selection, grid states) via headless Edge.
+- **mDNS:** `bash scripts/tests/run_mdns_test.sh` (WSL) runs the responder
+  with a fake address and validates the multicast PTR answer (instance name,
+  SRV port, A record) with a raw DNS query.
 
 ## Windows LVGL preview
 

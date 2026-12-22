@@ -1,5 +1,7 @@
 #include "app.h"
 #include "key_input.h"
+#include "mdns.h"
+#include "net_info.h"
 #include "radio_ui.h"
 #include "screen_control.h"
 #include "servers.h"
@@ -74,6 +76,19 @@ static void read_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
     ui_handle_touch(driver, data);
 }
 
+/* mDNS callbacks: the current address/interface and the live HTTP port. */
+static bool mdns_get_address(char *ip, size_t ip_size, char *iface, size_t iface_size)
+{
+    return net_info_ipv4(ip, ip_size, iface, iface_size);
+}
+
+static int mdns_get_http_port(void)
+{
+    servers_status servers;
+    servers_get_status(&servers);
+    return servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT;
+}
+
 static int run_ui(const char *touch_path, const char *root, int http_port, int ftp_port)
 {
     int result = -1;
@@ -102,6 +117,8 @@ static int run_ui(const char *touch_path, const char *root, int http_port, int f
 
     /* The file servers come up with the app, before the UI is interactive. */
     servers_start(root, http_port, ftp_port);
+    /* Announce the HTTP service on the LAN (Bonjour/mDNS). */
+    mdns_start(mdns_get_address, mdns_get_http_port);
 
     lv_init();
     fbdev_init();
@@ -165,6 +182,7 @@ cleanup:
     radio_ui_close();
     key_input_close();
     ui_destroy();
+    mdns_stop();
     servers_stop();
     evdev_close();
     fbdev_exit();

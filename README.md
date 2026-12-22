@@ -37,6 +37,7 @@ without unplugging anything.
 | Upload | Drag files onto the browser page (HTTP PUT), or `curl -T file.mp3 http://<ip>:8080/` |
 | FTP access | `ftp://<player-ip>:21/` — any username/password is accepted |
 | Speed | Shown on the player screen while a transfer is running |
+| LAN discovery | mDNS announcement: the player appears as «FiiO Transmitter» (`fiio-transmitter.local`) in Bonjour apps and service browsers |
 
 Uploads are written to a `.part` file first and renamed on completion, so a
 reader never sees a half-written file. Directory traversal outside the card
