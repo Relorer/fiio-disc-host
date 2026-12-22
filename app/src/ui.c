@@ -687,7 +687,7 @@ static lv_obj_t *drawer_links_view;
 static lv_obj_t *drawer_language_label, *drawer_layouts_label, *drawer_links_label;
 static lv_obj_t *drawer_language_btn[LANG_COUNT];
 static lv_obj_t *drawer_layout_btn[LANG_COUNT];
-static lv_obj_t *drawer_link_switch[LINK_COUNT];
+static lv_obj_t *drawer_link_card_obj[LINK_COUNT];
 static lv_obj_t *drawer_link_label[LINK_COUNT];
 static lv_obj_t *drawer_link_desc[LINK_COUNT];
 static bool drawer_built;
@@ -869,8 +869,11 @@ static void update_drawer_links(void)
     servers_get_status(&servers);
     for (int i = 0; i < LINK_COUNT; ++i) {
         bool on = link_settings_enabled(i);
-        if (drawer_link_label[i])
+        if (drawer_link_label[i]) {
             lv_label_set_text(drawer_link_label[i], link_setting_text(i));
+            lv_obj_set_style_text_color(drawer_link_label[i],
+                                        lv_color_hex(on ? COL_TEXT : COL_EDGE), 0);
+        }
         if (drawer_link_desc[i]) {
             char desc[128];
             if (i == LINK_FTP)
@@ -881,13 +884,18 @@ static void update_drawer_links(void)
             else
                 snprintf(desc, sizeof(desc), "%s", T(LAN_DISCOVERY_DESC));
             lv_label_set_text(drawer_link_desc[i], desc);
+            lv_obj_set_style_text_color(drawer_link_desc[i],
+                                        lv_color_hex(on ? COL_MUTED : COL_EDGE), 0);
         }
-        if (!drawer_link_switch[i])
+        if (!drawer_link_card_obj[i])
             continue;
-        if (on)
-            lv_obj_add_state(drawer_link_switch[i], LV_STATE_CHECKED);
-        else
-            lv_obj_clear_state(drawer_link_switch[i], LV_STATE_CHECKED);
+        /* Enabled: bright white plate. Disabled: dimmed back, recessed. */
+        lv_obj_t *card = drawer_link_card_obj[i];
+        lv_obj_set_style_bg_color(card, lv_color_hex(on ? COL_BG : 0xEDEAC9), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(on ? COL_CARD_HI : 0xE6E3C2),
+                                  LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(card, on ? 0 : 1, 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(COL_STROKE), 0);
     }
 }
 
@@ -1092,41 +1100,37 @@ static void drawer_link_clicked(lv_event_t *e)
         update_link_label();
 }
 
-/* Toggle row in the connections view: label left, switch right. Tapping the
- * row flips the transport; the switch itself is visual only. */
-static lv_obj_t *drawer_switch_row(lv_obj_t *parent, lv_coord_t y, int which)
+/* Toggle card in the connections view: the whole plate is the switch. An
+ * enabled transport gets a bright card, a disabled one is dimmed back. */
+static lv_obj_t *drawer_link_card(lv_obj_t *parent, lv_coord_t y, int which)
 {
-    lv_obj_t *row = lv_btn_create(parent);
-    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    lv_obj_set_size(row, 264, 48);
-    lv_obj_set_pos(row, 48, y);
-    lv_obj_set_style_radius(row, 16, 0);
-    lv_obj_set_style_shadow_width(row, 0, 0);
-    lv_obj_set_style_pad_all(row, 0, 0);
-    lv_obj_set_style_bg_color(row, lv_color_hex(COL_BG), 0);
-    lv_obj_set_style_bg_color(row, lv_color_hex(COL_CARD_HI), LV_STATE_PRESSED);
-    lv_obj_add_event_cb(row, drawer_link_clicked, LV_EVENT_CLICKED,
+    lv_obj_t *card = lv_btn_create(parent);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(card, 264, 62);
+    lv_obj_set_pos(card, 48, y);
+    lv_obj_set_style_radius(card, 18, 0);
+    lv_obj_set_style_shadow_width(card, 0, 0);
+    lv_obj_set_style_pad_all(card, 0, 0);
+    lv_obj_add_event_cb(card, drawer_link_clicked, LV_EVENT_CLICKED,
                         (void *)(intptr_t)which);
-    lv_obj_t *label = lv_label_create(row);
+
+    lv_obj_t *label = lv_label_create(card);
     lv_label_set_text(label, "");
     drawer_link_label[which] = label;
-    lv_obj_set_width(label, 190);
+    lv_obj_set_width(label, 240);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(label, font_body, 0);
-    lv_obj_set_style_text_color(label, lv_color_hex(COL_TEXT), 0);
-    lv_obj_align(label, LV_ALIGN_LEFT_MID, 24, 0);
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 10);
 
-    lv_obj_t *sw = lv_switch_create(row);
-    drawer_link_switch[which] = sw;
-    lv_obj_set_size(sw, 56, 30);
-    lv_obj_align(sw, LV_ALIGN_RIGHT_MID, -22, 0);
-    lv_obj_clear_flag(sw, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(sw, lv_color_hex(COL_STROKE), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(sw, lv_color_hex(COL_ACCENT),
-                              LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(sw, lv_color_hex(0xFFFFFF), LV_PART_KNOB);
-    return row;
+    lv_obj_t *desc = lv_label_create(card);
+    drawer_link_desc[which] = desc;
+    lv_obj_set_width(desc, 240);
+    lv_label_set_long_mode(desc, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(desc, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(desc, font_small, 0);
+    lv_obj_align(desc, LV_ALIGN_BOTTOM_MID, 0, -9);
+    return card;
 }
 
 static lv_obj_t *drawer_row(lv_obj_t *parent, lv_coord_t y, lv_event_cb_t cb, const char *text)
@@ -1229,17 +1233,9 @@ static void build_drawer(void)
     lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_links_view = drawer_view_container(drawer_panel);
-    for (int i = 0; i < LINK_COUNT; ++i) {
-        drawer_switch_row(drawer_links_view, (lv_coord_t)(76 + i * 68), i);
-        lv_obj_t *desc = lv_label_create(drawer_links_view);
-        drawer_link_desc[i] = desc;
-        lv_obj_set_width(desc, 288);
-        lv_label_set_long_mode(desc, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(desc, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_font(desc, font_small, 0);
-        lv_obj_set_style_text_color(desc, lv_color_hex(COL_MUTED), 0);
-        lv_obj_set_pos(desc, 36, (lv_coord_t)(126 + i * 68));
-    }
+    for (int i = 0; i < LINK_COUNT; ++i)
+        drawer_link_card_obj[i] = drawer_link_card(drawer_links_view,
+                                                   (lv_coord_t)(76 + i * 70), i);
     lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *handle = lv_btn_create(drawer_panel);
