@@ -67,6 +67,8 @@ Both produce `app/build/tfcard/apps/fiio-disc-transferer/` containing
 | `app/src/pathutil.c` | chroot-safe path resolution (`..` clamp + realpath) |
 | `app/src/net_info.c` | WLAN IPv4 discovery (`getifaddrs`, prefers wlan0) |
 | `app/src/radio_ui.c`, `disc-demo.sh` | Wi-Fi helper port (firmware 2.73) |
+| `app/src/localization.c`, `text_keyboard.c` | 10-language UI + per-language keyboard layouts (podcasts port) |
+| `app/src/updates_backend.c` | GitHub releases check/install backend (libcurl on device, demo releases otherwise) |
 | `app/compat/v273/` | firmware startup shim |
 | `scripts/preview/` | Windows LVGL preview (stub display + hooks) |
 | `scripts/tests/` | QR and server host tests |
@@ -97,8 +99,14 @@ player storage) and shows it in a 360×360 window with zoom and PNG capture
 (F12). Requires MSYS2 UCRT64 gcc (`C:\msys64\ucrt64`) and Pillow.
 `python scripts/preview/capture.py` saves headless screenshots of every
 state (idle, live speed, servers down, no Wi-Fi) to `preview/`.
-Hooks: `preview_set_ip`, `preview_set_servers`, `preview_push_speed`
-(declare `argtypes` in ctypes — plain `str` args get passed as `wchar_t*`).
+Hooks: `preview_set_ip`, `preview_set_servers`, `preview_push_speed`,
+`preview_drawer(open, view)`, `preview_updates(open, release)` (declare
+`argtypes` in ctypes — plain `str` args get passed as `wchar_t*`). The
+preview builds without libcurl, so the updates page runs on the demo backend
+with fake releases. The device build (`build_v273.sh`) defines
+`UPDATES_HAVE_CURL`, links the firmware `libcurl.so.4` (same set as the
+podcasts backend) and ships `/etc/ssl/certs/ca-certificates.crt` into the
+package for TLS.
 
 ## Check on the player
 

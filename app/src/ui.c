@@ -15,6 +15,7 @@
 #include "text_keyboard.h"
 #include "theme.h"
 #include "transfer_stats.h"
+#include "updates_backend.h"
 
 /* ------------------------------------------------------------------ */
 /* Fonts                                                               */
@@ -37,6 +38,8 @@ static void init_fonts(void)
 {
 #ifdef _WIN32
     const char *path = getenv("TRANSFER_PREVIEW_FONT");
+    if (!path || !*path || access(path, R_OK) != 0)
+        path = "C:/Windows/Fonts/msyh.ttc";
 #else
     const char *path = "/usr/project/config/fonts/SourceHanSans-Regular.ttc";
 #endif
@@ -44,9 +47,22 @@ static void init_fonts(void)
         owned_fonts[0] = load_ft(path, 12);
         owned_fonts[1] = load_ft(path, 14);
         owned_fonts[2] = load_ft(path, 20);
+        /* The preview font may lack some scripts (msyh has no Hangul);
+         * chain a secondary face as the LVGL fallback. The firmware font
+         * covers every script on its own. */
+        lv_font_t *extra[3] = {0};
+#ifdef _WIN32
+        const char *extra_path = "C:/Windows/Fonts/malgun.ttf";
+        if (access(extra_path, R_OK) == 0) {
+            extra[0] = load_ft(extra_path, 12);
+            extra[1] = load_ft(extra_path, 14);
+            extra[2] = load_ft(extra_path, 20);
+        }
+#endif
         for (int i = 0; i < 3; ++i)
             if (owned_fonts[i])
-                owned_fonts[i]->fallback = &lv_font_montserrat_20;
+                owned_fonts[i]->fallback =
+                    extra[i] ? extra[i] : &lv_font_montserrat_20;
     }
     font_small = owned_fonts[0] ? owned_fonts[0] : &lv_font_montserrat_12;
     font_body = owned_fonts[1] ? owned_fonts[1] : &lv_font_montserrat_14;
@@ -77,6 +93,8 @@ static lv_obj_t *servers_note;
 /* Exit dialog. */
 static lv_obj_t *exit_shade;
 static lv_obj_t *exit_question;
+static lv_obj_t *exit_yes_label;
+static lv_obj_t *exit_no_label;
 
 /* The QR sits straight on the white backdrop, so the backdrop itself acts
  * as the quiet zone; only a thin module-wide margin is drawn. */
@@ -96,10 +114,19 @@ static bool shown_http_running = true;
 static bool shown_ftp_running = true;
 static bool servers_failed;
 
+/* Updates screen state (rendered in the updates section below). */
+static lv_obj_t *updates_screen, *updates_list, *updates_title;
+static int updates_release_index = -1;
+static bool updates_redraw;
+static int updates_last_percent = -1;
+static const char *updates_last_status;
+static bool on_updates_screen;
+
 static void navigate_back(lv_event_t *event);
 static void qr_toggle_clicked(lv_event_t *event);
 static void update_qr_toggle(void);
 static bool drawer_back_action(void);
+static void updates_open_event(lv_event_t *event);
 
 static lv_obj_t *new_screen(void)
 {
@@ -190,10 +217,12 @@ static void build_main_screen(void)
     lv_obj_set_style_text_align(wifi_text, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(wifi_text);
 
-    /* Version badge on the right edge, like the podcasts home screen. */
+    /* Version badge on the right edge, like the podcasts home screen; it
+     * opens the updates page (same trick as the repo's version label). */
     version_label = lv_canvas_create(main_screen);
     draw_version();
     lv_obj_align(version_label, LV_ALIGN_CENTER, 170, 0);
+    lv_obj_add_event_cb(version_label, updates_open_event, LV_EVENT_CLICKED, NULL);
 
     /* QR code, drawn straight on the backdrop (no card, no border). */
     qr_image = lv_img_create(main_screen);
@@ -656,6 +685,13 @@ static void apply_text_language(void)
     snprintf(question_text, sizeof(question_text), T(EXIT_CONFIRM), APP_NAME);
     if (exit_question)
         lv_label_set_text(exit_question, question_text);
+    if (exit_yes_label)
+        lv_label_set_text(exit_yes_label, T(EXIT));
+    if (exit_no_label)
+        lv_label_set_text(exit_no_label, T(CANCEL));
+    if (updates_title)
+        lv_label_set_text(updates_title, T(UPDATES));
+    updates_redraw = true;
 }
 
 static void drawer_update_title(void);
@@ -1020,6 +1056,181 @@ static void build_drawer(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Updates screen (ported one-to-one from the podcasts app)             */
+/* ------------------------------------------------------------------ */
+
+static lv_obj_t *updates_hint(lv_obj_t *list, const char *text)
+{
+    lv_obj_t *label = lv_label_create(list);
+    lv_obj_set_width(label, 232);
+    lv_obj_set_style_pad_top(label, 18, 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(label, font_body, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(COL_MUTED), 0);
+    lv_label_set_text(label, text);
+    return label;
+}
+
+static lv_obj_t *updates_row(lv_obj_t *list, lv_coord_t height, lv_event_cb_t cb, void *data)
+{
+    lv_obj_t *row = lv_btn_create(list);
+    /* Focus animation on a partially visible row fights the finger drag. */
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_height(row, height);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_CARD), 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_CARD_HI), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_CARD_HI), LV_STATE_DISABLED);
+    lv_obj_set_style_radius(row, 16, 0);
+    lv_obj_set_style_shadow_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    if (cb)
+        lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, data);
+    return row;
+}
+
+static void updates_back(void);
+
+static void release_clicked(lv_event_t *event)
+{
+    updates_release_index = (int)(intptr_t)lv_event_get_user_data(event);
+    updates_redraw = true;
+}
+
+static void install_clicked(lv_event_t *event)
+{
+    (void)event;
+    updates_backend_install(updates_release_index);
+    updates_release_index = -1;
+    updates_redraw = true;
+}
+
+static void updates_open_action(void)
+{
+    if (!updates_screen) {
+        updates_screen = new_screen();
+        updates_title = lv_label_create(updates_screen);
+        lv_obj_set_size(updates_title, 240, font_title->line_height);
+        lv_label_set_long_mode(updates_title, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(updates_title, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(updates_title, font_title, 0);
+        lv_obj_set_style_text_color(updates_title, lv_color_hex(COL_TEXT), 0);
+        lv_obj_align(updates_title, LV_ALIGN_TOP_MID, 0, 38);
+        lv_label_set_text(updates_title, T(UPDATES));
+        updates_list = lv_obj_create(updates_screen);
+        lv_obj_remove_style_all(updates_list);
+        lv_obj_set_pos(updates_list, 51, 80);
+        lv_obj_set_size(updates_list, 258, 360 - 80);
+        lv_obj_set_flex_flow(updates_list, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(updates_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(updates_list, 6, 0);
+        lv_obj_set_style_pad_all(updates_list, 0, 0);
+        lv_obj_set_style_pad_left(updates_list, 4, 0);
+        lv_obj_set_style_pad_right(updates_list, 4, 0);
+        /* Keep the last row fully visible above the curved edge. */
+        lv_obj_set_style_pad_bottom(updates_list, 75, 0);
+        lv_obj_set_scroll_dir(updates_list, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(updates_list, LV_SCROLLBAR_MODE_AUTO);
+        ui_add_back_arrow(updates_screen);
+    }
+    updates_release_index = -1;
+    updates_redraw = true;
+    updates_backend_check();
+    on_updates_screen = true;
+    lv_scr_load(updates_screen);
+}
+
+static void updates_open_event(lv_event_t *event)
+{
+    (void)event;
+    updates_open_action();
+}
+
+static void updates_back(void)
+{
+    if (updates_release_index >= 0) {
+        updates_release_index = -1;
+        updates_redraw = true;
+    } else {
+        on_updates_screen = false;
+        lv_scr_load(main_screen);
+    }
+}
+
+static void render_updates(void)
+{
+    const updates_t *u = updates_backend();
+    const char *status = u->status ? localization_status(u->status) : NULL;
+    if (!updates_redraw && updates_last_percent == u->percent &&
+        updates_last_status == u->status)
+        return;
+    updates_redraw = false;
+    static lv_obj_t *progress_label;
+    if (u->busy && status && updates_last_status == u->status && progress_label &&
+        u->percent > 0) {
+        lv_label_set_text_fmt(progress_label, "%s %d%%", status, u->percent);
+        updates_last_percent = u->percent;
+        return;
+    }
+    progress_label = NULL;
+    updates_last_percent = u->percent;
+    updates_last_status = u->status;
+    lv_obj_clean(updates_list);
+    lv_obj_scroll_to_y(updates_list, 0, LV_ANIM_OFF);
+    char version_text[64];
+    snprintf(version_text, sizeof(version_text), T(CURRENT_VERSION), APP_VERSION);
+    updates_hint(updates_list, version_text);
+    if (status) {
+        char status_text[160];
+        if (u->busy && u->percent > 0)
+            snprintf(status_text, sizeof(status_text), "%s %d%%", status, u->percent);
+        else
+            snprintf(status_text, sizeof(status_text), "%s", status);
+        progress_label = updates_hint(updates_list, status_text);
+        if (u->busy || u->installed)
+            return;
+    }
+    if (updates_release_index >= 0 && updates_release_index < u->count) {
+        const release_t *r = &u->items[updates_release_index];
+        char title[96];
+        if (r->available)
+            snprintf(title, sizeof(title), T(INSTALL_VERSION), r->tag);
+        else
+            snprintf(title, sizeof(title), "%s", r->tag);
+        lv_obj_t *row = updates_row(updates_list, 48,
+                                    r->available ? install_clicked : NULL, NULL);
+        lv_obj_t *label = lv_label_create(row);
+        lv_label_set_text(label, title);
+        lv_obj_set_style_text_font(label, font_body, 0);
+        lv_obj_set_style_text_color(label,
+                                    lv_color_hex(r->available ? COL_LINK : COL_TEXT), 0);
+        lv_obj_center(label);
+        updates_hint(updates_list, r->notes[0] ? r->notes : T(NO_RELEASE_NOTES));
+        return;
+    }
+    for (int i = 0; i < u->count; ++i) {
+        const release_t *r = &u->items[i];
+        lv_obj_t *row = updates_row(updates_list, 50, release_clicked, (void *)(intptr_t)i);
+        lv_obj_t *label = lv_label_create(row);
+        lv_label_set_text(label, r->tag);
+        lv_obj_set_style_text_font(label, font_body, 0);
+        lv_obj_set_style_text_color(label,
+                                    lv_color_hex(r->available ? COL_LINK : COL_TEXT), 0);
+        lv_obj_center(label);
+        if (r->available || !strcmp(r->tag, "v" APP_VERSION)) {
+            lv_obj_t *mark = lv_label_create(row);
+            lv_label_set_text(mark, r->available ? LV_SYMBOL_DOWNLOAD : LV_SYMBOL_OK);
+            lv_obj_set_style_text_font(mark, &lv_font_montserrat_14, 0);
+            lv_obj_set_style_text_color(mark,
+                                        lv_color_hex(r->available ? COL_LINK : COL_EDGE), 0);
+            lv_obj_align(mark, LV_ALIGN_RIGHT_MID, -16, 0);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Exit dialog                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -1046,6 +1257,10 @@ static void navigate_back(lv_event_t *event)
     }
     if (radio_ui_back())
         return;
+    if (on_updates_screen) {
+        updates_back();
+        return;
+    }
     lv_obj_clear_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -1102,8 +1317,14 @@ static void build_exit_dialog(void)
     lv_label_set_long_mode(question, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(question, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(question, 8, 30);
-    exit_button(panel, "Exit", 96, COL_EXIT_PINK, COL_EXIT_SLAB, COL_EXIT_SLAB_HI, confirm_exit);
-    exit_button(panel, "Cancel", 154, 0xFFFFFF, COL_EXIT_PINK, COL_EXIT_PINK_HI, cancel_exit);
+    exit_yes_label = lv_obj_get_child(
+        exit_button(panel, T(EXIT), 96, COL_EXIT_PINK, COL_EXIT_SLAB, COL_EXIT_SLAB_HI,
+                    confirm_exit),
+        0);
+    exit_no_label = lv_obj_get_child(
+        exit_button(panel, T(CANCEL), 154, 0xFFFFFF, COL_EXIT_PINK, COL_EXIT_PINK_HI,
+                    cancel_exit),
+        0);
     lv_obj_add_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -1260,6 +1481,19 @@ void ui_preview_drawer(int open, int view)
     if (view >= 0)
         drawer_set_view(view);
 }
+
+void ui_preview_updates(int open, int release)
+{
+    if (open) {
+        updates_open_action();
+        if (release >= 0 && release < updates_backend()->count) {
+            updates_release_index = release;
+            updates_redraw = true;
+        }
+    } else {
+        updates_back();
+    }
+}
 #endif
 
 void ui_create(void)
@@ -1303,4 +1537,6 @@ void ui_poll(uint32_t dt_ms)
         speed_at = lv_tick_get();
         update_speed();
     }
+    if (on_updates_screen)
+        render_updates();
 }

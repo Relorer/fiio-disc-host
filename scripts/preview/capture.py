@@ -22,11 +22,12 @@ SHOTS = HERE.parent.parent / "preview"
 
 FIRMWARE_FONT = Path("C:/soft/custom/podcasts/app/build/windows-cross/deps/"
                      "v273/usr/project/config/fonts/SourceHanSans-Regular.ttc")
+SYSTEM_CJK = [Path("C:/Windows/Fonts/msyh.ttc"), Path("C:/Windows/Fonts/simsun.ttc")]
 
 
 def main():
     build()
-    fonts = [Path(os.getenv("TRANSFER_PREVIEW_FONT", "")), FIRMWARE_FONT,
+    fonts = [Path(os.getenv("TRANSFER_PREVIEW_FONT", "")), *SYSTEM_CJK, FIRMWARE_FONT,
              Path(os.environ["WINDIR"]) / "Fonts/segoeui.ttf"]
     font = next((p for p in fonts if p.is_file()), None)
     if font is None:
@@ -47,6 +48,7 @@ def main():
                                         ctypes.c_int, ctypes.c_char_p]
     lib.preview_set_ip.argtypes = [ctypes.c_char_p]
     lib.preview_push_speed.argtypes = [ctypes.c_int, ctypes.c_int]
+    lib.preview_updates.argtypes = [ctypes.c_int, ctypes.c_int]
     lib.preview_init()
 
     mask = Image.new("L", (SIZE, SIZE))
@@ -127,6 +129,26 @@ def main():
     for _ in range(20):
         frame = step(60) or frame
     save("09-drawer-closed", frame)
+
+    # Updates page (opened through the PREVIEW hook; the demo backend lists
+    # fake releases because the preview build has no libcurl).
+    lib.preview_updates(1, -1)
+    for _ in range(8):
+        frame = step(60) or frame
+    save("10-updates", frame)
+
+    lib.preview_updates(1, 0)
+    for _ in range(8):
+        frame = step(60) or frame
+    save("11-updates-release", frame)
+
+    lib.preview_updates(0, -1)
+    for _ in range(4):
+        frame = step(60) or frame
+    lib.preview_updates(0, -1)
+    for _ in range(8):
+        frame = step(60) or frame
+    save("12-back-to-main", frame)
 
     print(f"saved {saved} screenshots to {SHOTS}")
     return 0

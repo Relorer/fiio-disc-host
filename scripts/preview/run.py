@@ -23,6 +23,9 @@ SHOTS = ROOT / "preview"
 RELOAD = 42
 
 FIRMWARE_FONT = Path("C:/soft/custom/podcasts/app/build/windows-cross/deps/v273/usr/project/config/fonts/SourceHanSans-Regular.ttc")
+# The firmware TTC in the deps snapshot is a stub without CJK glyphs; the
+# Windows CJK fonts carry them so the preview renders the language names.
+SYSTEM_CJK = [Path("C:/Windows/Fonts/msyh.ttc"), Path("C:/Windows/Fonts/simsun.ttc")]
 
 
 def changes():
@@ -32,7 +35,7 @@ def changes():
 
 class Display:
     def __init__(self):
-        fonts = [Path(os.getenv("TRANSFER_PREVIEW_FONT", "")), FIRMWARE_FONT,
+        fonts = [Path(os.getenv("TRANSFER_PREVIEW_FONT", "")), *SYSTEM_CJK, FIRMWARE_FONT,
                  Path(os.environ["WINDIR"]) / "Fonts/segoeui.ttf"]
         font = next(p for p in fonts if p.is_file())
         print("Font:", font, flush=True)

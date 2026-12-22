@@ -1,0 +1,760 @@
+/* Update backend: GitHub releases check + install over the running binary.
+ *
+ * The state machine, status strings and install semantics mirror the
+ * podcasts app backend one-to-one:
+ *   check  -> list releases -> newer release with the firmware asset becomes
+ *             "available"; install -> download to ".part", verify size and
+ *             SHA-256 (OpenSSL via dlopen), chmod 0755, back up the running
+ *             binary and rename the part file over it.
+ *
+ * The repository to poll is configurable: env TRANSFER_UPDATE_REPO, then the
+ * file APP_DATA_ROOT "/update-source", then the APP_UPDATE_REPO macro.
+ * The firmware-sysroot build (build_v273.sh) defines UPDATES_HAVE_CURL and
+ * links libcurl; other builds fall back to demo releases so the whole flow
+ * stays exercisable (Windows preview, syntax checks). */
+#include "updates_backend.h"
+
+#include "app.h"
+#include "localization.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifndef APP_UPDATE_REPO
+#define APP_UPDATE_REPO "Relorer/fiio-disc-transferer"
+#endif
+#ifndef APP_UPDATE_ASSET
+#define APP_UPDATE_ASSET "fiio-disc-transferer-fw273-v1.bin"
+#endif
+
+/* Canonical status keys: they must match status_translations[] in
+ * localization.c so localization_status() can translate them. */
+#define UPDATE_STATUS_CHECKING "Checking for updates..."
+#define UPDATE_STATUS_CHECK_FAILED "Check failed. Check Wi-Fi."
+#define UPDATE_STATUS_NO_RELEASES "No releases found."
+#define UPDATE_STATUS_WAITING "Waiting to download..."
+#define UPDATE_STATUS_DOWNLOADING "Downloading"
+#define UPDATE_STATUS_INSTALLED "Installed. Close and reopen Transfer."
+#define UPDATE_STATUS_FAILED "Update failed. Check Wi-Fi and card space."
+#define UPDATE_STATUS_NO_CURL "Cannot start update."
+
+static updates_t updates;
+static updates_t pending;
+static int release_index = -1;
+
+/* ------------------------------------------------------------------ */
+/* Minimal JSON reader (enough for the GitHub releases payload)        */
+/* ------------------------------------------------------------------ */
+
+typedef enum { JV_NULL, JV_BOOL, JV_NUM, JV_STR, JV_ARR, JV_OBJ } json_type;
+
+typedef struct json_val json_val;
+struct json_val {
+    json_type type;
+    char *str;
+    double num;
+    bool boolean;
+    json_val *children;
+    char **keys;
+    int count;
+};
+
+static const char *json_skip(const char *p)
+{
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        ++p;
+    return p;
+}
+
+/* Append one UTF-8 encoded codepoint (caller guarantees < 0x110000). */
+static bool json_push_cp(char **buf, size_t *used, size_t *capacity, unsigned cp)
+{
+    char enc[4];
+    int n = 0;
+    if (cp < 0x80) {
+        enc[n++] = (char)cp;
+    } else if (cp < 0x800) {
+        enc[n++] = (char)(0xC0 | cp >> 6);
+        enc[n++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        enc[n++] = (char)(0xE0 | cp >> 12);
+        enc[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        enc[n++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        enc[n++] = (char)(0xF0 | cp >> 18);
+        enc[n++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        enc[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        enc[n++] = (char)(0x80 | (cp & 0x3F));
+    }
+    for (int i = 0; i < n; ++i) {
+        if (*used + 1 >= *capacity) {
+            size_t grown_size = *capacity * 2;
+            char *grown = realloc(*buf, grown_size);
+            if (!grown)
+                return false;
+            *buf = grown;
+            *capacity = grown_size;
+        }
+        (*buf)[(*used)++] = enc[i];
+    }
+    return true;
+}
+
+static const char *json_hex4(const char *p, unsigned *out)
+{
+    unsigned cp = 0;
+    for (int i = 0; i < 4; ++i) {
+        char h = *p++;
+        unsigned digit;
+        if (h >= '0' && h <= '9')
+            digit = (unsigned)(h - '0');
+        else if (h >= 'a' && h <= 'f')
+            digit = (unsigned)(h - 'a' + 10);
+        else if (h >= 'A' && h <= 'F')
+            digit = (unsigned)(h - 'A' + 16);
+        else
+            return NULL;
+        cp = cp * 16 + digit;
+    }
+    *out = cp;
+    return p;
+}
+
+static const char *json_string(json_val *out, const char *p)
+{
+    if (*p != '"')
+        return NULL;
+    ++p;
+    size_t capacity = 64, used = 0;
+    char *value = malloc(capacity);
+    if (!value)
+        return NULL;
+    for (;;) {
+        char ch = *p;
+        if (ch == '\0') {
+            free(value);
+            return NULL;
+        }
+        if (ch == '"') {
+            ++p;
+            break;
+        }
+        if (ch == '\\') {
+            ++p;
+            char esc = *p++;
+            switch (esc) {
+            case 'n': ch = '\n'; break;
+            case 't': ch = '\t'; break;
+            case 'r': ch = '\r'; break;
+            case 'b': ch = '\b'; break;
+            case 'f': ch = '\f'; break;
+            case 'u': {
+                unsigned cp = 0;
+                p = json_hex4(p, &cp);
+                if (!p) {
+                    free(value);
+                    return NULL;
+                }
+                /* Combine surrogate pairs into the astral codepoint. */
+                if (cp >= 0xD800 && cp <= 0xDBFF && p[0] == '\\' && p[1] == 'u') {
+                    unsigned low = 0;
+                    const char *after = json_hex4(p + 2, &low);
+                    if (after && low >= 0xDC00 && low <= 0xDFFF) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                        p = after;
+                    }
+                }
+                if (!json_push_cp(&value, &used, &capacity, cp)) {
+                    free(value);
+                    return NULL;
+                }
+                continue;
+            }
+            default:
+                ch = esc;
+            }
+        }
+        ++p;
+        if (!json_push_cp(&value, &used, &capacity, (unsigned char)ch)) {
+            free(value);
+            return NULL;
+        }
+    }
+    value[used] = '\0';
+    out->type = JV_STR;
+    out->str = value;
+    return p;
+}
+
+static void json_free(json_val *value)
+{
+    for (int i = 0; i < value->count; ++i) {
+        if (value->keys)
+            free(value->keys[i]);
+        json_free(&value->children[i]);
+    }
+    free(value->children);
+    free(value->keys);
+    if (value->type == JV_STR)
+        free(value->str);
+    value->children = NULL;
+    value->keys = NULL;
+}
+
+static const char *json_value(json_val *out, const char *p);
+
+static const char *json_array(json_val *out, const char *p)
+{
+    out->type = JV_ARR;
+    ++p;
+    int capacity = 8;
+    p = json_skip(p);
+    if (*p == ']')
+        return p + 1;
+    for (;;) {
+        if (out->count == capacity) {
+            capacity *= 2;
+            json_val *grown = realloc(out->children, (size_t)capacity * sizeof(*grown));
+            if (!grown)
+                return NULL;
+            out->children = grown;
+        }
+        p = json_value(&out->children[out->count], p);
+        if (!p)
+            return NULL;
+        ++out->count;
+        p = json_skip(p);
+        if (*p == ',') {
+            ++p;
+            continue;
+        }
+        if (*p == ']')
+            return p + 1;
+        return NULL;
+    }
+}
+
+static const char *json_object(json_val *out, const char *p)
+{
+    out->type = JV_OBJ;
+    ++p;
+    int capacity = 8;
+    p = json_skip(p);
+    if (*p == '}')
+        return p + 1;
+    for (;;) {
+        json_val key;
+        memset(&key, 0, sizeof(key));
+        p = json_string(&key, p);
+        if (!p)
+            return NULL;
+        p = json_skip(p);
+        if (*p != ':') {
+            free(key.str);
+            return NULL;
+        }
+        ++p;
+        if (out->count == capacity) {
+            capacity *= 2;
+            json_val *grown = realloc(out->children, (size_t)capacity * sizeof(*grown));
+            char **keys = realloc(out->keys, (size_t)capacity * sizeof(*keys));
+            if (!grown || !keys) {
+                free(key.str);
+                return NULL;
+            }
+            out->children = grown;
+            out->keys = keys;
+        }
+        p = json_value(&out->children[out->count], p);
+        if (!p) {
+            free(key.str);
+            return NULL;
+        }
+        out->keys[out->count] = key.str;
+        key.str = NULL;
+        ++out->count;
+        p = json_skip(p);
+        if (*p == ',') {
+            ++p;
+            continue;
+        }
+        if (*p == '}')
+            return p + 1;
+        return NULL;
+    }
+}
+
+static const char *json_value(json_val *out, const char *p)
+{
+    memset(out, 0, sizeof(*out));
+    p = json_skip(p);
+    if (*p == '"')
+        return json_string(out, p);
+    if (*p == '{')
+        return json_object(out, p);
+    if (*p == '[')
+        return json_array(out, p);
+    if (!strncmp(p, "true", 4)) {
+        out->type = JV_BOOL;
+        out->boolean = true;
+        return p + 4;
+    }
+    if (!strncmp(p, "false", 5)) {
+        out->type = JV_BOOL;
+        return p + 5;
+    }
+    if (!strncmp(p, "null", 4)) {
+        out->type = JV_NULL;
+        return p + 4;
+    }
+    char *end = NULL;
+    double num = strtod(p, &end);
+    if (end && end != p) {
+        out->type = JV_NUM;
+        out->num = num;
+        return end;
+    }
+    return NULL;
+}
+
+static const json_val *json_get(const json_val *object, const char *key)
+{
+    for (int i = 0; i < object->count; ++i)
+        if (!strcmp(object->keys[i], key))
+            return &object->children[i];
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Version helpers                                                      */
+/* ------------------------------------------------------------------ */
+
+static int version_number(const char *tag)
+{
+    int major = 0, minor = 0, patch = 0, end = 0;
+    if (!tag || !*tag || strspn(tag + 1, "0123456789.") != strlen(tag + 1) ||
+        sscanf(tag, "v%3d.%3d.%3d%n", &major, &minor, &patch, &end) != 3 ||
+        (size_t)end != strlen(tag))
+        return -1;
+    return major * 1000000 + minor * 1000 + patch;
+}
+
+/* ------------------------------------------------------------------ */
+/* Repository configuration                                             */
+/* ------------------------------------------------------------------ */
+
+static const char *repo_name(void)
+{
+    const char *env = getenv("TRANSFER_UPDATE_REPO");
+    if (env && *env)
+        return env;
+    static char line[128];
+    FILE *file = fopen(APP_DATA_ROOT "/update-source", "r");
+    if (file) {
+        if (fgets(line, sizeof(line), file)) {
+            size_t n = strlen(line);
+            while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+                line[--n] = '\0';
+            if (n) {
+                fclose(file);
+                return line;
+            }
+        }
+        fclose(file);
+    }
+    return APP_UPDATE_REPO;
+}
+
+/* ------------------------------------------------------------------ */
+/* Network (firmware sysroot build only)                                */
+/* ------------------------------------------------------------------ */
+
+#ifdef UPDATES_HAVE_CURL
+#include <curl/curl.h>
+
+typedef struct {
+    char *data;
+    size_t used, capacity;
+} sink_t;
+
+static size_t sink_write(void *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    sink_t *sink = userdata;
+    size_t chunk = size * nmemb;
+    if (sink->used + chunk + 1 > sink->capacity) {
+        size_t capacity = sink->capacity ? sink->capacity * 2 : 4096;
+        while (capacity < sink->used + chunk + 1)
+            capacity *= 2;
+        char *grown = realloc(sink->data, capacity);
+        if (!grown)
+            return 0;
+        sink->data = grown;
+        sink->capacity = capacity;
+    }
+    memcpy(sink->data + sink->used, ptr, chunk);
+    sink->used += chunk;
+    sink->data[sink->used] = '\0';
+    return chunk;
+}
+
+typedef struct {
+    unsigned total;
+    volatile int *percent;
+} progress_t;
+
+static int progress_hook(void *userdata, curl_off_t downloaded, curl_off_t dltotal,
+                         curl_off_t ultotal, curl_off_t nxml)
+{
+    progress_t *progress = userdata;
+    (void)dltotal;
+    (void)ultotal;
+    (void)nxml;
+    if (progress->total && downloaded > 0) {
+        int percent = (int)(downloaded * 100 / (curl_off_t)progress->total);
+        if (percent > 99)
+            percent = 99;
+        *progress->percent = percent;
+    }
+    return 0;
+}
+
+static size_t file_write(void *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    return fwrite(ptr, size, nmemb, (FILE *)userdata);
+}
+
+static bool curl_fetch(const char *url, sink_t *body, FILE *file, unsigned total,
+                       volatile int *percent)
+{
+    CURL *curl = curl_easy_init();
+    if (!curl)
+        return false;
+    char ca_path[160];
+    snprintf(ca_path, sizeof(ca_path), APP_TF_ROOT "/apps/fiio-disc-transferer/ca-certificates.crt");
+    bool ok;
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Transfer/" APP_VERSION);
+    if (access(ca_path, R_OK) == 0)
+        curl_easy_setopt(curl, CURLOPT_CAINFO, ca_path);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, file ? 1800L : 25L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 128L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
+    if (file) {
+        progress_t progress = {.total = total, .percent = percent};
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress_hook);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, file_write);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, file);
+    } else {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, sink_write);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
+    }
+    CURLcode code = curl_easy_perform(curl);
+    ok = code == CURLE_OK;
+    curl_easy_cleanup(curl);
+    return ok;
+}
+#endif /* UPDATES_HAVE_CURL */
+
+/* ------------------------------------------------------------------ */
+/* Release listing                                                      */
+/* ------------------------------------------------------------------ */
+
+static void copy_str(char *dst, size_t dst_size, const char *src)
+{
+    snprintf(dst, dst_size, "%s", src && *src ? src : "");
+}
+
+#ifdef UPDATES_HAVE_CURL
+
+static bool list_releases(void)
+{
+    char url[256];
+    snprintf(url, sizeof(url),
+             "https://api.github.com/repos/%s/releases?per_page=30", repo_name());
+    sink_t sink = {0};
+    bool ok = curl_fetch(url, &sink, NULL, 0, NULL);
+    if (!ok) {
+        free(sink.data);
+        return false;
+    }
+    json_val root;
+    const char *end = json_value(&root, sink.data);
+    free(sink.data);
+    if (!end || root.type != JV_ARR) {
+        if (end)
+            json_free(&root);
+        return false;
+    }
+    memset(&pending, 0, sizeof(pending));
+    for (int i = 0; i < root.count && pending.count < 20; ++i) {
+        const json_val *entry = &root.children[i];
+        if (entry->type != JV_OBJ)
+            continue;
+        const json_val *tag = json_get(entry, "tag_name");
+        const json_val *draft = json_get(entry, "draft");
+        const json_val *pre = json_get(entry, "prerelease");
+        const json_val *assets = json_get(entry, "assets");
+        const json_val *body = json_get(entry, "body");
+        if (!tag || tag->type != JV_STR || !tag->str)
+            continue;
+        if ((draft && draft->type == JV_BOOL && draft->boolean) ||
+            (pre && pre->type == JV_BOOL && pre->boolean) ||
+            !assets || assets->type != JV_ARR)
+            continue;
+        if (version_number(tag->str) < 0)
+            continue;
+        release_t *item = &pending.items[pending.count++];
+        memset(item, 0, sizeof(*item));
+        copy_str(item->tag, sizeof(item->tag), tag->str);
+        if (body && body->type == JV_STR)
+            copy_str(item->notes, sizeof(item->notes), body->str);
+        for (int a = 0; a < assets->count; ++a) {
+            const json_val *asset = &assets->children[a];
+            if (asset->type != JV_OBJ)
+                continue;
+            const json_val *name = json_get(asset, "name");
+            const json_val *size = json_get(asset, "size");
+            const json_val *digest = json_get(asset, "digest");
+            if (!name || name->type != JV_STR || strcmp(name->str, APP_UPDATE_ASSET) ||
+                !size || size->type != JV_NUM || !digest || digest->type != JV_STR)
+                continue;
+            unsigned bytes = (unsigned)size->num;
+            item->size = bytes;
+            if (strlen(digest->str) == 71 && !strncmp(digest->str, "sha256:", 7) &&
+                bytes > 4096 && bytes <= 32u * 1024u * 1024u) {
+                copy_str(item->digest, sizeof(item->digest), digest->str);
+                item->available = version_number(item->tag) > version_number("v" APP_VERSION);
+            }
+        }
+    }
+    json_free(&root);
+    return true;
+}
+
+#else /* !UPDATES_HAVE_CURL: demo releases for preview/syntax-check builds */
+
+static bool list_releases(void)
+{
+    int current = version_number("v" APP_VERSION);
+    const char *tags[3] = {"v9.9.9", "v0.0.2", "v0.0.1"};
+    memset(&pending, 0, sizeof(pending));
+    for (int i = 0; i < 3; ++i) {
+        release_t *item = &pending.items[pending.count++];
+        copy_str(item->tag, sizeof(item->tag), tags[i]);
+        snprintf(item->notes, sizeof(item->notes),
+                 "Demo release %s (built without libcurl).", tags[i]);
+        item->size = 1234567;
+        copy_str(item->digest, sizeof(item->digest),
+                 "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        item->available = version_number(tags[i]) > current;
+    }
+    return true;
+}
+
+#endif /* UPDATES_HAVE_CURL */
+
+/* ------------------------------------------------------------------ */
+/* Install (firmware build with libcurl only)                           */
+/* ------------------------------------------------------------------ */
+
+#if defined(UPDATES_HAVE_CURL) && !defined(_WIN32)
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+
+static bool verify_binary(FILE *file, const release_t *release)
+{
+    struct stat info;
+    if (fflush(file) || fsync(fileno(file)) || fstat(fileno(file), &info) ||
+        info.st_size != (off_t)release->size)
+        return false;
+    void *lib = dlopen("libcrypto.so.1.1", RTLD_NOW);
+    if (!lib)
+        return false;
+    unsigned char *(*sha)(const unsigned char *, size_t, unsigned char *) =
+        dlsym(lib, "SHA256");
+    void *map = mmap(NULL, release->size, PROT_READ, MAP_PRIVATE, fileno(file), 0);
+    bool ok = false;
+    if (map != MAP_FAILED && sha) {
+        const unsigned char *bytes = map;
+        unsigned char digest[32];
+        if (!memcmp(bytes, "\177ELF\1\1", 6) && bytes[18] == 8 && bytes[19] == 0 &&
+            sha(bytes, release->size, digest)) {
+            char hex[65];
+            for (int i = 0; i < 32; ++i)
+                snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+            ok = !strcmp(hex, release->digest + 7);
+        }
+        munmap(map, release->size);
+    }
+    dlclose(lib);
+    return ok;
+}
+
+/* FAT has no hard links: copy the running binary before renaming the part
+ * file over it, so a failed rename cannot lose the app. */
+static bool publish_binary(const char *path, const char *part)
+{
+    char backup[192];
+    snprintf(backup, sizeof(backup), "%s.bak", path);
+    FILE *src = fopen(path, "rb");
+    if (!src)
+        return false;
+    FILE *dst = fopen(backup, "wb");
+    bool ok = dst != NULL;
+    char buffer[16384];
+    while (ok) {
+        size_t n = fread(buffer, 1, sizeof(buffer), src);
+        if (!n)
+            break;
+        ok = fwrite(buffer, 1, n, dst) == n;
+    }
+    ok = ok && !ferror(src) && !fflush(dst) && !fsync(fileno(dst));
+    fclose(src);
+    if (dst && fclose(dst))
+        ok = false;
+    if (!ok || rename(part, path))
+        return false;
+    sync();
+    return true;
+}
+
+static bool install_release(void)
+{
+    const release_t *release = &updates.items[release_index];
+    char path[192], part[200], url[352];
+    snprintf(path, sizeof(path), APP_TF_ROOT "/apps/fiio-disc-transferer/fiio-disc-transferer");
+    snprintf(part, sizeof(part), "%s.part", path);
+    snprintf(url, sizeof(url),
+             "https://github.com/%s/releases/download/%s/%s", repo_name(), release->tag,
+             APP_UPDATE_ASSET);
+    FILE *file = fopen(part, "w+b");
+    if (!file)
+        return false;
+    updates.status = UPDATE_STATUS_DOWNLOADING;
+    bool ok = curl_fetch(url, NULL, file, release->size, &updates.percent) &&
+              verify_binary(file, release) &&
+              (access(part, X_OK) == 0 || !fchmod(fileno(file), 0755));
+    if (fclose(file))
+        ok = false;
+    if (ok && publish_binary(path, part))
+        return true;
+    remove(part);
+    return false;
+}
+#endif /* UPDATES_HAVE_CURL && !_WIN32 */
+
+/* ------------------------------------------------------------------ */
+/* Worker thread                                                        */
+/* ------------------------------------------------------------------ */
+
+enum { JOB_NONE = 0, JOB_CHECK, JOB_INSTALL };
+
+static volatile int job_kind = JOB_NONE;
+static pthread_t worker_thread;
+
+static void run_job(void)
+{
+    int kind = job_kind;
+    job_kind = JOB_NONE;
+    if (kind == JOB_CHECK) {
+        bool ok = list_releases();
+        if (!ok) {
+            updates.status = UPDATE_STATUS_CHECK_FAILED;
+        } else {
+            updates = pending;
+            updates.status = updates.count ? NULL : UPDATE_STATUS_NO_RELEASES;
+        }
+        updates.busy = false;
+    } else if (kind == JOB_INSTALL) {
+#if defined(UPDATES_HAVE_CURL) && !defined(_WIN32)
+        bool ok = install_release();
+        updates.installed = ok;
+        updates.status = ok ? UPDATE_STATUS_INSTALLED : UPDATE_STATUS_FAILED;
+#else
+        updates.installed = true;
+        updates.status = UPDATE_STATUS_INSTALLED;
+#endif
+        updates.busy = false;
+    }
+}
+
+static void *worker_main(void *unused)
+{
+    (void)unused;
+    run_job();
+    return NULL;
+}
+
+static bool start_worker(int kind)
+{
+    /* Publish the job before the thread can observe it. */
+    job_kind = kind;
+    if (pthread_create(&worker_thread, NULL, worker_main, NULL) != 0) {
+        job_kind = JOB_NONE;
+        return false;
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Public API                                                           */
+/* ------------------------------------------------------------------ */
+
+const updates_t *updates_backend(void)
+{
+    return &updates;
+}
+
+void updates_backend_check(void)
+{
+    if (updates.busy || updates.installed)
+        return;
+    updates.busy = true;
+    updates.percent = 0;
+    updates.status = UPDATE_STATUS_CHECKING;
+#ifdef UPDATES_HAVE_CURL
+    if (!start_worker(JOB_CHECK)) {
+        updates.busy = false;
+        updates.status = UPDATE_STATUS_NO_CURL;
+    }
+#else
+    /* No libcurl in this build: answer immediately so the flow stays
+     * exercisable (preview and syntax checks). */
+    job_kind = JOB_CHECK;
+    run_job();
+#endif
+}
+
+void updates_backend_install(int index)
+{
+    if (updates.busy || updates.installed || index < 0 ||
+        index >= updates.count)
+        return;
+    updates.busy = true;
+    updates.percent = 0;
+    updates.status = UPDATE_STATUS_WAITING;
+    release_index = index;
+#ifdef UPDATES_HAVE_CURL
+    if (!start_worker(JOB_INSTALL)) {
+        updates.busy = false;
+        updates.status = UPDATE_STATUS_NO_CURL;
+    }
+#else
+    job_kind = JOB_INSTALL;
+    run_job();
+#endif
+}

@@ -1,0 +1,31 @@
+#ifndef FIO_DISC_TRANSFERER_UPDATES_BACKEND_H
+#define FIO_DISC_TRANSFERER_UPDATES_BACKEND_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Update backend: checks GitHub releases for a newer firmware package and
+ * installs it over the running binary (backup + rename). The interface and
+ * the state machine mirror the podcasts app backend; on the device the
+ * network part uses libcurl (linked by the firmware-sysroot build), in the
+ * Windows preview it runs in demo mode with fake releases. */
+
+typedef struct {
+    char tag[24], notes[1024], digest[72];
+    unsigned size;
+    bool available;
+} release_t;
+
+typedef struct {
+    release_t items[20];
+    int count, percent;
+    bool busy, installed;
+    const char *status; /* canonical key; translate with localization_status() */
+} updates_t;
+
+const updates_t *updates_backend(void);
+void updates_backend_check(void);
+void updates_backend_install(int index);
+
+#endif

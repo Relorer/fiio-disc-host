@@ -44,6 +44,13 @@ root is refused (HTTP 403 / FTP 550).
 
 ## Configuration
 
+The settings drawer (swipe down from the top) mirrors the Podcasts app:
+interface language (10 languages incl. CJK) and on-screen keyboard layouts;
+the choice persists on the card. Tapping the vertical version number on the
+right opens the **Updates** page: GitHub release check
+(`Relorer/fiio-disc-transferer`), release list and install with progress
+(download → SHA-256 verify → replace the binary, keeping a backup).
+
 Environment variables (all optional):
 
 | Variable | Meaning | Default |
@@ -51,6 +58,7 @@ Environment variables (all optional):
 | `TRANSFER_HTTP_PORT` | preferred HTTP port | `8080` |
 | `TRANSFER_FTP_PORT` | preferred FTP port | `21` |
 | `TRANSFER_ROOT` | share root | whole TF card (`/tmp/sdcard`) |
+| `TRANSFER_UPDATE_REPO` | GitHub repo polled for updates | `Relorer/fiio-disc-transferer` |
 
 CLI flags: `--touch`, `--root <path>`, `--http-port <n>`, `--ftp-port <n>`.
 

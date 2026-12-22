@@ -156,4 +156,10 @@ EXPORT void preview_drawer(int open, int view)
 {
     ui_preview_drawer(open, view);
 }
+
+void ui_preview_updates(int open, int release);
+EXPORT void preview_updates(int open, int release)
+{
+    ui_preview_updates(open, release);
+}
 #endif

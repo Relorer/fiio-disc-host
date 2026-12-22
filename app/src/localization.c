@@ -43,7 +43,7 @@ static const status_translation status_translations[] = {
     {"Waiting to download...", STR_WAITING_DOWNLOAD},
     {"Check failed. Check Wi-Fi.", STR_CHECK_FAILED_WIFI},
     {"No releases found.", STR_NO_RELEASES},
-    {"Installed. Close and reopen Podcasts.", STR_INSTALLED_RESTART},
+    {"Installed. Close and reopen Transfer.", STR_INSTALLED_RESTART},
     {"Update failed. Check Wi-Fi and card space.", STR_UPDATE_FAILED},
     {"Cannot start update.", STR_CANNOT_START_UPDATE},
     {"Downloading", STR_DOWNLOADING},

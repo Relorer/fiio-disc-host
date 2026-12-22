@@ -56,14 +56,17 @@ sh -n src/disc-demo.sh
 
 # The Makefile builds the compat/v273 startup objects (disc_entry/disc_init)
 # and links -nostdlib; this script only swaps in the firmware sysroot
-# libraries instead of the toolchain's own.
+# libraries instead of the toolchain's own. The update backend links the
+# firmware's libcurl (same set the podcasts backend uses) and ships the host
+# CA bundle for TLS.
 make -j "${BUILD_JOBS:-4}" package SDK_ROOT="$sdk" CC="$n8/bin/cc" CXX="$n8/bin/cxx" \
     LVGL_LIB="$n8/lvgl/liblvgl.a" FREETYPE_LIB="$n8/freetype/.libs/libfreetype.a" \
-    EXTRA_CPPFLAGS="-I$deps/target/usr/include/mipsel-linux-gnu -I$deps/target/usr/include" \
-    EXTRA_LDLIBS="-Wl,-rpath-link,$fw/lib -Wl,-rpath-link,$fw/usr/lib $fw/lib/libgcc_s.so.1 $fw/lib/libc.so.6 $fw/lib/libm.so.6 $fw/lib/libpthread.so.0 $fw/lib/libdl.so.2"
+    EXTRA_CPPFLAGS="-DUPDATES_HAVE_CURL -I$deps/target/usr/include/mipsel-linux-gnu -I$deps/target/usr/include" \
+    EXTRA_LDLIBS="-Wl,-rpath-link,$fw/lib -Wl,-rpath-link,$fw/usr/lib $fw/usr/lib/libcurl.so.4 $fw/usr/lib/libexpat.so.1 $fw/usr/lib/libstdc++.so.6 $fw/lib/libgcc_s.so.1 $fw/lib/libc.so.6 $fw/lib/libm.so.6 $fw/lib/libpthread.so.0 $fw/lib/libdl.so.2"
 
 pkg="$app/build/tfcard/apps/fiio-disc-transferer"
 mkdir -p "$pkg/licenses"
+install -m 0644 /etc/ssl/certs/ca-certificates.crt "$pkg/ca-certificates.crt"
 install -m 0644 "$sdk/third_party/freetype/FTL.TXT" "$pkg/licenses/FreeType.txt"
 install -m 0644 "$sdk/third_party/lvgl/LICENSE" "$pkg/licenses/LVGL.txt"
 install -m 0644 "$sdk/third_party/lv_drivers/LICENSE" "$pkg/licenses/LVGL-drivers.txt"

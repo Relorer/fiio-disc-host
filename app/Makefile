@@ -59,7 +59,7 @@ APP := fiio-disc-transferer
 TARGET := build/$(APP)
 PACKAGE_DIR := build/tfcard/apps/$(APP)
 OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_stats.o \
-           build/localization.o \
+           build/localization.o build/updates_backend.o \
            build/servers.o build/http_server.o build/ftp_server.o build/pathutil.o \
            build/qr.o build/key_input.o build/screen_control.o build/status_bar.o \
            build/text_keyboard.o build/radio_ui.o build/fbdev.o build/evdev.o
