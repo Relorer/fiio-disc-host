@@ -75,7 +75,7 @@ void status_bar_create(void)
     lv_obj_set_style_border_width(bar, 1, 0);
     lv_obj_set_style_border_color(bar, lv_color_hex(COL_ACCENT), 0);
     lv_obj_set_style_border_opa(bar, LV_OPA_30, 0);
-    lv_obj_set_style_text_color(bar, lv_color_white(), 0);
+    lv_obj_set_style_text_color(bar, lv_color_hex(COL_TEXT), 0);
 
     battery_bolt = lv_label_create(bar);
     lv_label_set_text(battery_bolt, LV_SYMBOL_CHARGE);
@@ -89,7 +89,7 @@ void status_bar_create(void)
 
     battery_label = lv_label_create(bar);
     lv_obj_set_style_text_font(battery_label, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(battery_label, lv_color_white(), 0);
+    lv_obj_set_style_text_color(battery_label, lv_color_hex(COL_TEXT), 0);
     lv_label_set_text(battery_label, "--");
 }
 
@@ -113,7 +113,7 @@ void status_bar_update(void)
     lv_obj_set_style_text_color(battery_icon,
                                 charging ? lv_color_hex(COL_OK)
                                          : percent <= BATTERY_LOW_PERCENT ? lv_color_hex(COL_ERR)
-                                                                          : lv_color_white(), 0);
+                                                                          : lv_color_hex(COL_TEXT), 0);
     lv_label_set_text_fmt(battery_label, "%d%%", percent);
     if (charging)
         lv_obj_clear_flag(battery_bolt, LV_OBJ_FLAG_HIDDEN);
