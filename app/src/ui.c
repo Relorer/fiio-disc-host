@@ -1,6 +1,5 @@
 #include "ui.h"
 
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -383,43 +382,39 @@ static void update_qr_toggle(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Sad creature: the QR-spot mascot while a server failed to start      */
+/* Sad creature: a plain monochrome pixel dinosaur in the QR spot      */
+/* while a server failed to start (pale grey silhouette, one eye).     */
 /* ------------------------------------------------------------------ */
 
-#define SAD_BODY 0x8E8A84u  /* warm grey fur */
-#define SAD_DARK 0x57534Cu  /* ears inner, outline */
-#define SAD_INK 0x454138u   /* mouth and brows */
-#define SAD_TEAR 0x9CC4E4u  /* one small tear */
+#define SAD_GRAY 0xB7B3ABu /* pale grey silhouette */
+#define SAD_COLS 24
+#define SAD_SCALE 9
 
-static void sad_plot(int x, int y, uint32_t color)
-{
-    if (x < 0 || y < 0 || x >= QR_BOX || y >= QR_BOX)
-        return;
-    sad_buffer[(size_t)y * QR_BOX + x] = lv_color_hex(color);
-}
-
-static void sad_disc(int cx, int cy, int radius, uint32_t color)
-{
-    int r2 = radius * radius;
-    for (int dy = -radius; dy <= radius; ++dy)
-        for (int dx = -radius; dx <= radius; ++dx)
-            if (dx * dx + dy * dy <= r2)
-                sad_plot(cx + dx, cy + dy, color);
-}
-
-/* Thick slanted line (the sad brows), 4 px tall. */
-static void sad_brow(int x0, int y0, int x1, int y1, uint32_t color)
-{
-    int steps = abs(x1 - x0) > abs(y1 - y0) ? abs(x1 - x0) : abs(y1 - y0);
-    if (!steps)
-        steps = 1;
-    for (int i = 0; i <= steps; ++i) {
-        int x = x0 + (x1 - x0) * i / steps;
-        int y = y0 + (y1 - y0) * i / steps;
-        for (int t = 0; t < 4; ++t)
-            sad_plot(x, y + t, color);
-    }
-}
+/* 24x22 pixel grid; 'X' body, 'o' the single white eye pixel. */
+static const char *const SAD_SPRITE[] = {
+    "...........XXXXXXX......",
+    ".........XXXXXXXXXXXX...",
+    ".........XoXXXXXXXXXXX..",
+    ".........XXXXXXXXXXXXXX.",
+    ".........XXXXXXXXXXXXXX.",
+    ".........XXXX......XXX..",
+    "..........XXX.......XX..",
+    "..........XXXXXXX.......",
+    ".........XXXXXXXX.......",
+    "........XXXXXXXXXX......",
+    "......XXXXXXXXXXXXX.....",
+    ".....XXXXXXXXXXXXXX.....",
+    "....XXXXXXXXXXXXXXXX....",
+    "...XXXXXXXXXXXXXXXX.....",
+    "..XXXXXXXXXXXXXXXX......",
+    "..XXXXXXXXXXXXXXX.......",
+    "...XXXXXXXXXXXXX........",
+    "....XXXXXXXXXXX.........",
+    ".....XXXXXXXXX..........",
+    "......XXX.XXX...........",
+    ".....XXX..XXX...........",
+    "....XXX...XXX...........",
+};
 
 static void sad_hide(void)
 {
@@ -436,38 +431,22 @@ static void sad_refresh(void)
         lv_canvas_set_buffer(sad_canvas, sad_buffer, QR_BOX, QR_BOX, LV_IMG_CF_TRUE_COLOR);
         lv_obj_set_pos(sad_canvas, (360 - QR_BOX) / 2, QR_TOP);
     }
+    lv_color_t white = lv_color_hex(0xFFFFFF);
+    lv_color_t grey = lv_color_hex(SAD_GRAY);
     for (size_t i = 0; i < (size_t)QR_BOX * QR_BOX; ++i)
-        sad_buffer[i] = lv_color_hex(0xFFFFFF);
-
-    /* Ears first so the body overlaps their inner half. */
-    sad_disc(70, 66, 19, SAD_BODY);
-    sad_disc(154, 66, 19, SAD_BODY);
-    sad_disc(70, 66, 9, SAD_DARK);
-    sad_disc(154, 66, 9, SAD_DARK);
-    /* Feet poking out under the round body. */
-    sad_disc(86, 198, 11, SAD_DARK);
-    sad_disc(138, 198, 11, SAD_DARK);
-    /* Body with a darker rim. */
-    sad_disc(112, 124, 70, SAD_DARK);
-    sad_disc(112, 124, 67, SAD_BODY);
-    /* Eyes: whites, pupils looking down, brows tilted up inside. */
-    sad_disc(86, 108, 14, 0xFFFFFF);
-    sad_disc(138, 108, 14, 0xFFFFFF);
-    sad_disc(86, 113, 6, SAD_INK);
-    sad_disc(138, 113, 6, SAD_INK);
-    sad_brow(66, 84, 98, 76, SAD_INK);
-    sad_brow(126, 76, 158, 84, SAD_INK);
-    /* Frown: the top arc of a circle centred below the mouth. */
-    for (int dx = -26; dx <= 26; ++dx) {
-        int y = 190 - (int)(sqrt((double)(34 * 34 - dx * dx)) + 0.5);
-        for (int t = 0; t < 4; ++t)
-            sad_plot(112 + dx, y + t, SAD_INK);
-    }
-    /* A single tear under the right eye. */
-    sad_plot(150, 121, SAD_TEAR);
-    sad_plot(150, 122, SAD_TEAR);
-    sad_disc(150, 127, 4, SAD_TEAR);
-
+        sad_buffer[i] = white;
+    int rows = (int)(sizeof(SAD_SPRITE) / sizeof(SAD_SPRITE[0]));
+    int ox = (QR_BOX - SAD_COLS * SAD_SCALE) / 2;
+    int oy = (QR_BOX - rows * SAD_SCALE) / 2;
+    for (int r = 0; r < rows; ++r)
+        for (int c = 0; c < SAD_COLS; ++c) {
+            if (SAD_SPRITE[r][c] != 'X')
+                continue;
+            for (int dy = 0; dy < SAD_SCALE; ++dy)
+                for (int dx = 0; dx < SAD_SCALE; ++dx)
+                    sad_buffer[(size_t)(oy + r * SAD_SCALE + dy) * QR_BOX +
+                               ox + c * SAD_SCALE + dx] = grey;
+        }
     lv_obj_clear_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
     lv_obj_invalidate(sad_canvas);
 }
