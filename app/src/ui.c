@@ -268,14 +268,14 @@ static void build_main_screen(void)
         pill_hit[i] = lv_obj_create(main_screen);
         lv_obj_remove_style_all(pill_hit[i]);
         lv_obj_set_size(pill_hit[i], 84, 48);
-        lv_obj_set_pos(pill_hit[i], 100 + i * 84 - 4, 310);
+        lv_obj_set_pos(pill_hit[i], 100 + i * 84 - 4, 308);
         lv_obj_clear_flag(pill_hit[i], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(pill_hit[i], qr_toggle_clicked, LV_EVENT_CLICKED,
                             (void *)(intptr_t)i);
         lv_obj_add_flag(pill_hit[i], LV_OBJ_FLAG_HIDDEN);
         pills[i] = lv_btn_create(main_screen);
         lv_obj_set_size(pills[i], 76, 22);
-        lv_obj_set_pos(pills[i], 100 + i * 84, 322);
+        lv_obj_set_pos(pills[i], 100 + i * 84, 320);
         lv_obj_set_style_radius(pills[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_shadow_width(pills[i], 0, 0);
         lv_obj_set_style_pad_all(pills[i], 0, 0);
