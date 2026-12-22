@@ -15,23 +15,13 @@ static lv_indev_data_t mouse;
 static bool dirty;
 
 /* ---- radio_ui stubs: the preview has no Wi-Fi helper ---- */
-bool radio_ui_back(void) { return false; }
 bool radio_ui_linked(void) { return true; }
 bool radio_ui_connecting(void) { return false; }
 int radio_ui_mode(void) { return 1; }
 void radio_ui_poll(void) {}
 void radio_ui_close(void) {}
-void radio_ui_open(lv_obj_t *parent, const lv_font_t *font)
-{
-    (void)parent;
-    (void)font;
-}
-void radio_ui_restore_wifi(lv_obj_t *parent, const lv_font_t *font)
-{
-    (void)parent;
-    (void)font;
-}
-void radio_ui_refresh_language(void) {}
+void radio_ui_retry(void) {}
+void radio_ui_restore_wifi(void) {}
 
 /* ---- servers stub with a preview hook ---- */
 static servers_status stub_servers = {

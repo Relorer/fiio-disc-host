@@ -52,9 +52,12 @@ png(share + "/Music/track01.jpg", (245, 196, 0))
 png(share + "/Music/clip.jpg", (138, 106, 0))
 png(share + "/Music/Album One/folder.jpg", (47, 125, 50))
 PYEOF
+# Keep the access password off so the screenshots do not hit a 401 login.
+mkdir -p /tmp/sdcard/apps/fiio-disc-transmitter/data
+printf 'http=1\nftp=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings
 gcc -O1 -g -w -pthread -I app/src \
     scripts/tests/test_servers.c app/src/http_server.c app/src/ftp_server.c \
-    app/src/pathutil.c app/src/transfer_stats.c -o /tmp/fiio-web-server
+    app/src/pathutil.c app/src/transfer_stats.c app/src/link_settings.c -o /tmp/fiio-web-server
 exec /tmp/fiio-web-server "$SHARE" PORTNUM 18087
 """.replace("PORTNUM", str(PORT))
 

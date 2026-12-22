@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "app.h"
+#include "link_settings.h"
 #include "pathutil.h"
 #include "transfer_stats.h"
 
@@ -882,8 +883,15 @@ static void run_session(int control_fd, const char *root)
             }
         } else if (strcmp(command, "PASS") == 0) {
             if (session.logged_in || session.user_given) {
-                session.logged_in = true;
-                reply(&session, "230 Login successful.");
+                /* Any username is fine; with an access password set it has
+                 * to match the configured secret. */
+                if (access_required() && strcmp(argument, access_secret()) != 0) {
+                    explicit_bzero(argument, sizeof(argument));
+                    reply(&session, "530 Login incorrect.");
+                } else {
+                    session.logged_in = true;
+                    reply(&session, "230 Login successful.");
+                }
             } else {
                 reply(&session, "503 Send USER first.");
             }

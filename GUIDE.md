@@ -91,8 +91,13 @@ Both produce `app/build/tfcard/apps/fiio-disc-transmitter/` containing
 - **HTTP/FTP servers (host, x86_64):** `bash scripts/tests/run_server_tests.sh`
   (WSL) compiles the servers natively, starts them against a temporary
   share and exercises them with `curl` and `python3 ftplib` (listing, GET,
-  Range/416, PUT, DELETE, MKCOL, traversal blocking; FTP login/LIST/RETR/
-  STOR/SIZE/MDTM/MKD/RMD/DELE/rename/MLSD).
+  Range/416, PUT, DELETE, MKCOL, traversal blocking, bare LIST/NLST after
+  CWD — the Windows Explorer pattern; FTP login/LIST/RETR/STOR/SIZE/MDTM/
+  MKD/RMD/DELE/rename/MLSD). A second phase restarts the server with the
+  access PIN on and checks HTTP Basic (401 vs 200) and FTP password
+  rejection. The scripts pre-write `pin_on=0` to
+  `/tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings` so the main
+  phase runs unauthenticated.
 - **ZIP download:** `bash scripts/tests/run_zip_tests.sh` (WSL) checks the
   `/__zip?p=...` endpoint the web page's multi-select Download uses: single
   file, recursive folder, multi-select and traversal containment (validated

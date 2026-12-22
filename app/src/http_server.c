@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "app.h"
+#include "link_settings.h"
 #include "pathutil.h"
 #include "transfer_stats.h"
 
@@ -327,6 +328,55 @@ static bool header_value(const char *headers, const char *name, char *out, size_
         cursor = line_end + 2;
     }
     return false;
+}
+
+/* HTTP Basic auth: any username, the configured access secret as password. */
+static int base64_value(char c)
+{
+    if (c >= 'A' && c <= 'Z')
+        return c - 'A';
+    if (c >= 'a' && c <= 'z')
+        return c - 'a' + 26;
+    if (c >= '0' && c <= '9')
+        return c - '0' + 52;
+    if (c == '+')
+        return 62;
+    if (c == '/')
+        return 63;
+    return -1;
+}
+
+static bool basic_auth_ok(const char *authorization)
+{
+    if (strncasecmp(authorization, "Basic ", 6) != 0)
+        return false;
+    const char *cursor = authorization + 6;
+    unsigned char decoded[192];
+    size_t length = 0;
+    int accumulator = 0;
+    int bits = 0;
+    for (; *cursor; ++cursor) {
+        if (*cursor == '=')
+            break;
+        if (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n')
+            continue;
+        int value = base64_value(*cursor);
+        if (value < 0)
+            return false;
+        accumulator = (accumulator << 6) | value;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (length + 1 < sizeof(decoded))
+                decoded[length++] = (unsigned char)(accumulator >> bits);
+            accumulator &= (1 << bits) - 1;
+        }
+    }
+    decoded[length] = '\0';
+    const char *colon = strchr((char *)decoded, ':');
+    if (!colon)
+        return false;
+    return strcmp(colon + 1, access_secret()) == 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1394,6 +1444,18 @@ static void handle_connection(int fd, const char *root)
     char range[128] = {0};
     header_value(request_headers, "Content-Length", content_length, sizeof(content_length));
     header_value(request_headers, "Range", range, sizeof(range));
+
+    /* With an access password set, every request needs HTTP Basic auth. */
+    if (access_required()) {
+        char authorization[256] = {0};
+        header_value(request_headers, "Authorization", authorization, sizeof(authorization));
+        if (!basic_auth_ok(authorization)) {
+            free(headers);
+            send_status(fd, 401, "Unauthorized", "text/plain", 0,
+                        "WWW-Authenticate: Basic realm=\"FiiO Transmitter\"\r\n");
+            return;
+        }
+    }
 
     bool method_known =
         strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 ||

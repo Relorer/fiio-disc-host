@@ -49,7 +49,13 @@ The settings drawer (swipe down from the top) mirrors the Podcasts app:
 interface language (10 languages incl. CJK) and on-screen keyboard layouts;
 the choice persists on the card. A **Connections** section switches each
 transport on or off — HTTP server, FTP server and mDNS LAN discovery (all
-enabled by default; the state persists on the card too). Tapping the vertical
+enabled by default; the state persists on the card too). The **Access**
+section shows the PIN code that HTTP and FTP require: it is generated on the
+first launch, printed under the QR (which embeds the credentials), and can be
+replaced with any 1–64 characters or switched off entirely. There is no
+Wi-Fi page anymore: when nothing is connected, tapping the Wi-Fi row simply
+retries the connection; once connected, the same tap swaps the displayed
+address between `fiio-transmitter.local` and the raw IP. Tapping the vertical
 version number on the
 right opens the **Updates** page: GitHub release check
 (`Relorer/fiio-disc-transmitter`), release list and install with progress

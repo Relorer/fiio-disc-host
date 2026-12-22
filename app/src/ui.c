@@ -82,6 +82,8 @@ static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
 static lv_obj_t *toggle_http;
 static lv_obj_t *toggle_ftp;
+static lv_obj_t *pill_hit[2];
+static lv_obj_t *pin_label;
 static bool qr_show_http = true;
 static lv_obj_t *speed_label;
 static lv_obj_t *version_label;
@@ -111,6 +113,10 @@ static lv_color_t *sad_buffer;
 static char current_ip[48];
 static char http_url[96];
 static char ftp_url[96];
+static char qr_http_url[160];
+static char qr_ftp_url[160];
+/* Tapped on the Wi-Fi row: show the raw IP instead of the mDNS name. */
+static bool show_ip_preferred;
 static int shown_http_port;
 static int shown_ftp_port;
 static bool shown_has_ip;
@@ -127,6 +133,7 @@ static const char *updates_last_status;
 static bool on_updates_screen;
 
 static void navigate_back(lv_event_t *event);
+static void update_connection(void);
 static void qr_toggle_clicked(lv_event_t *event);
 static void update_qr_toggle(void);
 static bool drawer_back_action(void);
@@ -149,7 +156,17 @@ static lv_obj_t *new_screen(void)
 static void wifi_row_clicked(lv_event_t *event)
 {
     (void)event;
-    radio_ui_open(main_screen, font_body);
+    /* The Wi-Fi settings page is gone on purpose: while nothing is linked
+     * the row retries the helper; once linked it switches the shown address
+     * between the mDNS name and the raw IP. */
+    if (!radio_ui_linked()) {
+        radio_ui_retry();
+        return;
+    }
+    if (!link_settings_enabled(LINK_MDNS))
+        return;
+    show_ip_preferred = !show_ip_preferred;
+    update_connection();
 }
 
 /* Rotate a rendered text line in memory so it reads bottom-to-top on the
@@ -228,17 +245,37 @@ static void build_main_screen(void)
     qr_image = lv_img_create(main_screen);
     lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
 
+    /* PIN code under the QR while an access password is required. */
+    pin_label = lv_label_create(main_screen);
+    lv_label_set_text(pin_label, "");
+    lv_obj_set_style_text_font(pin_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(pin_label, lv_color_hex(COL_MUTED), 0);
+    lv_obj_set_width(pin_label, 240);
+    lv_label_set_long_mode(pin_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(pin_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(pin_label, LV_ALIGN_TOP_MID, 0, 294);
+    lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
+
     /* Sad grey creature: shown in the QR spot while a server is down. */
     sad_canvas = lv_canvas_create(main_screen);
     lv_obj_add_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
 
-    /* HTTP/FTP QR toggle: two pills, the active one filled yellow. */
+    /* HTTP/FTP QR toggle: two pills, the active one filled yellow. Each
+     * pill also gets a larger invisible hit zone so it is easy to tap. */
     lv_obj_t *pills[2] = {0};
     const char *pill_text[2] = {"HTTP", "FTP"};
     for (int i = 0; i < 2; ++i) {
+        pill_hit[i] = lv_obj_create(main_screen);
+        lv_obj_remove_style_all(pill_hit[i]);
+        lv_obj_set_size(pill_hit[i], 84, 48);
+        lv_obj_set_pos(pill_hit[i], 100 + i * 84 - 4, 316);
+        lv_obj_clear_flag(pill_hit[i], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(pill_hit[i], qr_toggle_clicked, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)i);
+        lv_obj_add_flag(pill_hit[i], LV_OBJ_FLAG_HIDDEN);
         pills[i] = lv_btn_create(main_screen);
         lv_obj_set_size(pills[i], 76, 22);
-        lv_obj_set_pos(pills[i], 100 + i * 84, 312);
+        lv_obj_set_pos(pills[i], 100 + i * 84, 328);
         lv_obj_set_style_radius(pills[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_shadow_width(pills[i], 0, 0);
         lv_obj_set_style_pad_all(pills[i], 0, 0);
@@ -262,7 +299,7 @@ static void build_main_screen(void)
     lv_obj_set_size(speed_label, 320, LV_SIZE_CONTENT);
     lv_label_set_long_mode(speed_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(speed_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 292);
+    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 310);
     lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
 
     /* "No Wi-Fi" group. */
@@ -465,7 +502,7 @@ static void sad_refresh(void)
 /* Shows the QR of whichever server the toggle selects. Re-encodes only when
  * the address actually changed: update_connection() runs every second and a
  * full QR encode + blit each tick janks the drawer animation and taps. */
-static char shown_qr_url[96];
+static char shown_qr_url[160];
 
 static void refresh_qr(void)
 {
@@ -481,7 +518,7 @@ static void refresh_qr(void)
     bool running = enabled && (qr_show_http ? servers.http_running : servers.ftp_running);
     if (running) {
         sad_hide();
-        const char *url = qr_show_http ? http_url : ftp_url;
+        const char *url = qr_show_http ? qr_http_url : qr_ftp_url;
         if (shown_qr_url[0] && !strcmp(shown_qr_url, url) &&
             !lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN))
             return;
@@ -552,10 +589,6 @@ static void update_connection(void)
     servers_status servers;
     servers_get_status(&servers);
 
-    bool changed = has_ip != shown_has_ip || strcmp(ip, current_ip) != 0 ||
-                   servers.http_port != shown_http_port || servers.ftp_port != shown_ftp_port ||
-                   servers.http_running != shown_http_running ||
-                   servers.ftp_running != shown_ftp_running;
     shown_has_ip = has_ip;
     shown_http_running = servers.http_running;
     shown_ftp_running = servers.ftp_running;
@@ -563,10 +596,29 @@ static void update_connection(void)
 
     snprintf(current_ip, sizeof(current_ip), "%s", has_ip ? ip : "");
     if (has_ip) {
-        snprintf(http_url, sizeof(http_url), "http://%s:%d", ip,
+        /* The mDNS name is the default address; tapping the Wi-Fi row shows
+         * the raw IP instead (and back). */
+        const char *host = link_settings_enabled(LINK_MDNS) && !show_ip_preferred
+                               ? "fiio-transmitter.local"
+                               : ip;
+        snprintf(http_url, sizeof(http_url), "http://%s:%d", host,
                  servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT);
-        snprintf(ftp_url, sizeof(ftp_url), "ftp://%s:%d", ip,
+        snprintf(ftp_url, sizeof(ftp_url), "ftp://%s:%d", host,
                  servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT);
+        /* The QR embeds the access credentials so a scan signs in without
+         * a password prompt. */
+        const char *info = access_required() ? "pin:" : "";
+        const char *secret = access_required() ? access_secret() : "";
+        snprintf(qr_http_url, sizeof(qr_http_url), "http://%s%s%s:%d", info, secret, host,
+                 servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT);
+        snprintf(qr_ftp_url, sizeof(qr_ftp_url), "ftp://%s%s%s:%d", info, secret, host,
+                 servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT);
+        char pin_text[96];
+        snprintf(pin_text, sizeof(pin_text), "PIN %s", secret);
+        lv_label_set_text(pin_label, pin_text);
+        lv_obj_clear_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
     }
     shown_http_port = servers.http_port;
     shown_ftp_port = servers.ftp_port;
@@ -592,14 +644,19 @@ static void update_connection(void)
         lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(toggle_http, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(toggle_ftp, LV_OBJ_FLAG_HIDDEN);
-        if (changed)
-            update_link_label();
+        lv_obj_clear_flag(pill_hit[0], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(pill_hit[1], LV_OBJ_FLAG_HIDDEN);
+        /* The host can change without the IP (mDNS toggle), so repaint the
+         * address row on every tick. */
+        update_link_label();
         refresh_qr();
     } else {
         lv_obj_clear_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(toggle_http, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(toggle_ftp, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(pill_hit[0], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(pill_hit[1], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
         sad_hide();
         char note[224];
@@ -680,12 +737,19 @@ static void update_speed(void)
 /* ------------------------------------------------------------------ */
 
 enum { DRAWER_HEIGHT = 360, DRAWER_COLUMNS = 2 };
-enum { DRAWER_VIEW_MAIN = 0, DRAWER_VIEW_LANGUAGE, DRAWER_VIEW_LAYOUTS, DRAWER_VIEW_LINKS };
+enum { DRAWER_VIEW_MAIN = 0, DRAWER_VIEW_LANGUAGE, DRAWER_VIEW_LAYOUTS, DRAWER_VIEW_LINKS,
+       DRAWER_VIEW_ACCESS, DRAWER_VIEW_PIN };
 
 static lv_obj_t *drawer_shade, *drawer_panel, *drawer_title, *drawer_back_btn;
 static lv_obj_t *drawer_main, *drawer_language_view, *drawer_layouts_view;
-static lv_obj_t *drawer_links_view;
-static lv_obj_t *drawer_language_label, *drawer_layouts_label, *drawer_links_label;
+static lv_obj_t *drawer_links_view, *drawer_access_view, *drawer_pin_view;
+static lv_obj_t *drawer_language_label, *drawer_layouts_label, *drawer_links_label,
+              *drawer_access_label;
+static lv_obj_t *drawer_require_card, *drawer_require_label;
+static lv_obj_t *drawer_pin_card, *drawer_pin_value, *drawer_pin_title_label,
+              *drawer_pin_save_label;
+static lv_obj_t *drawer_pin_field, *drawer_pin_status;
+static text_keyboard drawer_pin_keys;
 static lv_obj_t *drawer_language_btn[LANG_COUNT];
 static lv_obj_t *drawer_layout_btn[LANG_COUNT];
 static lv_obj_t *drawer_link_card_obj[LINK_COUNT];
@@ -900,6 +964,8 @@ static void update_drawer_links(void)
     }
 }
 
+static void update_drawer_access(void);
+
 static void drawer_refresh_language(void)
 {
     if (!drawer_built)
@@ -915,9 +981,18 @@ static void drawer_refresh_language(void)
         fit_label_font(drawer_layouts_label, T(KEYBOARD_LAYOUTS), font_body, font_small, 244);
     if (drawer_links_label)
         fit_label_font(drawer_links_label, T(CONNECTIONS), font_body, font_small, 244);
+    if (drawer_access_label)
+        fit_label_font(drawer_access_label, T(ACCESS), font_body, font_small, 244);
+    if (drawer_require_label)
+        lv_label_set_text(drawer_require_label, T(REQUIRE_PASSWORD));
+    if (drawer_pin_title_label)
+        lv_label_set_text(drawer_pin_title_label, T(PIN_CODE));
+    if (drawer_pin_save_label)
+        lv_label_set_text(drawer_pin_save_label, T(PIN_SAVE));
     update_drawer_language_buttons();
     update_drawer_layout_buttons();
     update_drawer_links();
+    update_drawer_access();
 }
 
 /* Repaints everything that depends on the language or keyboard layout. */
@@ -927,7 +1002,6 @@ static void refresh_layout_ui(void)
         update_drawer_layout_buttons();
         drawer_refresh_language();
     }
-    radio_ui_refresh_language();
     apply_text_language();
     update_link_label();
     update_connection();
@@ -951,6 +1025,30 @@ static void drawer_layout_clicked(lv_event_t *e)
         refresh_layout_ui();
 }
 
+/* Access view: the require-password plate is lit while the password is on,
+ * dimmed while it is off; the PIN plate shows the current secret. */
+static void update_drawer_access(void)
+{
+    bool on = access_required();
+    if (drawer_require_card) {
+        lv_obj_set_style_bg_color(drawer_require_card,
+                                  lv_color_hex(on ? COL_BG : 0xEDEAC9), 0);
+        lv_obj_set_style_bg_color(drawer_require_card,
+                                  lv_color_hex(on ? COL_CARD_HI : 0xE6E3C2),
+                                  LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(drawer_require_card, on ? 0 : 1, 0);
+        lv_obj_set_style_border_color(drawer_require_card, lv_color_hex(COL_STROKE), 0);
+    }
+    if (drawer_require_label)
+        lv_obj_set_style_text_color(drawer_require_label,
+                                    lv_color_hex(on ? COL_TEXT : COL_EDGE), 0);
+    if (drawer_pin_value) {
+        char text[96];
+        snprintf(text, sizeof(text), "%s", access_secret());
+        lv_label_set_text(drawer_pin_value, text);
+    }
+}
+
 static void drawer_update_title(void)
 {
     if (!drawer_title)
@@ -962,6 +1060,10 @@ static void drawer_update_title(void)
         text = T(KEYBOARD_LAYOUTS);
     else if (drawer_view == DRAWER_VIEW_LINKS)
         text = T(CONNECTIONS);
+    else if (drawer_view == DRAWER_VIEW_ACCESS)
+        text = T(ACCESS);
+    else if (drawer_view == DRAWER_VIEW_PIN)
+        text = T(PIN_CODE);
     fit_label_font(drawer_title, text, font_title, font_body, 236);
 }
 
@@ -986,6 +1088,14 @@ static void drawer_set_view(int view)
         lv_obj_clear_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
+    if (view == DRAWER_VIEW_ACCESS)
+        lv_obj_clear_flag(drawer_access_view, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(drawer_access_view, LV_OBJ_FLAG_HIDDEN);
+    if (view == DRAWER_VIEW_PIN)
+        lv_obj_clear_flag(drawer_pin_view, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(drawer_pin_view, LV_OBJ_FLAG_HIDDEN);
     if (view == DRAWER_VIEW_MAIN)
         lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
     else
@@ -1007,6 +1117,8 @@ static void drawer_begin_pull(void)
     lv_obj_add_flag(drawer_language_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(drawer_access_view, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(drawer_pin_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
     drawer_refresh_language();
@@ -1050,6 +1162,10 @@ static bool drawer_back_action(void)
 {
     if (!drawer_shown)
         return false;
+    if (drawer_view == DRAWER_VIEW_PIN) {
+        drawer_set_view(DRAWER_VIEW_ACCESS);
+        return true;
+    }
     if (drawer_view != DRAWER_VIEW_MAIN) {
         drawer_set_view(DRAWER_VIEW_MAIN);
         return true;
@@ -1099,6 +1215,42 @@ static void drawer_link_clicked(lv_event_t *e)
     update_connection();
     if (current_ip[0])
         update_link_label();
+}
+
+static void drawer_access_row_clicked(lv_event_t *e)
+{
+    (void)e;
+    update_drawer_access();
+    drawer_set_view(DRAWER_VIEW_ACCESS);
+}
+
+static void drawer_require_clicked(lv_event_t *e)
+{
+    (void)e;
+    access_set_required(!access_required());
+    update_drawer_access();
+    update_connection();
+}
+
+static void drawer_pin_card_clicked(lv_event_t *e)
+{
+    (void)e;
+    lv_textarea_set_text(drawer_pin_field, access_secret());
+    lv_label_set_text(drawer_pin_status, "");
+    text_keyboard_reset(&drawer_pin_keys);
+    drawer_set_view(DRAWER_VIEW_PIN);
+}
+
+static void drawer_pin_save_clicked(lv_event_t *e)
+{
+    (void)e;
+    if (!access_set_secret(lv_textarea_get_text(drawer_pin_field))) {
+        lv_label_set_text(drawer_pin_status, T(PIN_INVALID));
+        return;
+    }
+    update_drawer_access();
+    update_connection();
+    drawer_set_view(DRAWER_VIEW_ACCESS);
 }
 
 /* Toggle card in the connections view: the whole plate is the switch. An
@@ -1217,6 +1369,14 @@ static void build_drawer(void)
     lv_obj_set_style_text_align(drawer_links_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(drawer_links_label, lv_color_hex(COL_TEXT), 0);
     lv_obj_center(drawer_links_label);
+    lv_obj_t *access_row = drawer_row(drawer_main, 282, drawer_access_row_clicked, "");
+    drawer_access_label = lv_label_create(access_row);
+    lv_label_set_text(drawer_access_label, "");
+    lv_obj_set_width(drawer_access_label, 244);
+    lv_label_set_long_mode(drawer_access_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(drawer_access_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(drawer_access_label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_center(drawer_access_label);
 
     drawer_language_view = drawer_view_container(drawer_panel);
     drawer_layouts_view = drawer_view_container(drawer_panel);
@@ -1238,6 +1398,82 @@ static void build_drawer(void)
         drawer_link_card_obj[i] = drawer_link_card(drawer_links_view,
                                                    (lv_coord_t)(76 + i * 70), i);
     lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
+
+    drawer_access_view = drawer_view_container(drawer_panel);
+    drawer_require_card = lv_btn_create(drawer_access_view);
+    lv_obj_clear_flag(drawer_require_card, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(drawer_require_card, 264, 62);
+    lv_obj_set_pos(drawer_require_card, 48, 76);
+    lv_obj_set_style_radius(drawer_require_card, 18, 0);
+    lv_obj_set_style_shadow_width(drawer_require_card, 0, 0);
+    lv_obj_set_style_pad_all(drawer_require_card, 0, 0);
+    lv_obj_add_event_cb(drawer_require_card, drawer_require_clicked, LV_EVENT_CLICKED, NULL);
+    drawer_require_label = lv_label_create(drawer_require_card);
+    lv_label_set_text(drawer_require_label, "");
+    lv_obj_set_width(drawer_require_label, 240);
+    lv_label_set_long_mode(drawer_require_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(drawer_require_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(drawer_require_label, font_body, 0);
+    lv_obj_align(drawer_require_label, LV_ALIGN_TOP_MID, 0, 12);
+    drawer_pin_card = lv_btn_create(drawer_access_view);
+    lv_obj_clear_flag(drawer_pin_card, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(drawer_pin_card, 264, 62);
+    lv_obj_set_pos(drawer_pin_card, 48, 146);
+    lv_obj_set_style_radius(drawer_pin_card, 18, 0);
+    lv_obj_set_style_shadow_width(drawer_pin_card, 0, 0);
+    lv_obj_set_style_pad_all(drawer_pin_card, 0, 0);
+    lv_obj_set_style_bg_color(drawer_pin_card, lv_color_hex(COL_BG), 0);
+    lv_obj_add_event_cb(drawer_pin_card, drawer_pin_card_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *pin_title = lv_label_create(drawer_pin_card);
+    drawer_pin_title_label = pin_title;
+    lv_label_set_text(pin_title, T(PIN_CODE));
+    lv_obj_set_width(pin_title, 240);
+    lv_label_set_long_mode(pin_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(pin_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(pin_title, font_body, 0);
+    lv_obj_set_style_text_color(pin_title, lv_color_hex(COL_TEXT), 0);
+    lv_obj_align(pin_title, LV_ALIGN_TOP_MID, 0, 12);
+    drawer_pin_value = lv_label_create(drawer_pin_card);
+    lv_label_set_text(drawer_pin_value, "");
+    lv_obj_set_width(drawer_pin_value, 240);
+    lv_label_set_long_mode(drawer_pin_value, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(drawer_pin_value, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(drawer_pin_value, font_small, 0);
+    lv_obj_set_style_text_color(drawer_pin_value, lv_color_hex(COL_MUTED), 0);
+    lv_obj_align(drawer_pin_value, LV_ALIGN_BOTTOM_MID, 0, -10);
+    lv_obj_add_flag(drawer_access_view, LV_OBJ_FLAG_HIDDEN);
+
+    drawer_pin_view = drawer_view_container(drawer_panel);
+    drawer_pin_field = lv_textarea_create(drawer_pin_view);
+    lv_obj_set_size(drawer_pin_field, 236, 40);
+    lv_obj_align(drawer_pin_field, LV_ALIGN_TOP_MID, 0, 62);
+    lv_textarea_set_one_line(drawer_pin_field, true);
+    lv_obj_set_style_text_font(drawer_pin_field, font_body, LV_PART_MAIN);
+    drawer_pin_status = lv_label_create(drawer_pin_view);
+    lv_label_set_text(drawer_pin_status, "");
+    lv_obj_set_width(drawer_pin_status, 280);
+    lv_obj_set_style_text_align(drawer_pin_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(drawer_pin_status, font_small, 0);
+    lv_obj_set_style_text_color(drawer_pin_status, lv_color_hex(COL_ERR), 0);
+    lv_obj_align(drawer_pin_status, LV_ALIGN_TOP_MID, 0, 106);
+    text_keyboard_create(&drawer_pin_keys, drawer_pin_view, drawer_pin_field,
+                         font_body, false);
+    lv_obj_set_height(drawer_pin_keys.matrix, 146);
+    lv_obj_align(drawer_pin_keys.matrix, LV_ALIGN_TOP_MID, 0, 128);
+    lv_obj_t *pin_save = lv_btn_create(drawer_pin_view);
+    lv_obj_set_size(pin_save, 154, 40);
+    lv_obj_align(pin_save, LV_ALIGN_TOP_MID, 0, 282);
+    lv_obj_set_style_bg_color(pin_save, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_set_style_bg_color(pin_save, lv_color_hex(COL_ACCENT_HI), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(pin_save, drawer_pin_save_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *pin_save_label = lv_label_create(pin_save);
+    lv_label_set_text(pin_save_label, "");
+    drawer_pin_save_label = pin_save_label;
+    lv_obj_set_style_text_color(pin_save_label, lv_color_hex(COL_INK), 0);
+    lv_obj_set_style_text_font(pin_save_label, font_body, 0);
+    lv_obj_center(pin_save_label);
+    lv_obj_add_event_cb(drawer_pin_field, drawer_pin_save_clicked, LV_EVENT_READY, NULL);
+    lv_obj_add_flag(drawer_pin_view, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *handle = lv_btn_create(drawer_panel);
     lv_obj_set_size(handle, 84, 28);
@@ -1552,8 +1788,6 @@ static void navigate_back(lv_event_t *event)
         hide_exit_dialog();
         return;
     }
-    if (radio_ui_back())
-        return;
     if (on_updates_screen) {
         updates_back();
         return;
@@ -1630,8 +1864,9 @@ static void build_exit_dialog(void)
     lv_obj_set_size(exit_edge, EDGE_DIAMETER, EDGE_DIAMETER);
     lv_obj_align(exit_edge, LV_ALIGN_LEFT_MID, -EDGE_DIAMETER, 0);
     lv_obj_set_style_radius(exit_edge, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(exit_edge, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(exit_edge, 191, 0);
+    /* Slightly grey so the circle reads against the white backdrop. */
+    lv_obj_set_style_bg_color(exit_edge, lv_color_hex(0xE8E8E8), 0);
+    lv_obj_set_style_bg_opa(exit_edge, 210, 0);
 
     edge_chevrons = lv_obj_create(exit_edge);
     lv_obj_remove_style_all(edge_chevrons);
@@ -1903,6 +2138,7 @@ void ui_preview_exit(int open)
 void ui_create(void)
 {
     localization_init();
+    link_settings_init();
     text_keyboard_settings_init();
     init_fonts();
     build_main_screen();
@@ -1912,7 +2148,7 @@ void ui_create(void)
     lv_scr_load(main_screen);
     apply_text_language();
     update_connection();
-    radio_ui_restore_wifi(main_screen, font_body);
+    radio_ui_restore_wifi();
 }
 
 void ui_destroy(void)

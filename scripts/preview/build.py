@@ -35,7 +35,8 @@ def build():
     ft_files = re.findall(r"^  (src/\w+/\w+\.c)$", (FT / "CMakeLists.txt").read_text(), re.M)
     files = sorted((LV / "src").rglob("*.c"))
     files.extend(FT / f for f in ft_files + ["src/base/ftsystem.c", "src/base/ftdebug.c"])
-    headers = max(p.stat().st_mtime_ns for p in SRC.glob("*.h"))
+    headers = max([p.stat().st_mtime_ns for p in SRC.glob("*.h")] +
+                  [p.stat().st_mtime_ns for p in SRC.glob("*.inc")])
     config = max(Path(__file__).stat().st_mtime_ns, (LV / "src/lv_conf.h").stat().st_mtime_ns)
     objects, jobs = [], []
     for src in files + SOURCES:

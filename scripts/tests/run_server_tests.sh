@@ -35,10 +35,15 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread \
     "$ROOT_DIR/app/src/ftp_server.c" \
     "$ROOT_DIR/app/src/pathutil.c" \
     "$ROOT_DIR/app/src/transfer_stats.c" \
+    "$ROOT_DIR/app/src/link_settings.c" \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
 echo "== fixtures =="
 mkdir -p "$SHARE/Music/Sub"
+# The access password stays off for the main phase; the auth phase below
+# switches it on and restarts the server.
+mkdir -p /tmp/sdcard/apps/fiio-disc-transmitter/data
+printf 'http=1\nftp=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings
 printf 'hello fiio disc\n'            > "$SHARE/hello.txt"
 head -c 1048576 /dev/urandom          > "$SHARE/big.bin"
 printf 'sub file\n'                   > "$SHARE/Music/Sub/track.txt"
@@ -179,6 +184,39 @@ failed = [n for n, okk in results if not okk]
 for n, okk in results:
     print(("  ok   " if okk else "  FAIL ") + "ftp: " + n)
 sys.exit(1 if failed else 0)
+PYEOF
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
+echo "== auth phase =="
+printf 'http=1\nftp=1\nmdns=0\npin_on=1\npin=4321\n' > /tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings
+kill "$SERVER_PID" 2>/dev/null
+wait "$SERVER_PID" 2>/dev/null
+"$BIN" "$SHARE" "$HTTP_PORT" "$FTP_PORT" > "$LOG" 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 1 50); do
+    grep -q READY "$LOG" && break
+    sleep 0.1
+done
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/")
+[ "$CODE" = "401" ] && ok "http 401 without credentials" || bad "http 401 (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/")
+[ "$CODE" = "200" ] && ok "http 200 with credentials" || bad "http auth (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:wrong "$H/")
+[ "$CODE" = "401" ] && ok "http 401 with wrong password" || bad "http wrong (got $CODE)"
+python3 - "$FTP_PORT" <<'PYEOF'
+import ftplib, socket, sys
+socket.setdefaulttimeout(5)
+ftp = ftplib.FTP()
+ftp.connect("127.0.0.1", int(sys.argv[1]))
+try:
+    ftp.login("anonymous", "wrong")
+    print("  FAIL ftp: wrong password accepted")
+    sys.exit(1)
+except ftplib.error_perm:
+    print("  ok   ftp: wrong password rejected")
+ftp.login("anonymous", "4321")
+print("  ok   ftp: correct password accepted")
+ftp.quit()
 PYEOF
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 

@@ -4,6 +4,7 @@
 #include "app.h"
 #include "ftp_server.h"
 #include "http_server.h"
+#include "link_settings.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -22,6 +23,7 @@ int main(int argc, char **argv)
     }
 
     signal(SIGPIPE, SIG_IGN);
+    link_settings_init();
 
     char error[256];
     http_server *http = http_server_start(argv[1], atoi(argv[2]), error, sizeof(error));
