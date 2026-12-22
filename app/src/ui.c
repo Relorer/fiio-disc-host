@@ -59,8 +59,10 @@ static lv_obj_t *main_screen;
 static lv_obj_t *wifi_row;
 static lv_obj_t *wifi_icon;
 static lv_obj_t *wifi_text;
-static lv_obj_t *qr_card;
 static lv_obj_t *qr_image;
+static lv_obj_t *toggle_http;
+static lv_obj_t *toggle_ftp;
+static bool qr_show_http = true;
 static lv_obj_t *speed_label;
 static lv_obj_t *http_label;
 static lv_obj_t *ftp_label;
@@ -74,7 +76,7 @@ static lv_obj_t *servers_note;
 /* Exit dialog. */
 static lv_obj_t *exit_shade;
 
-enum { QR_QUIET = 4, QR_BOX = 164 };
+enum { QR_QUIET = 4, QR_BOX = 150, QR_TOP = 84 };
 
 static lv_img_dsc_t qr_descriptor;
 static lv_color_t *qr_buffer;
@@ -91,6 +93,8 @@ static bool shown_ftp_running = true;
 static bool servers_failed;
 
 static void navigate_back(lv_event_t *event);
+static void qr_toggle_clicked(lv_event_t *event);
+static void update_qr_toggle(void);
 
 static lv_obj_t *new_screen(void)
 {
@@ -153,18 +157,31 @@ static void build_main_screen(void)
     lv_obj_set_style_text_align(wifi_text, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(wifi_text);
 
-    /* QR code card (hidden until an IP shows up). */
-    qr_card = lv_obj_create(main_screen);
-    lv_obj_remove_style_all(qr_card);
-    lv_obj_set_size(qr_card, 180, 180);
-    lv_obj_set_pos(qr_card, 90, 84);
-    lv_obj_set_style_radius(qr_card, 14, 0);
-    lv_obj_set_style_bg_color(qr_card, lv_color_white(), 0);
-    lv_obj_set_style_shadow_width(qr_card, 0, 0);
-    qr_image = lv_img_create(qr_card);
-    lv_obj_center(qr_image);
-    lv_obj_add_flag(qr_card, LV_OBJ_FLAG_HIDDEN);
+    /* QR code, drawn straight on the backdrop (no card, no border). */
+    qr_image = lv_img_create(main_screen);
     lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
+
+    /* HTTP/FTP QR toggle: two pills, the active one filled yellow. */
+    lv_obj_t *pills[2] = {0};
+    const char *pill_text[2] = {"HTTP", "FTP"};
+    for (int i = 0; i < 2; ++i) {
+        pills[i] = lv_btn_create(main_screen);
+        lv_obj_set_size(pills[i], 76, 22);
+        lv_obj_set_pos(pills[i], 100 + i * 84, 240);
+        lv_obj_set_style_radius(pills[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_shadow_width(pills[i], 0, 0);
+        lv_obj_set_style_pad_all(pills[i], 0, 0);
+        lv_obj_add_event_cb(pills[i], qr_toggle_clicked, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)i);
+        lv_obj_add_flag(pills[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *label = lv_label_create(pills[i]);
+        lv_label_set_text(label, pill_text[i]);
+        lv_obj_set_style_text_font(label, font_small, 0);
+        lv_obj_center(label);
+    }
+    toggle_http = pills[0];
+    toggle_ftp = pills[1];
+    update_qr_toggle();
 
     /* Live transfer speed (hidden while nothing flows). */
     speed_label = lv_label_create(main_screen);
@@ -174,27 +191,27 @@ static void build_main_screen(void)
     lv_obj_set_size(speed_label, 320, LV_SIZE_CONTENT);
     lv_label_set_long_mode(speed_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(speed_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 268);
+    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 266);
     lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
 
     /* URL rows. */
     http_label = lv_label_create(main_screen);
     lv_label_set_text(http_label, "");
     lv_obj_set_style_text_font(http_label, font_body, 0);
-    lv_obj_set_style_text_color(http_label, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_set_style_text_color(http_label, lv_color_hex(COL_LINK), 0);
     lv_obj_set_size(http_label, 320, LV_SIZE_CONTENT);
     lv_label_set_long_mode(http_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(http_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(http_label, LV_ALIGN_TOP_MID, 0, 290);
+    lv_obj_align(http_label, LV_ALIGN_TOP_MID, 0, 286);
 
     ftp_label = lv_label_create(main_screen);
     lv_label_set_text(ftp_label, "");
     lv_obj_set_style_text_font(ftp_label, font_body, 0);
-    lv_obj_set_style_text_color(ftp_label, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_set_style_text_color(ftp_label, lv_color_hex(COL_LINK), 0);
     lv_obj_set_size(ftp_label, 320, LV_SIZE_CONTENT);
     lv_label_set_long_mode(ftp_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(ftp_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(ftp_label, LV_ALIGN_TOP_MID, 0, 312);
+    lv_obj_align(ftp_label, LV_ALIGN_TOP_MID, 0, 308);
 
     /* "No Wi-Fi" group. */
     no_ip_group = lv_obj_create(main_screen);
@@ -257,7 +274,6 @@ static void build_main_screen(void)
 static void qr_hide(void)
 {
     lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_bg_opa(qr_card, LV_OPA_TRANSP, 0);
 }
 
 static void qr_refresh(const char *url)
@@ -309,8 +325,50 @@ static void qr_refresh(const char *url)
     lv_img_cache_invalidate_src(&qr_descriptor);
     lv_img_set_src(qr_image, &qr_descriptor);
     lv_obj_clear_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_bg_opa(qr_card, LV_OPA_COVER, 0);
+    lv_obj_set_pos(qr_image, (360 - px) / 2, QR_TOP);
     lv_obj_invalidate(qr_image);
+}
+
+/* Paints the HTTP/FTP pills: the selected one gets the yellow fill. */
+static void update_qr_toggle(void)
+{
+    lv_obj_t *pills[2] = {toggle_http, toggle_ftp};
+    bool active[2] = {qr_show_http, !qr_show_http};
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_set_style_bg_color(pills[i],
+                                  lv_color_hex(active[i] ? COL_ACCENT : COL_BG), 0);
+        lv_obj_set_style_border_color(pills[i], lv_color_hex(COL_STROKE), 0);
+        lv_obj_set_style_border_width(pills[i], active[i] ? 0 : 1, 0);
+        lv_obj_t *label = lv_obj_get_child(pills[i], 0);
+        lv_obj_set_style_text_color(label,
+                                    lv_color_hex(active[i] ? COL_INK : COL_MUTED), 0);
+    }
+}
+
+/* Shows the QR of whichever server the toggle selects. */
+static void refresh_qr(void)
+{
+    if (!current_ip[0]) {
+        qr_hide();
+        return;
+    }
+    servers_status servers;
+    servers_get_status(&servers);
+    bool running = qr_show_http ? servers.http_running : servers.ftp_running;
+    if (running)
+        qr_refresh(qr_show_http ? http_url : ftp_url);
+    else
+        qr_hide();
+}
+
+static void qr_toggle_clicked(lv_event_t *event)
+{
+    bool http = (intptr_t)lv_event_get_user_data(event) != 0;
+    if (http == qr_show_http)
+        return;
+    qr_show_http = http;
+    update_qr_toggle();
+    refresh_qr();
 }
 
 /* ------------------------------------------------------------------ */
@@ -368,12 +426,13 @@ static void update_connection(void)
                                 lv_color_hex(has_ip ? COL_TEXT : COL_MUTED), 0);
     lv_label_set_text(wifi_text, has_ip ? ip : (radio_ui_connecting() ? "Connecting..." : "Wi-Fi not connected"));
 
-    /* Body layout switches between the QR view and the "connect first" view.
-     * The card background follows qr_refresh()/qr_hide() below. */
+    /* Body layout switches between the QR view and the "connect first"
+     * view; refresh_qr() below paints the QR the toggle selects. */
     if (has_ip) {
         lv_obj_add_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(qr_card, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(toggle_http, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(toggle_ftp, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(http_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(ftp_label, LV_OBJ_FLAG_HIDDEN);
         if (changed) {
@@ -381,21 +440,19 @@ static void update_connection(void)
                                             ? http_url
                                             : "HTTP server failed to start");
             lv_obj_set_style_text_color(http_label,
-                                        lv_color_hex(servers.http_running ? COL_ACCENT : COL_WARN), 0);
+                                        lv_color_hex(servers.http_running ? COL_LINK : COL_WARN), 0);
             lv_label_set_text(ftp_label, servers.ftp_running
                                             ? ftp_url
                                             : "FTP server failed to start");
             lv_obj_set_style_text_color(ftp_label,
-                                        lv_color_hex(servers.ftp_running ? COL_ACCENT : COL_WARN), 0);
-            if (servers.http_running)
-                qr_refresh(http_url);
-            else
-                qr_hide();
+                                        lv_color_hex(servers.ftp_running ? COL_LINK : COL_WARN), 0);
+            refresh_qr();
         }
     } else {
         lv_obj_clear_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(qr_card, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(toggle_http, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(toggle_ftp, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(http_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(ftp_label, LV_OBJ_FLAG_HIDDEN);

@@ -75,19 +75,19 @@ def rim(base, bounds, radius, color, alpha):
 
 
 # Back tile: rotated, peeking out at the top right (like the podcasts icon).
-back = tile_layer((44, 12, 152, 120), 24, ((0xF2, 0xE2, 0x9A), (0xDD, 0xB9, 0x44)),
-                  rotate=15, rim=((0xFF, 0xF8, 0xD8), 150))
+back = tile_layer((44, 12, 152, 120), 24, ((0xFF, 0xD9, 0x4F), (0xE9, 0xA9, 0x00)),
+                  rotate=15, rim=((0xFF, 0xE9, 0x8A), 170))
 img.alpha_composite(back, (0, 0))
 
 # Front tile with a soft drop shadow.
 paste_shadow(img, (10, 40, 118, 148), 24, (3, 5), 5)
-front = tile_layer((10, 40, 118, 148), 24, ((0xFF, 0xF6, 0xC2), (0xF3, 0xD3, 0x56)))
+front = tile_layer((10, 40, 118, 148), 24, ((0xFF, 0xE2, 0x6B), (0xF4, 0xB4, 0x00)))
 img.alpha_composite(front, (10 * SS, 40 * SS))
-rim(img, (10, 40, 118, 148), 24, (0xFF, 0xFB, 0xE0), 190)
+rim(img, (10, 40, 118, 148), 24, (0xFF, 0xEF, 0xA8), 200)
 
-# Transfer glyph: download arrow left, upload arrow right, dark on yellow.
+# Transfer glyph: download arrow left, upload arrow right, white on yellow.
 d = ImageDraw.Draw(img)
-ink = (0x40, 0x34, 0x0A, 255)
+ink = (0xFF, 0xFF, 0xFF, 255)
 
 
 def draw_arrow_at(down, cx):
