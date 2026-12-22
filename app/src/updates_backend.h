@@ -25,6 +25,10 @@ typedef struct {
 } updates_t;
 
 const updates_t *updates_backend(void);
+
+/* Writes a "launch" line to data/update.log; proves on the device whether
+ * the log write path works at all. Call once at startup. */
+void updates_backend_boot(void);
 void updates_backend_check(void);
 void updates_backend_install(int index);
 

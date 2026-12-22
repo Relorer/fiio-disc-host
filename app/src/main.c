@@ -8,6 +8,7 @@
 #include "servers.h"
 #include "status_bar.h"
 #include "ui.h"
+#include "updates_backend.h"
 #include "disc_hw.h"
 #include "lvgl/lvgl.h"
 #include "fbdev.h"
@@ -118,6 +119,7 @@ static int run_ui(const char *touch_path, const char *root, int http_port, int f
      * The settings drawer can keep any transport switched off between
      * launches; everything is on by default. */
     link_settings_init();
+    updates_backend_boot();
     servers_configure(link_settings_enabled(LINK_HTTP), link_settings_enabled(LINK_FTP));
     servers_start(root, http_port, ftp_port);
     /* Announce the HTTP service on the LAN (Bonjour/mDNS). The responder

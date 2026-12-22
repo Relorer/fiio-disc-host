@@ -818,6 +818,11 @@ const updates_t *updates_backend(void)
     return &updates;
 }
 
+void updates_backend_boot(void)
+{
+    update_log("launch %s", APP_VERSION);
+}
+
 void updates_backend_check(void)
 {
     if (updates.busy || updates.installed)
