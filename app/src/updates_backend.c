@@ -19,10 +19,38 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
+
+/* Append one line to data/update.log on the card. The card is served over
+ * HTTP/FTP, so a failing check or install can be diagnosed from a computer
+ * without a serial cable. Failures here must never affect the update itself. */
+static void update_log(const char *fmt, ...)
+{
+    mkdir(APP_DATA_ROOT, 0755);
+    FILE *file = fopen(APP_DATA_ROOT "/update.log", "a");
+    if (!file)
+        return;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    struct tm broken;
+    localtime_r(&tv.tv_sec, &broken);
+    char stamp[32];
+    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &broken);
+    fprintf(file, "%s.%03d ", stamp, (int)(tv.tv_usec / 1000));
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(file, fmt, args);
+    va_end(args);
+    fputc('\n', file);
+    fclose(file);
+}
 
 #ifndef APP_UPDATE_REPO
 #define APP_UPDATE_REPO "Relorer/fiio-disc-transmitter"
@@ -589,17 +617,27 @@ static bool list_releases(void)
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
-#include <sys/stat.h>
+#include <sys/statvfs.h>
 
 static bool verify_binary(FILE *file, const release_t *release)
 {
     struct stat info;
     if (fflush(file) || fsync(fileno(file)) || fstat(fileno(file), &info) ||
-        info.st_size != (off_t)release->size)
+        info.st_size != (off_t)release->size) {
+        update_log("verify: size mismatch or sync error");
         return false;
-    void *lib = dlopen("libcrypto.so.1.1", RTLD_NOW);
-    if (!lib)
+    }
+    /* The firmware ships OpenSSL 1.1; try the other sonames too so the
+     * digest check never depends on one exact library name. */
+    static const char *sonames[] = {"libcrypto.so.1.1", "libcrypto.so.3",
+                                    "libcrypto.so.1.0.0", "libcrypto.so"};
+    void *lib = NULL;
+    for (size_t i = 0; i < sizeof(sonames) / sizeof(sonames[0]) && !lib; ++i)
+        lib = dlopen(sonames[i], RTLD_NOW);
+    if (!lib) {
+        update_log("verify: no libcrypto");
         return false;
+    }
     unsigned char *(*sha)(const unsigned char *, size_t, unsigned char *) =
         dlsym(lib, "SHA256");
     void *map = mmap(NULL, release->size, PROT_READ, MAP_PRIVATE, fileno(file), 0);
@@ -613,6 +651,10 @@ static bool verify_binary(FILE *file, const release_t *release)
             for (int i = 0; i < 32; ++i)
                 snprintf(hex + 2 * i, 3, "%02x", digest[i]);
             ok = !strcmp(hex, release->digest + 7);
+            if (!ok)
+                update_log("verify: digest mismatch");
+        } else {
+            update_log("verify: bad ELF header or missing SHA256");
         }
         munmap(map, release->size);
     }
@@ -627,10 +669,14 @@ static bool publish_binary(const char *path, const char *part)
     char backup[192];
     snprintf(backup, sizeof(backup), "%s.bak", path);
     FILE *src = fopen(path, "rb");
-    if (!src)
+    if (!src) {
+        update_log("publish: cannot read running binary");
         return false;
+    }
     FILE *dst = fopen(backup, "wb");
     bool ok = dst != NULL;
+    if (!ok)
+        update_log("publish: cannot create backup");
     char buffer[16384];
     while (ok) {
         size_t n = fread(buffer, 1, sizeof(buffer), src);
@@ -642,8 +688,14 @@ static bool publish_binary(const char *path, const char *part)
     fclose(src);
     if (dst && fclose(dst))
         ok = false;
-    if (!ok || rename(part, path))
+    if (!ok) {
+        update_log("publish: backup copy failed");
         return false;
+    }
+    if (rename(part, path)) {
+        update_log("publish: rename failed (%s)", strerror(errno));
+        return false;
+    }
     sync();
     return true;
 }
@@ -657,17 +709,34 @@ static bool install_release(void)
     snprintf(url, sizeof(url),
              "https://github.com/%s/releases/download/%s/%s", repo_name(), release->tag,
              APP_UPDATE_ASSET);
+    update_log("install: start %s size=%u url=%s", release->tag, release->size, url);
+    struct statvfs space;
+    if (statvfs(APP_TF_ROOT, &space) == 0)
+        update_log("install: card free bytes=%llu",
+                   (unsigned long long)space.f_bavail * space.f_bsize);
     FILE *file = fopen(part, "w+b");
-    if (!file)
+    if (!file) {
+        update_log("install: cannot create %s (%s)", part, strerror(errno));
         return false;
+    }
     updates.status = UPDATE_STATUS_DOWNLOADING;
-    bool ok = curl_fetch(url, NULL, file, release->size, &updates.percent) &&
-              verify_binary(file, release) &&
-              (access(part, X_OK) == 0 || !fchmod(fileno(file), 0755));
+    bool downloaded = curl_fetch(url, NULL, file, release->size, &updates.percent);
+    if (!downloaded)
+        update_log("install: download failed");
+    bool verified = downloaded && verify_binary(file, release);
+    int access_ok = access(part, X_OK) == 0;
+    int chmod_result = access_ok ? 0 : fchmod(fileno(file), 0755);
+    if (!access_ok && chmod_result)
+        update_log("install: fchmod failed (%s)", strerror(errno));
+    bool ok = downloaded && verified && (access_ok || !chmod_result);
     if (fclose(file))
         ok = false;
-    if (ok && publish_binary(path, part))
+    if (ok && publish_binary(path, part)) {
+        update_log("install: done");
         return true;
+    }
+    if (!ok)
+        update_log("install: failed");
     remove(part);
     return false;
 }
@@ -690,9 +759,11 @@ static void run_job(void)
         bool ok = list_releases();
         if (!ok) {
             updates.status = UPDATE_STATUS_CHECK_FAILED;
+            update_log("check: list failed");
         } else {
             updates = pending;
             updates.status = updates.count ? NULL : UPDATE_STATUS_NO_RELEASES;
+            update_log("check: %d releases", updates.count);
         }
         updates.busy = false;
     } else if (kind == JOB_INSTALL) {

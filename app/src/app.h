@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.0.4"
+#define APP_VERSION "0.0.5"
 #define APP_NAME "Transmitter"
 #define APP_TF_ROOT "/tmp/sdcard"
 #define APP_DATA_ROOT APP_TF_ROOT "/apps/fiio-disc-transmitter/data"
