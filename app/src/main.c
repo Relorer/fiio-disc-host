@@ -117,10 +117,11 @@ static int run_ui(const char *touch_path, const char *root, int http_port, int f
 
     /* The file servers come up with the app, before the UI is interactive.
      * The settings drawer can keep any transport switched off between
-     * launches; everything is on by default. */
+     * launches; each transport has its own default (see link_settings.c). */
     link_settings_init();
     updates_backend_boot();
-    servers_configure(link_settings_enabled(LINK_HTTP), link_settings_enabled(LINK_FTP));
+    servers_configure(link_settings_enabled(LINK_HTTP), link_settings_enabled(LINK_FTP),
+                      link_settings_enabled(LINK_SMB), link_settings_enabled(LINK_SFTP));
     servers_start(root, http_port, ftp_port);
     /* Announce the HTTP service on the LAN (Bonjour/mDNS). The responder
      * always registers its callbacks so the settings drawer can switch it

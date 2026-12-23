@@ -8,11 +8,10 @@ ROOT_DIR="$PWD"
 BIN=/tmp/fiio-json-tests
 
 gcc -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra \
+    -DUPDATES_HAVE_CURL \
     -I "$ROOT_DIR/app/src" -x c - -o "$BIN" -lcurl <<'CEOF'
 /* Expose the static parser internals for testing. */
-#define static
 #include "updates_backend.c"
-#undef static
 #include <stdio.h>
 
 static int failures;
@@ -73,6 +72,11 @@ int main(void)
     root = parse("{\"s\":\"\\ud83d\\ude00\"}", true);
     expect(!strcmp(get(&root, "s"), "\xf0\x9f\x98\x80"), "surrogate pair");
     json_free(&root);
+
+    root = parse("{\"s\":\"\xd0\x94\xd0\xb0\"}", true);
+    expect(!strcmp(get(&root, "s"), "\xd0\x94\xd0\xb0"), "literal UTF-8");
+    json_free(&root);
+    parse("[\"end\\", false);
 
     /* Pretty-printed JSON with whitespace everywhere. */
     root = parse("{ \"a\" : 1, \"b\" : [ 2, 3 ] }", true);

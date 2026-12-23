@@ -7,16 +7,22 @@
 #include "app.h"
 #include "ftp_server.h"
 #include "http_server.h"
+#include "sftp_server.h"
+#include "smb_server.h"
 
 static http_server *http;
 static ftp_server *ftp;
+static smb_server *smb;
+static sftp_server *sftp;
 static servers_status status;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char root_path[512];
 static int http_pref;
 static int ftp_pref;
 static bool http_desired = true;
-static bool ftp_desired = true;
+static bool ftp_desired = false;
+static bool smb_desired = false;
+static bool sftp_desired = true;
 
 static void note_error(const char *message)
 {
@@ -75,10 +81,45 @@ static void start_ftp_locked(void)
     }
 }
 
-void servers_configure(bool http_enabled, bool ftp_enabled)
+static void start_smb_locked(void)
+{
+    if (smb)
+        return;
+    smb = smb_server_start(root_path, DEFAULT_SMB_PORT);
+    if (smb) {
+        status.smb_running = true;
+        status.smb_port = DEFAULT_SMB_PORT;
+    } else {
+        note_error("SMB server failed to start");
+    }
+}
+
+static void start_sftp_locked(void)
+{
+    if (sftp)
+        return;
+    /* Port 22 is taken on some players (their own SSH daemon), so the
+     * fallback port is tried as well; the drawer shows the live port. */
+    int candidates[2] = {DEFAULT_SFTP_PORT, SFTP_PORT_FALLBACK};
+    for (int i = 0; i < 2; ++i) {
+        char error[160];
+        sftp = sftp_server_start(root_path, candidates[i], error, sizeof(error));
+        if (sftp) {
+            status.sftp_running = true;
+            status.sftp_port = candidates[i];
+            return;
+        }
+        note_error(*error ? error : "SFTP server failed to start");
+    }
+}
+
+void servers_configure(bool http_enabled, bool ftp_enabled, bool smb_enabled,
+                       bool sftp_enabled)
 {
     http_desired = http_enabled;
     ftp_desired = ftp_enabled;
+    smb_desired = smb_enabled;
+    sftp_desired = sftp_enabled;
 }
 
 void servers_start(const char *root, int http_port, int ftp_port)
@@ -90,10 +131,16 @@ void servers_start(const char *root, int http_port, int ftp_port)
     ftp_pref = ftp_port;
     status.http_enabled = http_desired;
     status.ftp_enabled = ftp_desired;
+    status.smb_enabled = smb_desired;
+    status.sftp_enabled = sftp_desired;
     if (http_desired)
         start_http_locked();
     if (ftp_desired)
         start_ftp_locked();
+    if (smb_desired)
+        start_smb_locked();
+    if (sftp_desired)
+        start_sftp_locked();
     pthread_mutex_unlock(&lock);
 }
 
@@ -108,7 +155,17 @@ void servers_stop(void)
     status.http_enabled = false;
     status.ftp_running = false;
     status.ftp_enabled = false;
+    smb_server *smb_stop = smb;
+    smb = NULL;
+    status.smb_running = false;
+    status.smb_enabled = false;
+    sftp_server *sftp_stop = sftp;
+    sftp = NULL;
+    status.sftp_running = false;
+    status.sftp_enabled = false;
     pthread_mutex_unlock(&lock);
+    smb_server_stop(smb_stop);
+    sftp_server_stop(sftp_stop);
     ftp_server_stop(ftp_stop);
     http_server_stop(http_stop);
 }
@@ -151,6 +208,46 @@ void servers_set_ftp_enabled(bool enabled)
     }
     pthread_mutex_unlock(&lock);
     ftp_server_stop(stopping);
+}
+
+void servers_set_smb_enabled(bool enabled)
+{
+    smb_server *stopping = NULL;
+    pthread_mutex_lock(&lock);
+    if (smb_desired != enabled) {
+        smb_desired = enabled;
+        status.smb_enabled = enabled;
+        if (!enabled) {
+            stopping = smb;
+            smb = NULL;
+            status.smb_running = false;
+            status.smb_port = 0;
+        } else {
+            start_smb_locked();
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    smb_server_stop(stopping);
+}
+
+void servers_set_sftp_enabled(bool enabled)
+{
+    sftp_server *stopping = NULL;
+    pthread_mutex_lock(&lock);
+    if (sftp_desired != enabled) {
+        sftp_desired = enabled;
+        status.sftp_enabled = enabled;
+        if (!enabled) {
+            stopping = sftp;
+            sftp = NULL;
+            status.sftp_running = false;
+            status.sftp_port = 0;
+        } else {
+            start_sftp_locked();
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    sftp_server_stop(stopping);
 }
 
 void servers_get_status(servers_status *out)

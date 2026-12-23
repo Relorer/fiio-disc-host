@@ -60,9 +60,11 @@ Both produce `app/build/tfcard/apps/fiio-disc-transmitter/` containing
 | `app/src/main.c` | fbdev/evdev/touch bootstrap, servers before `lv_init` |
 | `app/src/ui.c` | main screen: QR card, links, speed row, Wi-Fi row, exit dialog |
 | `app/src/http_server.c` | HTTP/1.1 server: GET/HEAD/PUT/DELETE/MKCOL/OPTIONS, Range, drag-&-drop upload page |
-| `app/src/ftp_server.c` | FTP server: PASV/PORT, LIST/NLST/MLSD, RETR/STOR, SIZE/MDTM, MKD/RMD/DELE, RNFR/RNTO |
-| `app/src/servers.c` | start/stop bundle with port fallbacks and per-server runtime switches |
-| `app/src/link_settings.c` | persisted on/off switches for HTTP, FTP and mDNS (settings drawer, all on by default) |
+| `app/src/ftp_server.c` | FTP server: PASV/PORT, LIST/NLST/MLSD, RETR/STOR, SIZE/MDTM, MKD/RMD/DELE, RNFR/RNTO (off by default) |
+| `app/src/smb_server.c` | SMB 2.0.2 server (port 445, off by default): negotiate, session setup (NTLM), tree connect, create/read/write/query/set, delete/rename |
+| `app/src/sftp_server.c` | SFTP server (port 22): own SSH-2 transport (curve25519 + ed25519 + aes128-ctr + hmac-sha2-256, libcrypto via `dlopen`) with the SFTP v3 subsystem |
+| `app/src/servers.c` | start/stop bundle with port fallbacks and per-server runtime switches (SMB and SFTP keep their fixed ports) |
+| `app/src/link_settings.c` | persisted on/off switches for HTTP, FTP, mDNS, SMB and SFTP (settings drawer; HTTP, mDNS and SFTP on by default) |
 | `app/src/transfer_stats.c` | mutex-guarded byte counters for the live speed |
 | `app/src/qr.c` | own QR encoder (byte mode, ECC M, versions 1–10, 8 masks) |
 | `app/src/pathutil.c` | chroot-safe path resolution (`..` clamp + realpath) |
@@ -98,6 +100,23 @@ Both produce `app/build/tfcard/apps/fiio-disc-transmitter/` containing
   rejection. The scripts pre-write `pin_on=0` to
   `/tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings` so the main
   phase runs unauthenticated.
+- **SMB server (host, x86_64):** `bash scripts/tests/run_smb_tests.sh` (WSL)
+  compiles `smb_server.c` into a host harness (`scripts/tests/test_smb.c`) and
+  drives it with `smbclient -m SMB2` — tree connect, `ls`, get, put, mkdir,
+  delete, plus the PIN phases (password logon accepted, wrong password
+  rejected). `scripts/tests/run_smb_client_manual.sh` is the same flow as a
+  readable checklist with per-step `ok`/`FAIL` output.
+- **SFTP server (host, x86_64):** `bash scripts/tests/run_sftp_tests.sh` (WSL)
+  builds `scripts/tests/test_sftp.c` + `sftp_server.c` and drives them with the
+  real OpenSSH clients: `sftp` for `pwd`/`ls`/`ls -l`/`cd`, download, upload, a
+  1 MiB round trip (packet windowing), `mkdir`/`rename`/`rm`/`rmdir`, `chmod`
+  and path-traversal containment; `scp` (whose backend is the SFTP subsystem)
+  for upload, download and a recursive upload into a missing target — that one
+  covers the `exit-status` channel request and `REALPATH` of a not-yet-existing
+  path. Then a PIN phase with password authentication (correct PIN accepted,
+  wrong PIN and anonymous guest rejected). The server needs `libcrypto`
+  (`libcrypto.so.3` on the host, `libcrypto.so.1.1` on the player), which it
+  loads with `dlopen`.
 - **ZIP download:** `bash scripts/tests/run_zip_tests.sh` (WSL) checks the
   `/__zip?p=...` endpoint the web page's multi-select Download uses: single
   file, recursive folder, multi-select and traversal containment (validated

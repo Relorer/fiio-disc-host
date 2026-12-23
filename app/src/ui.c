@@ -80,11 +80,9 @@ static lv_obj_t *wifi_row;
 static lv_obj_t *wifi_icon;
 static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
-static lv_obj_t *toggle_http;
-static lv_obj_t *toggle_ftp;
-static lv_obj_t *pill_hit[2];
 static lv_obj_t *pin_label;
-static bool qr_show_http = true;
+static lv_obj_t *carousel_btn, *carousel_btn_label, *carousel_hit;
+static int carousel_which = LINK_HTTP;
 static lv_obj_t *speed_label;
 static lv_obj_t *version_label;
 static lv_obj_t *no_ip_group;
@@ -113,8 +111,15 @@ static lv_color_t *sad_buffer;
 static char current_ip[48];
 static char http_url[96];
 static char ftp_url[96];
-static char qr_http_url[160];
-static char qr_ftp_url[160];
+static char smb_url[96];
+static char sftp_url[96];
+/* 192, not 160: gcc's -Wformat-truncation assumes the worst case for every
+   %s (creds 95 + host 47 + suffix 11 + prefix), which overflows 160 even
+   though the real inputs (PIN <= 64) never come close. */
+static char qr_http_url[192];
+static char qr_ftp_url[192];
+static char qr_smb_url[192];
+static char qr_sftp_url[192];
 /* Tapped on the Wi-Fi row: show the raw IP instead of the mDNS name. */
 static bool show_ip_preferred;
 static int shown_http_port;
@@ -134,8 +139,8 @@ static bool on_updates_screen;
 
 static void navigate_back(lv_event_t *event);
 static void update_connection(void);
-static void qr_toggle_clicked(lv_event_t *event);
-static void update_qr_toggle(void);
+static void carousel_clicked(lv_event_t *event);
+static void update_carousel(void);
 static bool drawer_back_action(void);
 static lv_obj_t *create_back_arrow(lv_obj_t *parent, lv_event_cb_t cb);
 static void updates_open_event(lv_event_t *event);
@@ -219,6 +224,8 @@ static void build_main_screen(void)
     lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(wifi_row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(wifi_row, wifi_row_clicked, LV_EVENT_CLICKED, NULL);
+    /* Oversized invisible hit zone around the link row. */
+    lv_obj_set_ext_click_area(wifi_row, 12);
     wifi_icon = lv_label_create(wifi_row);
     lv_label_set_text(wifi_icon, LV_SYMBOL_WIFI);
     lv_obj_set_style_text_font(wifi_icon, &lv_font_montserrat_14, 0);
@@ -260,36 +267,34 @@ static void build_main_screen(void)
     sad_canvas = lv_canvas_create(main_screen);
     lv_obj_add_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
 
-    /* HTTP/FTP QR toggle: two pills, the active one filled yellow. Each
-     * pill also gets a larger invisible hit zone so it is easy to tap. */
-    lv_obj_t *pills[2] = {0};
-    const char *pill_text[2] = {"HTTP", "FTP"};
-    for (int i = 0; i < 2; ++i) {
-        pill_hit[i] = lv_obj_create(main_screen);
-        lv_obj_remove_style_all(pill_hit[i]);
-        lv_obj_set_size(pill_hit[i], 84, 48);
-        lv_obj_set_pos(pill_hit[i], 100 + i * 84 - 4, 308);
-        lv_obj_clear_flag(pill_hit[i], LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_event_cb(pill_hit[i], qr_toggle_clicked, LV_EVENT_CLICKED,
-                            (void *)(intptr_t)i);
-        lv_obj_add_flag(pill_hit[i], LV_OBJ_FLAG_HIDDEN);
-        pills[i] = lv_btn_create(main_screen);
-        lv_obj_set_size(pills[i], 76, 22);
-        lv_obj_set_pos(pills[i], 100 + i * 84, 320);
-        lv_obj_set_style_radius(pills[i], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_shadow_width(pills[i], 0, 0);
-        lv_obj_set_style_pad_all(pills[i], 0, 0);
-        lv_obj_add_event_cb(pills[i], qr_toggle_clicked, LV_EVENT_CLICKED,
-                            (void *)(intptr_t)i);
-        lv_obj_add_flag(pills[i], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_t *label = lv_label_create(pills[i]);
-        lv_label_set_text(label, pill_text[i]);
-        lv_obj_set_style_text_font(label, font_small, 0);
-        lv_obj_center(label);
-    }
-    toggle_http = pills[0];
-    toggle_ftp = pills[1];
-    update_qr_toggle();
+    /* Carousel caption: one pill below the QR naming the transport the
+     * address row and QR currently show; a tap steps through the enabled
+     * transports forever, without animation. The invisible hit zone around
+     * the pill is oversized so the cycle is easy to hit. */
+    carousel_hit = lv_obj_create(main_screen);
+    lv_obj_remove_style_all(carousel_hit);
+    lv_obj_set_size(carousel_hit, 164, 52);
+    lv_obj_set_pos(carousel_hit, 98, 305);
+    lv_obj_clear_flag(carousel_hit, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(carousel_hit, carousel_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(carousel_hit, LV_OBJ_FLAG_HIDDEN);
+    carousel_btn = lv_btn_create(main_screen);
+    lv_obj_set_size(carousel_btn, 92, 26);
+    lv_obj_set_pos(carousel_btn, 134, 319);
+    lv_obj_set_style_radius(carousel_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(carousel_btn, 0, 0);
+    lv_obj_set_style_pad_all(carousel_btn, 0, 0);
+    lv_obj_set_style_bg_color(carousel_btn, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_border_width(carousel_btn, 1, 0);
+    lv_obj_set_style_border_color(carousel_btn, lv_color_hex(COL_STROKE), 0);
+    lv_obj_add_event_cb(carousel_btn, carousel_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(carousel_btn, LV_OBJ_FLAG_HIDDEN);
+    carousel_btn_label = lv_label_create(carousel_btn);
+    lv_label_set_text(carousel_btn_label, "HTTP");
+    lv_obj_set_style_text_font(carousel_btn_label, font_small, 0);
+    lv_obj_set_style_text_color(carousel_btn_label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_center(carousel_btn_label);
+    update_carousel();
 
     /* Live transfer speed (hidden while nothing flows). */
     speed_label = lv_label_create(main_screen);
@@ -408,23 +413,131 @@ static void qr_refresh(const char *url)
 
 /* Paints the HTTP/FTP pills: the selected one gets the yellow fill; a pill
  * for a server the user switched off reads dimmed. */
-static void update_qr_toggle(void)
+/* ------------------------------------------------------------------ */
+/* Main-screen carousel                                                */
+/* ------------------------------------------------------------------ */
+
+/* The address row and the QR follow the transport selected here. Only the
+ * transports the user left on are part of the cycle; a tap steps to the
+ * next one (wrapping forever) with no animation. */
+
+static const int carousel_order[4] = {LINK_HTTP, LINK_FTP, LINK_SMB, LINK_SFTP};
+
+static const char *carousel_text(int which)
 {
-    lv_obj_t *pills[2] = {toggle_http, toggle_ftp};
-    bool active[2] = {qr_show_http, !qr_show_http};
+    switch (which) {
+    case LINK_HTTP: return "HTTP";
+    case LINK_FTP:  return "FTP";
+    case LINK_SMB:  return "SMB";
+    case LINK_SFTP: return "SFTP";
+    default:        return "";
+    }
+}
+
+static const char *carousel_url(int which)
+{
+    switch (which) {
+    case LINK_HTTP: return http_url;
+    case LINK_FTP:  return ftp_url;
+    case LINK_SMB:  return smb_url;
+    case LINK_SFTP: return sftp_url;
+    default:        return "";
+    }
+}
+
+static const char *carousel_qr_url(int which)
+{
+    switch (which) {
+    case LINK_HTTP: return qr_http_url;
+    case LINK_FTP:  return qr_ftp_url;
+    case LINK_SMB:  return qr_smb_url;
+    case LINK_SFTP: return qr_sftp_url;
+    default:        return "";
+    }
+}
+
+static const char *carousel_fail_text(int which)
+{
+    switch (which) {
+    case LINK_HTTP: return T(HTTP_START_FAILED);
+    case LINK_FTP:  return T(FTP_START_FAILED);
+    case LINK_SMB:  return T(SMB_START_FAILED);
+    case LINK_SFTP: return T(SFTP_START_FAILED);
+    default:        return T(SERVERS_STOPPED);
+    }
+}
+
+static bool carousel_is_running(const servers_status *servers)
+{
+    switch (carousel_which) {
+    case LINK_HTTP: return servers->http_running;
+    case LINK_FTP:  return servers->ftp_running;
+    case LINK_SMB:  return servers->smb_running;
+    case LINK_SFTP: return servers->sftp_running;
+    default:        return false;
+    }
+}
+
+/* Keeps the selection on a transport that is still enabled; -1 when every
+ * transport is off. Runs on every tick, so a toggle in the drawer takes
+ * effect immediately. */
+static void carousel_clamp(void)
+{
+    if (carousel_which >= 0 && link_settings_enabled(carousel_which))
+        return;
+    carousel_which = -1;
+    for (int i = 0; i < 4; ++i) {
+        if (link_settings_enabled(carousel_order[i])) {
+            carousel_which = carousel_order[i];
+            return;
+        }
+    }
+}
+
+static int carousel_next(int which)
+{
+    int from = -1;
+    for (int i = 0; i < 4; ++i)
+        if (carousel_order[i] == which)
+            from = i;
+    for (int step = 1; step <= 4; ++step) {
+        int cand = carousel_order[(from + step) % 4];
+        if (link_settings_enabled(cand))
+            return cand;
+    }
+    return which;
+}
+
+/* A standard port is implicit in every client, so it stays out of the URL. */
+static void url_port(char *out, size_t out_size, int port, int standard)
+{
+    snprintf(out, out_size, port == standard ? "" : ":%d", port);
+}
+
+static void update_carousel(void)
+{
+    bool visible = current_ip[0] != '\0' && carousel_which >= 0;
+    if (carousel_hit) {
+        if (visible)
+            lv_obj_clear_flag(carousel_hit, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(carousel_hit, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!carousel_btn)
+        return;
+    if (!visible) {
+        lv_obj_add_flag(carousel_btn, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_clear_flag(carousel_btn, LV_OBJ_FLAG_HIDDEN);
     servers_status servers;
     servers_get_status(&servers);
-    bool enabled[2] = {servers.http_enabled, servers.ftp_enabled};
-    for (int i = 0; i < 2; ++i) {
-        lv_obj_set_style_bg_color(pills[i],
-                                  lv_color_hex(active[i] ? COL_ACCENT : COL_BG), 0);
-        lv_obj_set_style_border_color(pills[i], lv_color_hex(COL_STROKE), 0);
-        lv_obj_set_style_border_width(pills[i], active[i] ? 0 : 1, 0);
-        lv_obj_t *label = lv_obj_get_child(pills[i], 0);
-        lv_obj_set_style_text_color(label,
-                                    lv_color_hex(active[i]   ? COL_INK
-                                                   : enabled[i] ? COL_MUTED : COL_EDGE), 0);
-    }
+    const char *text = carousel_text(carousel_which);
+    if (strcmp(lv_label_get_text(carousel_btn_label), text) != 0)
+        lv_label_set_text(carousel_btn_label, text);
+    lv_obj_set_style_text_color(carousel_btn_label,
+                                lv_color_hex(carousel_is_running(&servers)
+                                                 ? COL_TEXT : COL_EDGE), 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -499,14 +612,14 @@ static void sad_refresh(void)
     lv_obj_invalidate(sad_canvas);
 }
 
-/* Shows the QR of whichever server the toggle selects. Re-encodes only when
- * the address actually changed: update_connection() runs every second and a
- * full QR encode + blit each tick janks the drawer animation and taps. */
-static char shown_qr_url[160];
+/* Shows the QR of whichever transport the carousel selects. Re-encodes only
+ * when the address actually changed: update_connection() runs every second
+ * and a full QR encode + blit each tick janks the drawer animation and taps. */
+static char shown_qr_url[192];
 
 static void refresh_qr(void)
 {
-    if (!current_ip[0]) {
+    if (!current_ip[0] || carousel_which < 0) {
         qr_hide();
         sad_hide();
         shown_qr_url[0] = '\0';
@@ -514,11 +627,9 @@ static void refresh_qr(void)
     }
     servers_status servers;
     servers_get_status(&servers);
-    bool enabled = qr_show_http ? servers.http_enabled : servers.ftp_enabled;
-    bool running = enabled && (qr_show_http ? servers.http_running : servers.ftp_running);
-    if (running) {
+    if (carousel_is_running(&servers)) {
         sad_hide();
-        const char *url = qr_show_http ? qr_http_url : qr_ftp_url;
+        const char *url = carousel_qr_url(carousel_which);
         if (shown_qr_url[0] && !strcmp(shown_qr_url, url) &&
             !lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN))
             return;
@@ -531,35 +642,34 @@ static void refresh_qr(void)
     }
 }
 
-/* Repaints the top link row for the selected tab: the address of the
- * running server in black, or the failure notice. */
+/* Repaints the top link row for the carousel's transport: its address in
+ * black while the server runs, or the failure notice. */
 static void update_link_label(void)
 {
     servers_status servers;
     servers_get_status(&servers);
-    bool enabled = qr_show_http ? servers.http_enabled : servers.ftp_enabled;
-    bool running = enabled && (qr_show_http ? servers.http_running : servers.ftp_running);
-    if (running) {
-        lv_label_set_text(wifi_text, qr_show_http ? http_url : ftp_url);
+    if (carousel_which < 0) {
+        lv_label_set_text(wifi_text, T(SERVERS_STOPPED));
+        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
+        return;
+    }
+    if (carousel_is_running(&servers)) {
+        lv_label_set_text(wifi_text, carousel_url(carousel_which));
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_TEXT), 0);
     } else {
-        lv_label_set_text(wifi_text, enabled ? (qr_show_http ? T(HTTP_START_FAILED)
-                                                              : T(FTP_START_FAILED))
-                                             : (qr_show_http ? T(HTTP_DISABLED)
-                                                             : T(FTP_DISABLED)));
-        lv_obj_set_style_text_color(wifi_text,
-                                    lv_color_hex(enabled ? COL_WARN : COL_MUTED), 0);
+        lv_label_set_text(wifi_text, carousel_fail_text(carousel_which));
+        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_WARN), 0);
     }
 }
 
-static void qr_toggle_clicked(lv_event_t *event)
+static void carousel_clicked(lv_event_t *event)
 {
-    /* user_data is the pill index: 0 = HTTP, 1 = FTP. */
-    bool http = (intptr_t)lv_event_get_user_data(event) == 0;
-    if (http == qr_show_http)
+    (void)event;
+    int next = carousel_next(carousel_which);
+    if (next == carousel_which)
         return;
-    qr_show_http = http;
-    update_qr_toggle();
+    carousel_which = next;
+    update_carousel();
     update_link_label();
     refresh_qr();
 }
@@ -592,27 +702,46 @@ static void update_connection(void)
     shown_has_ip = has_ip;
     shown_http_running = servers.http_running;
     shown_ftp_running = servers.ftp_running;
-    servers_failed = !servers.http_running || !servers.ftp_running;
+    /* A transport the user switched off is not a failure. */
+    servers_failed = (servers.http_enabled && !servers.http_running) ||
+                     (servers.ftp_enabled && !servers.ftp_running) ||
+                     (servers.smb_enabled && !servers.smb_running) ||
+                     (servers.sftp_enabled && !servers.sftp_running);
 
     snprintf(current_ip, sizeof(current_ip), "%s", has_ip ? ip : "");
+    carousel_clamp();
     if (has_ip) {
         /* The mDNS name is the default address; tapping the Wi-Fi row shows
          * the raw IP instead (and back). */
         const char *host = link_settings_enabled(LINK_MDNS) && !show_ip_preferred
                                ? "fiio-transmitter.local"
                                : ip;
-        snprintf(http_url, sizeof(http_url), "http://%s:%d", host,
-                 servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT);
-        snprintf(ftp_url, sizeof(ftp_url), "ftp://%s:%d", host,
-                 servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT);
-        /* The QR embeds the access credentials so a scan signs in without
-         * a password prompt. */
-        const char *info = access_required() ? "pin:" : "";
+        int http_port = servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT;
+        int ftp_port = servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT;
+        int sftp_port = servers.sftp_running ? servers.sftp_port : DEFAULT_SFTP_PORT;
+        /* The QR embeds the access credentials as pin:SECRET@ (Basic-auth
+         * userinfo) so a scan signs in without a password prompt; the server
+         * checks the password half of the header. A standard port (80, 21,
+         * 22) is implicit for every client, so it stays out of the URLs. */
         const char *secret = access_required() ? access_secret() : "";
-        snprintf(qr_http_url, sizeof(qr_http_url), "http://%s%s%s:%d", info, secret, host,
-                 servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT);
-        snprintf(qr_ftp_url, sizeof(qr_ftp_url), "ftp://%s%s%s:%d", info, secret, host,
-                 servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT);
+        char creds[96] = "";
+        if (*secret)
+            snprintf(creds, sizeof(creds), "pin:%s@", secret);
+        char http_suffix[12], ftp_suffix[12], sftp_suffix[12];
+        url_port(http_suffix, sizeof(http_suffix), http_port, 80);
+        url_port(ftp_suffix, sizeof(ftp_suffix), ftp_port, 21);
+        url_port(sftp_suffix, sizeof(sftp_suffix), sftp_port, 22);
+        snprintf(http_url, sizeof(http_url), "http://%s%s", host, http_suffix);
+        snprintf(ftp_url, sizeof(ftp_url), "ftp://%s%s", host, ftp_suffix);
+        snprintf(sftp_url, sizeof(sftp_url), "sftp://%s%s", host, sftp_suffix);
+        snprintf(smb_url, sizeof(smb_url), "smb://%s/fiio", host);
+        snprintf(qr_http_url, sizeof(qr_http_url), "http://%s%s%s", creds, host,
+                 http_suffix);
+        snprintf(qr_ftp_url, sizeof(qr_ftp_url), "ftp://%s%s%s", creds, host,
+                 ftp_suffix);
+        snprintf(qr_sftp_url, sizeof(qr_sftp_url), "sftp://%s%s%s", creds, host,
+                 sftp_suffix);
+        snprintf(qr_smb_url, sizeof(qr_smb_url), "smb://%s%s/fiio", creds, host);
         char pin_text[96];
         snprintf(pin_text, sizeof(pin_text), "%s", secret);
         lv_label_set_text(pin_label, pin_text);
@@ -638,14 +767,11 @@ static void update_connection(void)
     }
 
     /* Body layout switches between the QR view and the "connect first"
-     * view; refresh_qr() below paints the QR the toggle selects. */
+     * view; refresh_qr() below paints the QR the carousel selects. */
     if (has_ip) {
         lv_obj_add_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(toggle_http, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(toggle_ftp, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(pill_hit[0], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(pill_hit[1], LV_OBJ_FLAG_HIDDEN);
+        update_carousel();
         /* The host can change without the IP (mDNS toggle), so repaint the
          * address row on every tick. */
         update_link_label();
@@ -653,20 +779,21 @@ static void update_connection(void)
     } else {
         lv_obj_clear_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(toggle_http, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(toggle_ftp, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(pill_hit[0], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(pill_hit[1], LV_OBJ_FLAG_HIDDEN);
+        update_carousel();
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
         sad_hide();
         char note[224];
-        if (!servers.http_enabled && !servers.ftp_enabled)
+        bool none_enabled = !servers.http_enabled && !servers.ftp_enabled &&
+                            !servers.smb_enabled && !servers.sftp_enabled;
+        if (none_enabled)
             snprintf(note, sizeof(note), "%s", T(SERVERS_STOPPED));
+        else if (servers.error[0])
+            snprintf(note, sizeof(note), "%s", servers.error);
         else if (servers.http_running && servers.ftp_running)
             snprintf(note, sizeof(note), T(SERVERS_READY), servers.http_port,
                      servers.ftp_port);
-        else if (servers.error[0])
-            snprintf(note, sizeof(note), "%s", servers.error);
+        else if (servers.http_running)
+            snprintf(note, sizeof(note), T(SERVERS_READY_HTTP), servers.http_port);
         else
             snprintf(note, sizeof(note), "%s", T(SERVERS_STARTING));
         lv_label_set_text(servers_note, note);
@@ -755,6 +882,7 @@ static lv_obj_t *drawer_layout_btn[LANG_COUNT];
 static lv_obj_t *drawer_link_card_obj[LINK_COUNT];
 static lv_obj_t *drawer_link_label[LINK_COUNT];
 static lv_obj_t *drawer_link_desc[LINK_COUNT];
+static lv_obj_t *drawer_mdns_btn, *drawer_mdns_canvas;
 static bool drawer_built;
 static bool drawer_shown;
 static int drawer_view = DRAWER_VIEW_MAIN;
@@ -922,9 +1050,41 @@ static const char *link_setting_text(int which)
         return T(HTTP_SERVER);
     case LINK_FTP:
         return T(FTP_SERVER);
+    case LINK_SMB:
+        return T(SMB_SERVER);
+    case LINK_SFTP:
+        return T(SFTP_SERVER);
     default:
         return T(LAN_DISCOVERY);
     }
+}
+
+/* LAN discovery is not a card: it is a thin vertical pill beside the card
+ * column, styled after the podcasts app subscribe button. It keeps the quiet
+ * palette of the drawer — the lit pill is the same white plate with dark text
+ * as an enabled server card, the dark one the dimmed plate with a border of a
+ * disabled card. The canvas background always matches the plate so the
+ * rotated text sits straight on it. */
+static void update_drawer_mdns(void)
+{
+    enum { max_text = 200 };
+    static lv_color_t rotated[max_text * 18];
+    if (!drawer_mdns_canvas)
+        return;
+    bool on = link_settings_enabled(LINK_MDNS);
+    const char *text = T(LAN_DISCOVERY);
+    int textw = lv_txt_get_width(text, (int)strlen(text), font_small, 0,
+                                 LV_TEXT_FLAG_NONE) + 6;
+    if (textw > max_text)
+        textw = max_text;
+    lv_obj_set_size(drawer_mdns_btn, 24, textw + 16);
+    lv_obj_set_style_bg_color(drawer_mdns_btn,
+                              lv_color_hex(on ? COL_BG : 0xEDEAC9), 0);
+    lv_obj_set_style_border_width(drawer_mdns_btn, on ? 0 : 1, 0);
+    lv_obj_set_style_border_color(drawer_mdns_btn, lv_color_hex(COL_STROKE), 0);
+    draw_vertical(drawer_mdns_canvas, rotated, textw, 18, text,
+                  on ? COL_TEXT : COL_EDGE, on ? COL_BG : 0xEDEAC9, font_small);
+    lv_obj_center(drawer_mdns_canvas);
 }
 
 static void update_drawer_links(void)
@@ -944,7 +1104,14 @@ static void update_drawer_links(void)
                 snprintf(desc, sizeof(desc), T(FTP_SERVER_DESC),
                          servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT);
             else if (i == LINK_HTTP)
-                snprintf(desc, sizeof(desc), "%s", T(HTTP_SERVER_DESC));
+                snprintf(desc, sizeof(desc), T(HTTP_SERVER_DESC),
+                         servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT);
+            else if (i == LINK_SMB)
+                snprintf(desc, sizeof(desc), T(SMB_SERVER_DESC),
+                         servers.smb_running ? servers.smb_port : DEFAULT_SMB_PORT);
+            else if (i == LINK_SFTP)
+                snprintf(desc, sizeof(desc), T(SFTP_SERVER_DESC),
+                         servers.sftp_running ? servers.sftp_port : DEFAULT_SFTP_PORT);
             else
                 snprintf(desc, sizeof(desc), "%s", T(LAN_DISCOVERY_DESC));
             lv_label_set_text(drawer_link_desc[i], desc);
@@ -961,6 +1128,7 @@ static void update_drawer_links(void)
         lv_obj_set_style_border_width(card, on ? 0 : 1, 0);
         lv_obj_set_style_border_color(card, lv_color_hex(COL_STROKE), 0);
     }
+    update_drawer_mdns();
 }
 
 static void update_drawer_access(void);
@@ -1205,6 +1373,12 @@ static void drawer_link_clicked(lv_event_t *e)
     case LINK_FTP:
         servers_set_ftp_enabled(on);
         break;
+    case LINK_SMB:
+        servers_set_smb_enabled(on);
+        break;
+    case LINK_SFTP:
+        servers_set_sftp_enabled(on);
+        break;
     default:
         mdns_set_enabled(on);
         break;
@@ -1257,7 +1431,10 @@ static lv_obj_t *drawer_link_card(lv_obj_t *parent, lv_coord_t y, int which)
 {
     lv_obj_t *card = lv_btn_create(parent);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    lv_obj_set_size(card, 264, 62);
+    /* The four server transports share the drawer (LAN discovery is the
+     * vertical badge beside them), so the cards stay tighter than the
+     * two-card access view above. */
+    lv_obj_set_size(card, 264, 48);
     lv_obj_set_pos(card, 48, y);
     lv_obj_set_style_radius(card, 18, 0);
     lv_obj_set_style_shadow_width(card, 0, 0);
@@ -1272,7 +1449,7 @@ static lv_obj_t *drawer_link_card(lv_obj_t *parent, lv_coord_t y, int which)
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(label, font_body, 0);
-    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 5);
 
     lv_obj_t *desc = lv_label_create(card);
     drawer_link_desc[which] = desc;
@@ -1280,7 +1457,7 @@ static lv_obj_t *drawer_link_card(lv_obj_t *parent, lv_coord_t y, int which)
     lv_label_set_long_mode(desc, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(desc, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(desc, font_small, 0);
-    lv_obj_align(desc, LV_ALIGN_BOTTOM_MID, 0, -9);
+    lv_obj_align(desc, LV_ALIGN_BOTTOM_MID, 0, -5);
     return card;
 }
 
@@ -1392,9 +1569,29 @@ static void build_drawer(void)
     lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_links_view = drawer_view_container(drawer_panel);
-    for (int i = 0; i < LINK_COUNT; ++i)
-        drawer_link_card_obj[i] = drawer_link_card(drawer_links_view,
-                                                   (lv_coord_t)(76 + i * 70), i);
+    /* Four server cards; LAN discovery moved out to the vertical badge on
+     * the right edge so the whole list fits one screen with room to spare. */
+    int card_y = 64;
+    for (int i = 0; i < LINK_COUNT; ++i) {
+        if (i == LINK_MDNS)
+            continue;
+        drawer_link_card_obj[i] = drawer_link_card(drawer_links_view, card_y, i);
+        card_y += 54;
+    }
+    drawer_mdns_btn = lv_btn_create(drawer_links_view);
+    lv_obj_set_style_radius(drawer_mdns_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(drawer_mdns_btn, 0, 0);
+    lv_obj_set_style_pad_all(drawer_mdns_btn, 0, 0);
+    lv_obj_set_size(drawer_mdns_btn, 24, 120);
+    /* Centred in the gutter between the card column (ends at x=312) and the
+     * panel edge, so the pill touches neither. */
+    lv_obj_align(drawer_mdns_btn, LV_ALIGN_RIGHT_MID, -12, 6);
+    lv_obj_set_ext_click_area(drawer_mdns_btn, 16);
+    lv_obj_add_event_cb(drawer_mdns_btn, drawer_link_clicked, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)LINK_MDNS);
+    drawer_mdns_canvas = lv_canvas_create(drawer_mdns_btn);
+    lv_obj_clear_flag(drawer_mdns_canvas, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(drawer_mdns_canvas);
     lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_access_view = drawer_view_container(drawer_panel);

@@ -16,8 +16,9 @@
 #define LINK_SETTINGS_FILE APP_DATA_ROOT "/link_settings"
 #define PIN_MAX 64
 
-static const char *keys[LINK_COUNT] = {"http", "ftp", "mdns"};
-static bool enabled[LINK_COUNT] = {true, true, true};
+static const char *keys[LINK_COUNT] = {"http", "ftp", "mdns", "smb", "sftp"};
+/* FTP is off by default (plaintext); SFTP replaces it for remote file access. */
+static bool enabled[LINK_COUNT] = {true, false, true, false, true};
 static char secret[PIN_MAX + 1] = "0000";
 static bool secret_required = true;
 static bool loaded;

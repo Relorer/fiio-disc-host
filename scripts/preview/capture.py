@@ -90,7 +90,7 @@ def main():
         frame = step(100) or frame
     save("03-main-other-ip", frame)
 
-    lib.preview_set_servers(0, 8080, 0, 21, b"both ports busy")
+    lib.preview_set_servers(0, 80, 0, 21, b"both ports busy")
     for _ in range(8):
         frame = step(100) or frame
     save("04-main-servers-down", frame)
@@ -100,15 +100,15 @@ def main():
         frame = step(100) or frame
     save("05-main-no-wifi", frame)
 
-    # Tap the FTP pill: the top link must switch to the FTP address and
-    # the QR must re-render for it.
-    lib.preview_set_servers(1, 8080, 1, 21, b"")
+    # Tap the carousel caption: the top link and the QR must switch to the
+    # next enabled transport (FTP).
+    lib.preview_set_servers(1, 80, 1, 21, b"")
     lib.preview_set_ip(b"192.168.1.34")
     for _ in range(8):
         frame = step(100) or frame
-    lib.preview_pointer(222, 323, 1)
+    lib.preview_pointer(180, 331, 1)
     frame = step(50) or frame
-    lib.preview_pointer(222, 323, 0)
+    lib.preview_pointer(180, 331, 0)
     for _ in range(8):
         frame = step(100) or frame
     save("06-ftp-tab", frame)

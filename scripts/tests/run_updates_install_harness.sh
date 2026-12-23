@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Host harness: exercise the real update backend's install path (download +
 # SHA-256 verify + chmod + backup + rename) against GitHub on ext4.
-set -u
+set -eu
 cd "$(dirname "$0")/../.."
 ROOT_DIR="$PWD"
 
-BIN=/tmp/fiio-updates-install
-gcc -O1 -g -Wall -Wextra -I "$ROOT_DIR/app/src" -DUPDATES_HAVE_CURL \
-    -x c - "$ROOT_DIR/app/src/updates_backend.c" -o "$BIN" -lcurl <<'CEOF'
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cp app/src/{app.h,updates_backend.c,updates_backend.h,localization.h,localization_strings.inc} "$tmp/"
+sed -i "s|/tmp/sdcard|$tmp/card|;s/^#define APP_VERSION .*/#define APP_VERSION \"0.0.0\"/" "$tmp/app.h"
+target="$tmp/card/apps/fiio-disc-transmitter/fiio-disc-transmitter"
+mkdir -p "$(dirname "$target")"
+echo original > "$target"
+BIN="$tmp/test"
+gcc -O2 -g -Wall -Wextra -I "$tmp" -DUPDATES_HAVE_CURL \
+    -x c - "$tmp/updates_backend.c" -o "$BIN" -lcurl -pthread -ldl <<'CEOF'
 #include "updates_backend.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -25,13 +32,12 @@ int main(void)
     const updates_t *u = updates_backend();
     printf("check: busy=%d status=%s count=%d\n", u->busy,
            u->status ? u->status : "(null)", u->count);
-    /* The host build reports APP_VERSION itself, so nothing is ever
-     * "available" here; install the first listed release regardless. */
-    int pick = u->count > 0 ? 0 : -1;
-    for (int i = 0; i < u->count; ++i) {
-        printf("  [%d] %-10s avail=%d size=%u\n", i, u->items[i].tag,
-               u->items[i].available, u->items[i].size);
-    }
+    int pick = -1;
+    for (int i = 0; i < u->count; ++i)
+        if (u->items[i].available) {
+            pick = i;
+            break;
+        }
     if (pick < 0) {
         printf("no available release\n");
         return 1;
@@ -44,8 +50,7 @@ int main(void)
     return u->installed ? 0 : 2;
 }
 CEOF
-[ -x "$BIN" ] || { echo "compile failed"; exit 1; }
 "$BIN"
-RC=$?
-echo "EXIT=$RC"
-ls -la /tmp/sdcard/apps/fiio-disc-transmitter/ 2>/dev/null
+test -x "$target"
+test "$(cat "$target.bak")" = original
+test ! -e "$target.part"

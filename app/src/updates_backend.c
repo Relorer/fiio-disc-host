@@ -70,19 +70,25 @@ static void update_log(const char *fmt, ...)
 #define UPDATE_STATUS_CHECKING "Checking for updates..."
 #define UPDATE_STATUS_CHECK_FAILED "Check failed. Check Wi-Fi."
 #define UPDATE_STATUS_NO_RELEASES "No releases found."
-#define UPDATE_STATUS_WAITING "Waiting to download..."
 #define UPDATE_STATUS_DOWNLOADING "Downloading"
 #define UPDATE_STATUS_INSTALLED "Installed. Close and reopen Transmitter."
 #define UPDATE_STATUS_FAILED "Update failed. Check Wi-Fi and card space."
 #define UPDATE_STATUS_NO_CURL "Cannot start update."
 
+/* Only the UI thread publishes updates. The worker fills pending or
+ * installs the selected release and reports progress independently. */
 static updates_t updates;
+static int download_percent;
 static updates_t pending;
 static int release_index = -1;
 
 /* ------------------------------------------------------------------ */
 /* Minimal JSON reader (enough for the GitHub releases payload)        */
 /* ------------------------------------------------------------------ */
+
+/* The parser is only compiled with libcurl; the demo releases path does
+ * not need it and -Werror would flag it as unused otherwise. */
+#ifdef UPDATES_HAVE_CURL
 
 typedef enum { JV_NULL, JV_BOOL, JV_NUM, JV_STR, JV_ARR, JV_OBJ } json_type;
 
@@ -180,6 +186,10 @@ static const char *json_string(json_val *out, const char *p)
         if (ch == '\\') {
             ++p;
             char esc = *p++;
+            if (!esc) {
+                free(value);
+                return NULL;
+            }
             switch (esc) {
             case 'n': ch = '\n'; break;
             case 't': ch = '\t'; break;
@@ -211,18 +221,20 @@ static const char *json_string(json_val *out, const char *p)
             default:
                 ch = esc;
             }
-            /* p already points past the escape sequence: do not advance. */
-            if (!json_push_cp(&value, &used, &capacity, (unsigned char)ch)) {
+        } else {
+            ++p;
+        }
+        /* Literal JSON text is already UTF-8. Only Unicode escapes need encoding. */
+        if (used + 1 >= capacity) {
+            char *grown = realloc(value, capacity * 2);
+            if (!grown) {
                 free(value);
                 return NULL;
             }
-            continue;
+            value = grown;
+            capacity *= 2;
         }
-        ++p;
-        if (!json_push_cp(&value, &used, &capacity, (unsigned char)ch)) {
-            free(value);
-            return NULL;
-        }
+        value[used++] = ch;
     }
     value[used] = '\0';
     out->type = JV_STR;
@@ -380,6 +392,8 @@ static const json_val *json_get(const json_val *object, const char *key)
     return NULL;
 }
 
+#endif /* UPDATES_HAVE_CURL */
+
 /* ------------------------------------------------------------------ */
 /* Version helpers                                                      */
 /* ------------------------------------------------------------------ */
@@ -398,6 +412,9 @@ static int version_number(const char *tag)
 /* Repository configuration                                             */
 /* ------------------------------------------------------------------ */
 
+/* Only the curl-backed builds read the repository name; the demo backend
+ * in non-curl builds would leave it unused (-Werror). */
+#ifdef UPDATES_HAVE_CURL
 static const char *repo_name(void)
 {
     const char *env = getenv("TRANSMITTER_UPDATE_REPO");
@@ -419,6 +436,7 @@ static const char *repo_name(void)
     }
     return APP_UPDATE_REPO;
 }
+#endif /* UPDATES_HAVE_CURL */
 
 /* ------------------------------------------------------------------ */
 /* Network (firmware sysroot build only)                                */
@@ -436,6 +454,8 @@ static size_t sink_write(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
     sink_t *sink = userdata;
     size_t chunk = size * nmemb;
+    if (chunk > 4u * 1024u * 1024u - sink->used)
+        return 0;
     if (sink->used + chunk + 1 > sink->capacity) {
         size_t capacity = sink->capacity ? sink->capacity * 2 : 4096;
         while (capacity < sink->used + chunk + 1)
@@ -457,7 +477,7 @@ typedef struct {
     volatile int *percent;
 } progress_t;
 
-static int progress_hook(void *userdata, curl_off_t downloaded, curl_off_t dltotal,
+static int progress_hook(void *userdata, curl_off_t dltotal, curl_off_t downloaded,
                          curl_off_t ultotal, curl_off_t nxml)
 {
     progress_t *progress = userdata;
@@ -468,7 +488,7 @@ static int progress_hook(void *userdata, curl_off_t downloaded, curl_off_t dltot
         int percent = (int)(downloaded * 100 / (curl_off_t)progress->total);
         if (percent > 99)
             percent = 99;
-        *progress->percent = percent;
+        __atomic_store_n(progress->percent, percent, __ATOMIC_RELAXED);
     }
     return 0;
 }
@@ -499,8 +519,14 @@ static bool curl_fetch(const char *url, sink_t *body, FILE *file, unsigned total
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, file ? 1800L : 25L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 128L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
+    progress_t progress = {.total = total, .percent = percent};
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
+#endif
     if (file) {
-        progress_t progress = {.total = total, .percent = percent};
+        curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)total);
         curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress_hook);
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
@@ -542,7 +568,7 @@ static bool list_releases(void)
              "https://api.github.com/repos/%s/releases?per_page=30", repo_name());
     sink_t sink = {0};
     bool ok = curl_fetch(url, &sink, NULL, 0, NULL);
-    if (!ok) {
+    if (!ok || !sink.used) {
         free(sink.data);
         return false;
     }
@@ -731,8 +757,7 @@ static bool install_release(void)
         update_log("install: cannot create %s (%s)", part, strerror(errno));
         return false;
     }
-    updates.status = UPDATE_STATUS_DOWNLOADING;
-    bool downloaded = curl_fetch(url, NULL, file, release->size, &updates.percent);
+    bool downloaded = curl_fetch(url, NULL, file, release->size, &download_percent);
     if (!downloaded)
         update_log("install: download failed");
     bool verified = downloaded && verify_binary(file, release);
@@ -760,61 +785,88 @@ static bool install_release(void)
 
 enum { JOB_NONE = 0, JOB_CHECK, JOB_INSTALL };
 
-static volatile int job_kind = JOB_NONE;
+static int job_kind;
+static bool job_ok;
+#ifdef UPDATES_HAVE_CURL
+static int finished;
 static pthread_t worker_thread;
+#endif
 
 static void run_job(void)
 {
-    int kind = job_kind;
-    job_kind = JOB_NONE;
-    if (kind == JOB_CHECK) {
-        bool ok = list_releases();
-        if (!ok) {
-            updates.status = UPDATE_STATUS_CHECK_FAILED;
+    if (job_kind == JOB_CHECK) {
+        job_ok = list_releases();
+        if (job_ok)
+            update_log("check: %d releases", pending.count);
+        else
             update_log("check: list failed");
-        } else {
-            updates = pending;
-            updates.status = updates.count ? NULL : UPDATE_STATUS_NO_RELEASES;
-            update_log("check: %d releases", updates.count);
-        }
-        updates.busy = false;
-    } else if (kind == JOB_INSTALL) {
+    } else {
 #if defined(UPDATES_HAVE_CURL) && !defined(_WIN32)
-        bool ok = install_release();
-        updates.installed = ok;
-        updates.status = ok ? UPDATE_STATUS_INSTALLED : UPDATE_STATUS_FAILED;
+        job_ok = install_release();
 #else
-        updates.installed = true;
-        updates.status = UPDATE_STATUS_INSTALLED;
+        job_ok = true;
 #endif
-        updates.busy = false;
     }
 }
 
+static void finish_job(void)
+{
+    if (job_kind == JOB_CHECK) {
+        if (job_ok)
+            updates = pending;
+        updates.status = !job_ok ? UPDATE_STATUS_CHECK_FAILED :
+                         updates.count ? NULL : UPDATE_STATUS_NO_RELEASES;
+    } else {
+        updates.installed = job_ok;
+        updates.status = job_ok ? UPDATE_STATUS_INSTALLED : UPDATE_STATUS_FAILED;
+    }
+    updates.busy = false;
+    job_kind = JOB_NONE;
+}
+
+#ifdef UPDATES_HAVE_CURL
 static void *worker_main(void *unused)
 {
     (void)unused;
     run_job();
+    __atomic_store_n(&finished, true, __ATOMIC_RELEASE);
     return NULL;
 }
+#endif
 
-static bool start_worker(int kind)
+static void start_job(int kind)
 {
-    /* Publish the job before the thread can observe it. */
     job_kind = kind;
-    if (pthread_create(&worker_thread, NULL, worker_main, NULL) != 0) {
+    updates.busy = true;
+    updates.percent = download_percent = 0;
+    updates.status = kind == JOB_CHECK ? UPDATE_STATUS_CHECKING : UPDATE_STATUS_DOWNLOADING;
+#ifdef UPDATES_HAVE_CURL
+    finished = false;
+    if (pthread_create(&worker_thread, NULL, worker_main, NULL)) {
         job_kind = JOB_NONE;
-        return false;
+        updates.busy = false;
+        updates.status = UPDATE_STATUS_NO_CURL;
     }
-    return true;
+#else
+    run_job();
+    finish_job();
+#endif
 }
 
-/* ------------------------------------------------------------------ */
 /* Public API                                                           */
 /* ------------------------------------------------------------------ */
 
 const updates_t *updates_backend(void)
 {
+#ifdef UPDATES_HAVE_CURL
+    if (updates.busy) {
+        updates.percent = __atomic_load_n(&download_percent, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&finished, __ATOMIC_ACQUIRE)) {
+            pthread_join(worker_thread, NULL);
+            finish_job();
+        }
+    }
+#endif
     return &updates;
 }
 
@@ -825,40 +877,15 @@ void updates_backend_boot(void)
 
 void updates_backend_check(void)
 {
-    if (updates.busy || updates.installed)
-        return;
-    updates.busy = true;
-    updates.percent = 0;
-    updates.status = UPDATE_STATUS_CHECKING;
-#ifdef UPDATES_HAVE_CURL
-    if (!start_worker(JOB_CHECK)) {
-        updates.busy = false;
-        updates.status = UPDATE_STATUS_NO_CURL;
-    }
-#else
-    /* No libcurl in this build: answer immediately so the flow stays
-     * exercisable (preview and syntax checks). */
-    job_kind = JOB_CHECK;
-    run_job();
-#endif
+    if (!updates_backend()->busy && !updates.installed)
+        start_job(JOB_CHECK);
 }
 
 void updates_backend_install(int index)
 {
-    if (updates.busy || updates.installed || index < 0 ||
-        index >= updates.count)
+    if (updates_backend()->busy || updates.installed || index < 0 ||
+        index >= updates.count || !updates.items[index].available)
         return;
-    updates.busy = true;
-    updates.percent = 0;
-    updates.status = UPDATE_STATUS_WAITING;
     release_index = index;
-#ifdef UPDATES_HAVE_CURL
-    if (!start_worker(JOB_INSTALL)) {
-        updates.busy = false;
-        updates.status = UPDATE_STATUS_NO_CURL;
-    }
-#else
-    job_kind = JOB_INSTALL;
-    run_job();
-#endif
+    start_job(JOB_INSTALL);
 }

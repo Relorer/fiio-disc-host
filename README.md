@@ -10,16 +10,22 @@ A third-party app for the **FiiO Snowsky Disc** music player (firmware 2.73).
 The moment it starts, it exposes the player's TF card ("CD card") over the
 local network:
 
-- **HTTP server** (port 8080, fallback 8081) — browse, download and
+- **HTTP server** (port 80, fallback 8080) — browse, download and
   drag-&-drop upload from any browser or file manager;
-- **FTP server** (port 21, fallback 2121) — full read/write access for FTP
-  clients (WinSCP, FileZilla, `curl`, `lftp`, …);
-- on the round 360×360 screen: the **HTTP link as a QR code**, the plain
-  HTTP/FTP addresses, the Wi-Fi status row (tap it to retry the connection;
-  once connected it swaps the address between the mDNS name and the raw IP)
-  and the **live transfer speed** (shown whenever it is above zero).
+- **SFTP server** (port 22, fallback 2222) — encrypted full read/write access for SFTP
+  clients (WinSCP, FileZilla, `scp`, `sftp`, …);
+- **FTP server** (port 21, fallback 2121, off by default) — plain FTP for
+  older clients;
+- **SMB server** (port 445, off by default) — Windows "Network share" style
+  access;
+- on the round 360×360 screen: the **QR code and the plain address of the
+  selected transport** — tapping the caption pill below the QR cycles
+  endlessly through every enabled transport (HTTP, FTP, SMB, SFTP), the Wi-Fi
+  status row (tap it to retry the connection; once connected it swaps the
+  address between the mDNS name and the raw IP) and the **live transfer
+  speed** (shown whenever it is above zero).
 
-Both servers are chrooted to the whole TF card, so a computer sees exactly
+All file servers are chrooted to the whole TF card, so a computer sees exactly
 the files on the card — copy music to the player or pull recordings off it
 without unplugging anything.
 
@@ -40,9 +46,11 @@ without unplugging anything.
 
 | Task | How |
 | --- | --- |
-| Browse & download | Open `http://<player-ip>:8080/` in a browser |
-| Upload | Drag files onto the browser page (HTTP PUT), or `curl -T file.mp3 http://<ip>:8080/` |
-| FTP access | `ftp://<player-ip>:21/` — any username; the access password is required while it is enabled (the QR embeds it) |
+| Browse & download | Open `http://<player-ip>/` in a browser — port 80, nothing to type |
+| Upload | Drag files onto the browser page (HTTP PUT), or `curl -T file.mp3 http://<ip>/` |
+| FTP access | `ftp://<player-ip>:21/` — any username; the access password is required while it is enabled (the QR embeds it). FTP is switched off by default; turn it on in Connections if you need plain FTP |
+| SFTP access | `sftp://<player-ip>:22/` — any username; the password is the access PIN while it is enabled, or any password when the PIN is off |
+| SMB access | `\\<player-ip>\fiio` — guest access when the PIN is off, otherwise the PIN is the SMB password. SMB is off by default |
 | Speed | Shown on the player screen while a transfer is running |
 | LAN discovery | mDNS announcement: the player appears as «FiiO Transmitter» (`fiio-transmitter.local`) in Bonjour apps and service browsers |
 
@@ -55,11 +63,14 @@ root is refused (HTTP 403 / FTP 550).
 The settings drawer (swipe down from the top) mirrors the Podcasts app:
 interface language (10 languages incl. CJK) and on-screen keyboard layouts;
 the choice persists on the card. A **Connections** section switches each
-transport on or off — HTTP server, FTP server and mDNS LAN discovery (all
-enabled by default; the state persists on the card too). The **Access**
-section shows the PIN code that HTTP and FTP require: it is generated on the
-first launch, printed under the QR (which embeds the credentials), and can be
-replaced with any 1–64 characters or switched off entirely. There is no
+transport on or off — HTTP server, SFTP, FTP and SMB as cards, and mDNS LAN
+discovery as a thin vertical badge on the right edge (styled like the
+Podcasts subscribe button), so every switch fits one screen.
+HTTP, mDNS and SFTP are on by default; FTP and SMB are off by default; the
+state persists on the card too. The **Access** section shows the PIN code
+that HTTP, FTP, SMB and SFTP require: it is generated on the first launch,
+printed under the QR (which embeds the credentials), and can be replaced with
+any 1–64 characters or switched off entirely. There is no
 Wi-Fi page anymore: when nothing is connected, tapping the Wi-Fi row simply
 retries the connection; once connected, the same tap swaps the displayed
 address between `fiio-transmitter.local` and the raw IP. Tapping the vertical
@@ -72,7 +83,7 @@ Environment variables (all optional):
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `TRANSMITTER_HTTP_PORT` | preferred HTTP port | `8080` |
+| `TRANSMITTER_HTTP_PORT` | preferred HTTP port | `80` |
 | `TRANSMITTER_FTP_PORT` | preferred FTP port | `21` |
 | `TRANSMITTER_ROOT` | share root | whole TF card (`/tmp/sdcard`) |
 | `TRANSMITTER_UPDATE_REPO` | GitHub repo polled for updates | `Relorer/fiio-disc-transmitter` |
@@ -80,11 +91,11 @@ Environment variables (all optional):
 CLI flags: `--touch`, `--root <path>`, `--http-port <n>`, `--ftp-port <n>`.
 
 When a preferred port is busy the server falls back to the alternate one
-(HTTP 8081, FTP 2121); the screen shows the port that actually bound.
+(HTTP 8080, FTP 2121); the screen shows the port that actually bound.
 
 ## Screenshots
 
-| ![Main screen with QR](preview/01-main-idle.png) | ![FTP tab](preview/06-ftp-tab.png) |
+| ![Main screen with QR](preview/01-main-idle.png) | ![FTP selected via the carousel](preview/06-ftp-tab.png) |
 | --- | --- |
 | ![Settings drawer](preview/07-drawer.png) | ![Connections switches](preview/09-drawer-connections.png) |
 | ![Access password](preview/10-drawer-access.png) | ![Updates page](preview/13-updates.png) |
