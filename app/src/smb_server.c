@@ -590,6 +590,7 @@ typedef struct {
     uint64_t session_id;
     uint32_t tree_id;
     bool session_ok;
+    bool session_guest; /* established without credentials (password off) */
     bool spnego; /* client wraps NTLMSSP in SPNEGO ASN.1 */
     uint8_t challenge[8];
     unsigned char session_key[16];
@@ -863,9 +864,13 @@ static uint32_t verify_auth(smb_conn *conn, const unsigned char *msg, size_t msg
 
     /* With the PIN switched off any credentials are accepted (the same
      * contract as the FTP server); with it on the NTLMv2 response must
-     * match, and an empty one is a rejected guest. */
-    if (!access_required())
+     * match, and an empty one is a rejected guest. A session that carries
+     * no credentials at all is flagged guest so the client knows the share
+     * is open; one that answers with NTLM keeps a normal session. */
+    if (!access_required()) {
+        conn->session_guest = ntlm_len == 0;
         return NT_OK;
+    }
     if (ntlm_len == 0)
         return NT_LOGON_FAILURE;
     if (ntlm_off + ntlm_len > msg_len || ntlm_len < 32)
@@ -947,6 +952,7 @@ static uint32_t verify_auth(smb_conn *conn, const unsigned char *msg, size_t msg
      * negotiate NTLMSSP_NEGOTIATE_KEY_EXCH, so this is the SMB2 signing key. */
     hmac_md5(v2_hash, sizeof(v2_hash), nt, 16, conn->session_key);
     conn->has_session_key = true;
+    conn->session_guest = false;
     return NT_OK;
 }
 
@@ -1880,14 +1886,39 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
             if (!ob->oom) {
                 unsigned char *p = ob->buf + 64;
                 wr16(p + 0, 9);
-                /* SMB2_SESSION_FLAG_IS_GUEST when no PIN is required: tells
-                 * the client not to sign requests. */
-                wr16(p + 2, (status == NT_OK && !access_required()) ? 1 : 0);
+                /* SMB2_SESSION_FLAG_IS_GUEST only for a session established
+                 * without credentials: tells the client not to sign
+                 * requests. A client that answered with NTLM gets a normal
+                 * session even while the password is off. */
+                wr16(p + 2, (status == NT_OK && conn->session_guest) ? 1 : 0);
                 wr16(p + 4, done_len ? 72 : 0);
                 wr16(p + 6, (uint16_t)done_len);
                 if (done_len)
                     memcpy(ob->buf + 72, done, done_len);
                 ob->len = 64 + 8 + done_len;
+            }
+            return;
+        }
+        if (!access_required()) {
+            /* No NTLM token in the security buffer at all (an anonymous
+             * probe, e.g. a client trying guest logon first): with the
+             * password off the session completes as guest instead of
+             * failing, so the client is not bounced to a credential
+             * prompt for a share that needs none. */
+            status = NT_OK;
+            conn->session_ok = true;
+            conn->session_guest = true;
+            conn->session_id = 0x1234abcd;
+            ob_header(ob, CMD_SESSION_SETUP, NT_OK, conn->message_id,
+                      conn->session_id, 0);
+            ob_reserve(ob, 8);
+            if (!ob->oom) {
+                unsigned char *p = ob->buf + 64;
+                wr16(p + 0, 9);
+                wr16(p + 2, 1); /* SMB2_SESSION_FLAG_IS_GUEST */
+                wr16(p + 4, 0);
+                wr16(p + 6, 0);
+                ob->len = 64 + 8;
             }
             return;
         }

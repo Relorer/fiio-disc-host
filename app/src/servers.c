@@ -107,6 +107,8 @@ static void start_sftp_locked(void)
         if (sftp) {
             status.sftp_running = true;
             status.sftp_port = candidates[i];
+            sftp_server_fingerprint(sftp, status.sftp_fingerprint,
+                                    sizeof(status.sftp_fingerprint));
             return;
         }
         note_error(*error ? error : "SFTP server failed to start");
@@ -163,6 +165,7 @@ void servers_stop(void)
     sftp = NULL;
     status.sftp_running = false;
     status.sftp_enabled = false;
+    status.sftp_fingerprint[0] = '\0';
     pthread_mutex_unlock(&lock);
     smb_server_stop(smb_stop);
     sftp_server_stop(sftp_stop);
@@ -242,6 +245,7 @@ void servers_set_sftp_enabled(bool enabled)
             sftp = NULL;
             status.sftp_running = false;
             status.sftp_port = 0;
+            status.sftp_fingerprint[0] = '\0';
         } else {
             start_sftp_locked();
         }

@@ -1,6 +1,7 @@
 /* Host-side test harness for the SFTP server. Not part of the firmware
  * build. Usage: test_sftp <root> <port>. Starts the server, prints "READY"
- * and waits for SIGINT/SIGTERM. */
+ * followed by the host key fingerprint (the string the UI badge shows) and
+ * waits for SIGINT/SIGTERM. */
 #include "app.h"
 #include "link_settings.h"
 #include "sftp_server.h"
@@ -25,7 +26,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "sftp: %s\n", error);
         return 1;
     }
-    printf("READY %s %s\n", argv[1], argv[2]);
+    char fingerprint[64];
+    sftp_server_fingerprint(server, fingerprint, sizeof(fingerprint));
+    printf("READY %s %s\nFINGERPRINT %s\n", argv[1], argv[2], fingerprint);
     fflush(stdout);
     for (;;)
         pause();

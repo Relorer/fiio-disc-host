@@ -49,7 +49,11 @@ def main():
     lib.preview_set_ip.argtypes = [ctypes.c_char_p]
     lib.preview_push_speed.argtypes = [ctypes.c_int, ctypes.c_int]
     lib.preview_updates.argtypes = [ctypes.c_int, ctypes.c_int]
+    lib.preview_set_access.argtypes = [ctypes.c_int, ctypes.c_char_p]
     lib.preview_init()
+    # Deterministic access state: the main shots show the credential hint
+    # with the password on; the SMB/SFTP tab shots switch it off later.
+    lib.preview_set_access(1, b"4321")
 
     mask = Image.new("L", (SIZE, SIZE))
     ImageDraw.Draw(mask).ellipse((0, 0, SIZE - 1, SIZE - 1), fill=255)
@@ -106,9 +110,9 @@ def main():
     lib.preview_set_ip(b"192.168.1.34")
     for _ in range(8):
         frame = step(100) or frame
-    lib.preview_pointer(180, 331, 1)
+    lib.preview_pointer(180, 339, 1)
     frame = step(50) or frame
-    lib.preview_pointer(180, 331, 0)
+    lib.preview_pointer(180, 339, 0)
     for _ in range(8):
         frame = step(100) or frame
     save("06-ftp-tab", frame)
@@ -173,6 +177,23 @@ def main():
     lib.preview_exit(0)
     for _ in range(4):
         frame = step(60) or frame
+
+    # Credential hints under the QR: the SMB tab shows the pair while the
+    # password is on (a guest share shows nothing to type), the SFTP tab
+    # shows it even with the switch off (the server always demands it).
+    lib.preview_pointer(180, 339, 1)
+    frame = step(50) or frame
+    lib.preview_pointer(180, 339, 0)
+    for _ in range(8):
+        frame = step(100) or frame
+    save("17-smb-tab", frame)
+    lib.preview_set_access(0, b"4321")
+    lib.preview_pointer(180, 339, 1)
+    frame = step(50) or frame
+    lib.preview_pointer(180, 339, 0)
+    for _ in range(8):
+        frame = step(100) or frame
+    save("18-sftp-tab", frame)
 
     print(f"saved {saved} screenshots to {SHOTS}")
     return 0

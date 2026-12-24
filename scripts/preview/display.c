@@ -1,6 +1,7 @@
 #include "app.h"
 #include "ui.h"
 #include "status_bar.h"
+#include "link_settings.h"
 #include "radio_ui.h"
 #include "servers.h"
 #include "net_info.h"
@@ -30,7 +31,12 @@ static servers_status stub_servers = {
     .smb_running = true, .smb_port = 445,
     .sftp_running = true, .sftp_port = 22,
     .http_enabled = true, .ftp_enabled = true, .smb_enabled = true,
-    .sftp_enabled = true, .error = ""};
+    .sftp_enabled = true,
+    /* Fixed fake host key fingerprint so the left-edge badge and the
+     * credential hints are visible in the preview screenshots. */
+    .sftp_fingerprint =
+        "SHA256:qR8vL2mNpR4tYwE6uJ1cB5dF7gH0iK2lM9nO9pQ7xY=",
+    .error = ""};
 
 void servers_configure(bool http_enabled, bool ftp_enabled, bool smb_enabled,
                        bool sftp_enabled)
@@ -107,6 +113,15 @@ EXPORT void preview_push_speed(int down_bytes, int up_bytes)
 {
     transfer_stats_add_download((uint64_t)down_bytes);
     transfer_stats_add_upload((uint64_t)up_bytes);
+}
+
+/* Force the access-password state so the credential hints under the QR can
+ * be previewed with the switch both on and off. */
+EXPORT void preview_set_access(int required, const char *secret)
+{
+    if (secret && *secret)
+        access_set_secret(secret);
+    access_set_required(required != 0);
 }
 
 static void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *colors)

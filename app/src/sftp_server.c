@@ -267,6 +267,31 @@ static void sha256_final(sha256_ctx *ctx, unsigned char out[32])
     }
 }
 
+/* Standard base64 (RFC 4648) with padding; only the host key fingerprint
+ * needs it (the same encoding ssh-keygen and the SFTP clients print). */
+static size_t base64_encode(const unsigned char *in, size_t len, char *out,
+                            size_t out_size)
+{
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t used = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        if (used + 4 >= out_size)
+            return 0;
+        uint32_t value = (uint32_t)in[i] << 16;
+        if (i + 1 < len)
+            value |= (uint32_t)in[i + 1] << 8;
+        if (i + 2 < len)
+            value |= (uint32_t)in[i + 2];
+        out[used++] = alphabet[(value >> 18) & 63];
+        out[used++] = alphabet[(value >> 12) & 63];
+        out[used++] = i + 1 < len ? alphabet[(value >> 6) & 63] : '=';
+        out[used++] = i + 2 < len ? alphabet[value & 63] : '=';
+    }
+    out[used] = '\0';
+    return used;
+}
+
 static void hmac_sha256_parts(const unsigned char *key, size_t keylen,
                               const unsigned char *a, size_t alen,
                               const unsigned char *b, size_t blen,
@@ -1155,21 +1180,18 @@ static bool ssh_authenticate(ssh_conn *conn)
         bool is_password = mlen == 8 && !memcmp(method, "password", 8);
         bool is_none = mlen == 4 && !memcmp(method, "none", 4);
         if (is_none) {
-            accepted = !access_required();
+            /* Password authentication is always on for SFTP: the clients
+             * prompt for a password anyway, and an anonymous login would
+             * expose the whole card on the LAN. */
+            accepted = false;
         } else if (is_password) {
             (void)rd_u8(&r); /* FALSE: not a password change request */
             size_t pwlen = 0;
             const unsigned char *password = rd_string(&r, &pwlen);
-            if (password && !r.failed) {
-                if (!access_required()) {
-                    accepted = true;
-                } else {
-                    const char *secret = access_secret();
-                    size_t need = strlen(secret);
-                    if (pwlen == need && memcmp(password, secret, need) == 0)
-                        accepted = true;
-                }
-            }
+            const char *secret = access_secret();
+            if (password && !r.failed && secret && *secret &&
+                pwlen == strlen(secret) && memcmp(password, secret, pwlen) == 0)
+                accepted = true;
         }
         if (accepted) {
             unsigned char success = 52;
@@ -2397,10 +2419,56 @@ static bool load_host_key(sftp_server *server, char *error, size_t error_size)
     return ok;
 }
 
+/* The fingerprint SSH clients show when a connection is first accepted:
+ * SHA-256 over the wire-format public key blob (string "ssh-ed25519" +
+ * string key), base64, "SHA256:"-prefixed — byte-identical to what
+ * `ssh-keygen -l`, WinSCP, FileZilla and OpenSSH print, so the badge on the
+ * player's screen can be compared against the client's prompt. */
+void sftp_server_fingerprint(const sftp_server *server, char *out, size_t out_size)
+{
+    if (!out || out_size == 0)
+        return;
+    out[0] = '\0';
+    if (!server)
+        return;
+    unsigned char blob[4 + 11 + 4 + 32];
+    unsigned char *p = blob;
+    *p++ = 0;
+    *p++ = 0;
+    *p++ = 0;
+    *p++ = 11;
+    memcpy(p, "ssh-ed25519", 11);
+    p += 11;
+    *p++ = 0;
+    *p++ = 0;
+    *p++ = 0;
+    *p++ = 32;
+    memcpy(p, server->host_pub, 32);
+    unsigned char digest[32];
+    sha256_ctx ctx;
+    sha256_init(&ctx);
+    sha256_update(&ctx, blob, sizeof(blob));
+    sha256_final(&ctx, digest);
+    char encoded[64];
+    if (!base64_encode(digest, sizeof(digest), encoded, sizeof(encoded)))
+        return;
+    snprintf(out, out_size, "SHA256:%s", encoded);
+}
+
 sftp_server *sftp_server_start(const char *root, int port, char *error, size_t error_size)
 {
     if (error && error_size)
         error[0] = '\0';
+    /* SFTP clients always ask for a login and a password, so the server
+     * never runs without one: with an empty access password the login would
+     * be open on the LAN and there would be no credentials to show under
+     * the QR either. Refuse to start instead. */
+    const char *secret = access_secret();
+    if (!secret || !*secret) {
+        if (error && error_size)
+            snprintf(error, error_size, "SFTP needs a non-empty access password");
+        return NULL;
+    }
     if (!crypto_get()) {
         if (error && error_size)
             snprintf(error, error_size, "libcrypto unavailable");

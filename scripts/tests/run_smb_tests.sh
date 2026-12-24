@@ -139,6 +139,9 @@ p += struct.pack("<Q", 0)
 p += t3
 status, resp = c.request(0x0001, bytes(p), session=0x1234abcd)
 check("session type3 guest accepted", status == 0)
+# response layout: SS@64, SessionFlags@66, SecBufferOffset@68, SecBufferLength@70
+check("guest session carries SMB2_SESSION_FLAG_IS_GUEST",
+      struct.unpack_from("<H", resp, 66)[0] == 1)
 
 # tree connect
 p = bytearray()
@@ -228,6 +231,36 @@ for v in (root_vol, vol):
     struct.pack_into("<Q", p, 16, v)
     c.request(0x0006, bytes(p), session=0x1234abcd, tree=TREE)
 
+neg = struct.pack("<HHHHI", 36, 5, 0, 0, 0) + b"\x00" * 16 + struct.pack("<H", 0x0202)
+
+# A client that answers with NTLM (even a garbage response) while the PIN is
+# off gets a normal, non-guest session: the IS_GUEST flag stays clear.
+c2 = SMB(port)
+c2.request(0x0000, neg)
+t3 = bytearray(64)
+t3[0:8] = b"NTLMSSP\x00"
+struct.pack_into("<I", t3, 8, 3)
+struct.pack_into("<HH", t3, 20, 32, 32)  # NTLM response len/max
+struct.pack_into("<I", t3, 24, 64)       # ... right after the header
+p = (struct.pack("<H", 25) + bytes([0, 1]) + struct.pack("<II", 0, 0) +
+     struct.pack("<HH", 88, 64 + 32) + struct.pack("<Q", 0) + t3 + b"\xAA" * 32)
+status, resp = c2.request(0x0001, bytes(p), session=0x1234abcd)
+check("NTLM-answering session accepted with PIN off", status == 0)
+check("NTLM-answering session is not flagged guest",
+      struct.unpack_from("<H", resp, 66)[0] == 0)
+
+# An anonymous probe without any NTLM token (a client trying guest logon
+# first) completes as guest instead of bouncing to a credential prompt.
+c3 = SMB(port)
+c3.request(0x0000, neg)
+p = (struct.pack("<H", 25) + bytes([0, 1]) + struct.pack("<II", 0, 0) +
+     struct.pack("<HH", 88, 16) + struct.pack("<Q", 0) +
+     b"\x30\x0e\x30\x0c\x06\x06\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a")
+status, resp = c3.request(0x0001, bytes(p))
+check("anonymous probe accepted as guest with PIN off", status == 0)
+check("anonymous probe flagged guest",
+      struct.unpack_from("<H", resp, 66)[0] == 1)
+
 failed = [n for n, good in results if not good]
 for n, good in results:
     print(("  ok   " if good else "  FAIL ") + "smb: " + n)
@@ -288,7 +321,14 @@ status = request(1, struct.pack("<HBB", 25, 0, 1) + struct.pack("<II", 0, 0) +
                  struct.pack("<HH", 88, len(t3)) + struct.pack("<Q", 0) + bytes(t3))
 ok_guest = status != 0
 print(("  ok   " if ok_guest else "  FAIL ") + "smb: empty guest rejected with PIN on (status 0x%08X)" % status)
-sys.exit(0 if ok_guest else 1)
+
+# An anonymous probe (security buffer without any NTLM token) is rejected too.
+status = request(1, struct.pack("<HBB", 25, 0, 1) + struct.pack("<II", 0, 0) +
+                 struct.pack("<HH", 88, 16) + struct.pack("<Q", 0) +
+                 b"\x30\x0e" + b"\x00" * 14)
+ok_probe = status != 0
+print(("  ok   " if ok_probe else "  FAIL ") + "smb: anonymous probe rejected with PIN on (status 0x%08X)" % status)
+sys.exit(0 if ok_guest and ok_probe else 1)
 PYEOF
 
 echo

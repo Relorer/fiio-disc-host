@@ -21,6 +21,9 @@ typedef struct {
     bool ftp_enabled;
     bool smb_enabled;
     bool sftp_enabled;
+    /* SHA256 fingerprint of the SFTP host key ("SHA256:..."), shown as the
+     * vertical badge on the left edge; empty while SFTP is down. */
+    char sftp_fingerprint[64];
     char error[192]; /* empty when nothing went wrong */
 } servers_status;
 
