@@ -40,7 +40,7 @@ static lv_font_t *load_ft(const char *path, uint16_t px)
 static void init_fonts(void)
 {
 #ifdef _WIN32
-    const char *path = getenv("TRANSMITTER_PREVIEW_FONT");
+    const char *path = getenv("HOST_PREVIEW_FONT");
     if (!path || !*path || access(path, R_OK) != 0)
         path = "C:/Windows/Fonts/msyh.ttc";
 #else
@@ -846,7 +846,7 @@ static void update_connection(void)
         /* The mDNS name is the default address; tapping the Wi-Fi row shows
          * the raw IP instead (and back). */
         const char *host = link_settings_enabled(LINK_MDNS) && !show_ip_preferred
-                               ? "fiio-transmitter.local"
+                               ? "fiio-host.local"
                                : ip;
         int http_port = servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT;
         int ftp_port = servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT;
@@ -1214,11 +1214,11 @@ static void update_drawer_mdns(void)
         textw = max_text;
     lv_obj_set_size(drawer_mdns_btn, 24, textw + 16);
     lv_obj_set_style_bg_color(drawer_mdns_btn,
-                              lv_color_hex(on ? COL_BG : 0xEDEAC9), 0);
+                              lv_color_hex(on ? COL_BG : 0xEFE1DE), 0);
     lv_obj_set_style_border_width(drawer_mdns_btn, on ? 0 : 1, 0);
     lv_obj_set_style_border_color(drawer_mdns_btn, lv_color_hex(COL_STROKE), 0);
     draw_vertical(drawer_mdns_canvas, rotated, textw, 18, text,
-                  on ? COL_TEXT : COL_EDGE, on ? COL_BG : 0xEDEAC9, font_small);
+                  on ? COL_TEXT : COL_EDGE, on ? COL_BG : 0xEFE1DE, font_small);
     lv_obj_center(drawer_mdns_canvas);
 }
 
@@ -1257,8 +1257,8 @@ static void update_drawer_links(void)
             continue;
         /* Enabled: bright white plate. Disabled: dimmed back, recessed. */
         lv_obj_t *card = drawer_link_card_obj[i];
-        lv_obj_set_style_bg_color(card, lv_color_hex(on ? COL_BG : 0xEDEAC9), 0);
-        lv_obj_set_style_bg_color(card, lv_color_hex(on ? COL_CARD_HI : 0xE6E3C2),
+        lv_obj_set_style_bg_color(card, lv_color_hex(on ? COL_BG : 0xEFE1DE), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(on ? COL_CARD_HI : 0xE9D4D0),
                                   LV_STATE_PRESSED);
         lv_obj_set_style_border_width(card, on ? 0 : 1, 0);
         lv_obj_set_style_border_color(card, lv_color_hex(COL_STROKE), 0);
@@ -1336,9 +1336,9 @@ static void update_drawer_access(void)
     bool on = access_required();
     if (drawer_require_card) {
         lv_obj_set_style_bg_color(drawer_require_card,
-                                  lv_color_hex(on ? COL_BG : 0xEDEAC9), 0);
+                                  lv_color_hex(on ? COL_BG : 0xEFE1DE), 0);
         lv_obj_set_style_bg_color(drawer_require_card,
-                                  lv_color_hex(on ? COL_CARD_HI : 0xE6E3C2),
+                                  lv_color_hex(on ? COL_CARD_HI : 0xE9D4D0),
                                   LV_STATE_PRESSED);
         lv_obj_set_style_border_width(drawer_require_card, on ? 0 : 1, 0);
         lv_obj_set_style_border_color(drawer_require_card, lv_color_hex(COL_STROKE), 0);

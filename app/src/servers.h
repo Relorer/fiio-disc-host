@@ -1,5 +1,5 @@
-#ifndef FIO_DISC_TRANSMITTER_SERVERS_H
-#define FIO_DISC_TRANSMITTER_SERVERS_H
+#ifndef FIO_DISC_HOST_SERVERS_H
+#define FIO_DISC_HOST_SERVERS_H
 
 #include <stdbool.h>
 

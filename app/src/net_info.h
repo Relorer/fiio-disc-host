@@ -1,5 +1,5 @@
-#ifndef FIO_DISC_TRANSMITTER_NET_INFO_H
-#define FIO_DISC_TRANSMITTER_NET_INFO_H
+#ifndef FIO_DISC_HOST_NET_INFO_H
+#define FIO_DISC_HOST_NET_INFO_H
 
 #include <stdbool.h>
 #include <stddef.h>

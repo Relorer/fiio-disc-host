@@ -1,5 +1,5 @@
 /* Minimal mDNS responder (RFC 6762 subset): advertises the HTTP service so
- * the player appears on the LAN as "FiiO Transmitter" (fiio-transmitter.local)
+ * the player appears on the LAN as "FiiO Host" (fiio-host.local)
  * in Bonjour-aware apps and OS service browsers.
  *
  * Scope kept small on purpose: answer PTR/SRV/TXT/A/ANY queries for our own
@@ -43,8 +43,8 @@ void mdns_set_enabled(bool enabled)
 #define MDNS_PORT 5353
 #define MDNS_TTL 4500
 
-static const char HOST_NAME[] = "fiio-transmitter";
-static const char INSTANCE_NAME[] = "FiiO Transmitter";
+static const char HOST_NAME[] = "fiio-host";
+static const char INSTANCE_NAME[] = "FiiO Host";
 static const char SERVICE_NAME[] = "_http._tcp.local";
 
 /* ------------------------------------------------------------------ */

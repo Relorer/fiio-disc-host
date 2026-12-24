@@ -1,13 +1,13 @@
-#ifndef FIO_DISC_TRANSMITTER_MDNS_H
-#define FIO_DISC_TRANSMITTER_MDNS_H
+#ifndef FIO_DISC_HOST_MDNS_H
+#define FIO_DISC_HOST_MDNS_H
 
 #include <stdbool.h>
 #include <stddef.h>
 
 /*
  * Minimal mDNS responder (RFC 6762 subset) so the player shows up on the
- * LAN as "FiiO Transmitter": it answers _http._tcp.local queries with its
- * HTTP port and publishes the hostname fiio-transmitter.local. No external
+ * LAN as "FiiO Host": it answers _http._tcp.local queries with its
+ * HTTP port and publishes the hostname fiio-host.local. No external
  * dependencies; one thread, one UDP socket on 224.0.0.251:5353.
  *
  * get_addr fills the current IPv4 address and the interface name it lives

@@ -1,4 +1,4 @@
-# One-command build for the fiio-disc-transmitter MIPS package from Windows.
+# One-command build for the fiio-disc-host MIPS package from Windows.
 #
 # Copies sdk/ + app/ + scripts/ into the WSL2 Ubuntu home directory
 # (Linux-native filesystem: the MIPS toolchain is slow over /mnt/c) and runs
@@ -18,11 +18,11 @@ Write-Host "WSL distributions: $($dists -join ', ')"
 
 $cmd = @'
 set -eu
-cd /mnt/c/soft/custom/fiio-disc-transmitter 2>/dev/null || { echo "workspace not found at /mnt/c/soft/custom/fiio-disc-transmitter"; exit 1; }
-rm -rf ~/fiio-disc-transmitter
-mkdir -p ~/fiio-disc-transmitter
-cp -a sdk app scripts ~/fiio-disc-transmitter/
-bash ~/fiio-disc-transmitter/scripts/build_wsl.sh
+cd /mnt/c/soft/custom/fiio-disc-host 2>/dev/null || { echo "workspace not found at /mnt/c/soft/custom/fiio-disc-host"; exit 1; }
+rm -rf ~/fiio-disc-host
+mkdir -p ~/fiio-disc-host
+cp -a sdk app scripts ~/fiio-disc-host/
+bash ~/fiio-disc-host/scripts/build_wsl.sh
 '@
 
 # Multi-line arguments get mangled when passed straight through PowerShell,
@@ -31,17 +31,17 @@ $stage = Join-Path $root 'scripts\.wsl-build-staged.sh'
 $cmd = $cmd -replace "`r", ""
 Set-Content -Path $stage -Value $cmd -Encoding ASCII -NoNewline
 try {
-    wsl bash /mnt/c/soft/custom/fiio-disc-transmitter/scripts/.wsl-build-staged.sh 2>&1
+    wsl bash /mnt/c/soft/custom/fiio-disc-host/scripts/.wsl-build-staged.sh 2>&1
     if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
 } finally {
     Remove-Item $stage -ErrorAction SilentlyContinue
 }
 
-$pkg = Join-Path $root 'app\build\tfcard\apps\fiio-disc-transmitter'
+$pkg = Join-Path $root 'app\build\tfcard\apps\fiio-disc-host'
 if (Test-Path $pkg) {
     Write-Host ""
     Write-Host "Package on the Windows side: $pkg"
-    Write-Host "Copy it to the TF card so the card shows /apps/fiio-disc-transmitter/app.json,"
+    Write-Host "Copy it to the TF card so the card shows /apps/fiio-disc-host/app.json,"
     Write-Host "then tap app.json in the stock File browser on the player."
 } else {
     Write-Host "WARNING: package folder not found at $pkg (check the build log above)."

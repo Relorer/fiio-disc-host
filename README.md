@@ -1,8 +1,8 @@
-# Transmitter — file transmitter for FiiO Snowsky Disc
+# Host — file server app for FiiO Snowsky Disc
 
 [icon.png](preview/icon.png)
 
-![Transmitter app icon](preview/icon.png)
+![Host app icon](preview/icon.png)
 
 **English** · [Русский](README.ru.md)
 
@@ -35,10 +35,10 @@ without unplugging anything.
 
 ## Install
 
-1. Copy the prepared package folder `app/build/tfcard/apps/fiio-disc-transmitter/`
+1. Copy the prepared package folder `app/build/tfcard/apps/fiio-disc-host/`
    (built by `scripts/wsl_build.ps1` or `scripts/build_v273.sh`, see
    [GUIDE.md](GUIDE.md)) onto the TF card so that the card contains
-   `/apps/fiio-disc-transmitter/app.json`.
+   `/apps/fiio-disc-host/app.json`.
 2. On the player open the stock **File** browser, navigate to that folder and
    tap `app.json`. The app starts; the Wi-Fi helper connects the player to
    the network automatically (firmware 2.73 kills the network daemons when a
@@ -56,7 +56,7 @@ without unplugging anything.
 | SFTP access | `sftp://<player-ip>:22/` — login `fiio` (any non-empty login is accepted), password is the access password. SFTP clients always ask for both, so the pair is **always** shown under the QR and embedded in its QR (even while the require-password switch is off), and the server refuses to start with an empty password. Compare the client's host-key prompt with the fingerprint badge on the left edge of the player screen — it reads left to right, top to bottom, starting with `SHA256:` just like the client prints it. If the player's own sshd occupies port 22, the server falls back to 2222 and the address row and QR show that port; connecting to 22 in that case reaches the firmware's sshd and shows *its* key, not ours |
 | SMB access | `\\<player-ip>\fiio` — with the access password **off** it is guest access: open the share and leave the password field empty (any username works); with it **on**, type any username and the access password (the pair is shown under the QR). SMB is off by default |
 | Speed | Shown on the player screen while a transfer is running |
-| LAN discovery | mDNS announcement: the player appears as «FiiO Transmitter» (`fiio-transmitter.local`) in Bonjour apps and service browsers |
+| LAN discovery | mDNS announcement: the player appears as «FiiO Host» (`fiio-host.local`) in Bonjour apps and service browsers |
 
 Uploads are written to a `.part` file first and renamed on completion, so a
 reader never sees a half-written file. Directory traversal outside the card
@@ -85,20 +85,20 @@ visible under the QR even while the switch is off, and the Access section
 itself carries a one-line hint about that SFTP rule. There is no
 Wi-Fi page anymore: when nothing is connected, tapping the Wi-Fi row simply
 retries the connection; once connected, the same tap swaps the displayed
-address between `fiio-transmitter.local` and the raw IP. Tapping the vertical
+address between `fiio-host.local` and the raw IP. Tapping the vertical
 version number on the
 right opens the **Updates** page: GitHub release check
-(`Relorer/fiio-disc-transmitter`), release list and install with progress
+(`Relorer/fiio-disc-host`), release list and install with progress
 (download → SHA-256 verify → replace the binary, keeping a backup).
 
 Environment variables (all optional):
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `TRANSMITTER_HTTP_PORT` | preferred HTTP port | `80` |
-| `TRANSMITTER_FTP_PORT` | preferred FTP port | `21` |
-| `TRANSMITTER_ROOT` | share root | whole TF card (`/tmp/sdcard`) |
-| `TRANSMITTER_UPDATE_REPO` | GitHub repo polled for updates | `Relorer/fiio-disc-transmitter` |
+| `HOST_HTTP_PORT` | preferred HTTP port | `80` |
+| `HOST_FTP_PORT` | preferred FTP port | `21` |
+| `HOST_ROOT` | share root | whole TF card (`/tmp/sdcard`) |
+| `HOST_UPDATE_REPO` | GitHub repo polled for updates | `Relorer/fiio-disc-host` |
 
 CLI flags: `--touch`, `--root <path>`, `--http-port <n>`, `--ftp-port <n>`.
 

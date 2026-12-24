@@ -17,7 +17,7 @@ PORT=${SFTP_PORT:-2222}
 SHARE=$(mktemp -d /tmp/fiio-sftp-XXXXXX)
 BIN=$ROOT_DIR/build/test_sftp
 LOG=$ROOT_DIR/build/test_sftp.log
-SETTINGS=/tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings
+SETTINGS=/tmp/sdcard/apps/fiio-disc-host/data/link_settings
 BATCH=$(mktemp /tmp/sftp-batch-XXXXXX)
 SSH_OPTS=(-P "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
           -o LogLevel=ERROR -o PreferredAuthentications=none,password)
@@ -76,7 +76,7 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread \
     -o "$BIN" -ldl || { echo "compile failed"; exit 1; }
 
 echo "== fixtures =="
-mkdir -p "$SHARE/subdir/deep" /tmp/sdcard/apps/fiio-disc-transmitter/data
+mkdir -p "$SHARE/subdir/deep" /tmp/sdcard/apps/fiio-disc-host/data
 printf 'hello sftp\n' > "$SHARE/hello.txt"
 head -c 65536 /dev/urandom > "$SHARE/blob.bin"
 head -c 1048576 /dev/urandom > "$SHARE/big.bin"

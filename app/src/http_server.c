@@ -251,7 +251,7 @@ static void send_status(int fd, int status, const char *reason, const char *cont
     char head[768];
     int written = snprintf(head, sizeof(head),
                            "HTTP/1.1 %d %s\r\n"
-                           "Server: FiiO-Disc-Transmitter/%s\r\n"
+                           "Server: FiiO-Disc-Host/%s\r\n"
                            "Content-Type: %s\r\n"
                            "Content-Length: %lld\r\n"
                            "Connection: close\r\n"
@@ -607,45 +607,45 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         "font:15px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
         "main{max-width:900px;margin:0 auto;padding:0 16px 40px}"
         "h1{font-size:20px;margin:14px 0 2px}"
-        "h1 .dot{color:#f5c400}"
+        "h1 .dot{color:#e03a2e}"
         ".crumbs{margin:6px 0;font-size:14px;word-break:break-all}"
-        ".crumbs a{color:#8a6a00;text-decoration:none;padding:2px 7px;border-radius:10px}"
-        ".crumbs a:hover{background:#fff6d8}"
+        ".crumbs a{color:#9e2a20;text-decoration:none;padding:2px 7px;border-radius:10px}"
+        ".crumbs a:hover{background:#fde8e5}"
         ".meta{color:#6e6a5e;font-size:13px;margin:4px 0 14px}"
         "#file,#dir{display:none}"
         "#progress{display:none;margin-bottom:14px}"
-        "#bar{height:8px;background:#fff6d8;border:1px solid #e4d48e;border-radius:4px;"
+        "#bar{height:8px;background:#fde8e5;border:1px solid #e7b7b0;border-radius:4px;"
         "overflow:hidden}"
-        "#barfill{height:100%;width:0;background:#f5c400;transition:width .1s}"
+        "#barfill{height:100%;width:0;background:#e03a2e;transition:width .1s}"
         "#plabel{font-size:12px;color:#6e6a5e}"
         "table{width:100%;border-collapse:collapse}"
         "th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#6e6a5e;"
-        "text-align:left;padding:6px 8px;border-bottom:2px solid #f5c400}"
-        "td{padding:7px 8px;border-bottom:1px solid #f3ecd2;vertical-align:middle}"
+        "text-align:left;padding:6px 8px;border-bottom:2px solid #e03a2e}"
+        "td{padding:7px 8px;border-bottom:1px solid #f6ddd8;vertical-align:middle}"
         "tr[data-name]{cursor:pointer;user-select:none}"
-        "tr[data-name]:hover{background:#fffbe8}"
-        "tr.selected{background:#fff3bc}"
+        "tr[data-name]:hover{background:#fff2f0}"
+        "tr.selected{background:#fbd8d3}"
         "td.sel{width:30px}"
         "td.size,td.date{white-space:nowrap;color:#6e6a5e;font-size:13px}"
         "td.name{word-break:break-all}"
-        "td.name a{color:#8a6a00;text-decoration:none}"
+        "td.name a{color:#9e2a20;text-decoration:none}"
         "td.name a:hover{text-decoration:underline}"
         "tr.dir td.name a{font-weight:600}"
         ".ico{margin-right:6px}"
         "#toolbar{display:flex;gap:8px;justify-content:flex-end;margin:0 0 8px}"
-        ".vbtn{border:1px solid #e4d48e;background:#ffffff;color:#6e6a5e;"
+        ".vbtn{border:1px solid #e7b7b0;background:#ffffff;color:#6e6a5e;"
         "border-radius:999px;padding:5px 14px;cursor:pointer;font:inherit;font-size:13px}"
-        ".vbtn.on{background:#f5c400;border-color:#f5c400;color:#3a2e00}"
+        ".vbtn.on{background:#e03a2e;border-color:#e03a2e;color:#ffffff}"
         "#grid{display:none;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));"
         "gap:10px;padding:4px 0 10px}"
         "body.grid #grid{display:grid}"
         "body.grid table{display:none}"
         ".tile{position:relative;border-radius:12px;padding:8px 6px 6px;text-align:center;"
         "cursor:pointer;user-select:none}"
-        ".tile:hover{background:#fffbe8}"
-        ".tile.selected{background:#fff3bc}"
+        ".tile:hover{background:#fff2f0}"
+        ".tile.selected{background:#fbd8d3}"
         ".tile .thumb{width:104px;height:78px;margin:0 auto 6px;border-radius:6px;"
-        "background:#fff6d8;border:1px solid #e4d48e;display:flex;align-items:center;"
+        "background:#fde8e5;border:1px solid #e7b7b0;display:flex;align-items:center;"
         "justify-content:center;overflow:hidden}"
         ".tile .thumb img{width:100%;height:100%;object-fit:cover;display:block}"
         ".tile .thumb .ico{font-size:42px}"
@@ -654,28 +654,28 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         "overflow:hidden;color:#2e2a20}"
         ".tile input{position:absolute;top:4px;left:4px;margin:0}"
         "#dropveil{position:fixed;top:0;left:0;right:0;bottom:0;"
-        "background:rgba(255,251,232,.94);border:3px dashed #f5c400;display:none;"
-        "align-items:center;justify-content:center;font-size:22px;color:#8a6a00;"
+        "background:rgba(255,242,240,.94);border:3px dashed #e03a2e;display:none;"
+        "align-items:center;justify-content:center;font-size:22px;color:#9e2a20;"
         "z-index:9;pointer-events:none}"
         "body.dropping #dropveil{display:flex}"
-        "#selectbar{position:fixed;left:0;right:0;bottom:0;background:#fff6d8;"
-        "border-top:1px solid #e4d48e;padding:10px 16px;display:flex;gap:10px;"
+        "#selectbar{position:fixed;left:0;right:0;bottom:0;background:#fde8e5;"
+        "border-top:1px solid #e7b7b0;padding:10px 16px;display:flex;gap:10px;"
         "align-items:center;justify-content:center;transform:translateY(110%);"
         "transition:transform .15s}"
         "#selectbar.show{transform:none}"
         "#selectbar .count{font-size:14px;margin-right:6px}"
         "#selectbar button{border:0;border-radius:999px;padding:7px 18px;cursor:pointer;"
         "font:inherit}"
-        "#dlbtn{background:#f5c400;color:#3a2e00}"
-        "#dlbtn:hover{background:#ffd84d}"
-        "#delbtn{background:#ffffff;color:#b3261e;border:1px solid #e4d48e}"
+        "#dlbtn{background:#e03a2e;color:#ffffff}"
+        "#dlbtn:hover{background:#f2685c}"
+        "#delbtn{background:#ffffff;color:#b3261e;border:1px solid #e7b7b0}"
         "#clearbtn{background:transparent;color:#6e6a5e}"
         "footer{max-width:900px;margin:18px auto 24px;padding:0 16px;color:#6e6a5e;"
         "font-size:12px}"
         "@media (max-width:480px){td.size,th.size{display:none}}"
         "</style></head><body><main>");
 
-    buffer_string(html, "<h1><span class=\"dot\">●</span> FiiO Disc Transmitter</h1>");
+    buffer_string(html, "<h1><span class=\"dot\">●</span> FiiO Disc Host</h1>");
     append_crumbs(html, vpath);
     buffer_printf(html, "<p class=\"meta\">%s free of %s</p>", free_text, total_text);
 
@@ -748,7 +748,7 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         "<button id=\"delbtn\">Delete</button>"
         "<button id=\"clearbtn\">Clear</button></div>"
         "<div id=\"dropveil\">Release to upload here</div>"
-        "<footer>Served by FiiO Disc Transmitter over Wi-Fi.</footer>"
+        "<footer>Served by FiiO Disc Host over Wi-Fi.</footer>"
         "<script>"
         "var dir=decodeURIComponent(location.pathname);"
         "function join(p){return dir+(dir.charAt(dir.length-1)=='/'?'':'/')+p}"
@@ -1112,7 +1112,7 @@ static void handle_zip(int fd, const char *root, const char *query, bool head_on
     char head[384];
     int written = snprintf(head, sizeof(head),
                            "HTTP/1.1 200 OK\r\n"
-                           "Server: FiiO-Disc-Transmitter/%s\r\n"
+                           "Server: FiiO-Disc-Host/%s\r\n"
                            "Content-Type: application/zip\r\n"
                            "Content-Disposition: attachment; filename=\"download.zip\"\r\n"
                            "Cache-Control: no-store\r\n"
@@ -1452,7 +1452,7 @@ static void handle_connection(int fd, const char *root)
         if (!basic_auth_ok(authorization)) {
             free(headers);
             send_status(fd, 401, "Unauthorized", "text/plain", 0,
-                        "WWW-Authenticate: Basic realm=\"FiiO Transmitter\"\r\n");
+                        "WWW-Authenticate: Basic realm=\"FiiO Host\"\r\n");
             return;
         }
     }
@@ -1543,7 +1543,7 @@ static void handle_connection(int fd, const char *root)
                 char head[320];
                 int written = snprintf(head, sizeof(head),
                                        "HTTP/1.1 200 OK\r\n"
-                                       "Server: FiiO-Disc-Transmitter/%s\r\n"
+                                       "Server: FiiO-Disc-Host/%s\r\n"
                                        "Content-Type: text/html; charset=utf-8\r\n"
                                        "Content-Length: %zu\r\n"
                                        "Cache-Control: no-store\r\n"

@@ -1,5 +1,5 @@
-#ifndef FIO_DISC_TRANSMITTER_PATHUTIL_H
-#define FIO_DISC_TRANSMITTER_PATHUTIL_H
+#ifndef FIO_DISC_HOST_PATHUTIL_H
+#define FIO_DISC_HOST_PATHUTIL_H
 
 #include <stdbool.h>
 #include <stddef.h>

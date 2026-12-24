@@ -24,7 +24,7 @@ int main(void)
     const release_t *r = &pending.items[0];
     char path[192], part[224], url[352];
     snprintf(path, sizeof(path),
-             "%s/apps/fiio-disc-transmitter/fiio-disc-transmitter", APP_TF_ROOT);
+             "%s/apps/fiio-disc-host/fiio-disc-host", APP_TF_ROOT);
     snprintf(part, sizeof(part), "%s.part", path);
     snprintf(url, sizeof(url),
              "https://github.com/%s/releases/download/%s/%s", repo_name(), r->tag,

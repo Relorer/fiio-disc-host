@@ -9,7 +9,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp app/src/{app.h,updates_backend.c,updates_backend.h,localization.h,localization_strings.inc} "$tmp/"
 sed -i "s|/tmp/sdcard|$tmp/card|;s/^#define APP_VERSION .*/#define APP_VERSION \"0.0.0\"/" "$tmp/app.h"
-target="$tmp/card/apps/fiio-disc-transmitter/fiio-disc-transmitter"
+target="$tmp/card/apps/fiio-disc-host/fiio-disc-host"
 mkdir -p "$(dirname "$target")"
 echo original > "$target"
 BIN="$tmp/test"

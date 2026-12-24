@@ -814,7 +814,7 @@ static void run_session(int control_fd, const char *root)
     snprintf(session.cwd, sizeof(session.cwd), "/");
     set_timeouts(control_fd, FTP_IDLE_TIMEOUT_SEC);
 
-    reply(&session, "220 FiiO Disc Transmitter FTP server (ready)");
+    reply(&session, "220 FiiO Disc Host FTP server (ready)");
 
     char line[FTP_LINE_LIMIT + 1];
     size_t used = 0;

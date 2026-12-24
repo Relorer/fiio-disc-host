@@ -37,8 +37,8 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread \
 echo "== fixtures =="
 SHARE=$(mktemp -d /tmp/fiio-smb-XXXXXX)
 mkdir -p "$SHARE/Music/Sub"
-mkdir -p /tmp/sdcard/apps/fiio-disc-transmitter/data
-printf 'http=1\nftp=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings
+mkdir -p /tmp/sdcard/apps/fiio-disc-host/data
+printf 'http=1\nftp=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
 printf 'hello smb\n' > "$SHARE/hello.txt"
 
 echo "== phase 1: no PIN, full roundtrip =="
@@ -268,7 +268,7 @@ sys.exit(1 if failed else 0)
 PYEOF
 
 echo "== phase 2: PIN on, guest rejected =="
-printf 'http=1\nftp=1\nmdns=0\npin_on=1\npin=4321\n' > /tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings
+printf 'http=1\nftp=1\nmdns=0\npin_on=1\npin=4321\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
 kill "$SERVER_PID" 2>/dev/null
 wait "$SERVER_PID" 2>/dev/null
 "$BIN" "$SHARE" "$PORT" > "$LOG" 2>&1 &

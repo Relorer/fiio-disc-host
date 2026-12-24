@@ -1,8 +1,8 @@
 {
     "schema_version": 1,
-    "name": "Transmitter",
+    "name": "Host",
     "icon": "icon.png",
-    "executable": "fiio-disc-transmitter",
+    "executable": "fiio-disc-host",
     "audio_mode": "self",
     "power_manage": "y",
     "long_press_exit": "y"

@@ -1,138 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="40.19244 23.3095 583.694 583.538" width="160" height="160" preserveAspectRatio="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
   <defs>
-    <rect id="rearTile" x="139.32969" y="83.6834" width="439.71484" height="439.375" rx="36.33594"/>
-    <linearGradient id="gMain" gradientUnits="userSpaceOnUse" x1="138.025" y1="74.48906" x2="140.04063" y2="504.0125">
-      <stop offset="0" stop-color="#FFE066"/>
-      <stop offset="0.13141" stop-color="#FFD233"/>
-      <stop offset="1" stop-color="#E8A800"/>
+    <!-- Red body: bright at the top, deepening toward the bottom. -->
+    <linearGradient id="redBody" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF5F52"/>
+      <stop offset="0.5" stop-color="#E8302A"/>
+      <stop offset="1" stop-color="#BC1220"/>
     </linearGradient>
-
-    <filter id="rearRimLight" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
-      <feComponentTransfer in="SourceAlpha" result="outside">
-        <feFuncA type="table" tableValues="1 0"/>
-      </feComponentTransfer>
-      <feGaussianBlur in="outside" stdDeviation="19" result="softOutside"/>
-      <feComposite in="softOutside" in2="SourceAlpha" operator="in" result="rim"/>
-      <feComponentTransfer in="rim" result="brightRim">
-        <feFuncA type="linear" slope="2.24805"/>
-      </feComponentTransfer>
-      <feFlood flood-color="#FFEDA8" result="light"/>
-      <feComposite in="light" in2="brightRim" operator="in"/>
-    </filter>
-
-    <filter id="frontRimLight" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
-      <feComponentTransfer in="SourceAlpha" result="outside">
-        <feFuncA type="table" tableValues="1 0"/>
-      </feComponentTransfer>
-      <feGaussianBlur in="outside" stdDeviation="10.25" result="softOutside"/>
-      <feComposite in="softOutside" in2="SourceAlpha" operator="in" result="rim"/>
-      <feComponentTransfer in="rim" result="brightRim">
-        <feFuncA type="linear" slope="2.75625"/>
-      </feComponentTransfer>
-      <feFlood flood-color="#FFF3BC" result="light"/>
-      <feComposite in="light" in2="brightRim" operator="in"/>
-    </filter>
-
-    <filter id="rearEdge">
-      <feGaussianBlur stdDeviation="2.25"/>
-    </filter>
-
-    <filter id="fBlur" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
-      <feGaussianBlur stdDeviation="11.625"/>
-    </filter>
-    <filter id="fShadow" x="-25%" y="-25%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="21"/>
-    </filter>
-    <filter id="cardBlur" x="-10%" y="-10%" width="130%" height="130%">
-      <feGaussianBlur stdDeviation="2.2"/>
-    </filter>
-    <filter id="cardShadow" x="-30%" y="-30%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="7.7"/>
-    </filter>
-    <filter id="envShadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="9.5"/>
-    </filter>
-    <filter id="cardSharpShadow" x="-30%" y="-30%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="5"/>
-    </filter>
-    <filter id="fEdge" x="-5%" y="-5%" width="110%" height="110%">
-      <feGaussianBlur stdDeviation="1.6"/>
-    </filter>
-    <filter id="dotBlur" x="-80%" y="-80%" width="260%" height="260%">
-      <feGaussianBlur stdDeviation="0.5"/>
-    </filter>
-    <filter id="dotShadow" x="-120%" y="-120%" width="340%" height="340%">
-      <feGaussianBlur stdDeviation="4"/>
-    </filter>
-
-    <radialGradient id="dotGrad" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#727272"/>
-      <stop offset="0.1" stop-color="#666666"/>
-      <stop offset="0.19" stop-color="#878787"/>
-      <stop offset="0.28" stop-color="#B0B0B0"/>
-      <stop offset="0.38" stop-color="#CBCBCB"/>
-      <stop offset="0.45" stop-color="#B5B5B5"/>
-      <stop offset="0.54" stop-color="#959595"/>
-      <stop offset="0.64" stop-color="#717171"/>
-      <stop offset="0.72" stop-color="#8E8E8E"/>
-      <stop offset="0.8" stop-color="#BBBBBB"/>
-      <stop offset="0.87" stop-color="#D6D6D6"/>
-      <stop offset="0.93" stop-color="#FFFFFF"/>
-      <stop offset="0.97" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#FFFFFF"/>
-    </radialGradient>
-
-    <linearGradient id="rimDirRear" gradientUnits="userSpaceOnUse" x1="579.4" y1="83.7" x2="138.4" y2="521.7">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.88906"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.5125"/>
+    <!-- Glassy sheen across the upper half of the tile. -->
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
-    <mask id="rimMaskRear" maskUnits="userSpaceOnUse" x="40" y="-20" width="640" height="650">
-      <rect x="40" y="-20" width="640" height="650" fill="url(#rimDirRear)"/>
-    </mask>
-    <linearGradient id="rimDirFront" gradientUnits="userSpaceOnUse" x1="484" y1="162" x2="44" y2="602">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="0.21898" stop-color="#FFFFFF" stop-opacity="0.8016"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.00754"/>
-    </linearGradient>
-    <mask id="rimMaskFront" maskUnits="userSpaceOnUse" x="-50" y="70" width="630" height="630">
-      <rect x="-50" y="70" width="630" height="630" fill="url(#rimDirFront)"/>
-    </mask>
-
-    <rect id="frontTile" x="44.06445" y="161.68476" width="439.92813" height="440.74805" rx="36.05"/>
-    <clipPath id="frontClip">
-      <use href="#frontTile"/>
-    </clipPath>
+    <filter id="tileShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4.5"/>
+    </filter>
+    <filter id="glyphShadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2"/>
+    </filter>
   </defs>
 
-  <g id="scene">
-    <rect width="680" height="644" fill="#000000"/>
-    <g transform="rotate(14.9875 362.10667 301.80895)" filter="url(#rearEdge)">
-      <use href="#rearTile" fill="url(#gMain)"/>
-      <use href="#rearTile" filter="url(#rearRimLight)" mask="url(#rimMaskRear)"/>
-    </g>
-  </g>
+  <!-- Soft drop shadow under the tile. -->
+  <rect x="12" y="17" width="136" height="136" rx="34" fill="#66060C"
+        opacity="0.35" filter="url(#tileShadow)"/>
 
-  <use href="#frontTile" transform="translate(-1.33604 1.4416)"
-       fill="#000000" opacity="0.23" filter="url(#fShadow)"/>
+  <!-- Red tile: body, sheen, inner rim light. -->
+  <rect x="12" y="12" width="136" height="136" rx="34" fill="url(#redBody)"/>
+  <rect x="12" y="12" width="136" height="136" rx="34" fill="url(#sheen)"/>
+  <rect x="13.75" y="13.75" width="132.5" height="132.5" rx="32.25" fill="none"
+        stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="1.5"/>
 
-  <g filter="url(#fEdge)">
-    <g clip-path="url(#frontClip)">
-      <use href="#scene" filter="url(#fBlur)"/>
-      <use href="#frontTile" fill="#FFC800" opacity="0.505"/>
-      <use href="#frontTile" filter="url(#frontRimLight)" opacity="0.315" mask="url(#rimMaskFront)"/>
-    </g>
-  </g>
-
-  <g>
-    <clipPath id="glyphClip" clipPathUnits="userSpaceOnUse">
-      <rect x="0" y="0" width="680" height="518"/>
-    </clipPath>
-    <g clip-path="url(#glyphClip)">
-      <!-- Transfer glyph: download arrow left, upload arrow right, white. -->
-      <g fill="#FFFFFF">
-        <polygon points="177,277 221,277 221,427 254,427 199,487 144,427 177,427"/>
-        <polygon points="329,277 384,337 351,337 351,487 307,487 307,337 274,337"/>
-      </g>
-    </g>
-  </g>
+  <!-- YouTube-style play triangle: white, rounded corners, optically centred. -->
+  <path d="M 64 48 L 116 80 L 64 112 Z" fill="#7E0C14" opacity="0.30"
+        filter="url(#glyphShadow)" transform="translate(0 2.5)"/>
+  <path d="M 64 48 L 116 80 L 64 112 Z" fill="#FFFFFF" stroke="#FFFFFF"
+        stroke-width="5" stroke-linejoin="round"/>
 </svg>

@@ -836,7 +836,7 @@ static bool namelist_has(const unsigned char *list, size_t len, const char *name
 
 static bool ssh_send_banner(ssh_conn *conn)
 {
-    static const char banner[] = "SSH-2.0-FiioDiscTransmitter\r\n";
+    static const char banner[] = "SSH-2.0-FiioDiscHost\r\n";
     return send_full(conn, (const unsigned char *)banner, sizeof(banner) - 1);
 }
 
@@ -1037,7 +1037,7 @@ static bool ssh_kex(ssh_conn *conn)
     conn->kex_mpint_len = mp.len;
 
     /* exchange hash H */
-    static const char server_banner[] = "SSH-2.0-FiioDiscTransmitter";
+    static const char server_banner[] = "SSH-2.0-FiioDiscHost";
     bb_put_string(&transcript, conn->client_banner, strlen(conn->client_banner));
     bb_put_string(&transcript, server_banner, strlen(server_banner));
     bb_put_string(&transcript, conn->client_kexinit.data, conn->client_kexinit.len);

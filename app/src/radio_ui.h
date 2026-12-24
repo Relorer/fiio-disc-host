@@ -1,5 +1,5 @@
-#ifndef FIO_DISC_TRANSMITTER_RADIO_UI_H
-#define FIO_DISC_TRANSMITTER_RADIO_UI_H
+#ifndef FIO_DISC_HOST_RADIO_UI_H
+#define FIO_DISC_HOST_RADIO_UI_H
 
 #include <stdbool.h>
 

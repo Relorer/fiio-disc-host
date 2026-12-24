@@ -1,13 +1,13 @@
 name: Build
 
-# Builds the fiio-disc-transmitter package for the FiiO Snowsky Disc and makes
+# Builds the fiio-disc-host package for the FiiO Snowsky Disc and makes
 # it downloadable. The MIPS toolchain (nan2008 LVGL/FreeType) and the V2.73
 # sysroot (glibc + libcurl/libstdc++) cannot be rebuilt from public sources,
 # so they are hosted in the build-deps-v1 release and restored here.
 # See scripts/ci/restore_env.sh.
 #
 # Downloads:
-#   - every run uploads a "fiio-disc-transmitter" build artifact (Actions page);
+#   - every run uploads a "fiio-disc-host" build artifact (Actions page);
 #   - pushing a v* tag additionally creates a GitHub Release with the zip and
 #     the bare binary (the in-app update backend installs that binary; the
 #     GitHub API digest becomes the SHA-256 check).
@@ -33,16 +33,16 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ci/*.tar.gz
-          key: fiio-transmitter-${{ hashFiles('ci/SHA256SUMS') }}
+          key: fiio-host-${{ hashFiles('ci/SHA256SUMS') }}
 
       - name: Restore build environment
         run: sh scripts/ci/restore_env.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fiio-env"
 
       - name: Build app
         run: |
-          export FIO_DISC_TRANSMITTER_DEPS="$RUNNER_TEMP/fiio-env/deps"
-          export FIO_DISC_TRANSMITTER_SDK="$RUNNER_TEMP/fiio-env/sdk"
-          export FIO_DISC_TRANSMITTER_BUILD_DIR="$RUNNER_TEMP/fiio-env/appbuild"
+          export FIO_DISC_HOST_DEPS="$RUNNER_TEMP/fiio-env/deps"
+          export FIO_DISC_HOST_SDK="$RUNNER_TEMP/fiio-env/sdk"
+          export FIO_DISC_HOST_BUILD_DIR="$RUNNER_TEMP/fiio-env/appbuild"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             [[ "$GITHUB_REF_NAME" =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || exit 1
             sed -i "s/^#define APP_VERSION .*/#define APP_VERSION \"${GITHUB_REF_NAME#v}\"/" app/src/app.h
@@ -52,15 +52,15 @@ jobs:
       - name: Package
         run: |
           cd "$RUNNER_TEMP/fiio-env/appbuild/build/tfcard/apps"
-          cp fiio-disc-transmitter/fiio-disc-transmitter "$GITHUB_WORKSPACE/fiio-disc-transmitter-fw273-v1.bin"
-          zip -r -X "$GITHUB_WORKSPACE/fiio-disc-transmitter.zip" fiio-disc-transmitter
-          unzip -l "$GITHUB_WORKSPACE/fiio-disc-transmitter.zip"
+          cp fiio-disc-host/fiio-disc-host "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin"
+          zip -r -X "$GITHUB_WORKSPACE/fiio-disc-host.zip" fiio-disc-host
+          unzip -l "$GITHUB_WORKSPACE/fiio-disc-host.zip"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fiio-disc-transmitter
-          path: fiio-disc-transmitter.zip
+          name: fiio-disc-host
+          path: fiio-disc-host.zip
           if-no-files-found: error
 
       - name: Create GitHub Release
@@ -78,11 +78,11 @@ jobs:
               # Re-run on an existing tag (e.g. after a history rewrite):
               # refresh the assets instead of failing on the existing release.
               gh release upload "$GITHUB_REF_NAME" \
-                "$GITHUB_WORKSPACE/fiio-disc-transmitter.zip" \
-                "$GITHUB_WORKSPACE/fiio-disc-transmitter-fw273-v1.bin" --clobber
+                "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
+                "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" --clobber
               exit 0
           fi
-          gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/fiio-disc-transmitter.zip" \
-            "$GITHUB_WORKSPACE/fiio-disc-transmitter-fw273-v1.bin" \
-            --title "fiio-disc-transmitter $GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
+            "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" \
+            --title "fiio-disc-host $GITHUB_REF_NAME" \
             --verify-tag --notes-file "$RUNNER_TEMP/changes.md"

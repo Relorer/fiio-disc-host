@@ -1,0 +1,4 @@
+# The build runs Linux .sh scripts and a Linux MIPS toolchain directly on the
+# Windows checkout (WSL), so every text file must stay LF in the working tree
+# regardless of the contributor's core.autocrlf setting.
+* text=auto eol=lf

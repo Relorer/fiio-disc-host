@@ -220,14 +220,14 @@ int main(int argc, char **argv)
     const char *env;
 
     /* Environment defaults first; explicit options win. */
-    if ((env = getenv("TRANSMITTER_ROOT")) && *env)
+    if ((env = getenv("HOST_ROOT")) && *env)
         root = env;
-    if ((env = getenv("TRANSMITTER_HTTP_PORT")) && *env) {
+    if ((env = getenv("HOST_HTTP_PORT")) && *env) {
         int value = atoi(env);
         if (value > 0 && value <= 65535)
             http_port = value;
     }
-    if ((env = getenv("TRANSMITTER_FTP_PORT")) && *env) {
+    if ((env = getenv("HOST_FTP_PORT")) && *env) {
         int value = atoi(env);
         if (value > 0 && value <= 65535)
             ftp_port = value;
@@ -249,7 +249,7 @@ int main(int argc, char **argv)
             ftp_port = atoi(optarg);
             break;
         case 'h':
-            puts("Usage: fiio-disc-transmitter [--touch /dev/input/eventN] [--root PATH]\n"
+            puts("Usage: fiio-disc-host [--touch /dev/input/eventN] [--root PATH]\n"
                  "                          [--http-port N] [--ftp-port N]");
             return EXIT_SUCCESS;
         default:
@@ -276,7 +276,7 @@ int main(int argc, char **argv)
     return run_ui(touch_path, root, http_port, ftp_port) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
 invalid:
-    fputs("Usage: fiio-disc-transmitter [--touch /dev/input/eventN] [--root PATH]\n"
+    fputs("Usage: fiio-disc-host [--touch /dev/input/eventN] [--root PATH]\n"
           "                          [--http-port N] [--ftp-port N]\n", stderr);
     return 2;
 }

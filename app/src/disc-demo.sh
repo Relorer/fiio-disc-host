@@ -1,5 +1,5 @@
 #!/bin/sh
-# Wi-Fi helper for fiio-disc-transmitter, ported from the fiio-disc-podcasts
+# Wi-Fi helper for fiio-disc-host, ported from the fiio-disc-podcasts
 # disc-demo.sh (Bluetooth parts removed; the wire protocol is unchanged).
 #
 # The firmware terminates wpa_supplicant/udhcpc when a third-party app takes
@@ -235,7 +235,7 @@ export LC_ALL=C
 umask 077
 trap 'cleanup >&2' EXIT
 trap 'exit 1' HUP INT TERM
-work_dir=$(mktemp -d /tmp/fiio-disc-transmitter-wifi.XXXXXX) || fail 'Cannot create temporary directory.'
+work_dir=$(mktemp -d /tmp/fiio-disc-host-wifi.XXXXXX) || fail 'Cannot create temporary directory.'
 result_file=$work_dir/results
 separator=$(printf '\t')
 

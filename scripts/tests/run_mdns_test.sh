@@ -73,7 +73,7 @@ ancount = struct.unpack(">H", answer[6:8])[0]
 if ancount < 3:
     print(f"  FAIL only {ancount} answers")
     sys.exit(1)
-if b"FiiO Transmitter" not in answer:
+if b"FiiO Host" not in answer:
     print("  FAIL instance name missing")
     sys.exit(1)
 if struct.pack(">H", 18080) not in answer:

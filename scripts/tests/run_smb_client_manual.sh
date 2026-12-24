@@ -16,7 +16,7 @@ PORT=${SMB_PORT:-445}
 SHARE=${SMB_SHARE:-/tmp/smbshare}
 BIN="$ROOT_DIR/build/test_smb"
 LOG=/tmp/smb_manual_server.log
-SETTINGS=/tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings
+SETTINGS=/tmp/sdcard/apps/fiio-disc-host/data/link_settings
 
 PASS=0
 FAIL=0

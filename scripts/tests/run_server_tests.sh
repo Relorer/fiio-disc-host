@@ -42,8 +42,8 @@ echo "== fixtures =="
 mkdir -p "$SHARE/Music/Sub"
 # The access password stays off for the main phase; the auth phase below
 # switches it on and restarts the server.
-mkdir -p /tmp/sdcard/apps/fiio-disc-transmitter/data
-printf 'http=1\nftp=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings
+mkdir -p /tmp/sdcard/apps/fiio-disc-host/data
+printf 'http=1\nftp=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
 printf 'hello fiio disc\n'            > "$SHARE/hello.txt"
 head -c 1048576 /dev/urandom          > "$SHARE/big.bin"
 printf 'sub file\n'                   > "$SHARE/Music/Sub/track.txt"
@@ -188,7 +188,7 @@ PYEOF
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
 echo "== auth phase =="
-printf 'http=1\nftp=1\nmdns=0\npin_on=1\npin=4321\n' > /tmp/sdcard/apps/fiio-disc-transmitter/data/link_settings
+printf 'http=1\nftp=1\nmdns=0\npin_on=1\npin=4321\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
 kill "$SERVER_PID" 2>/dev/null
 wait "$SERVER_PID" 2>/dev/null
 "$BIN" "$SHARE" "$HTTP_PORT" "$FTP_PORT" > "$LOG" 2>&1 &

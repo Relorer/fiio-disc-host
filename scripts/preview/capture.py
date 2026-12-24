@@ -27,12 +27,12 @@ SYSTEM_CJK = [Path("C:/Windows/Fonts/msyh.ttc"), Path("C:/Windows/Fonts/simsun.t
 
 def main():
     build()
-    fonts = [Path(os.getenv("TRANSMITTER_PREVIEW_FONT", "")), *SYSTEM_CJK, FIRMWARE_FONT,
+    fonts = [Path(os.getenv("HOST_PREVIEW_FONT", "")), *SYSTEM_CJK, FIRMWARE_FONT,
              Path(os.environ["WINDIR"]) / "Fonts/segoeui.ttf"]
     font = next((p for p in fonts if p.is_file()), None)
     if font is None:
-        raise SystemExit("No font found for the preview (set TRANSMITTER_PREVIEW_FONT).")
-    os.environ["TRANSMITTER_PREVIEW_FONT"] = font.resolve().as_posix()
+        raise SystemExit("No font found for the preview (set HOST_PREVIEW_FONT).")
+    os.environ["HOST_PREVIEW_FONT"] = font.resolve().as_posix()
     print("Font:", font)
 
     # The DLL is linked against MSYS2 runtime libraries (libwinpthread-1.dll).

@@ -1,7 +1,7 @@
 """Run the real LVGL UI with demo network state in a Windows window.
 
 The preview does not run the HTTP/FTP servers or touch the player storage;
-it fakes the IP address and server state so every screen of the transmitter
+it fakes the IP address and server state so every screen of the host
 UI can be inspected and captured. Hooks (preview_set_ip, preview_set_servers,
 preview_push_speed) are callable from the Python console via ctypes.
 """
@@ -35,11 +35,11 @@ def changes():
 
 class Display:
     def __init__(self):
-        fonts = [Path(os.getenv("TRANSMITTER_PREVIEW_FONT", "")), *SYSTEM_CJK, FIRMWARE_FONT,
+        fonts = [Path(os.getenv("HOST_PREVIEW_FONT", "")), *SYSTEM_CJK, FIRMWARE_FONT,
                  Path(os.environ["WINDIR"]) / "Fonts/segoeui.ttf"]
         font = next(p for p in fonts if p.is_file())
         print("Font:", font, flush=True)
-        os.environ["TRANSMITTER_PREVIEW_FONT"] = font.resolve().as_posix()
+        os.environ["HOST_PREVIEW_FONT"] = font.resolve().as_posix()
         # The DLL is linked against MSYS2 runtime libraries.
         msys_bin = Path("C:/msys64/ucrt64/bin")
         if hasattr(os, "add_dll_directory") and msys_bin.is_dir():
