@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "api": 1,
+  "version": "2.57",
+  "profile_sha256": "9c24f384013ebd611f5527079196d8a8923453019efe354c137552774b847151",
+  "catalog_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "records": {
+    "0599": {
+      "name": "identity_handshake",
+      "kind": "read",
+      "class": "identity",
+      "payload": "0000",
+      "reply": "a599",
+      "silent_ok": false,
+      "timeout_ms": 4000,
+      "pacing_ms": 0,
+      "max_bytes": 12
+    },
+    "0501": {
+      "name": "settings",
+      "kind": "read",
+      "class": "settings",
+      "payload": "",
+      "reply": "a501",
+      "silent_ok": false,
+      "timeout_ms": 4000,
+      "pacing_ms": 0,
+      "max_bytes": 8
+    },
+    "0202": {
+      "name": "now_playing",
+      "kind": "read",
+      "class": "state",
+      "payload": "",
+      "reply": "a202",
+      "silent_ok": true,
+      "timeout_ms": 4000,
+      "pacing_ms": 0,
+      "max_bytes": 12
+    },
+    "0201": {
+      "name": "control",
+      "kind": "mutation",
+      "class": "control",
+      "payload": "000[0-2]",
+      "reply": "a202",
+      "silent_ok": false,
+      "timeout_ms": 4000,
+      "pacing_ms": 500,
+      "max_bytes": 528
+    },
+    "0101": {
+      "name": "play_all",
+      "kind": "mutation",
+      "class": "selection",
+      "payload": "[0-9A-Fa-f]{4}.*",
+      "reply": "a202",
+      "silent_ok": false,
+      "timeout_ms": 4000,
+      "pacing_ms": 500,
+      "max_bytes": 528
+    },
+    "0100": {
+      "name": "select_position",
+      "kind": "mutation",
+      "class": "selection",
+      "payload": "[0-9A-Fa-f]{4}[0-9A-Fa-f]{4}.*",
+      "reply": "a202",
+      "silent_ok": false,
+      "timeout_ms": 4000,
+      "pacing_ms": 500,
+      "max_bytes": 528
+    },
+    "0824": {
+      "name": "spdif_read",
+      "kind": "read",
+      "class": "sound",
+      "payload": "",
+      "reply": "a824",
+      "silent_ok": false,
+      "timeout_ms": 4000,
+      "pacing_ms": 0,
+      "max_bytes": 12,
+      "notes": "",
+      "evidence": "snowsky-disc-qemu docs/protocol/remote-settings.md"
+    },
+    "0823": {
+      "name": "set_spdif",
+      "kind": "mutation",
+      "class": "sound",
+      "payload": "000[01]",
+      "reply": null,
+      "silent_ok": false,
+      "timeout_ms": 4000,
+      "pacing_ms": 250,
+      "max_bytes": 528,
+      "notes": "Readback 0824.",
+      "evidence": "snowsky-disc-qemu docs/protocol/remote-settings.md"
+    }
+  },
+  "http": [
+    {
+      "name": "current_cover",
+      "method": "GET",
+      "path": "/image/cover/",
+      "kind": "read",
+      "class": "artwork",
+      "headers": {},
+      "required_headers": [],
+      "body": "none",
+      "max_body_bytes": 0
+    },
+    {
+      "name": "upload_audio",
+      "method": "POST",
+      "path": "/audio/tmp/sdcard/([^/]+/)*[^/]+",
+      "kind": "mutation",
+      "class": "upload",
+      "headers": {},
+      "required_headers": [],
+      "body": "raw",
+      "max_body_bytes": 1073741824
+    },
+    {
+      "name": "playlist_remove",
+      "method": "DELETE",
+      "path": "/song_category_tree/",
+      "kind": "mutation",
+      "class": "playlist",
+      "headers": {
+        "type": "custom|custom/song|love/song",
+        "src_list_id": "[0-9]{1,10}",
+        "delete_source": "0"
+      },
+      "required_headers": ["type", "delete_source"],
+      "body": "json",
+      "max_body_bytes": 16384,
+      "notes": "Custom lists, their entries and favorites entries; delete_source 0 only.",
+      "evidence": "fixture"
+    }
+  ],
+  "denied": {
+    "records": {},
+    "http": []
+  },
+  "data": [
+    {
+      "name": "favorite_add",
+      "kind": "mutation",
+      "class": "favorite",
+      "pacing_ms": 500,
+      "notes": "Adds one library track to the built-in favorites (service, next image).",
+      "evidence": "mock"
+    }
+  ]
+}

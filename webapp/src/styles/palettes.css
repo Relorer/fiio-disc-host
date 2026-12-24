@@ -1,0 +1,240 @@
+/*
+ * Alternative palettes (owner, 2026-09-26). Sage (light) and warm charcoal
+ * (dark) are the defaults in main.css; the appearance dialog picks one of each
+ * (src/domain/palettes.ts) and sets `data-light-palette` / `data-dark-palette`
+ * on <html>. Every palette sets every token of its theme. See docs/themes.md.
+ */
+
+/* Olive: the original dark theme (green accents), default until 2026-09-26. */
+:root[data-theme='dark'][data-dark-palette='olive'] {
+  --paper: #151815;
+  --ink: #e7e9e0;
+  --line: #30372f;
+  --muted: #a0aa96;
+  --accent: #ff795a;
+  --surface: #101410;
+  --raised: #1d231c;
+  --soft: #22291f;
+  --hover: #2b3428;
+  --selected: #303d29;
+  --secondary: #bdc9b1;
+  --banner: #1c251a;
+  --banner-ink: #a4b692;
+  --progress-bg: #394331;
+  --progress-fill: #b2c891;
+  --player-bg: #191f18f5;
+  --strong: #d8e1cc;
+  --strong-hover: #e4ebd9;
+  --strong-ink: #1b2316;
+  --chip-on: #bfcea9;
+  --chip-on-ink: #192214;
+  --art-a: #35412c;
+  --art-b: #4b5b3e;
+  --art-edge: #536645;
+  --art-edge-2: #647c50;
+  --ring-edge: #3c4c33;
+  --ring-a: #2b3625;
+  --ring-b: #3c4c33;
+  --ring-c: #242f20;
+  --ring-d: #3c4c33;
+  --online-ring: #2f3e27;
+  --hero: #252e2b;
+  --hero-from: #202b27;
+  --hero-mid: #263129;
+  --toast: #2e3829;
+  --focus-ring: #abb99a;
+}
+
+:root[data-theme='dark'][data-dark-palette='graphite'] {
+  --paper: #161718;
+  --surface: #111213;
+  --raised: #1e2022;
+  --soft: #232527;
+  --hover: #2c2f31;
+  --selected: #34383b;
+  --line: #2f3235;
+  --ink: #e8e9ea;
+  --muted: #9ea3a8;
+  --secondary: #c3c8cc;
+  --banner: #1d2023;
+  --banner-ink: #aab2b9;
+  --progress-bg: #3a3e42;
+  --progress-fill: #c7cdd2;
+  --player-bg: #1a1b1df5;
+  --strong: #e2e5e8;
+  --strong-hover: #eef0f2;
+  --strong-ink: #16181a;
+  --chip-on: #c9ced3;
+  --chip-on-ink: #15171a;
+  --art-a: #2c2f32;
+  --art-b: #3d4145;
+  --art-edge: #4a4f54;
+  --art-edge-2: #5b6167;
+  --ring-edge: #34383c;
+  --ring-a: #222427;
+  --ring-b: #34383c;
+  --ring-c: #1d1f22;
+  --ring-d: #34383c;
+  --online-ring: #2a2e31;
+  --hero: #24272a;
+  --hero-from: #1d2023;
+  --hero-mid: #25282b;
+  --toast: #2a2d30;
+  --focus-ring: #6b7177;
+}
+:root[data-theme='dark'][data-dark-palette='espresso'] {
+  --paper: #17130f;
+  --surface: #110e0b;
+  --raised: #1f1a15;
+  --soft: #251f19;
+  --hover: #2f2720;
+  --selected: #3b3027;
+  --line: #342b23;
+  --ink: #eee7df;
+  --muted: #ab9d8e;
+  --secondary: #d6c5b2;
+  --banner: #211b16;
+  --banner-ink: #c4ab8f;
+  --progress-bg: #45382d;
+  --progress-fill: #d0ad86;
+  --player-bg: #1b1612f5;
+  --strong: #ead9c5;
+  --strong-hover: #f3e6d6;
+  --strong-ink: #24190f;
+  --chip-on: #d5bc9d;
+  --chip-on-ink: #22170d;
+  --art-a: #3a2f25;
+  --art-b: #4e3f31;
+  --art-edge: #5d4b3a;
+  --art-edge-2: #715b45;
+  --ring-edge: #3f342a;
+  --ring-a: #2c241d;
+  --ring-b: #3f342a;
+  --ring-c: #231d17;
+  --ring-d: #3f342a;
+  --online-ring: #3a2f25;
+  --hero: #2e2520;
+  --hero-from: #261e19;
+  --hero-mid: #2f2621;
+  --toast: #33291f;
+  --focus-ring: #7a624c;
+}
+
+/* Light palettes. */
+
+/* Paper: warm cream with brown ink. */
+:root[data-theme='light'][data-light-palette='paper'] {
+  --paper: #faf7f2;
+  --line: #e6e0d6;
+  --ink: #2a2622;
+  --surface: #f3efe8;
+  --raised: #fbf9f5;
+  --soft: #efeae2;
+  --hover: #e9e3d9;
+  --selected: #e6dfd3;
+  --secondary: #6c6255;
+  --banner: #f2ede5;
+  --banner-ink: #776a5a;
+  --progress-bg: #e6ddd0;
+  --progress-fill: #7a6a58;
+  --player-bg: #fcfaf6f7;
+  --muted: #69615a;
+  --strong: #3a322a;
+  --strong-hover: #473e35;
+  --strong-ink: #ffffff;
+  --chip-on: #6c6255;
+  --chip-on-ink: #ffffff;
+  --art-a: #ddd3c5;
+  --art-b: #ece6dc;
+  --art-edge: #cbbfae;
+  --art-edge-2: #baab96;
+  --ring-edge: #dcd2c4;
+  --ring-a: #e8e1d6;
+  --ring-b: #d9cebf;
+  --ring-c: #efe9e0;
+  --ring-d: #ded4c6;
+  --online-ring: #efe8dc;
+  --focus-ring: #c2b3a0;
+  --hero: #2e2823;
+  --hero-from: #27221d;
+  --hero-mid: #302923;
+  --toast: #3a322a;
+}
+
+/* Mist: cool grey-blue. */
+:root[data-theme='light'][data-light-palette='mist'] {
+  --paper: #f7f8f9;
+  --line: #e1e5e9;
+  --ink: #22262a;
+  --surface: #eff1f3;
+  --raised: #fafbfc;
+  --soft: #eceff2;
+  --hover: #e4e8ec;
+  --selected: #dfe4e9;
+  --secondary: #56616c;
+  --banner: #eef1f4;
+  --banner-ink: #636f7b;
+  --progress-bg: #dde3e9;
+  --progress-fill: #5b6773;
+  --player-bg: #fafbfcf7;
+  --muted: #60666d;
+  --strong: #2b3137;
+  --strong-hover: #363d44;
+  --strong-ink: #ffffff;
+  --chip-on: #56616c;
+  --chip-on-ink: #ffffff;
+  --art-a: #d5dbe1;
+  --art-b: #e7ebef;
+  --art-edge: #c3cbd3;
+  --art-edge-2: #aeb8c2;
+  --ring-edge: #d3d9df;
+  --ring-a: #e3e7eb;
+  --ring-b: #d0d7de;
+  --ring-c: #eaedf0;
+  --ring-d: #d6dce2;
+  --online-ring: #e6eaee;
+  --focus-ring: #a9b4bf;
+  --hero: #262b30;
+  --hero-from: #20252a;
+  --hero-mid: #282d33;
+  --toast: #2c3238;
+}
+
+/* White: neutral, near monochrome. */
+:root[data-theme='light'][data-light-palette='white'] {
+  --paper: #ffffff;
+  --line: #e8e8e8;
+  --ink: #1a1a1a;
+  --surface: #f5f5f5;
+  --raised: #ffffff;
+  --soft: #f2f2f2;
+  --hover: #ebebeb;
+  --selected: #e6e6e6;
+  --secondary: #4d4d4d;
+  --banner: #f4f4f4;
+  --banner-ink: #666666;
+  --progress-bg: #e3e3e3;
+  --progress-fill: #4d4d4d;
+  --player-bg: #fffffff7;
+  --muted: #676767;
+  --strong: #1f1f1f;
+  --strong-hover: #333333;
+  --strong-ink: #ffffff;
+  --chip-on: #333333;
+  --chip-on-ink: #ffffff;
+  --art-a: #dedede;
+  --art-b: #eeeeee;
+  --art-edge: #cccccc;
+  --art-edge-2: #bbbbbb;
+  --ring-edge: #dddddd;
+  --ring-a: #ececec;
+  --ring-b: #d9d9d9;
+  --ring-c: #f3f3f3;
+  --ring-d: #e0e0e0;
+  --online-ring: #eeeeee;
+  --focus-ring: #b5b5b5;
+  --hero: #1f1f1f;
+  --hero-from: #1a1a1a;
+  --hero-mid: #222222;
+  --toast: #262626;
+}

@@ -1,0 +1,740 @@
+@import 'tailwindcss';
+/* Alternative palettes (data-light-palette, data-dark-palette); their selectors outrank the defaults. */
+@import './palettes.css';
+
+/*
+ * Design system ported from the reference DISC Web stylesheet
+ * (snowsky-disc-qemu experiments/disc_web/frontend/style.css), expressed as
+ * Tailwind tokens and variants. The reference authors every size in px on a
+ * 14px root, so the spacing unit is 1px (p-13 = 13px) and the type and radius
+ * scales are the reference's own values (text-11, rounded-11).
+ */
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+/* Reference breakpoints, registered widest first so narrower rules win. */
+@custom-variant wide (@media (min-width: 1500px));
+@custom-variant compact (@media (max-width: 1100px));
+@custom-variant rail (@media (max-width: 800px));
+/* The sidebar's icon rail: narrow windows, or a sidebar collapsed from the top bar (src/stores/sidebar.ts). */
+@custom-variant slim {
+  @media (max-width: 800px) {
+    @slot;
+  }
+  &:where([data-sidebar='rail'] *) {
+    @slot;
+  }
+}
+@custom-variant sheet (@media (max-width: 700px));
+@custom-variant narrow (@media (max-width: 600px));
+@custom-variant phone (@media (max-width: 540px));
+/* Short desktop windows: the sidebar drops its note so the device card stays above the player. */
+@custom-variant short (@media (max-height: 760px) and (min-width: 541px));
+/* The listening panel reserves space from 1200px (plan M3). */
+@custom-variant listening {
+  @media (min-width: 1200px) {
+    &:where(.listening-open, .listening-open *) {
+      @slot;
+    }
+  }
+}
+
+@theme {
+  --spacing: 1px;
+  /* The system font on every platform (owner, 2026-09-30; docs/typography.md): SF on Apple
+   * systems, Segoe UI Variable or Segoe UI on Windows, Roboto on Android, then Linux faces
+   * and colour emoji. Scripts these faces lack come from the system's own fallback. */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell,
+    'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji';
+
+  /* Type scale (owner, 2026-09-30; docs/typography.md): ten roles instead of 33 pixel sizes.
+   * These are the Standard text size; the text size setting changes the working text, and
+   * the headings (title1, large, display) also follow the screen width, both below. */
+  --text-caption2: 11px;
+  --text-caption2--line-height: 1.35;
+  --text-caption: 12px;
+  --text-caption--line-height: 1.35;
+  --text-footnote: 13px;
+  --text-footnote--line-height: 1.4;
+  --text-body: 14px;
+  --text-body--line-height: 1.4;
+  --text-callout: 15px;
+  --text-callout--line-height: 1.35;
+  --text-title3: 18px;
+  --text-title3--line-height: 1.25;
+  --text-title2: 22px;
+  --text-title2--line-height: 1.2;
+  --text-title1: calc(var(--title1) + var(--heading-step));
+  --text-title1--line-height: 1.12;
+  --text-large: calc(var(--large) + var(--heading-step));
+  --text-large--line-height: 1.06;
+  --text-display: calc(var(--display) + var(--heading-step));
+  --text-display--line-height: 1.07;
+  /* Letter spacing in em, so it follows the size: uppercase labels, section and dialog
+   * headings, page titles. */
+  --tracking-caps: 0.08em;
+  --tracking-heading: -0.012em;
+  --tracking-title: -0.025em;
+
+  --radius-3: 3px;
+  --radius-4: 4px;
+  --radius-5: 5px;
+  --radius-6: 6px;
+  --radius-7: 7px;
+  --radius-8: 8px;
+  --radius-9: 9px;
+  --radius-10: 10px;
+  --radius-11: 11px;
+  --radius-12: 12px;
+  --radius-14: 14px;
+  --radius-15: 15px;
+  --radius-18: 18px;
+  --radius-20: 20px;
+  --radius-22: 22px;
+  --radius-24: 24px;
+
+  --animate-sync-rotate: sync-rotate 3s linear infinite;
+  --animate-listening-enter: listening-enter 0.2s ease-out;
+  /* Current-track marker: an expanding halo around a softly breathing dot. */
+  --animate-now-halo: now-halo 1.9s cubic-bezier(0.2, 0.6, 0.35, 1) infinite;
+  --animate-now-breathe: now-breathe 1.9s ease-in-out infinite;
+  /* Loaded content settles in after its skeleton. */
+  --animate-content-in: content-in 0.32s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  @keyframes content-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes now-halo {
+    0% {
+      transform: scale(0.55);
+      opacity: 0.5;
+    }
+    80%,
+    100% {
+      transform: scale(2.3);
+      opacity: 0;
+    }
+  }
+  @keyframes now-breathe {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(0.78);
+    }
+  }
+  @keyframes sync-rotate {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes listening-enter {
+    from {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+}
+
+/* Album colours behind a detail heading (owner, 2026-09-30): two colours of the cover fitted to
+ * each theme (domain/coverColours.ts), registered so a new album's colours blend in. */
+@property --head-a {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --head-b {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --head-a-dark {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --head-b-dark {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+.album-colours {
+  background: linear-gradient(180deg, var(--head-a) 0%, var(--head-b) 52%, transparent 100%);
+  transition:
+    --head-a 0.7s,
+    --head-b 0.7s,
+    --head-a-dark 0.7s,
+    --head-b-dark 0.7s;
+}
+:root[data-theme='dark'] .album-colours {
+  background: linear-gradient(180deg, var(--head-a-dark) 0%, var(--head-b-dark) 52%, transparent 100%);
+}
+@media (prefers-contrast: more) {
+  .album-colours {
+    opacity: 0.45;
+  }
+}
+/* An artist's wide background under the colours (owner, 2026-10-01): faint, fading out before the rule,
+ * the colours over it a little lighter so the image shows through while the name stays legible. */
+.heading-backdrop {
+  opacity: 0.8;
+  mask-image: linear-gradient(180deg, #000 0%, #000 45%, transparent 100%);
+}
+.album-colours.over-backdrop {
+  opacity: 0.6;
+}
+@media (prefers-contrast: more) {
+  .heading-backdrop {
+    display: none;
+  }
+  .album-colours.over-backdrop {
+    opacity: 0.45;
+  }
+}
+/* The compact bar pinned over a detail page takes the colours' top one, see-through (owner, 2026-09-30),
+ * so the colour goes on as the page scrolls; its play button keeps the theme's colours. */
+.sticky-colours {
+  background: color-mix(in oklab, var(--head-a) 88%, transparent);
+}
+:root[data-theme='dark'] .sticky-colours {
+  background: color-mix(in oklab, var(--head-a-dark) 88%, transparent);
+}
+@media (prefers-contrast: more) {
+  .sticky-colours,
+  :root[data-theme='dark'] .sticky-colours {
+    background: var(--paper);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .sticky-colours {
+    background: var(--head-a);
+  }
+  :root[data-theme='dark'] .sticky-colours {
+    background: var(--head-a-dark);
+  }
+}
+/* Over the colours the top bar keeps no rule, so the page reads as one. */
+#workspace:has(> .album-colours) > header {
+  border-bottom-color: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .album-colours {
+    transition: none;
+  }
+}
+
+/*
+ * The Now Playing panel on the cover's colours (owner, 2026-09-30; stores/nowColours.ts):
+ * deep colours of the cover under light text, see-through surfaces. The theme's tokens are
+ * redefined for the panel only, so every control inside keeps its shape and place.
+ */
+.on-cover {
+  --ink: #ffffff;
+  --secondary: #ffffffd9;
+  --muted: #ffffffb8;
+  --line: #ffffff29;
+  --soft: #ffffff1f;
+  --hover: #ffffff1a;
+  --selected: #ffffff2e;
+  --paper: #ffffff36;
+  --raised: color-mix(in srgb, var(--cover-base) 86%, transparent);
+  --strong: #ffffff;
+  --strong-hover: #f2f2f2;
+  --strong-ink: var(--cover-base);
+  --accent: #ffb09c;
+  --notice: #ffb09c;
+  --progress-bg: #ffffff38;
+  --progress-fill: #ffffff;
+  --focus-ring: #ffffffaa;
+  color-scheme: dark;
+  color: var(--ink);
+  background:
+    radial-gradient(120% 70% at 20% 0%, var(--cover-a), transparent 70%),
+    radial-gradient(100% 80% at 90% 100%, var(--cover-b), transparent 70%), var(--cover-base);
+}
+@media (prefers-contrast: more) {
+  .on-cover {
+    --secondary: #ffffff;
+    --muted: #ffffffe0;
+  }
+}
+
+/* Karaoke over the cover's colours, blurred (owner, 2026-09-30). */
+.karaoke-colours {
+  background:
+    radial-gradient(45% 50% at 25% 30%, var(--cover-a), transparent 72%),
+    radial-gradient(50% 55% at 78% 72%, var(--cover-b), transparent 72%);
+  filter: blur(60px) saturate(1.15);
+  opacity: 0.95;
+}
+
+/* Detail headers glow in their artwork's tone; registered so it can transition. */
+@property --tint {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+
+/* Theme colors resolve at use site, so the dark overrides below apply. */
+@theme inline {
+  --color-paper: var(--paper);
+  --color-line: var(--contrast-line, var(--line));
+  --color-ink: var(--ink);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-soft: var(--soft);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-secondary: var(--contrast-secondary, var(--secondary));
+  --color-banner: var(--banner);
+  --color-banner-ink: var(--banner-ink);
+  --color-progress-bg: var(--progress-bg);
+  --color-progress-fill: var(--progress-fill);
+  --color-player-bg: var(--solid-player, var(--player-bg));
+  --color-muted: var(--contrast-muted, var(--muted));
+  --color-notice: var(--notice);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-strong: var(--strong);
+  --color-strong-hover: var(--strong-hover);
+  --color-strong-ink: var(--strong-ink);
+  --color-chip-on: var(--chip-on);
+  --color-chip-on-ink: var(--chip-on-ink);
+}
+
+:root {
+  /* Text without a role of its own (the navigation, buttons) is body text. */
+  font-size: var(--text-body);
+  /* Heading sizes per screen width (below) and their step with the text size. */
+  --title1: 32px;
+  --large: 44px;
+  --display: 44px;
+  --heading-step: 0px;
+  --paper: #faf9f6;
+  --line: #e8e7e0;
+  --ink: #242521;
+  --surface: #f2f1ec;
+  --raised: #f9f9f4;
+  --soft: #efeee9;
+  --hover: #e9e9e1;
+  --selected: #e5e7dc;
+  /* Placeholder records (2026-09-29): a flat vinyl and the faint rings of its grooves. */
+  --vinyl: #1f1f21;
+  --groove: #ffffff17;
+  --secondary: #606a55;
+  --banner: #f0f1e9;
+  --banner-ink: #677158;
+  --progress-bg: #e0e5d6;
+  --progress-fill: #6b7959;
+  --player-bg: #fbfcf8f7;
+  /* Secondary text: at least 4.5:1 on the page and on a selected row (docs/typography.md). */
+  --muted: #666861;
+  /* A filling card: amber below a quarter free (critical uses the accent). */
+  --caution: #c98a1c;
+  --accent: #f35c3f;
+  --accent-ink: #21140f;
+  /* Notices and errors in small text: the coral darkened to 4.5:1 on light grounds. The
+   * accent is the same in every palette, so this is a theme token, not a palette one. */
+  --notice: #b3432d;
+  /* Primary buttons (play), pressed filters, decorative art. */
+  --strong: #30362b;
+  --strong-hover: #3b4335;
+  --strong-ink: #ffffff;
+  --chip-on: var(--secondary);
+  --chip-on-ink: #ffffff;
+  --art-a: #d3dac8;
+  --art-b: #e5eadf;
+  --art-edge: #bec9ac;
+  --art-edge-2: #afbf99;
+  --ring-edge: #ced6ba;
+  --ring-a: #dce2d0;
+  --ring-b: #cad4b6;
+  --ring-c: #e5e9db;
+  --ring-d: #d3dcc4;
+  --online-ring: #e8eedf;
+  --focus-ring: #abb99a;
+  /* Dark in both themes: the home banner and toasts. */
+  --hero: #252e2b;
+  --hero-from: #202b27;
+  --hero-mid: #263129;
+  --toast: #2e3829;
+  /* The ground of small controls (round buttons, the back link): the theme's own, a little
+   * see-through, with a hairline edge, so they read the same over any album's colours
+   * (owner, 2026-09-30: controls stay stable). */
+  --control-ground: color-mix(in srgb, var(--soft) 88%, transparent);
+  --control-edge: color-mix(in srgb, var(--ink) 11%, transparent);
+  /* Layout: sidebar width and bottom player height per breakpoint. */
+  --sidebar: 224px;
+  --player: 100px;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --caution: #e0a84e;
+  --paper: #181614;
+  --ink: #ece8e3;
+  --line: #33302c;
+  --muted: #a59e96;
+  --accent: #ff795a;
+  --notice: #ff795a;
+  --surface: #121110;
+  --raised: #201e1b;
+  --soft: #262320;
+  --vinyl: #0d0d0e;
+  --groove: #ffffff12;
+  --hover: #2f2b27;
+  --selected: #3a3530;
+  --secondary: #d0c8be;
+  --banner: #1f1c19;
+  --banner-ink: #b9ad9f;
+  --progress-bg: #403b35;
+  --progress-fill: #d6c9b8;
+  --player-bg: #1b1917f5;
+  --strong: #e9e2d9;
+  --strong-hover: #f3eee7;
+  --strong-ink: #1b1815;
+  --chip-on: #d2c6b7;
+  --chip-on-ink: #1b1611;
+  --art-a: #302c28;
+  --art-b: #423c36;
+  --art-edge: #4f4841;
+  --art-edge-2: #625a51;
+  --ring-edge: #36322d;
+  --ring-a: #24211e;
+  --ring-b: #36322d;
+  --ring-c: #1e1c19;
+  --ring-d: #36322d;
+  --online-ring: #2e2a26;
+  --focus-ring: #6f665c;
+  --hero: #292522;
+  --hero-from: #221f1c;
+  --hero-mid: #2a2623;
+  --toast: #2e2a26;
+}
+
+@media (min-width: 1500px) {
+  :root {
+    --sidebar: 250px;
+  }
+}
+
+/* Headings per screen width, as the page titles and the home banner had them. */
+@media (min-width: 1500px) {
+  :root {
+    --display: 55px;
+  }
+}
+@media (max-width: 1100px) {
+  :root {
+    --display: 36px;
+  }
+}
+@media (max-width: 800px) {
+  :root {
+    --large: 38px;
+  }
+}
+@media (max-width: 540px) {
+  :root {
+    --title1: 28px;
+    --large: 32px;
+    --display: 35px;
+  }
+}
+
+/* Text size (the appearance dialog; src/stores/appearance.ts). Standard is the default and
+ * sets no attribute. Small text grows more than headings, as in Apple's Dynamic Type. */
+:root[data-text-size='compact'] {
+  --text-caption2: 10px;
+  --text-caption: 11px;
+  --text-footnote: 12px;
+  --text-body: 13px;
+  --text-callout: 14px;
+  --text-title3: 17px;
+  --text-title2: 20px;
+  --heading-step: -2px;
+}
+:root[data-text-size='large'] {
+  --text-caption2: 12px;
+  --text-caption: 13px;
+  --text-footnote: 15px;
+  --text-body: 16px;
+  --text-callout: 17px;
+  --text-title3: 20px;
+  --text-title2: 24px;
+  --heading-step: 2px;
+}
+:root[data-text-size='extra-large'] {
+  --text-caption2: 13px;
+  --text-caption: 15px;
+  --text-footnote: 17px;
+  --text-body: 18px;
+  --text-callout: 19px;
+  --text-title3: 22px;
+  --text-title2: 26px;
+  --heading-step: 4px;
+}
+@media (max-width: 1100px) {
+  :root {
+    --sidebar: 190px;
+  }
+}
+@media (max-width: 800px) {
+  :root {
+    --sidebar: 74px;
+  }
+}
+/* A collapsed sidebar takes the rail's width; phones keep the bottom navigation. */
+@media (min-width: 541px) {
+  :root[data-sidebar='rail'] {
+    --sidebar: 74px;
+  }
+}
+@media (max-width: 540px) {
+  :root {
+    --sidebar: 0px;
+    --player: 136px;
+  }
+}
+/* Without an observed track the player bar is hidden (App.vue); phones keep
+ * the 58px bottom navigation. */
+:root[data-player='hidden'] {
+  --player: 0px;
+}
+@media (max-width: 540px) {
+  :root[data-player='hidden'] {
+    --player: 58px;
+  }
+}
+
+/*
+ * System settings, never page switches (owner, 2026-09-30): more contrast pulls secondary
+ * text and lines toward the ink of whatever palette is in effect, and less transparency
+ * makes the player bar solid and drops every backdrop blur. The theme colours read these
+ * through fallbacks (`--color-muted` above), so the palettes' own selectors need no copies.
+ */
+@media (prefers-contrast: more) {
+  :root {
+    --contrast-muted: color-mix(in srgb, var(--muted), var(--ink) 50%);
+    --contrast-secondary: color-mix(in srgb, var(--secondary), var(--ink) 40%);
+    --contrast-line: color-mix(in srgb, var(--line), var(--ink) 25%);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --solid-player: var(--paper);
+  }
+  /* The cover-coloured panel's pinned lines turn solid too. */
+  .on-cover {
+    --raised: var(--cover-base);
+  }
+  *,
+  ::before,
+  ::after {
+    backdrop-filter: none !important;
+  }
+}
+
+/*
+ * UiIcon's 20px default sits in the components layer, below the utilities, so
+ * a size class an icon is given wins whatever the stylesheet's order (in the
+ * utilities layer size-20 came after size-10…18 and drew those icons at 20px).
+ */
+@layer components {
+  .ui-icon {
+    width: calc(var(--spacing) * 20);
+    height: calc(var(--spacing) * 20);
+  }
+}
+
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+    /* Scrolling to an element (focus, anchors) keeps it clear of the fixed player bar and navigation. */
+    scroll-padding-bottom: var(--player);
+    /* Grayscale antialiasing everywhere, as Apple Music and Spotify set it: without it only some
+     * labels were thinner on macOS. */
+    @apply bg-paper font-sans text-ink antialiased;
+  }
+  /* Every inline element is its own bidi isolate, so a right-to-left name in a link or a span
+   * keeps its neighbours in order (docs/typography.md). */
+  :where(a, abbr, b, bdi, cite, em, i, small, span, strong, time) {
+    unicode-bidi: isolate;
+  }
+  /* Tailwind 4 resets buttons to the default cursor; interactive ones point. */
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']),
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+  /* Scroll lock while a modal dialog is open (src/ui/dialogs.ts). */
+  html.modal-open {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  /* Karaoke and the visualizer cover the whole window: the page behind them keeps no scrollbar
+   * gutter, so classic scrollbars (Linux, Windows) leave no strip at their right edge (2026-10-01). */
+  html.overlay-open {
+    scrollbar-gutter: auto;
+    overflow: hidden;
+  }
+  .modal-open body {
+    position: fixed;
+    top: var(--dialog-scroll-y);
+    inset-inline: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  button,
+  a,
+  input {
+    -webkit-tap-highlight-color: transparent;
+    outline-offset: 5px;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+  button:disabled {
+    opacity: 0.35;
+  }
+  :is(button, a):focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  :is(button:not(:disabled), a) {
+    transition:
+      background 0.18s,
+      color 0.18s,
+      transform 0.18s;
+  }
+}
+
+/* Native range pseudo-elements have no utilities; the fill follows --seek-fill. */
+@utility seek-slider {
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 6px 0;
+  cursor: pointer;
+  background: transparent;
+  accent-color: var(--progress-fill);
+  &::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 5px;
+    /* Vertical sliders (EQ bands) set --seek-direction: to top. */
+    background: linear-gradient(
+      var(--seek-direction, to right),
+      var(--progress-fill) var(--seek-fill, 0%),
+      var(--progress-bg) var(--seek-fill, 0%)
+    );
+  }
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--progress-fill);
+    margin-top: -4px;
+    transition:
+      transform 0.15s ease-out,
+      box-shadow 0.15s ease-out;
+  }
+  /* The thumb grows under the pointer and while dragged. */
+  &:hover:not(:disabled)::-webkit-slider-thumb,
+  &:active:not(:disabled)::-webkit-slider-thumb,
+  &:focus-visible::-webkit-slider-thumb {
+    transform: scale(1.4);
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--progress-fill) 18%, transparent);
+  }
+  &::-moz-range-track {
+    height: 3px;
+    background: var(--progress-bg);
+  }
+  &::-moz-range-progress {
+    background: var(--progress-fill);
+  }
+  &::-moz-range-thumb {
+    border: 0;
+    width: 11px;
+    height: 11px;
+    background: var(--progress-fill);
+    transition: transform 0.15s ease-out;
+  }
+  &:hover:not(:disabled)::-moz-range-thumb,
+  &:active:not(:disabled)::-moz-range-thumb {
+    transform: scale(1.4);
+  }
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  @media (max-width: 700px) {
+    height: 12px;
+    padding: 4px 0;
+    &::-webkit-slider-thumb {
+      width: 9px;
+      height: 9px;
+      margin-top: -3px;
+    }
+  }
+}
+
+/*
+ * The player carrying out a command (2026-09-29): after a moment (a quick
+ * command shows nothing), a short accent line runs along the bar's top edge.
+ */
+.player-working {
+  opacity: 0;
+  animation: player-working-show 0s 300ms forwards;
+}
+.player-working::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: 30%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: player-working-run 1.2s ease-in-out infinite;
+}
+@keyframes player-working-show {
+  to {
+    opacity: 1;
+  }
+}
+@keyframes player-working-run {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Without motion the line stays still across the edge. */
+  .player-working {
+    opacity: 0.6;
+  }
+  .player-working::before {
+    width: 100%;
+  }
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,50 @@
+# Card-mode web spec (Host app ↔ vendored Disc Player UI)
+
+The Host firmware serves the vendored Disc Player SPA (webapp/dist) at the HTTP
+root and the classic file browser under /files. The player itself is a pure
+media server: the browser builds the library and plays the audio.
+
+## Endpoints the firmware provides (C side, app/src/http_server.c)
+
+- `GET /` and `/index.html` → `WEB_ROOT/index.html` (no-store).
+- Any other root path that exists under `WEB_ROOT` → that file (no-store).
+- `GET /files` / `/files/<vpath>` → classic file browser / file on the TF card,
+  with HTTP Range support (206, Accept-Ranges). PUT/DELETE/MKCOL under /files.
+- `GET /api/manifest` → recursive JSON listing of the share:
+  `{"root":"/","truncated":bool,"entries":[{"name":str,"path":"/abs/vpath",
+  "is_dir":0|1,"size":int,"mtime":epoch_secs}, ...]}` — depth-first, dot files
+  and "System Volume Information" skipped, max 20000 entries.
+- `GET /api/websocket` (RFC6455 upgrade on the same port) → minimal gateway:
+  answers `0599`→`a599<identity>`, `0501`→`a501{"soc_version":1,"currentVolume":60}`,
+  `0105`→`a102 0000`, `0202`→`a202` empty; ignores `token:`/`request:` frames;
+  one owner socket at a time (second upgrade → HTTP 409).
+- Access password (PIN) gates everything with HTTP Basic, like before.
+
+## What the Service Worker (webapp/src/cardmode/sw.ts) provides
+
+Intercepts same-origin fetches the SPA makes and answers them from the card:
+
+- `/api/health` → `{"api":1,"controlActive":false,"readOnly":false,"media":true}`.
+- `/api/data/<query>` → DataResult envelope over the scanned library
+  (queries and row shapes: build/gateway-contract.md §2):
+  system_settings, library_summary, tracks, favorites, playlists,
+  playlist_tracks, recently_played, most_played, queue_state, queue,
+  resume_point. Stable order = PATH sort; paging limit<=500, offset>=0.
+- `/api/media/audio/<card path>` → passthrough to `/files/<path>` keeping the
+  Range header (byte-range streaming is what the <audio> element needs).
+- `/api/media/info/<path>` → MediaInfo JSON from parsed tags.
+- `/api/media/cover/<path>` → embedded cover or sidecar folder cover, else 204.
+- `/api/media/lyrics/<path>` → sidecar .lrc or embedded lyrics with
+  `x-lyrics-source`, else 204.
+- Everything else under /api/* → 404.
+
+## Library scan (SW)
+
+1. Fetch `/api/manifest`, keep playable extensions (.mp3 .flac .m4a .aac
+   .ogg .oga .opus .wav), sort by path (stable IDs from that order).
+2. Per file: Range-fetch the first 256 KiB (plus last 1 KiB when bigger),
+   parse tags with `src/cardmode/tags.ts` (`parseAudioTags`).
+3. Cache tags+cover in IndexedDB keyed by `path|mtime|size`; rescan only on
+   manifest change (signature: entry count + last mtime).
+4. Title fallback: parsed TITLE, else the file name stem (untagged WAVs still
+   show up in the library).
