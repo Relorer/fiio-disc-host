@@ -224,14 +224,15 @@ static void draw_version(void)
  * SHA256 string when a connection is first accepted, so the pair can be
  * compared on the spot. The screen is round, so the left margin is a curved
  * band: the glyphs of the outer column (x 27..41) only keep ~180 px of
- * height and the inner one (x 49..63) ~246 px. The base64 part (the
- * "SHA256:"
- * prefix is constant and printed by every client) is split 5/11 : 6/11
- * between the two columns — the outer, edge-side column gets the shorter
- * half, so the block narrows towards the edge like a trapezoid and follows
- * the circle instead of poking out of it. The columns sit 2 px apart and
- * each is checked against its band at runtime, so no face can overflow.
- * The 10 px face keeps the badge unobtrusive; 12 px is the fallback. */
+ * height and the inner one (x 49..63) ~246 px. The string is split 4/11 :
+ * 7/11 between the two columns, read left to right, top to bottom, exactly
+ * like the client prints it — the outer column starts with the "SHA256:"
+ * prefix so the badge and the client prompt match at a glance. The outer,
+ * edge-side column stays shorter, so the block narrows towards the edge
+ * like a trapezoid and follows the circle instead of poking out of it. The
+ * columns sit 2 px apart and each is checked against its band at runtime,
+ * so no face can overflow. The 10 px face keeps the badge unobtrusive;
+ * 12 px is the fallback. */
 static void draw_fingerprint(void)
 {
     enum { strip = 20, band_outer = 180, band_inner = 235 };
@@ -255,14 +256,16 @@ static void draw_fingerprint(void)
         return;
     snprintf(shown_fingerprint, sizeof(shown_fingerprint), "%s", fp);
     const char *colon = strchr(fp, ':');
+    size_t prefix_len = colon ? (size_t)(colon - fp) + 1 : 0;
     const char *bare = colon ? colon + 1 : fp;
     size_t length = strlen(bare);
-    size_t outer_len = length * 5 / 11; /* shorter half towards the edge */
-    char first[32], second[32];
-    memcpy(first, bare, outer_len);
-    first[outer_len] = '\0';
-    memcpy(second, bare + outer_len, length - outer_len);
-    second[length - outer_len] = '\0';
+    size_t outer_base = length * 4 / 11; /* shorter half towards the edge */
+    char first[40], second[40];
+    memcpy(first, fp, prefix_len);
+    memcpy(first + prefix_len, bare, outer_base);
+    first[prefix_len + outer_base] = '\0';
+    memcpy(second, bare + outer_base, length - outer_base);
+    second[length - outer_base] = '\0';
     const lv_font_t *faces[2] = {font_tiny, &lv_font_montserrat_12};
     lv_obj_t *columns[2] = {fingerprint_label, fingerprint_label2};
     int offsets[2] = {-146, -124}; /* canvas centres at x 34 and x 56 */
