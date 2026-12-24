@@ -100,3 +100,12 @@ fi
 make -C "$APP" package
 echo "==> Verifying the binary (MIPS, dynamic loader, GLIBC version cap)"
 make -C "$APP" verify
+
+# wsl_build.ps1 staged this copy from the Windows workspace; the finished
+# package must land back there, next to the sources (app/build/tfcard).
+WIN=/mnt/c/soft/custom/fiio-disc-host
+if [ "$ROOT" != "$WIN" ] && [ -d "$WIN" ] && [ -d "$APP/build/tfcard" ]; then
+    rm -rf "$WIN/app/build/tfcard"
+    cp -a "$APP/build/tfcard" "$WIN/app/build/"
+    echo "==> Package copied back to $WIN/app/build/tfcard"
+fi
