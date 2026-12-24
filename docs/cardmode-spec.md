@@ -26,7 +26,7 @@ Intercepts same-origin fetches the SPA makes and answers them from the card:
 
 - `/api/health` → `{"api":1,"controlActive":false,"readOnly":false,"media":true}`.
 - `/api/data/<query>` → DataResult envelope over the scanned library
-  (queries and row shapes: build/gateway-contract.md §2):
+  (queries and row shapes: docs/gateway-contract.md §2):
   system_settings, library_summary, tracks, favorites, playlists,
   playlist_tracks, recently_played, most_played, queue_state, queue,
   resume_point. Stable order = PATH sort; paging limit<=500, offset>=0.
@@ -36,6 +36,10 @@ Intercepts same-origin fetches the SPA makes and answers them from the card:
 - `/api/media/cover/<path>` → embedded cover or sidecar folder cover, else 204.
 - `/api/media/lyrics/<path>` → sidecar .lrc or embedded lyrics with
   `x-lyrics-source`, else 204.
+- `/api/data/<query>` and the info/cover/lyrics routes wait for the scan when
+  the worker cold-started (a data read answers 503 "Scanning library", which
+  the client retries; the media meta routes await instead, since the client
+  does not retry those).
 - Everything else under /api/* → 404.
 
 ## Library scan (SW)
@@ -48,3 +52,14 @@ Intercepts same-origin fetches the SPA makes and answers them from the card:
    manifest change (signature: entry count + last mtime).
 4. Title fallback: parsed TITLE, else the file name stem (untagged WAVs still
    show up in the library).
+
+## Playing on the browser side
+
+The SPA plays on the disc side until the side switch says otherwise, and the
+switch lives in the player bar — which only shows once a track is known. In
+card mode the firmware never reports one (`a202` is empty), so the entry
+point is the search-palette command «Play in this browser» (Ctrl+K / the
+Search button); the command list always offers it. After the switch the bar
+appears, and tracks, albums and the queue play through
+`/api/media/audio/<path>` with byte-range seeking. The disc-side controls
+(pause/next/volume writes) are simply never taken by the firmware socket.

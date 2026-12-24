@@ -255,9 +255,11 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch): Promise
       file.lyrics = tags.lyrics
       file.hasCover = tags.cover !== null
       if (tags.cover) {
+        // The copy gives the Blob a dedicated ArrayBuffer: a BlobPart may not
+        // alias a SharedArrayBuffer-backed view.
         await cacheSet(
           coverKey(entry.path, entry.mtime, entry.size),
-          new Blob([tags.cover.bytes], { type: tags.cover.mime }),
+          new Blob([new Uint8Array(tags.cover.bytes)], { type: tags.cover.mime }),
         )
       }
     }

@@ -20,7 +20,27 @@ import {
   type ScannedFile,
 } from './scan'
 
-const ctx = self as unknown as ServiceWorkerGlobalScope
+// The parts of the service worker global scope this file uses. The app's
+// tsconfig carries the DOM lib only: ServiceWorkerGlobalScope and FetchEvent
+// live in lib.webworker, which cannot be added alongside DOM (duplicate
+// identifiers), so the worker-side surface is declared here instead.
+interface SwExtendableEvent {
+  waitUntil(promise: Promise<unknown>): void
+}
+
+interface SwFetchEvent extends SwExtendableEvent {
+  request: Request
+  respondWith(response: Response | Promise<Response>): void
+}
+
+interface SwGlobalScope {
+  addEventListener(type: 'install' | 'activate', listener: (event: SwExtendableEvent) => void): void
+  addEventListener(type: 'fetch', listener: (event: SwFetchEvent) => void): void
+  readonly clients: { claim(): Promise<void> }
+  skipWaiting(): Promise<void>
+}
+
+const ctx = self as unknown as SwGlobalScope
 
 const library = new CardLibrary()
 /** Every manifest path: sidecar covers and lyrics exist only when listed. */
@@ -82,7 +102,7 @@ async function fileFetch(path: string, range: string | null): Promise<Response> 
   }
 }
 
-async function dataResponse(query: string, params: URLSearchParams): Promise<Response> {
+function dataResponse(query: string, params: URLSearchParams): Response {
   // Everything but the settings needs the scan; the client retries a 503 read.
   if (query !== 'system_settings' && !library.isReady) {
     void ensureScan()
@@ -98,7 +118,10 @@ function audioResponse(path: string, request: Request): Promise<Response> {
   return fileFetch(path, request.headers.get('Range'))
 }
 
-function infoResponse(path: string): Response {
+async function infoResponse(path: string): Promise<Response> {
+  // A cold-started worker answers before the scan finished: wait for it, the
+  // client's media reads are not retried the way data reads (503) are.
+  await ensureScan()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
   const sidecarCover = coverSidecars(path).some((candidate) => cardPaths.has(candidate))
@@ -126,6 +149,7 @@ function infoResponse(path: string): Response {
 }
 
 async function coverResponse(path: string): Promise<Response> {
+  await ensureScan()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
   if (track.hasCover) {
@@ -145,6 +169,7 @@ async function coverResponse(path: string): Promise<Response> {
 }
 
 async function lyricsResponse(path: string): Promise<Response> {
+  await ensureScan()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
   const headers = {

@@ -57,11 +57,11 @@ export function emptyTags(format: AudioFormat): AudioTags {
 
 /** Copies every non-empty value of `partial` over `tags` (null/'' never overwrite). */
 function assign(tags: AudioTags, partial: Partial<AudioTags>): void {
+  const target = tags as unknown as Record<string, unknown>
   for (const key of Object.keys(partial) as (keyof AudioTags)[]) {
     const value = partial[key]
     if (value === null || value === undefined || value === '') continue
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(tags as any)[key] = value
+    target[key] = value
   }
 }
 
@@ -70,8 +70,11 @@ const ascii = (bytes: Uint8Array, start: number, length: number) =>
   String.fromCharCode(...bytes.subarray(start, start + length))
 const u16 = (b: Uint8Array, o: number) => view(b).getUint16(o)
 const u32 = (b: Uint8Array, o: number) => view(b).getUint32(o)
+// A typed-array read past the end is undefined (noUncheckedIndexedAccess); every
+// arithmetic use goes through this and reads as 0, which parsers treat as EOF.
+const b8 = (b: Uint8Array, at: number): number => b[at] ?? 0
 const syncsafe = (b: Uint8Array, o: number) =>
-  ((b[o] & 0x7f) << 21) | ((b[o + 1] & 0x7f) << 14) | ((b[o + 2] & 0x7f) << 7) | (b[o + 3] & 0x7f)
+  ((b8(b, o) & 0x7f) << 21) | ((b8(b, o + 1) & 0x7f) << 14) | ((b8(b, o + 2) & 0x7f) << 7) | (b8(b, o + 3) & 0x7f)
 
 /** ID3 text frame encoding byte: 0 ISO-8859-1, 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8. */
 export function decodeText(encoding: number, bytes: Uint8Array): string {
@@ -91,10 +94,12 @@ export function decodeText(encoding: number, bytes: Uint8Array): string {
 
 function textValue(bytes: Uint8Array): string {
   if (!bytes.length) return ''
-  const encoding = bytes[0]
+  const encoding = b8(bytes, 0)
   const body = bytes.subarray(1)
   const end = body.indexOf(0)
-  return decodeText(encoding, end >= 0 ? body.subarray(0, end) : body).replace(/\0+$/, '').trim()
+  return decodeText(encoding, end >= 0 ? body.subarray(0, end) : body)
+    .replace(/\0+$/, '')
+    .trim()
 }
 
 /**
@@ -105,8 +110,7 @@ function textValue(bytes: Uint8Array): string {
 function textTerminator(bytes: Uint8Array, start: number, encoding: number): number {
   const wide = encoding === 1 || encoding === 2
   if (!wide) return bytes.indexOf(0, start)
-  for (let i = start; i + 1 < bytes.length; i += 2)
-    if (bytes[i] === 0 && bytes[i + 1] === 0) return i
+  for (let i = start; i + 1 < bytes.length; i += 2) if (bytes[i] === 0 && bytes[i + 1] === 0) return i
   return -1
 }
 
@@ -114,7 +118,7 @@ function removeUnsynced(bytes: Uint8Array): Uint8Array {
   const out = new Uint8Array(bytes.length)
   let n = 0
   for (let i = 0; i < bytes.length; ++i) {
-    out[n++] = bytes[i]
+    out[n++] = b8(bytes, i)
     if (bytes[i] === 0xff && i + 1 < bytes.length && bytes[i + 1] === 0x00) ++i
   }
   return out.subarray(0, n)
@@ -135,12 +139,12 @@ function yearFromText(text: string): number | null {
 export function parseId3v2(bytes: Uint8Array): { tags: Partial<AudioTags>; tagSize: number } {
   const tags: Partial<AudioTags> = {}
   if (bytes.length < 10 || ascii(bytes, 0, 3) !== 'ID3') return { tags, tagSize: 0 }
-  const major = bytes[3]
-  const unsync = (bytes[5] & 0x80) !== 0
-  const extended = (bytes[5] & 0x40) !== 0
-  const footer = (bytes[5] & 0x10) !== 0
+  const major = b8(bytes, 3)
+  const unsync = (b8(bytes, 5) & 0x80) !== 0
+  const extended = (b8(bytes, 5) & 0x40) !== 0
+  const footer = (b8(bytes, 5) & 0x10) !== 0
   const tagSize = syncsafe(bytes, 6) + 10 + (footer ? 10 : 0)
-  let end = Math.min(bytes.length, 10 + tagSize - (footer ? 10 : 0))
+  const end = Math.min(bytes.length, 10 + tagSize - (footer ? 10 : 0))
   // The global unsync flag inserts 0x00 after every 0xFF across the whole tag;
   // strip it once, up front, so frame offsets stay consistent.
   const work = unsync ? removeUnsynced(bytes.subarray(0, end)) : bytes.subarray(0, end)
@@ -156,7 +160,7 @@ export function parseId3v2(bytes: Uint8Array): { tags: Partial<AudioTags>; tagSi
     if (!/^[A-Z0-9]+$/.test(id)) break
     let size: number
     if (major === 2) {
-      size = (work[offset + 3] << 16) | (work[offset + 4] << 8) | work[offset + 5]
+      size = (b8(work, offset + 3) << 16) | (b8(work, offset + 4) << 8) | b8(work, offset + 5)
       offset += 6
     } else if (major === 4) {
       size = syncsafe(work, offset + 4)
@@ -186,7 +190,7 @@ export function parseId3v2(bytes: Uint8Array): { tags: Partial<AudioTags>; tagSi
 /** USLT: encoding(1) language(3) description(text) lyrics(text). */
 function lyricsFrame(body: Uint8Array, major: number): string | null {
   if (body.length < 5) return null
-  const encoding = body[0]
+  const encoding = b8(body, 0)
   let cursor = major === 4 ? 1 + 3 : 1 + 3 // encoding + language
   const term = textTerminator(body, cursor, encoding)
   if (term < 0) return null
@@ -198,7 +202,7 @@ function lyricsFrame(body: Uint8Array, major: number): string | null {
 /** APIC: encoding(1) mime(NUL) picType(1) description(text) picture data. PIC (v2.2) differs. */
 function pictureFrame(body: Uint8Array, major: number): CoverBytes | null {
   if (body.length < 8) return null
-  const encoding = body[0]
+  const encoding = b8(body, 0)
   let cursor = 1
   let mime: string
   if (major === 2) {
@@ -222,16 +226,86 @@ function pictureFrame(body: Uint8Array, major: number): CoverBytes | null {
 /* ----------------------------------------------------------------- ID3v1 */
 
 const GENRES = [
-  'Blues', 'Classic Rock', 'Country', 'Dance', 'Disco', 'Funk', 'Grunge', 'Hip-Hop', 'Jazz',
-  'Metal', 'New Age', 'Oldies', 'Other', 'Pop', 'R&B', 'Rap', 'Reggae', 'Rock', 'Techno',
-  'Industrial', 'Alternative', 'Ska', 'Death Metal', 'Pranks', 'Soundtrack', 'Euro-Techno',
-  'Ambient', 'Trip-Hop', 'Vocal', 'Jazz+Funk', 'Fusion', 'Trance', 'Classical', 'Instrumental',
-  'Acid', 'House', 'Game', 'Sound Clip', 'Gospel', 'Noise', 'Alternative Rock', 'Bass', 'Soul',
-  'Punk', 'Space', 'Meditative', 'Instrumental Pop', 'Instrumental Rock', 'Ethnic', 'Gothic',
-  'Darkwave', 'Techno-Industrial', 'Electronic', 'Pop-Folk', 'Eurodance', 'Dream', 'Southern Rock',
-  'Comedy', 'Cult', 'Gangsta', 'Top 40', 'Christian Rap', 'Pop/Funk', 'Jungle', 'Native US',
-  'Cabaret', 'New Wave', 'Psychedelic', 'Rave', 'Showtunes', 'Trailer', 'Lo-Fi', 'Tribal',
-  'Acid Punk', 'Acid Jazz', 'Polka', 'Retro', 'Musical', 'Rock & Roll', 'Hard Rock',
+  'Blues',
+  'Classic Rock',
+  'Country',
+  'Dance',
+  'Disco',
+  'Funk',
+  'Grunge',
+  'Hip-Hop',
+  'Jazz',
+  'Metal',
+  'New Age',
+  'Oldies',
+  'Other',
+  'Pop',
+  'R&B',
+  'Rap',
+  'Reggae',
+  'Rock',
+  'Techno',
+  'Industrial',
+  'Alternative',
+  'Ska',
+  'Death Metal',
+  'Pranks',
+  'Soundtrack',
+  'Euro-Techno',
+  'Ambient',
+  'Trip-Hop',
+  'Vocal',
+  'Jazz+Funk',
+  'Fusion',
+  'Trance',
+  'Classical',
+  'Instrumental',
+  'Acid',
+  'House',
+  'Game',
+  'Sound Clip',
+  'Gospel',
+  'Noise',
+  'Alternative Rock',
+  'Bass',
+  'Soul',
+  'Punk',
+  'Space',
+  'Meditative',
+  'Instrumental Pop',
+  'Instrumental Rock',
+  'Ethnic',
+  'Gothic',
+  'Darkwave',
+  'Techno-Industrial',
+  'Electronic',
+  'Pop-Folk',
+  'Eurodance',
+  'Dream',
+  'Southern Rock',
+  'Comedy',
+  'Cult',
+  'Gangsta',
+  'Top 40',
+  'Christian Rap',
+  'Pop/Funk',
+  'Jungle',
+  'Native US',
+  'Cabaret',
+  'New Wave',
+  'Psychedelic',
+  'Rave',
+  'Showtunes',
+  'Trailer',
+  'Lo-Fi',
+  'Tribal',
+  'Acid Punk',
+  'Acid Jazz',
+  'Polka',
+  'Retro',
+  'Musical',
+  'Rock & Roll',
+  'Hard Rock',
 ]
 
 export function parseId3v1(tail: Uint8Array): Partial<AudioTags> {
@@ -246,14 +320,15 @@ export function parseId3v1(tail: Uint8Array): Partial<AudioTags> {
   const artist = field(33, 30)
   const album = field(63, 30)
   const year = field(93, 4)
-  const genre = tail[127]
   if (title) tags.title = title
   if (artist) tags.artist = artist
   if (album) tags.album = album
   const parsedYear = yearFromText(year)
   if (parsedYear !== null) tags.year = parsedYear
-  if (genre < GENRES.length && GENRES[genre]) tags.genre = GENRES[genre]
-  if (tail[126] && tail[125] === 0) tags.trackNumber = tail[126]
+  const genre = GENRES[b8(tail, 127)]
+  if (genre) tags.genre = genre
+  const trackByte = b8(tail, 126)
+  if (trackByte && b8(tail, 125) === 0) tags.trackNumber = trackByte
   return tags
 }
 
@@ -268,25 +343,26 @@ export function parseFlac(bytes: Uint8Array): Partial<AudioTags> {
   let bitDepth: number | null = null
   let totalSamples: number | null = null
   while (offset + 4 <= bytes.length) {
-    const header = bytes[offset]
+    const header = b8(bytes, offset)
     const last = (header & 0x80) !== 0
     const type = header & 0x7f
-    const size = (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]
+    const size = (b8(bytes, offset + 1) << 16) | (b8(bytes, offset + 2) << 8) | b8(bytes, offset + 3)
     if (offset + 4 + size > bytes.length) break
     const body = bytes.subarray(offset + 4, offset + 4 + size)
     if (type === 0 && body.length >= 18) {
       // STREAMINFO: min/max block size, then 20 bits sample rate, 3 channels, 5 bps, 36 total samples.
-      sampleRate = ((body[10] << 12) | (body[11] << 4) | (body[12] >> 4)) || null
-      channels = ((body[12] >> 1) & 0x7) + 1
-      bitDepth = (((body[12] & 1) << 4) | (body[13] >> 4)) + 1
-      let samples = body[13] & 0x0f
-      for (let i = 14; i < 18; ++i) samples = samples * 256 + body[i]
+      sampleRate = (b8(body, 10) << 12) | (b8(body, 11) << 4) | (b8(body, 12) >> 4) || null
+      channels = ((b8(body, 12) >> 1) & 0x7) + 1
+      bitDepth = (((b8(body, 12) & 1) << 4) | (b8(body, 13) >> 4)) + 1
+      let samples = b8(body, 13) & 0x0f
+      for (let i = 14; i < 18; ++i) samples = samples * 256 + b8(body, i)
       totalSamples = samples || null
     } else if (type === 4 && body.length >= 8) {
       let cursor = 0
       // FLAC comment fields carry little-endian lengths.
       const readLength = () => {
-        const length = body[cursor] | (body[cursor + 1] << 8) | (body[cursor + 2] << 16) | (body[cursor + 3] << 24)
+        const length =
+          b8(body, cursor) | (b8(body, cursor + 1) << 8) | (b8(body, cursor + 2) << 16) | (b8(body, cursor + 3) << 24)
         cursor += 4
         return length
       }
@@ -342,7 +418,8 @@ export function parseFlac(bytes: Uint8Array): Partial<AudioTags> {
       be32() // number of colours
       const dataLength = be32()
       const data = body.subarray(cursor, cursor + dataLength)
-      if (picType === 3 && data.length) tags.cover = { mime: mime.startsWith('image/') ? mime : 'image/' + mime, bytes: data }
+      if (picType === 3 && data.length)
+        tags.cover = { mime: mime.startsWith('image/') ? mime : 'image/' + mime, bytes: data }
     }
     offset += 4 + size
     if (last) break
@@ -360,9 +437,8 @@ export function parseWav(bytes: Uint8Array): Partial<AudioTags> {
   const tags: Partial<AudioTags> = {}
   if (bytes.length < 44 || ascii(bytes, 0, 4) !== 'RIFF' || ascii(bytes, 8, 4) !== 'WAVE') return tags
   // RIFF stores every integer little-endian.
-  const le16 = (at: number) => bytes[at] | (bytes[at + 1] << 8)
   const le32 = (at: number) =>
-    (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0
+    (b8(bytes, at) | (b8(bytes, at + 1) << 8) | (b8(bytes, at + 2) << 16) | (b8(bytes, at + 3) << 24)) >>> 0
   let offset = 12
   let byteRate: number | null = null
   let dataSize: number | null = null
@@ -371,9 +447,9 @@ export function parseWav(bytes: Uint8Array): Partial<AudioTags> {
     const size = le32(offset + 4)
     const body = bytes.subarray(offset + 8, Math.min(offset + 8 + size, bytes.length))
     if (id === 'fmt ' && body.length >= 16) {
-      const channels = body[2] | (body[3] << 8)
+      const channels = b8(body, 2) | (b8(body, 3) << 8)
       const sampleRate = le32(offset + 12)
-      const bits = body[14] | (body[15] << 8)
+      const bits = b8(body, 14) | (b8(body, 15) << 8)
       if (channels) tags.channels = channels
       if (sampleRate) tags.sampleRate = sampleRate
       if (bits) tags.bitDepth = bits
@@ -398,32 +474,31 @@ export function parseMp3(bytes: Uint8Array, audioStart: number): Partial<AudioTa
   const limit = bytes.length
   let offset = audioStart
   while (offset + 4 <= limit) {
-    if (bytes[offset] !== 0xff || (bytes[offset + 1] & 0xe0) !== 0xe0) {
+    if (bytes[offset] !== 0xff || (b8(bytes, offset + 1) & 0xe0) !== 0xe0) {
       ++offset
       continue
     }
-    const versionBits = (bytes[offset + 1] >> 3) & 0x3
-    const layerBits = (bytes[offset + 1] >> 1) & 0x3
+    const versionBits = (b8(bytes, offset + 1) >> 3) & 0x3
+    const layerBits = (b8(bytes, offset + 1) >> 1) & 0x3
     if (versionBits === 1 || layerBits === 0) {
       ++offset
       continue
     }
-    const bitrateIndex = (bytes[offset + 2] >> 4) & 0xf
-    const sampleIndex = (bytes[offset + 2] >> 2) & 0x3
+    const bitrateIndex = (b8(bytes, offset + 2) >> 4) & 0xf
+    const sampleIndex = (b8(bytes, offset + 2) >> 2) & 0x3
     if (bitrateIndex === 0xf || bitrateIndex === 0 || sampleIndex === 3) {
       ++offset
       continue
     }
     const table = versionBits === 3 ? MP3_BITRATES : MP3_BITRATES_V2
-    const bitrate = table[bitrateIndex] * 1000
-    const sampleRate = MP3_SAMPLERATES[sampleIndex]
+    const bitrate = (table[bitrateIndex] ?? 0) * 1000
+    const sampleRate = MP3_SAMPLERATES[sampleIndex] ?? 0
     if (!bitrate || !sampleRate) break
     tags.sampleRate = sampleRate
     tags.bitRate = bitrate
-    const padding = (bytes[offset + 2] >> 1) & 0x1
+    const padding = (b8(bytes, offset + 2) >> 1) & 0x1
     const samplesPerFrame = versionBits === 3 ? 1152 : 576
-    const frameSize =
-      Math.floor((samplesPerFrame / 8) * bitrate / sampleRate) + padding
+    const frameSize = Math.floor(((samplesPerFrame / 8) * bitrate) / sampleRate) + padding
     if (frameSize < 24) break
     const frame = bytes.subarray(offset + 4, Math.min(offset + frameSize, limit))
     // Xing/Info sits after the side info: 32 bytes for MPEG-1 (layers I/III),
@@ -460,15 +535,19 @@ export function parseOgg(bytes: Uint8Array, tail: Uint8Array | null): Partial<Au
   let lastGranule = 0
   while (offset + 27 <= bytes.length && packets.length < 3) {
     if (ascii(bytes, offset, 4) !== 'OggS') break
-    const segments = bytes[offset + 26]
+    const segments = b8(bytes, offset + 26)
     // The 64-bit granule position is little-endian; the low word is enough.
     const granule =
-      (bytes[offset + 6] | (bytes[offset + 7] << 8) | (bytes[offset + 8] << 16) | (bytes[offset + 9] << 24)) >>> 0
+      (b8(bytes, offset + 6) |
+        (b8(bytes, offset + 7) << 8) |
+        (b8(bytes, offset + 8) << 16) |
+        (b8(bytes, offset + 9) << 24)) >>>
+      0
     if (granule > 0) lastGranule = granule
     if (offset + 27 + segments > bytes.length) break
     const table = bytes.subarray(offset + 27, offset + 27 + segments)
     let packetLength = 0
-    for (let i = 0; i < segments; ++i) packetLength += table[i]
+    for (let i = 0; i < segments; ++i) packetLength += b8(table, i)
     if (offset + 27 + segments + packetLength > bytes.length) break
     packet = packet.concat(Array.from(bytes.subarray(offset + 27 + segments, offset + 27 + segments + packetLength)))
     offset += 27 + segments + packetLength
@@ -485,9 +564,8 @@ export function parseOgg(bytes: Uint8Array, tail: Uint8Array | null): Partial<Au
   } else if (head && ascii(head, 1, 6) === 'vorbis') {
     tags.format = 'ogg'
     // The identification packet is little-endian.
-    const sampleRate =
-      (head[12] | (head[13] << 8) | (head[14] << 16) | (head[15] << 24)) >>> 0
-    const channels = head[11]
+    const sampleRate = (b8(head, 12) | (b8(head, 13) << 8) | (b8(head, 14) << 16) | (b8(head, 15) << 24)) >>> 0
+    const channels = b8(head, 11)
     if (sampleRate) tags.sampleRate = sampleRate
     if (channels) tags.channels = channels
     if (lastGranule && sampleRate) tags.durationMs = Math.round((lastGranule * 1000) / sampleRate)
@@ -509,7 +587,7 @@ export function parseOgg(bytes: Uint8Array, tail: Uint8Array | null): Partial<Au
       let value = 0
       let shift = 0
       while (position < comment.length) {
-        const byte = comment[position++]
+        const byte = b8(comment, position++)
         value |= (byte & 0x7f) << shift
         if (!(byte & 0x80)) break
         shift += 7
@@ -547,7 +625,11 @@ function findLastGranule(tail: Uint8Array): number {
   for (let offset = 0; offset + 27 <= tail.length; ++offset) {
     if (ascii(tail, offset, 4) !== 'OggS') continue
     granule =
-      (tail[offset + 6] | (tail[offset + 7] << 8) | (tail[offset + 8] << 16) | (tail[offset + 9] << 24)) >>> 0
+      (b8(tail, offset + 6) |
+        (b8(tail, offset + 7) << 8) |
+        (b8(tail, offset + 8) << 16) |
+        (b8(tail, offset + 9) << 24)) >>>
+      0
   }
   return granule
 }
@@ -555,11 +637,35 @@ function findLastGranule(tail: Uint8Array): number {
 /* ------------------------------------------------------------------- MP4 */
 
 const MP4_GENRES: Record<number, string> = {
-  0: 'Blues', 1: 'Classic Rock', 2: 'Country', 3: 'Dance', 4: 'Disco', 5: 'Funk', 6: 'Grunge',
-  7: 'Hip-Hop', 8: 'Jazz', 9: 'Metal', 10: 'New Age', 11: 'Oldies', 12: 'Other', 13: 'Pop',
-  14: 'R&B', 15: 'Rap', 16: 'Reggae', 17: 'Rock', 18: 'Techno', 19: 'Industrial',
-  20: 'Alternative', 21: 'Ska', 22: 'Death Metal', 23: 'Pranks', 24: 'Soundtrack',
-  25: 'Euro-Techno', 26: 'Ambient', 27: 'Trip-Hop', 28: 'Vocal',
+  0: 'Blues',
+  1: 'Classic Rock',
+  2: 'Country',
+  3: 'Dance',
+  4: 'Disco',
+  5: 'Funk',
+  6: 'Grunge',
+  7: 'Hip-Hop',
+  8: 'Jazz',
+  9: 'Metal',
+  10: 'New Age',
+  11: 'Oldies',
+  12: 'Other',
+  13: 'Pop',
+  14: 'R&B',
+  15: 'Rap',
+  16: 'Reggae',
+  17: 'Rock',
+  18: 'Techno',
+  19: 'Industrial',
+  20: 'Alternative',
+  21: 'Ska',
+  22: 'Death Metal',
+  23: 'Pranks',
+  24: 'Soundtrack',
+  25: 'Euro-Techno',
+  26: 'Ambient',
+  27: 'Trip-Hop',
+  28: 'Vocal',
 }
 
 export function parseMp4(bytes: Uint8Array): Partial<AudioTags> {
@@ -578,10 +684,12 @@ export function parseMp4(bytes: Uint8Array): Partial<AudioTags> {
   if (!moov) return tags
   const mvhd = findBox(moov[0] + 8, moov[1], 'mvhd')
   if (mvhd) {
-    const version = bytes[mvhd[0] + 8]
+    const version = b8(bytes, mvhd[0] + 8)
     if (version === 1) {
       const timescale = u32(bytes, mvhd[0] + 28)
-      const duration = Number(view(bytes).getUint64(mvhd[0] + 32))
+      // 64-bit duration: the installed lib predates DataView.getUint64, and
+      // `>>` would drop the shift, so take the halves apart by multiplication.
+      const duration = u32(bytes, mvhd[0] + 32) * 2 ** 32 + u32(bytes, mvhd[0] + 36)
       if (timescale && duration) tags.durationMs = Math.round((duration * 1000) / timescale)
     } else {
       const timescale = u32(bytes, mvhd[0] + 20)
@@ -610,7 +718,7 @@ export function parseMp4(bytes: Uint8Array): Partial<AudioTags> {
       else if (id === '©day') {
         const year = yearFromText(text)
         if (year !== null) tags.year = year
-      } else if (id === 'gnre' && payload.length >= 2) tags.genre = MP4_GENRES[payload[1]] ?? null
+      } else if (id === 'gnre' && payload.length >= 2) tags.genre = MP4_GENRES[b8(payload, 1)] ?? null
     }
     offset += size
   }
@@ -623,13 +731,23 @@ export function formatFromName(name: string): AudioFormat | null {
   const dot = name.lastIndexOf('.')
   if (dot < 0) return null
   switch (name.slice(dot).toLowerCase()) {
-    case '.mp3': return 'mp3'
-    case '.flac': return 'flac'
-    case '.m4a': case '.aac': case '.mp4': return 'mp4'
-    case '.ogg': case '.oga': return 'ogg'
-    case '.opus': return 'opus'
-    case '.wav': return 'wav'
-    default: return null
+    case '.mp3':
+      return 'mp3'
+    case '.flac':
+      return 'flac'
+    case '.m4a':
+    case '.aac':
+    case '.mp4':
+      return 'mp4'
+    case '.ogg':
+    case '.oga':
+      return 'ogg'
+    case '.opus':
+      return 'opus'
+    case '.wav':
+      return 'wav'
+    default:
+      return null
   }
 }
 

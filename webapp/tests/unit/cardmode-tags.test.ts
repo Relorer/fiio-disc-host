@@ -4,26 +4,13 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import {
-  parseAudioTags,
-  parseFlac,
-  parseId3v2,
-  parseMp3,
-  parseMp4,
-  parseOgg,
-  parseWav,
-} from '../../src/cardmode/tags'
+import { parseAudioTags, parseFlac, parseId3v2, parseMp3, parseMp4, parseOgg, parseWav } from '../../src/cardmode/tags'
 
 const u8 = (values: number[]) => Uint8Array.from(values)
 const be32 = (value: number) => [(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]
 const le32 = (value: number) => [value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff]
 const str = (text: string) => Array.from(new TextEncoder().encode(text))
-const syncsafe = (value: number) => [
-  (value >> 21) & 0x7f,
-  (value >> 14) & 0x7f,
-  (value >> 7) & 0x7f,
-  value & 0x7f,
-]
+const syncsafe = (value: number) => [(value >> 21) & 0x7f, (value >> 14) & 0x7f, (value >> 7) & 0x7f, value & 0x7f]
 
 /** ID3v2.3 frame: id + be32 size + be32 flags + body. */
 function frame(id: string, body: number[]) {
@@ -41,10 +28,12 @@ function id3v2(frames: number[][], { unsync = false } = {}) {
 
 /** MPEG-1 layer III 128 kbit/s 44.1 kHz frame, 417 bytes, optional Xing. */
 function mp3Frame(frames: number, withXing = true) {
-  const body: number[] = new Array(413).fill(0)
+  const body = Array<number>(413).fill(0)
   if (withXing) {
     const xing = [...str('Xing'), ...be32(1), ...be32(frames)]
-    for (let i = 0; i < xing.length; ++i) body[32 + i] = xing[i]
+    xing.forEach((value, i) => {
+      body[32 + i] = value
+    })
   }
   return [0xff, 0xfb, 0x90, 0x00, ...body]
 }
@@ -52,8 +41,16 @@ function mp3Frame(frames: number, withXing = true) {
 /** Minimal FLAC: STREAMINFO + Vorbis comments + optional front picture. */
 function flac(totalSamples: number, comments: [string, string][], picture?: number[]) {
   const streaminfo = [
-    0, 0, 0, 0, // min/max block size
-    0, 0, 0, 0, 0, 0, // min/max frame size
+    0,
+    0,
+    0,
+    0, // min/max block size
+    0,
+    0,
+    0,
+    0,
+    0,
+    0, // min/max frame size
     44100 >> 12,
     (44100 >> 4) & 0xff,
     ((44100 & 0xf) << 4) | ((2 - 1) << 1) | (((16 - 1) >> 4) & 1),
@@ -62,7 +59,8 @@ function flac(totalSamples: number, comments: [string, string][], picture?: numb
     (totalSamples >> 16) & 0xff,
     (totalSamples >> 8) & 0xff,
     totalSamples & 0xff,
-    0, 0, // MD5 (not checked)
+    0,
+    0, // MD5 (not checked)
   ]
   const le32flac = (value: number) => [value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff]
   const comment: number[] = [...le32flac(4), ...str('test'), ...le32flac(comments.length)]
@@ -70,11 +68,14 @@ function flac(totalSamples: number, comments: [string, string][], picture?: numb
     const entry = `${field}=${value}`
     comment.push(...le32flac(entry.length), ...str(entry))
   }
-  const blocks: number[][] = [[0, ...streaminfo], [4, ...comment]]
+  const blocks: number[][] = [
+    [0, ...streaminfo],
+    [4, ...comment],
+  ]
   if (picture) blocks.push([6, ...picture])
   const bytes = [...str('fLaC')]
   for (let i = 0; i < blocks.length; ++i) {
-    const [type, ...body] = blocks[i]
+    const [type = 0, ...body] = blocks[i] ?? []
     bytes.push((i === blocks.length - 1 ? 0x80 : 0) | type, ...be32(body.length).slice(1), ...body)
   }
   return u8(bytes)
@@ -87,9 +88,15 @@ function oggPage(granule: number, packet: number[], bos = false) {
     bos ? 0x02 : 0x00,
     ...le32(granule),
     ...le32(0), // granule high word (64-bit field)
-    0, 0, 0, 0, // serial
+    0,
+    0,
+    0,
+    0, // serial
     ...le32(1), // page sequence
-    0, 0, 0, 0, // crc
+    0,
+    0,
+    0,
+    0, // crc
     1,
     packet.length,
     ...packet,
@@ -154,17 +161,19 @@ describe('MP3', () => {
   })
 
   it('estimates the duration without a header tag', () => {
-    const body = mp3Frame(0, false).concat(new Array(417 * 10).fill(0))
+    const body = mp3Frame(0, false).concat(Array<number>(417 * 10).fill(0))
     const tags = parseMp3(u8(body), 0)
     expect(tags.durationMs).toBeGreaterThan(0)
   })
 
   it('dispatches ID3v2 + frame scan + ID3v1 fallback', () => {
     const head = u8([...id3v2([textFrame('TPE1', 'Artist')]), ...mp3Frame(50)])
-    const tail: number[] = new Array(128).fill(0)
+    const tail = Array<number>(128).fill(0)
     const write = (at: number, text: string, length: number) => {
       const bytes = str(text).slice(0, length)
-      for (let i = 0; i < bytes.length; ++i) tail[at + i] = bytes[i]
+      bytes.forEach((value, i) => {
+        tail[at + i] = value
+      })
     }
     write(0, 'TAG', 3)
     write(3, 'Title', 30)
@@ -192,17 +201,24 @@ describe('FLAC', () => {
       ...be32(24),
       ...be32(0),
       ...be32(4),
-      1, 2, 3, 4,
+      1,
+      2,
+      3,
+      4,
     ]
     const tags = parseFlac(
-      flac(88200, [
-        ['TITLE', 'Song'],
-        ['ARTIST', 'Artist'],
-        ['ALBUM', 'Album'],
-        ['TRACKNUMBER', '3'],
-        ['DATE', '2004-05-06'],
-        ['GENRE', 'Jazz'],
-      ], picture),
+      flac(
+        88200,
+        [
+          ['TITLE', 'Song'],
+          ['ARTIST', 'Artist'],
+          ['ALBUM', 'Album'],
+          ['TRACKNUMBER', '3'],
+          ['DATE', '2004-05-06'],
+          ['GENRE', 'Jazz'],
+        ],
+        picture,
+      ),
     )
     expect(tags.sampleRate).toBe(44100)
     expect(tags.channels).toBe(2)
@@ -223,7 +239,7 @@ describe('WAV', () => {
   it('reads fmt and derives the duration from the data chunk', () => {
     // RIFF chunk sizes are little-endian like every other field.
     const fmt = [...le32(16), 1, 0, 2, 0, ...le32(44100), ...le32(176400), 4, 0, 16, 0]
-    const data = [...le32(352800), ...new Array(64).fill(0)]
+    const data = [...le32(352800), ...Array<number>(64).fill(0)]
     const bytes = [
       ...str('RIFF'),
       ...le32(4 + 8 + fmt.length + 8 + data.length),
@@ -243,15 +259,18 @@ describe('WAV', () => {
 
 describe('Ogg', () => {
   it('reads Vorbis identification and comments, duration from the last page', () => {
-    const idPacket = [1, ...str('vorbis'), ...le32(0), 2, ...le32(48000), ...new Array(16).fill(0)]
+    const idPacket = [1, ...str('vorbis'), ...le32(0), 2, ...le32(48000), ...Array<number>(16).fill(0)]
     const head = u8([
       ...oggPage(0, idPacket, true),
-      ...oggPage(0, vorbisComment([
-        ['TITLE', 'Song'],
-        ['ARTIST', 'Artist'],
-        ['ALBUM', 'Album'],
-        ['TRACKNUMBER', '5'],
-      ])),
+      ...oggPage(
+        0,
+        vorbisComment([
+          ['TITLE', 'Song'],
+          ['ARTIST', 'Artist'],
+          ['ALBUM', 'Album'],
+          ['TRACKNUMBER', '5'],
+        ]),
+      ),
     ])
     const tail = u8(oggPage(96000, [0x01, 0x02]))
     const tags = parseOgg(head, tail)
@@ -279,14 +298,21 @@ describe('Ogg', () => {
 
 describe('MP4', () => {
   it('reads mvhd duration, ilst tags and covr', () => {
-    const mvhd = [0, 0, 0, 0, ...new Array(8).fill(0), ...be32(1000), ...be32(2000)]
+    const mvhd = [0, 0, 0, 0, ...Array<number>(8).fill(0), ...be32(1000), ...be32(2000)]
     const mvhdBox = [...be32(8 + mvhd.length), ...str('mvhd'), ...mvhd]
     // iTunes atom ids carry the 0xA9 byte raw, not its UTF-8 encoding.
     const itunesId = (name: string) => [0xa9, ...str(name)]
     const ilstAtom = (id: number[], payload: number[]) => [
       ...be32(16 + payload.length),
       ...id,
-      0, 0, 0, 0, 0, 0, 0, 0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
       ...payload,
     ]
     const atoms = [
