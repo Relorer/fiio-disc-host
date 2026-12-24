@@ -1,6 +1,7 @@
 # One-command build for the fiio-disc-host MIPS package from Windows.
 #
-# Copies sdk/ + app/ + scripts/ into the WSL2 Ubuntu home directory
+# Copies sdk/ + app/ + scripts/ (plus the prebuilt webapp/dist) into the
+# WSL2 Ubuntu home directory
 # (Linux-native filesystem: the MIPS toolchain is slow over /mnt/c) and runs
 # scripts/build_wsl.sh there. Run after `wsl --install` has completed
 # (possibly after a reboot).
@@ -22,6 +23,10 @@ cd /mnt/c/soft/custom/fiio-disc-host 2>/dev/null || { echo "workspace not found 
 rm -rf ~/fiio-disc-host
 mkdir -p ~/fiio-disc-host
 cp -a sdk app scripts ~/fiio-disc-host/
+if [ -d webapp/dist ]; then
+    mkdir -p ~/fiio-disc-host/webapp
+    cp -a webapp/dist ~/fiio-disc-host/webapp/
+fi
 bash ~/fiio-disc-host/scripts/build_wsl.sh
 '@
 

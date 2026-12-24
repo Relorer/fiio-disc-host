@@ -83,7 +83,7 @@ bool pathutil_resolve(const char *root, const char *vpath, char *out, size_t out
     if (realpath(candidate, resolved))
         return inside(root_real, resolved) && store(resolved, out, out_size);
 
-    /* The target does not exist yet (HTTP PUT / FTP STOR of a new file).
+    /* The target does not exist yet (HTTP PUT of a new file).
      * Walk back to the nearest existing ancestor, make sure it is inside
      * the share and append the missing tail. normalize() already removed
      * every "..", so the tail only adds plain new names. TF cards are

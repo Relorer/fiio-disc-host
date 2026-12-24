@@ -13,6 +13,8 @@
 #     cp -r /mnt/c/soft/custom/fiio-disc-host/sdk \
 #           /mnt/c/soft/custom/fiio-disc-host/app \
 #           /mnt/c/soft/custom/fiio-disc-host/scripts ~/fiio-disc-host/
+#     mkdir -p ~/fiio-disc-host/webapp
+#     cp -r /mnt/c/soft/custom/fiio-disc-host/webapp/dist ~/fiio-disc-host/webapp/
 #     bash ~/fiio-disc-host/scripts/build_wsl.sh
 #   '
 #
@@ -87,6 +89,12 @@ if command -v ldd >/dev/null 2>&1 &&
    ldd "$SDK/toolchain/usr/lib/gcc-cross/mipsel-linux-gnu/8/cc1" 2>/dev/null | grep -q "not found"; then
     sh "$(dirname "$0")/fetch_toolchain_libs.sh" "$ROOT" ||
         echo "WARNING: could not fix toolchain libs automatically; the build may fail." >&2
+fi
+
+if [ ! -d "$ROOT/webapp/dist" ]; then
+    echo "ERROR: webapp/dist missing - the package must carry the web UI." >&2
+    echo "Build it first (Windows side): npm ci && npm run build inside webapp/." >&2
+    exit 1
 fi
 
 make -C "$APP" package

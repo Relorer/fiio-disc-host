@@ -23,8 +23,7 @@
 /* Fonts                                                               */
 /* ------------------------------------------------------------------ */
 
-static lv_font_t *owned_fonts[4];
-static const lv_font_t *font_tiny;
+static lv_font_t *owned_fonts[3];
 static const lv_font_t *font_small;
 static const lv_font_t *font_body;
 static const lv_font_t *font_title;
@@ -50,29 +49,23 @@ static void init_fonts(void)
         owned_fonts[0] = load_ft(path, 12);
         owned_fonts[1] = load_ft(path, 14);
         owned_fonts[2] = load_ft(path, 20);
-        /* 10 px face for the SFTP fingerprint badge: small on purpose, the
-         * built-in montserrat_10 is disabled in lv_conf and the firmware
-         * ships prebuilt LVGL libs, so FreeType renders it from the file. */
-        owned_fonts[3] = load_ft(path, 10);
         /* The preview font may lack some scripts (msyh has no Hangul);
          * chain a secondary face as the LVGL fallback. The firmware font
          * covers every script on its own. */
-        lv_font_t *extra[4] = {0};
+        lv_font_t *extra[3] = {0};
 #ifdef _WIN32
         const char *extra_path = "C:/Windows/Fonts/malgun.ttf";
         if (access(extra_path, R_OK) == 0) {
             extra[0] = load_ft(extra_path, 12);
             extra[1] = load_ft(extra_path, 14);
             extra[2] = load_ft(extra_path, 20);
-            extra[3] = load_ft(extra_path, 10);
         }
 #endif
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < 3; ++i)
             if (owned_fonts[i])
                 owned_fonts[i]->fallback =
                     extra[i] ? extra[i] : &lv_font_montserrat_20;
     }
-    font_tiny = owned_fonts[3] ? owned_fonts[3] : &lv_font_montserrat_12;
     font_small = owned_fonts[0] ? owned_fonts[0] : &lv_font_montserrat_12;
     font_body = owned_fonts[1] ? owned_fonts[1] : &lv_font_montserrat_14;
     font_title = owned_fonts[2] ? owned_fonts[2] : &lv_font_montserrat_20;
@@ -88,12 +81,8 @@ static lv_obj_t *wifi_icon;
 static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
 static lv_obj_t *pin_label;
-static lv_obj_t *carousel_btn, *carousel_btn_label, *carousel_hit;
-static int carousel_which = LINK_HTTP;
 static lv_obj_t *speed_label;
 static lv_obj_t *version_label;
-static lv_obj_t *fingerprint_label, *fingerprint_label2;
-static char shown_fingerprint[64];
 static lv_obj_t *no_ip_group;
 static lv_obj_t *no_ip_glyph;
 static lv_obj_t *no_ip_title;
@@ -119,23 +108,15 @@ static lv_color_t *sad_buffer;
 
 static char current_ip[48];
 static char http_url[96];
-static char ftp_url[96];
-static char smb_url[96];
-static char sftp_url[96];
 /* 192, not 160: gcc's -Wformat-truncation assumes the worst case for every
    %s (creds 95 + host 47 + suffix 11 + prefix), which overflows 160 even
    though the real inputs (PIN <= 64) never come close. */
 static char qr_http_url[192];
-static char qr_ftp_url[192];
-static char qr_smb_url[192];
-static char qr_sftp_url[192];
 /* Tapped on the Wi-Fi row: show the raw IP instead of the mDNS name. */
 static bool show_ip_preferred;
 static int shown_http_port;
-static int shown_ftp_port;
 static bool shown_has_ip;
 static bool shown_http_running = true;
-static bool shown_ftp_running = true;
 static bool servers_failed;
 
 /* Updates screen state (rendered in the updates section below). */
@@ -149,8 +130,6 @@ static bool on_updates_screen;
 static void navigate_back(lv_event_t *event);
 static void update_connection(void);
 static void update_cred_label(void);
-static void carousel_clicked(lv_event_t *event);
-static void update_carousel(void);
 static bool drawer_back_action(void);
 static lv_obj_t *create_back_arrow(lv_obj_t *parent, lv_event_cb_t cb);
 static void updates_open_event(lv_event_t *event);
@@ -219,79 +198,6 @@ static void draw_version(void)
                       COL_EDGE, COL_BG, &lv_font_montserrat_14);
 }
 
-/* Host key fingerprint badge on the left edge, mirroring the version badge
- * on the right: the SSH clients (WinSCP, FileZilla, ssh) show the very same
- * SHA256 string when a connection is first accepted, so the pair can be
- * compared on the spot. The screen is round, so the left margin is a curved
- * band: the glyphs of the outer column (x 27..41) only keep ~180 px of
- * height and the inner one (x 49..63) ~246 px. The string is split 4/11 :
- * 7/11 between the two columns, read left to right, top to bottom, exactly
- * like the client prints it — the outer column starts with the "SHA256:"
- * prefix so the badge and the client prompt match at a glance. The outer,
- * edge-side column stays shorter, so the block narrows towards the edge
- * like a trapezoid and follows the circle instead of poking out of it. The
- * columns sit 2 px apart and each is checked against its band at runtime,
- * so no face can overflow. The 10 px face keeps the badge unobtrusive;
- * 12 px is the fallback. */
-static void draw_fingerprint(void)
-{
-    enum { strip = 20, band_outer = 180, band_inner = 235 };
-    static lv_color_t rotated[band_inner * strip];
-    if (!fingerprint_label || !fingerprint_label2)
-        return;
-    servers_status servers;
-    servers_get_status(&servers);
-    const char *fp = servers.sftp_fingerprint;
-    /* The fingerprint belongs to the SFTP handshake only: it shows while
-     * the carousel selects the SFTP tab and stays away from every other
-     * screen state. */
-    if (carousel_which != LINK_SFTP || !current_ip[0] || !fp[0]) {
-        shown_fingerprint[0] = '\0';
-        lv_obj_add_flag(fingerprint_label, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(fingerprint_label2, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-    if (!strcmp(shown_fingerprint, fp) &&
-        !lv_obj_has_flag(fingerprint_label, LV_OBJ_FLAG_HIDDEN))
-        return;
-    snprintf(shown_fingerprint, sizeof(shown_fingerprint), "%s", fp);
-    const char *colon = strchr(fp, ':');
-    size_t prefix_len = colon ? (size_t)(colon - fp) + 1 : 0;
-    const char *bare = colon ? colon + 1 : fp;
-    size_t length = strlen(bare);
-    size_t outer_base = length * 4 / 11; /* shorter half towards the edge */
-    char first[40], second[40];
-    memcpy(first, fp, prefix_len);
-    memcpy(first + prefix_len, bare, outer_base);
-    first[prefix_len + outer_base] = '\0';
-    memcpy(second, bare + outer_base, length - outer_base);
-    second[length - outer_base] = '\0';
-    const lv_font_t *faces[2] = {font_tiny, &lv_font_montserrat_12};
-    lv_obj_t *columns[2] = {fingerprint_label, fingerprint_label2};
-    int offsets[2] = {-146, -124}; /* canvas centres at x 34 and x 56 */
-    int bands[2] = {band_outer, band_inner};
-    for (int col = 0; col < 2; ++col) {
-        const char *text = col == 0 ? first : second;
-        bool drawn = false;
-        for (int i = 0; i < 2 && !drawn; ++i) {
-            int width = lv_txt_get_width(text, (int)strlen(text), faces[i], 0,
-                                         LV_TEXT_FLAG_NONE) + 4;
-            if (width > bands[col])
-                continue;
-            draw_vertical(columns[col], rotated, width, strip, text, COL_EDGE,
-                          COL_BG, faces[i]);
-            lv_obj_align(columns[col], LV_ALIGN_CENTER, offsets[col], 0);
-            drawn = true;
-        }
-        if (!drawn) {
-            lv_obj_add_flag(fingerprint_label, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(fingerprint_label2, LV_OBJ_FLAG_HIDDEN);
-            return;
-        }
-        lv_obj_clear_flag(columns[col], LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
 static void build_main_screen(void)
 {
     main_screen = new_screen();
@@ -331,14 +237,6 @@ static void build_main_screen(void)
     lv_obj_add_flag(version_label, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(version_label, updates_open_event, LV_EVENT_CLICKED, NULL);
 
-    /* SFTP host key fingerprint on the left edge, mirroring the version
-     * badge; two bottom-to-top columns, painted by draw_fingerprint() once
-     * the server reports it. */
-    fingerprint_label = lv_canvas_create(main_screen);
-    fingerprint_label2 = lv_canvas_create(main_screen);
-    lv_obj_add_flag(fingerprint_label, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(fingerprint_label2, LV_OBJ_FLAG_HIDDEN);
-
     /* QR code, drawn straight on the backdrop (no card, no border). */
     qr_image = lv_img_create(main_screen);
     lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
@@ -358,41 +256,9 @@ static void build_main_screen(void)
     sad_canvas = lv_canvas_create(main_screen);
     lv_obj_add_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
 
-    /* Carousel caption: one pill below the QR naming the transport the
-     * address row and QR currently show; a tap steps through the enabled
-     * transports forever, without animation. The invisible hit zone around
-     * the pill is oversized so the cycle is easy to hit. */
-    carousel_hit = lv_obj_create(main_screen);
-    lv_obj_remove_style_all(carousel_hit);
-    lv_obj_set_size(carousel_hit, 164, 52);
-    lv_obj_set_pos(carousel_hit, 98, 310);
-    lv_obj_clear_flag(carousel_hit, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(carousel_hit, carousel_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_flag(carousel_hit, LV_OBJ_FLAG_HIDDEN);
-    carousel_btn = lv_btn_create(main_screen);
-    lv_obj_set_size(carousel_btn, 92, 26);
-    /* Low on the round screen: the speed row lives between the credential
-     * hint and the pill, and the pill's bottom corners stay inside the
-     * circle (at y 352 the edge reaches x 127..233, the pill 134..226). */
-    lv_obj_set_pos(carousel_btn, 134, 326);
-    lv_obj_set_style_radius(carousel_btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_shadow_width(carousel_btn, 0, 0);
-    lv_obj_set_style_pad_all(carousel_btn, 0, 0);
-    lv_obj_set_style_bg_color(carousel_btn, lv_color_hex(COL_BG), 0);
-    lv_obj_set_style_border_width(carousel_btn, 1, 0);
-    lv_obj_set_style_border_color(carousel_btn, lv_color_hex(COL_STROKE), 0);
-    lv_obj_add_event_cb(carousel_btn, carousel_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_flag(carousel_btn, LV_OBJ_FLAG_HIDDEN);
-    carousel_btn_label = lv_label_create(carousel_btn);
-    lv_label_set_text(carousel_btn_label, "HTTP");
-    lv_obj_set_style_text_font(carousel_btn_label, font_small, 0);
-    lv_obj_set_style_text_color(carousel_btn_label, lv_color_hex(COL_TEXT), 0);
-    lv_obj_center(carousel_btn_label);
-    update_carousel();
-
     /* Live transfer speed (hidden while nothing flows): one step below the
-     * credential hint and one step above the carousel pill, in the 12 px
-     * face so all three rows fit between the QR and the round edge. */
+     * credential hint, in the 12 px face so the rows fit between the QR and
+     * the round edge. */
     speed_label = lv_label_create(main_screen);
     lv_label_set_text(speed_label, "");
     lv_obj_set_style_text_font(speed_label, &lv_font_montserrat_12, 0);
@@ -507,133 +373,10 @@ static void qr_refresh(const char *url)
     lv_obj_invalidate(qr_image);
 }
 
-/* Paints the HTTP/FTP pills: the selected one gets the yellow fill; a pill
- * for a server the user switched off reads dimmed. */
-/* ------------------------------------------------------------------ */
-/* Main-screen carousel                                                */
-/* ------------------------------------------------------------------ */
-
-/* The address row and the QR follow the transport selected here. Only the
- * transports the user left on are part of the cycle; a tap steps to the
- * next one (wrapping forever) with no animation. */
-
-static const int carousel_order[4] = {LINK_HTTP, LINK_FTP, LINK_SMB, LINK_SFTP};
-
-static const char *carousel_text(int which)
-{
-    switch (which) {
-    case LINK_HTTP: return "HTTP";
-    case LINK_FTP:  return "FTP";
-    case LINK_SMB:  return "SMB";
-    case LINK_SFTP: return "SFTP";
-    default:        return "";
-    }
-}
-
-static const char *carousel_url(int which)
-{
-    switch (which) {
-    case LINK_HTTP: return http_url;
-    case LINK_FTP:  return ftp_url;
-    case LINK_SMB:  return smb_url;
-    case LINK_SFTP: return sftp_url;
-    default:        return "";
-    }
-}
-
-static const char *carousel_qr_url(int which)
-{
-    switch (which) {
-    case LINK_HTTP: return qr_http_url;
-    case LINK_FTP:  return qr_ftp_url;
-    case LINK_SMB:  return qr_smb_url;
-    case LINK_SFTP: return qr_sftp_url;
-    default:        return "";
-    }
-}
-
-static const char *carousel_fail_text(int which)
-{
-    switch (which) {
-    case LINK_HTTP: return T(HTTP_START_FAILED);
-    case LINK_FTP:  return T(FTP_START_FAILED);
-    case LINK_SMB:  return T(SMB_START_FAILED);
-    case LINK_SFTP: return T(SFTP_START_FAILED);
-    default:        return T(SERVERS_STOPPED);
-    }
-}
-
-static bool carousel_is_running(const servers_status *servers)
-{
-    switch (carousel_which) {
-    case LINK_HTTP: return servers->http_running;
-    case LINK_FTP:  return servers->ftp_running;
-    case LINK_SMB:  return servers->smb_running;
-    case LINK_SFTP: return servers->sftp_running;
-    default:        return false;
-    }
-}
-
-/* Keeps the selection on a transport that is still enabled; -1 when every
- * transport is off. Runs on every tick, so a toggle in the drawer takes
- * effect immediately. */
-static void carousel_clamp(void)
-{
-    if (carousel_which >= 0 && link_settings_enabled(carousel_which))
-        return;
-    carousel_which = -1;
-    for (int i = 0; i < 4; ++i) {
-        if (link_settings_enabled(carousel_order[i])) {
-            carousel_which = carousel_order[i];
-            return;
-        }
-    }
-}
-
-static int carousel_next(int which)
-{
-    int from = -1;
-    for (int i = 0; i < 4; ++i)
-        if (carousel_order[i] == which)
-            from = i;
-    for (int step = 1; step <= 4; ++step) {
-        int cand = carousel_order[(from + step) % 4];
-        if (link_settings_enabled(cand))
-            return cand;
-    }
-    return which;
-}
-
 /* A standard port is implicit in every client, so it stays out of the URL. */
 static void url_port(char *out, size_t out_size, int port, int standard)
 {
     snprintf(out, out_size, port == standard ? "" : ":%d", port);
-}
-
-static void update_carousel(void)
-{
-    bool visible = current_ip[0] != '\0' && carousel_which >= 0;
-    if (carousel_hit) {
-        if (visible)
-            lv_obj_clear_flag(carousel_hit, LV_OBJ_FLAG_HIDDEN);
-        else
-            lv_obj_add_flag(carousel_hit, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (!carousel_btn)
-        return;
-    if (!visible) {
-        lv_obj_add_flag(carousel_btn, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-    lv_obj_clear_flag(carousel_btn, LV_OBJ_FLAG_HIDDEN);
-    servers_status servers;
-    servers_get_status(&servers);
-    const char *text = carousel_text(carousel_which);
-    if (strcmp(lv_label_get_text(carousel_btn_label), text) != 0)
-        lv_label_set_text(carousel_btn_label, text);
-    lv_obj_set_style_text_color(carousel_btn_label,
-                                lv_color_hex(carousel_is_running(&servers)
-                                                 ? COL_TEXT : COL_EDGE), 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -708,14 +451,14 @@ static void sad_refresh(void)
     lv_obj_invalidate(sad_canvas);
 }
 
-/* Shows the QR of whichever transport the carousel selects. Re-encodes only
- * when the address actually changed: update_connection() runs every second
- * and a full QR encode + blit each tick janks the drawer animation and taps. */
+/* Shows the HTTP address as a QR code. Re-encodes only when the address
+ * actually changed: update_connection() runs every second and a full QR
+ * encode + blit each tick janks the drawer animation and taps. */
 static char shown_qr_url[192];
 
 static void refresh_qr(void)
 {
-    if (!current_ip[0] || carousel_which < 0) {
+    if (!current_ip[0]) {
         qr_hide();
         sad_hide();
         shown_qr_url[0] = '\0';
@@ -723,9 +466,9 @@ static void refresh_qr(void)
     }
     servers_status servers;
     servers_get_status(&servers);
-    if (carousel_is_running(&servers)) {
+    if (servers.http_running) {
         sad_hide();
-        const char *url = carousel_qr_url(carousel_which);
+        const char *url = qr_http_url;
         if (shown_qr_url[0] && !strcmp(shown_qr_url, url) &&
             !lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN))
             return;
@@ -738,38 +481,24 @@ static void refresh_qr(void)
     }
 }
 
-/* Repaints the top link row for the carousel's transport: its address in
- * black while the server runs, or the failure notice. */
+/* Repaints the top link row: the HTTP address in black while the server
+ * runs, or the failure notice. */
 static void update_link_label(void)
 {
     servers_status servers;
     servers_get_status(&servers);
-    if (carousel_which < 0) {
+    if (!link_settings_enabled(LINK_HTTP)) {
         lv_label_set_text(wifi_text, T(SERVERS_STOPPED));
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
         return;
     }
-    if (carousel_is_running(&servers)) {
-        lv_label_set_text(wifi_text, carousel_url(carousel_which));
+    if (servers.http_running) {
+        lv_label_set_text(wifi_text, http_url);
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_TEXT), 0);
     } else {
-        lv_label_set_text(wifi_text, carousel_fail_text(carousel_which));
+        lv_label_set_text(wifi_text, T(HTTP_START_FAILED));
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_WARN), 0);
     }
-}
-
-static void carousel_clicked(lv_event_t *event)
-{
-    (void)event;
-    int next = carousel_next(carousel_which);
-    if (next == carousel_which)
-        return;
-    carousel_which = next;
-    update_carousel();
-    update_link_label();
-    update_cred_label();
-    draw_fingerprint();
-    refresh_qr();
 }
 
 /* ------------------------------------------------------------------ */
@@ -788,32 +517,17 @@ static void format_rate(double bytes_per_second, char *out, size_t out_size)
         snprintf(out, out_size, "%.2f GB/s", bytes_per_second / (1024.0 * 1024.0 * 1024.0));
 }
 
-/* One-line credential hint under the QR, following the selected transport:
- * SFTP always shows its login and password (the server demands them even
- * with the require-password switch off); HTTP, FTP and SMB show the pair
- * only while the password is required — a guest share needs nothing typed,
- * so there is no hint for it. Hidden whenever there is nothing to
- * type or no address yet. */
+/* One-line credential hint under the QR: the access password while it is
+ * required — a guest share needs nothing typed, so there is no hint for it.
+ * Hidden whenever there is nothing to type or no address yet. */
 static void update_cred_label(void)
 {
     char text[160];
     const char *secret = access_secret();
     text[0] = '\0';
-    bool show = current_ip[0] != '\0' && carousel_which >= 0;
-    switch (carousel_which) {
-    case LINK_SFTP:
-        if (*secret)
-            snprintf(text, sizeof(text), "fiio / %s", secret);
-        break;
-    case LINK_SMB:
-        if (access_required() && *secret)
-            snprintf(text, sizeof(text), "fiio / %s", secret);
-        break;
-    default: /* HTTP, FTP */
-        if (access_required() && *secret)
-            snprintf(text, sizeof(text), "%s", secret);
-        break;
-    }
+    bool show = current_ip[0] != '\0';
+    if (access_required() && *secret)
+        snprintf(text, sizeof(text), "%s", secret);
     if (!show || !text[0]) {
         lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -833,15 +547,10 @@ static void update_connection(void)
 
     shown_has_ip = has_ip;
     shown_http_running = servers.http_running;
-    shown_ftp_running = servers.ftp_running;
-    /* A transport the user switched off is not a failure. */
-    servers_failed = (servers.http_enabled && !servers.http_running) ||
-                     (servers.ftp_enabled && !servers.ftp_running) ||
-                     (servers.smb_enabled && !servers.smb_running) ||
-                     (servers.sftp_enabled && !servers.sftp_running);
+    /* A server the user switched off is not a failure. */
+    servers_failed = servers.http_enabled && !servers.http_running;
 
     snprintf(current_ip, sizeof(current_ip), "%s", has_ip ? ip : "");
-    carousel_clamp();
     if (has_ip) {
         /* The mDNS name is the default address; tapping the Wi-Fi row shows
          * the raw IP instead (and back). */
@@ -849,42 +558,22 @@ static void update_connection(void)
                                ? "fiio-host.local"
                                : ip;
         int http_port = servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT;
-        int ftp_port = servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT;
-        int sftp_port = servers.sftp_running ? servers.sftp_port : DEFAULT_SFTP_PORT;
         /* The QR embeds the access credentials as pin:SECRET@ (Basic-auth
          * userinfo) so a scan signs in without a password prompt; the server
-         * checks the password half of the header. SFTP is the exception: its
-         * clients always ask for a login and a password, so the fiio:SECRET@
-         * pair goes into its QR (and under it) unconditionally. A standard
-         * port (80, 21, 22) is implicit for every client, so it stays out
-         * of the URLs. */
+         * checks the password half of the header. A standard port (80) is
+         * implicit for every client, so it stays out of the URLs. */
         const char *secret = access_secret();
         char creds[96] = "";
         if (access_required() && *secret)
             snprintf(creds, sizeof(creds), "pin:%s@", secret);
-        char sftp_creds[96] = "";
-        if (*secret)
-            snprintf(sftp_creds, sizeof(sftp_creds), "fiio:%s@", secret);
-        char http_suffix[12], ftp_suffix[12], sftp_suffix[12];
+        char http_suffix[12];
         url_port(http_suffix, sizeof(http_suffix), http_port, 80);
-        url_port(ftp_suffix, sizeof(ftp_suffix), ftp_port, 21);
-        url_port(sftp_suffix, sizeof(sftp_suffix), sftp_port, 22);
         snprintf(http_url, sizeof(http_url), "http://%s%s", host, http_suffix);
-        snprintf(ftp_url, sizeof(ftp_url), "ftp://%s%s", host, ftp_suffix);
-        snprintf(sftp_url, sizeof(sftp_url), "sftp://%s%s", host, sftp_suffix);
-        snprintf(smb_url, sizeof(smb_url), "smb://%s/fiio", host);
         snprintf(qr_http_url, sizeof(qr_http_url), "http://%s%s%s", creds, host,
                  http_suffix);
-        snprintf(qr_ftp_url, sizeof(qr_ftp_url), "ftp://%s%s%s", creds, host,
-                 ftp_suffix);
-        snprintf(qr_sftp_url, sizeof(qr_sftp_url), "sftp://%s%s%s", sftp_creds,
-                 host, sftp_suffix);
-        snprintf(qr_smb_url, sizeof(qr_smb_url), "smb://%s%s/fiio", creds, host);
     }
     update_cred_label();
-    draw_fingerprint();
     shown_http_port = servers.http_port;
-    shown_ftp_port = servers.ftp_port;
 
     /* Wi-Fi row. */
     uint32_t icon_color = COL_MUTED;
@@ -901,11 +590,10 @@ static void update_connection(void)
     }
 
     /* Body layout switches between the QR view and the "connect first"
-     * view; refresh_qr() below paints the QR the carousel selects. */
+     * view; refresh_qr() below paints the QR of the HTTP address. */
     if (has_ip) {
         lv_obj_add_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
-        update_carousel();
         /* The host can change without the IP (mDNS toggle), so repaint the
          * address row on every tick. */
         update_link_label();
@@ -913,19 +601,13 @@ static void update_connection(void)
     } else {
         lv_obj_clear_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
-        update_carousel();
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
         sad_hide();
         char note[224];
-        bool none_enabled = !servers.http_enabled && !servers.ftp_enabled &&
-                            !servers.smb_enabled && !servers.sftp_enabled;
-        if (none_enabled)
+        if (!servers.http_enabled)
             snprintf(note, sizeof(note), "%s", T(SERVERS_STOPPED));
         else if (servers.error[0])
             snprintf(note, sizeof(note), "%s", servers.error);
-        else if (servers.http_running && servers.ftp_running)
-            snprintf(note, sizeof(note), T(SERVERS_READY), servers.http_port,
-                     servers.ftp_port);
         else if (servers.http_running)
             snprintf(note, sizeof(note), T(SERVERS_READY_HTTP), servers.http_port);
         else
@@ -1007,7 +689,6 @@ static lv_obj_t *drawer_links_view, *drawer_access_view, *drawer_pin_view;
 static lv_obj_t *drawer_language_label, *drawer_layouts_label, *drawer_links_label,
               *drawer_access_label;
 static lv_obj_t *drawer_require_card, *drawer_require_label;
-static lv_obj_t *drawer_sftp_hint;
 static lv_obj_t *drawer_pin_card, *drawer_pin_value, *drawer_pin_title_label,
               *drawer_pin_save_label;
 static lv_obj_t *drawer_pin_field, *drawer_pin_status;
@@ -1183,12 +864,6 @@ static const char *link_setting_text(int which)
     switch (which) {
     case LINK_HTTP:
         return T(HTTP_SERVER);
-    case LINK_FTP:
-        return T(FTP_SERVER);
-    case LINK_SMB:
-        return T(SMB_SERVER);
-    case LINK_SFTP:
-        return T(SFTP_SERVER);
     default:
         return T(LAN_DISCOVERY);
     }
@@ -1235,18 +910,9 @@ static void update_drawer_links(void)
         }
         if (drawer_link_desc[i]) {
             char desc[128];
-            if (i == LINK_FTP)
-                snprintf(desc, sizeof(desc), T(FTP_SERVER_DESC),
-                         servers.ftp_running ? servers.ftp_port : DEFAULT_FTP_PORT);
-            else if (i == LINK_HTTP)
+            if (i == LINK_HTTP)
                 snprintf(desc, sizeof(desc), T(HTTP_SERVER_DESC),
                          servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT);
-            else if (i == LINK_SMB)
-                snprintf(desc, sizeof(desc), T(SMB_SERVER_DESC),
-                         servers.smb_running ? servers.smb_port : DEFAULT_SMB_PORT);
-            else if (i == LINK_SFTP)
-                snprintf(desc, sizeof(desc), T(SFTP_SERVER_DESC),
-                         servers.sftp_running ? servers.sftp_port : DEFAULT_SFTP_PORT);
             else
                 snprintf(desc, sizeof(desc), "%s", T(LAN_DISCOVERY_DESC));
             lv_label_set_text(drawer_link_desc[i], desc);
@@ -1287,8 +953,6 @@ static void drawer_refresh_language(void)
         fit_label_font(drawer_access_label, T(ACCESS), font_body, font_small, 244);
     if (drawer_require_label)
         lv_label_set_text(drawer_require_label, T(REQUIRE_PASSWORD));
-    if (drawer_sftp_hint)
-        lv_label_set_text(drawer_sftp_hint, T(SFTP_ALWAYS_HINT));
     if (drawer_pin_title_label)
         lv_label_set_text(drawer_pin_title_label, T(PIN_CODE));
     if (drawer_pin_save_label)
@@ -1507,15 +1171,6 @@ static void drawer_link_clicked(lv_event_t *e)
     case LINK_HTTP:
         servers_set_http_enabled(on);
         break;
-    case LINK_FTP:
-        servers_set_ftp_enabled(on);
-        break;
-    case LINK_SMB:
-        servers_set_smb_enabled(on);
-        break;
-    case LINK_SFTP:
-        servers_set_sftp_enabled(on);
-        break;
     default:
         mdns_set_enabled(on);
         break;
@@ -1568,9 +1223,8 @@ static lv_obj_t *drawer_link_card(lv_obj_t *parent, lv_coord_t y, int which)
 {
     lv_obj_t *card = lv_btn_create(parent);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    /* The four server transports share the drawer (LAN discovery is the
-     * vertical badge beside them), so the cards stay tighter than the
-     * two-card access view above. */
+    /* The server card shares the drawer with the LAN discovery badge
+     * beside it. */
     lv_obj_set_size(card, 264, 48);
     lv_obj_set_pos(card, 48, y);
     lv_obj_set_style_radius(card, 18, 0);
@@ -1706,8 +1360,8 @@ static void build_drawer(void)
     lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_links_view = drawer_view_container(drawer_panel);
-    /* Four server cards; LAN discovery moved out to the vertical badge on
-     * the right edge so the whole list fits one screen with room to spare. */
+    /* One server card; LAN discovery lives on the vertical badge at the
+     * right edge, so the whole list fits one screen with room to spare. */
     int card_y = 64;
     for (int i = 0; i < LINK_COUNT; ++i) {
         if (i == LINK_MDNS)
@@ -1773,16 +1427,6 @@ static void build_drawer(void)
     lv_obj_set_style_text_font(drawer_pin_value, font_small, 0);
     lv_obj_set_style_text_color(drawer_pin_value, lv_color_hex(COL_MUTED), 0);
     lv_obj_align(drawer_pin_value, LV_ALIGN_BOTTOM_MID, 0, -10);
-    /* The switch above only guards HTTP, FTP and SMB: SFTP clients always
-     * ask for a login and a password, so the section says so. */
-    drawer_sftp_hint = lv_label_create(drawer_access_view);
-    lv_label_set_text(drawer_sftp_hint, "");
-    lv_obj_set_width(drawer_sftp_hint, 244);
-    lv_label_set_long_mode(drawer_sftp_hint, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(drawer_sftp_hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(drawer_sftp_hint, font_small, 0);
-    lv_obj_set_style_text_color(drawer_sftp_hint, lv_color_hex(COL_MUTED), 0);
-    lv_obj_set_pos(drawer_sftp_hint, 58, 224);
     lv_obj_add_flag(drawer_access_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_pin_view = drawer_view_container(drawer_panel);

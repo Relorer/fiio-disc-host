@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Host-side tests for http_server.c / ftp_server.c / pathutil.c.
+# Host-side tests for http_server.c / ws_server.c / pathutil.c.
 # Compiles the servers natively (x86_64), starts them against a temporary
-# share, and exercises them with curl and python3 ftplib.
+# share plus a fake web root, and exercises them with curl and python3.
 #
 # Usage (from WSL):  bash scripts/tests/run_server_tests.sh
 set -u
@@ -9,8 +9,9 @@ cd "$(dirname "$0")/../.."
 ROOT_DIR="$PWD"
 
 HTTP_PORT=${HTTP_PORT:-18080}
-FTP_PORT=${FTP_PORT:-18021}
 SHARE=$(mktemp -d /tmp/fiio-share-XXXXXX)
+WEB=/tmp/sdcard/apps/fiio-disc-host/web
+DATA=/tmp/sdcard/apps/fiio-disc-host/data
 BIN=$ROOT_DIR/build/test_servers
 LOG=$ROOT_DIR/build/test_servers.log
 
@@ -23,7 +24,7 @@ bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 cleanup() {
     [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null
     wait "$SERVER_PID" 2>/dev/null
-    rm -rf "$SHARE"
+    rm -rf "$SHARE" "$WEB" "$DATA"
 }
 trap cleanup EXIT
 
@@ -32,24 +33,28 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread \
     -I "$ROOT_DIR/app/src" \
     "$ROOT_DIR/scripts/tests/test_servers.c" \
     "$ROOT_DIR/app/src/http_server.c" \
-    "$ROOT_DIR/app/src/ftp_server.c" \
+    "$ROOT_DIR/app/src/ws_server.c" \
     "$ROOT_DIR/app/src/pathutil.c" \
     "$ROOT_DIR/app/src/transfer_stats.c" \
     "$ROOT_DIR/app/src/link_settings.c" \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
 echo "== fixtures =="
-mkdir -p "$SHARE/Music/Sub"
+mkdir -p "$SHARE/Music/Sub" "$DATA" "$WEB/assets"
 # The access password stays off for the main phase; the auth phase below
 # switches it on and restarts the server.
-mkdir -p /tmp/sdcard/apps/fiio-disc-host/data
-printf 'http=1\nftp=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
+printf 'http=1\nmdns=0\npin_on=0\n' > "$DATA/link_settings"
+# A tiny stand-in for the packaged Disc Player web UI.
+printf '<!doctype html><html><head><title>Disc Player</title></head>' \
+    > "$WEB/index.html"
+printf 'console.log("spa asset");\n' > "$WEB/assets/app.js"
 printf 'hello fiio disc\n'            > "$SHARE/hello.txt"
 head -c 1048576 /dev/urandom          > "$SHARE/big.bin"
 printf 'sub file\n'                   > "$SHARE/Music/Sub/track.txt"
+printf 'hidden\n'                     > "$SHARE/.hidden-file"
 
-echo "== start servers =="
-"$BIN" "$SHARE" "$HTTP_PORT" "$FTP_PORT" > "$LOG" 2>&1 &
+echo "== start server =="
+"$BIN" "$SHARE" "$HTTP_PORT" > "$LOG" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 50); do
     grep -q READY "$LOG" && break
@@ -63,160 +68,231 @@ fi
 
 H="http://127.0.0.1:$HTTP_PORT"
 
-echo "== http: directory listing =="
+echo "== http: web UI at the root =="
 BODY=$(curl -s "$H/")
+echo "$BODY" | grep -q "Disc Player"      && ok "GET / serves the SPA"           || bad "GET / serves the SPA"
+BODY=$(curl -s "$H/index.html")
+echo "$BODY" | grep -q "Disc Player"      && ok "GET /index.html serves the SPA" || bad "GET /index.html serves the SPA"
+curl -s "$H/assets/app.js" | grep -q "spa asset" && ok "static asset served"     || bad "static asset served"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/no-such-asset.js")
+[ "$CODE" = "404" ] && ok "404 for missing asset" || bad "missing asset (got $CODE)"
+
+echo "== http: /files listing =="
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/files")
+[ "$CODE" = "301" ] && ok "GET /files redirects to /files/" || bad "GET /files redirect (got $CODE)"
+LOC=$(curl -s -I "$H/files" | tr -d '\r' | awk 'tolower($1)=="location:"{print $2}')
+[ "$LOC" = "/files/" ] && ok "redirect target /files/" || bad "redirect target (got $LOC)"
+BODY=$(curl -s "$H/files/")
 echo "$BODY" | grep -q "hello.txt"        && ok "listing shows hello.txt"        || bad "listing shows hello.txt"
 echo "$BODY" | grep -q "Music"            && ok "listing shows Music dir"        || bad "listing shows Music dir"
+echo "$BODY" | grep -q ".hidden-file"     && bad "listing leaks dot file"        || ok "dot files hidden from listing"
 echo "$BODY" | grep -qi "<html"           && ok "listing is html"                || bad "listing is html"
+BODY=$(curl -s "$H/files/Music/")
+echo "$BODY" | grep -q "Sub"              && ok "subfolder listing works"        || bad "subfolder listing"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/files/Music")
+[ "$CODE" = "301" ]                       && ok "folder redirect adds slash"     || bad "folder redirect (got $CODE)"
 
-echo "== http: GET / HEAD / Range =="
-curl -s "$H/hello.txt" | grep -q "hello fiio disc" && ok "GET file"             || bad "GET file"
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -I "$H/hello.txt")
+echo "== http: GET / HEAD / Range under /files =="
+curl -s "$H/files/hello.txt" | grep -q "hello fiio disc" && ok "GET file"        || bad "GET file"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -I "$H/files/hello.txt")
 [ "$CODE" = "200" ]                            && ok "HEAD 200"                 || bad "HEAD 200 (got $CODE)"
-LEN=$(curl -s -I "$H/hello.txt" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2}')
+LEN=$(curl -s -I "$H/files/hello.txt" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2}')
 [ "$LEN" = "16" ]                              && ok "HEAD content-length=16"   || bad "HEAD content-length (got $LEN)"
-RANGE=$(curl -s -r 6-9 "$H/hello.txt")
+RANGE=$(curl -s -r 6-9 "$H/files/hello.txt")
 [ "$RANGE" = "fiio" ]                          && ok "Range bytes=6-9"          || bad "Range (got '$RANGE')"
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -r 9999999- "$H/hello.txt")
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -r 9999999- "$H/files/hello.txt")
 [ "$CODE" = "416" ]                            && ok "unsatisfiable Range 416"  || bad "Range 416 (got $CODE)"
 
-echo "== http: PUT / GET roundtrip =="
-curl -s -X PUT --data-binary "uploaded via curl" "$H/uploaded.txt" > /dev/null
+echo "== http: PUT / DELETE under /files =="
+curl -s -X PUT --data-binary "uploaded via curl" "$H/files/uploaded.txt" > /dev/null
 grep -q "uploaded via curl" "$SHARE/uploaded.txt" && ok "PUT writes file"      || bad "PUT writes file"
-curl -s "$H/uploaded.txt" | grep -q "uploaded via curl" && ok "GET uploaded"   || bad "GET uploaded"
-
-echo "== http: MKCOL / DELETE =="
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -X MKCOL "$H/NewDir/")
-[ "$CODE" = "201" ] && ok "MKCOL 201"                    || bad "MKCOL (got $CODE)"
-[ -d "$SHARE/NewDir" ] && ok "MKCOL created directory"   || bad "MKCOL created directory"
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$H/uploaded.txt")
+curl -s "$H/files/uploaded.txt" | grep -q "uploaded via curl" && ok "GET uploaded" || bad "GET uploaded"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$H/files/uploaded.txt")
 { [ "$CODE" = "200" ] || [ "$CODE" = "204" ]; } && ok "DELETE file $CODE"      || bad "DELETE file (got $CODE)"
 [ ! -e "$SHARE/uploaded.txt" ] && ok "DELETE removed file" || bad "DELETE removed file"
 
+echo "== http: MKCOL under /files =="
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X MKCOL "$H/files/NewDir/")
+[ "$CODE" = "201" ] && ok "MKCOL 201"                    || bad "MKCOL (got $CODE)"
+[ -d "$SHARE/NewDir" ] && ok "MKCOL created directory"   || bad "MKCOL created directory"
+
 echo "== http: traversal blocked =="
-CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H/../../etc/passwd")
-[ "$CODE" = "403" ] || [ "$CODE" = "404" ] || [ "$CODE" = "400" ] && ok "traversal rejected ($CODE)" || bad "traversal (got $CODE)"
-CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H/%2e%2e/%2e%2e/etc/passwd")
-[ "$CODE" = "403" ] || [ "$CODE" = "404" ] || [ "$CODE" = "400" ] && ok "encoded traversal rejected ($CODE)" || bad "encoded traversal (got $CODE)"
+CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H/files/../../etc/passwd")
+{ [ "$CODE" = "403" ] || [ "$CODE" = "404" ] || [ "$CODE" = "400" ]; } \
+    && ok "traversal rejected ($CODE)" || bad "traversal (got $CODE)"
+CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H/files/%2e%2e/%2e%2e/etc/passwd")
+{ [ "$CODE" = "403" ] || [ "$CODE" = "404" ] || [ "$CODE" = "400" ]; } \
+    && ok "encoded traversal rejected ($CODE)" || bad "encoded traversal (got $CODE)"
 
 echo "== http: 404 =="
-CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/no-such-file.txt")
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/files/no-such-file.txt")
 [ "$CODE" = "404" ] && ok "404 for missing file" || bad "404 (got $CODE)"
 
-echo "== ftp =="
-python3 - "$FTP_PORT" "$SHARE" <<'PYEOF'
-import ftplib, io, os, sys
+echo "== http: /api/manifest =="
+python3 - "$H" <<'PYEOF'
+import json, sys, urllib.request
 
-port = int(sys.argv[1])
-share = sys.argv[2]
+base = sys.argv[1]
+with urllib.request.urlopen(base + "/api/manifest") as r:
+    data = json.load(r)
+
 results = []
-
 def check(name, cond):
     results.append((name, bool(cond)))
 
-ftp = ftplib.FTP()
-ftp.connect("127.0.0.1", port, timeout=10)
-resp = ftp.login("user", "pass")   # any credentials accepted
-check("login 2xx", resp.startswith("2"))
-
-listing = []
-ftp.retrlines("LIST", listing.append)
-check("LIST shows hello.txt", any("hello.txt" in l for l in listing))
-
-buf = io.BytesIO()
-ftp.retrbinary("RETR /hello.txt", buf.write)
-check("RETR content", buf.getvalue() == b"hello fiio disc\n")
-
-ftp.storbinary("STOR /via-ftp.txt", io.BytesIO(b"written over ftp\n"))
-check("STOR wrote file", open(os.path.join(share, "via-ftp.txt"), "rb").read() == b"written over ftp\n")
-
-check("SIZE", ftp.size("/hello.txt") == 16)
-mdtm = ftp.sendcmd("MDTM /hello.txt")
-check("MDTM 213 response", mdtm.startswith("213 "))
-
-ftp.mkd("/FtpDir")
-check("MKD", os.path.isdir(os.path.join(share, "FtpDir")))
-ftp.rmd("/FtpDir")
-check("RMD", not os.path.exists(os.path.join(share, "FtpDir")))
-
-ftp.rename("/via-ftp.txt", "/renamed.txt")
-check("RNFR/RNTO", os.path.exists(os.path.join(share, "renamed.txt"))
-                   and not os.path.exists(os.path.join(share, "via-ftp.txt")))
-
-ftp.delete("/renamed.txt")
-check("DELE", not os.path.exists(os.path.join(share, "renamed.txt")))
-
-nlst = []
-ftp.retrlines("NLST /Music", nlst.append)
-check("NLST /Music", "Sub" in nlst)
-
-mlsd = []
-ftp.retrlines("MLSD", mlsd.append)
-check("MLSD works", len(mlsd) > 0)
-
-# Windows shell pattern: CWD into a folder, then LIST with NO argument must
-# list that folder (not the share root). Regression for the Explorer bug
-# where every subfolder showed the root contents.
-ftp.sendcmd("CWD /Music")
-sub = []
-ftp.retrlines("LIST", sub.append)
-check("bare LIST after CWD lists cwd",
-      any("Sub" in l for l in sub) and not any("hello.txt" in l for l in sub))
-sub2 = []
-ftp.retrlines("NLST", sub2.append)
-check("bare NLST after CWD lists cwd", sub2 == ["Sub"])
-ftp.sendcmd("CDUP")
-
-opts = ftp.sendcmd("OPTS UTF8 ON")
-check("OPTS UTF8 ON accepted", opts.startswith("2"))
-
-# traversal must not escape the root
-try:
-    listing = []
-    ftp.retrlines("LIST /../../etc", listing.append)
-    check("traversal contained", not any("passwd" in l for l in listing))
-except ftplib.Error:
-    check("traversal contained", True)
-
-ftp.quit()
+check("root is /", data.get("root") == "/")
+check("truncated false", data.get("truncated") is False)
+entries = data.get("entries", [])
+paths = {e["path"] for e in entries}
+check("hello.txt present", "/hello.txt" in paths)
+check("Music dir present", "/Music" in paths)
+check("nested file present", "/Music/Sub/track.txt" in paths)
+check("dot files skipped", not any(p.split("/")[-1].startswith(".") for p in paths))
+hello = next(e for e in entries if e["path"] == "/hello.txt")
+check("hello.txt is_file", hello["is_dir"] == 0 and hello["size"] == 16)
+music = next(e for e in entries if e["path"] == "/Music")
+check("Music is_dir", music["is_dir"] == 1)
+check("mtime present", isinstance(hello.get("mtime"), int))
 
 failed = [n for n, okk in results if not okk]
 for n, okk in results:
-    print(("  ok   " if okk else "  FAIL ") + "ftp: " + n)
+    print(("  ok   " if okk else "  FAIL ") + "manifest: " + n)
+sys.exit(1 if failed else 0)
+PYEOF
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
+echo "== http: gateway websocket handshake =="
+python3 - "$HTTP_PORT" <<'PYEOF'
+import base64, hashlib, socket, struct, sys
+
+port = int(sys.argv[1])
+results = []
+def check(name, cond):
+    results.append((name, bool(cond)))
+
+def recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError
+        buf += chunk
+    return buf
+
+def read_frame(sock):
+    head = recv_exact(sock, 2)
+    length = head[1] & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", recv_exact(sock, 2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", recv_exact(sock, 8))[0]
+    return recv_exact(sock, length).decode()
+
+def send_record(sock, tag, payload=""):
+    # Client frames must be masked (RFC6455 5.1).
+    body = (tag + "%04X" % (8 + len(payload)) + payload).encode()
+    mask = b"\x01\x02\x03\x04"
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(body))
+    sock.sendall(bytes([0x81, 0x80 | len(body)]) + mask + masked)
+
+sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+key = "dGhlIHNhbXBsZSBub25jZQ=="
+sock.sendall(
+    ("GET /api/websocket HTTP/1.1\r\n"
+     "Host: 127.0.0.1\r\n"
+     "Upgrade: websocket\r\n"
+     "Connection: Upgrade\r\n"
+     f"Sec-WebSocket-Key: {key}\r\n"
+     "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+
+head = b""
+while b"\r\n\r\n" not in head:
+    head += sock.recv(1)
+status, _, headers = head.partition(b"\r\n")
+check("101 Switching Protocols", b"101" in status)
+expected = base64.b64encode(
+    hashlib.sha1(key.encode() + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()
+).decode()
+check("Sec-WebSocket-Accept correct",
+      expected.lower() in headers.decode().lower())
+
+send_record(sock, "0599", "0000")
+check("0599 answered with a599", read_frame(sock).startswith("a599"))
+send_record(sock, "0501", "")
+check("0501 answered with device facts", "soc_version" in read_frame(sock))
+send_record(sock, "0105", "")
+check("0105 answered with a102", read_frame(sock).startswith("a102"))
+send_record(sock, "0202", "")
+check("0202 answered with a202", read_frame(sock).startswith("a202"))
+send_record(sock, "9999", "")   # unknown read: ignored, socket stays alive
+send_record(sock, "0599", "0000")
+check("unknown reads do not kill the session", read_frame(sock).startswith("a599"))
+
+# Close politely and make sure the owner slot is released.
+sock.sendall(bytes([0x88, 0x80, 0, 0, 0, 0]) )
+sock.close()
+
+sock2 = socket.create_connection(("127.0.0.1", port), timeout=10)
+sock2.sendall(
+    ("GET /api/websocket HTTP/1.1\r\n"
+     "Host: 127.0.0.1\r\n"
+     "Upgrade: websocket\r\n"
+     "Connection: Upgrade\r\n"
+     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+     "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+head2 = b""
+while b"\r\n\r\n" not in head2:
+    head2 += sock2.recv(1)
+check("owner slot released after close", b"101" in head2.partition(b"\r\n")[0])
+sock2.close()
+
+failed = [n for n, okk in results if not okk]
+for n, okk in results:
+    print(("  ok   " if okk else "  FAIL ") + "ws: " + n)
 sys.exit(1 if failed else 0)
 PYEOF
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
 echo "== auth phase =="
-printf 'http=1\nftp=1\nmdns=0\npin_on=1\npin=4321\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
+printf 'http=1\nmdns=0\npin_on=1\npin=4321\n' > "$DATA/link_settings"
 kill "$SERVER_PID" 2>/dev/null
 wait "$SERVER_PID" 2>/dev/null
-"$BIN" "$SHARE" "$HTTP_PORT" "$FTP_PORT" > "$LOG" 2>&1 &
+"$BIN" "$SHARE" "$HTTP_PORT" > "$LOG" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 50); do
     grep -q READY "$LOG" && break
     sleep 0.1
 done
-CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/")
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/files/")
 [ "$CODE" = "401" ] && ok "http 401 without credentials" || bad "http 401 (got $CODE)"
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/")
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/")
 [ "$CODE" = "200" ] && ok "http 200 with credentials" || bad "http auth (got $CODE)"
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:wrong "$H/")
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:wrong "$H/files/")
 [ "$CODE" = "401" ] && ok "http 401 with wrong password" || bad "http wrong (got $CODE)"
-python3 - "$FTP_PORT" <<'PYEOF'
-import ftplib, socket, sys
-socket.setdefaulttimeout(5)
-ftp = ftplib.FTP()
-ftp.connect("127.0.0.1", int(sys.argv[1]))
-try:
-    ftp.login("anonymous", "wrong")
-    print("  FAIL ftp: wrong password accepted")
-    sys.exit(1)
-except ftplib.error_perm:
-    print("  ok   ftp: wrong password rejected")
-ftp.login("anonymous", "4321")
-print("  ok   ftp: correct password accepted")
-ftp.quit()
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/api/manifest")
+[ "$CODE" = "401" ] && ok "manifest 401 without credentials" || bad "manifest auth (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/api/manifest")
+[ "$CODE" = "200" ] && ok "manifest 200 with credentials" || bad "manifest auth (got $CODE)"
+# The gateway socket cannot carry Basic auth (browsers never attach it to
+# WebSocket handshakes), so it stays open even with a password set; it only
+# answers the connect handshake and exposes no card data.
+python3 - "$HTTP_PORT" <<'PYEOF'
+import socket, sys
+sock = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+sock.sendall(
+    ("GET /api/websocket HTTP/1.1\r\n"
+     "Host: 127.0.0.1\r\n"
+     "Upgrade: websocket\r\n"
+     "Connection: Upgrade\r\n"
+     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+     "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+head = b""
+while b"\r\n\r\n" not in head:
+    head += sock.recv(1)
+status = head.partition(b"\r\n")[0]
+print(("  ok   " if b"101" in status else "  FAIL ") + "ws: handshake allowed with pin set")
+sock.close()
+sys.exit(0 if b"101" in status else 1)
 PYEOF
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 

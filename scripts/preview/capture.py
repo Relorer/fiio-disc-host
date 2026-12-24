@@ -44,15 +44,14 @@ def main():
     lib.preview_step.restype = ctypes.c_void_p
     # Declare the prototypes: without them ctypes would pass Python str as
     # wchar_t* and the C side would read a mangled string.
-    lib.preview_set_servers.argtypes = [ctypes.c_bool, ctypes.c_int, ctypes.c_bool,
-                                        ctypes.c_int, ctypes.c_char_p]
+    lib.preview_set_servers.argtypes = [ctypes.c_bool, ctypes.c_int, ctypes.c_char_p]
     lib.preview_set_ip.argtypes = [ctypes.c_char_p]
     lib.preview_push_speed.argtypes = [ctypes.c_int, ctypes.c_int]
     lib.preview_updates.argtypes = [ctypes.c_int, ctypes.c_int]
     lib.preview_set_access.argtypes = [ctypes.c_int, ctypes.c_char_p]
     lib.preview_init()
     # Deterministic access state: the main shots show the credential hint
-    # with the password on; the SMB/SFTP tab shots switch it off later.
+    # with the password on; the access-view shots switch it off later.
     lib.preview_set_access(1, b"4321")
 
     mask = Image.new("L", (SIZE, SIZE))
@@ -94,7 +93,7 @@ def main():
         frame = step(100) or frame
     save("03-main-other-ip", frame)
 
-    lib.preview_set_servers(0, 80, 0, 21, b"both ports busy")
+    lib.preview_set_servers(0, 80, b"http port busy")
     for _ in range(8):
         frame = step(100) or frame
     save("04-main-servers-down", frame)
@@ -103,19 +102,6 @@ def main():
     for _ in range(8):
         frame = step(100) or frame
     save("05-main-no-wifi", frame)
-
-    # Tap the carousel caption: the top link and the QR must switch to the
-    # next enabled transport (FTP).
-    lib.preview_set_servers(1, 80, 1, 21, b"")
-    lib.preview_set_ip(b"192.168.1.34")
-    for _ in range(8):
-        frame = step(100) or frame
-    lib.preview_pointer(180, 339, 1)
-    frame = step(50) or frame
-    lib.preview_pointer(180, 339, 0)
-    for _ in range(8):
-        frame = step(100) or frame
-    save("06-ftp-tab", frame)
 
     # Settings drawer: opened through the PREVIEW hook (deterministic),
     # then its About view, then closed again.
@@ -178,22 +164,12 @@ def main():
     for _ in range(4):
         frame = step(60) or frame
 
-    # Credential hints under the QR: the SMB tab shows the pair while the
-    # password is on (a guest share shows nothing to type), the SFTP tab
-    # shows it even with the switch off (the server always demands it).
-    lib.preview_pointer(180, 339, 1)
-    frame = step(50) or frame
-    lib.preview_pointer(180, 339, 0)
-    for _ in range(8):
-        frame = step(100) or frame
-    save("17-smb-tab", frame)
+    # Credential hints under the QR with the password off: the main page
+    # then advertises the share as open.
     lib.preview_set_access(0, b"4321")
-    lib.preview_pointer(180, 339, 1)
-    frame = step(50) or frame
-    lib.preview_pointer(180, 339, 0)
     for _ in range(8):
         frame = step(100) or frame
-    save("18-sftp-tab", frame)
+    save("17-main-open-share", frame)
 
     print(f"saved {saved} screenshots to {SHOTS}")
     return 0

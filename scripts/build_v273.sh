@@ -54,12 +54,19 @@ fi
 cd "$app"
 sh -n src/disc-demo.sh
 
+# The web UI ships inside the package (web/ folder). CI runners have node
+# preinstalled; local builds may already carry a fresh webapp/dist.
+if [ ! -d "$workspace/webapp/dist" ]; then
+    ( cd "$workspace/webapp" && npm ci && npm run build )
+fi
+
 # The Makefile builds the compat/v273 startup objects (disc_entry/disc_init)
 # and links -nostdlib; this script only swaps in the firmware sysroot
 # libraries instead of the toolchain's own. The update backend links the
 # firmware's libcurl (same set the podcasts backend uses) and ships the host
 # CA bundle for TLS.
 make -j "${BUILD_JOBS:-4}" package SDK_ROOT="$sdk" CC="$n8/bin/cc" CXX="$n8/bin/cxx" \
+    WEBAPP_DIST="$workspace/webapp/dist" \
     LVGL_LIB="$n8/lvgl/liblvgl.a" FREETYPE_LIB="$n8/freetype/.libs/libfreetype.a" \
     EXTRA_CPPFLAGS="-DUPDATES_HAVE_CURL -I$deps/target/usr/include/mipsel-linux-gnu -I$deps/target/usr/include" \
     EXTRA_LDLIBS="-Wl,-rpath-link,$fw/lib -Wl,-rpath-link,$fw/usr/lib $fw/usr/lib/libcurl.so.4 $fw/usr/lib/libexpat.so.1 $fw/usr/lib/libstdc++.so.6 $fw/lib/libgcc_s.so.1 $fw/lib/libc.so.6 $fw/lib/libm.so.6 $fw/lib/libpthread.so.0 $fw/lib/libdl.so.2"

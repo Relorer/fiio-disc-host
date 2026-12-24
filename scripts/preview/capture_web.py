@@ -20,7 +20,7 @@ W = 1000
 H = 720
 
 WS_SCRIPT = r"""set -eu
-cd /mnt/c/soft/custom/fiio-disc-transferer
+cd /mnt/c/soft/custom/fiio-disc-host
 SHARE=/tmp/fiio-web-share
 rm -rf "$SHARE"
 mkdir -p "$SHARE/Music/Album One" "$SHARE/Music/Album Two" "$SHARE/Podcasts"
@@ -54,11 +54,11 @@ png(share + "/Music/Album One/folder.jpg", (47, 125, 50))
 PYEOF
 # Keep the access password off so the screenshots do not hit a 401 login.
 mkdir -p /tmp/sdcard/apps/fiio-disc-host/data
-printf 'http=1\nftp=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
+printf 'http=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
 gcc -O1 -g -w -pthread -I app/src \
-    scripts/tests/test_servers.c app/src/http_server.c app/src/ftp_server.c \
+    scripts/tests/test_servers.c app/src/http_server.c app/src/ws_server.c \
     app/src/pathutil.c app/src/transfer_stats.c app/src/link_settings.c -o /tmp/fiio-web-server
-exec /tmp/fiio-web-server "$SHARE" PORTNUM 18087
+exec /tmp/fiio-web-server "$SHARE" PORTNUM
 """.replace("PORTNUM", str(PORT))
 
 SCRIPT = ROOT / "build/web_server_start.sh"
@@ -108,10 +108,10 @@ def main():
                             capture_output=True, text=True).stdout.split()[0]
         base = f"http://{ip}:{PORT}"
         time.sleep(0.3)
-        shot(base + "/", "web-01-listing.png")
-        shot(base + "/Music/", "web-02-folder.png")
-        shot(base + "/#sel=all", "web-03-selection.png")
-        shot(base + "/Music/#view=grid", "web-04-grid.png")
+        shot(base + "/files/", "web-01-listing.png")
+        shot(base + "/files/Music/", "web-02-folder.png")
+        shot(base + "/files/#sel=all", "web-03-selection.png")
+        shot(base + "/files/Music/#view=grid", "web-04-grid.png")
     finally:
         server.kill()
         try:

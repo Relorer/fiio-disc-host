@@ -95,7 +95,7 @@ def main():
     texts = [
         base,
         "http://10.0.0.1:21",
-        "ftp://192.168.1.34:21",
+        "http://192.168.1.34/files/",
         "x" * 14,   # v1-M capacity
         "x" * 15,   # v2
         "x" * 26,   # v2 capacity

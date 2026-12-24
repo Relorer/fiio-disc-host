@@ -1,6 +1,6 @@
 """Run the real LVGL UI with demo network state in a Windows window.
 
-The preview does not run the HTTP/FTP servers or touch the player storage;
+The preview does not run the HTTP server or touch the player storage;
 it fakes the IP address and server state so every screen of the host
 UI can be inspected and captured. Hooks (preview_set_ip, preview_set_servers,
 preview_push_speed) are callable from the Python console via ctypes.
@@ -74,7 +74,7 @@ def window(args):
 
     ctypes.windll.user32.SetProcessDPIAware()
     root = tk.Tk()
-    root.title("Transfer  /  LVGL")
+    root.title("Host  /  LVGL")
     root.configure(bg="#10151c")
     root.resizable(False, False)
     display = Display()

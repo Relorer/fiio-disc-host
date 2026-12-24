@@ -89,7 +89,7 @@ static int mdns_get_http_port(void)
     return servers_http_port();
 }
 
-static int run_ui(const char *touch_path, const char *root, int http_port, int ftp_port)
+static int run_ui(const char *touch_path, const char *root, int http_port)
 {
     int result = -1;
     struct fb_var_screeninfo original;
@@ -115,14 +115,13 @@ static int run_ui(const char *touch_path, const char *root, int http_port, int f
         return -1;
     }
 
-    /* The file servers come up with the app, before the UI is interactive.
-     * The settings drawer can keep any transport switched off between
-     * launches; each transport has its own default (see link_settings.c). */
+    /* The HTTP server comes up with the app, before the UI is interactive.
+     * The settings drawer can keep it switched off between launches; the
+     * default is on (see link_settings.c). */
     link_settings_init();
     updates_backend_boot();
-    servers_configure(link_settings_enabled(LINK_HTTP), link_settings_enabled(LINK_FTP),
-                      link_settings_enabled(LINK_SMB), link_settings_enabled(LINK_SFTP));
-    servers_start(root, http_port, ftp_port);
+    servers_configure(link_settings_enabled(LINK_HTTP));
+    servers_start(root, http_port);
     /* Announce the HTTP service on the LAN (Bonjour/mDNS). The responder
      * always registers its callbacks so the settings drawer can switch it
      * back on; when the user keeps it off it is stopped again right away. */
@@ -209,14 +208,12 @@ int main(int argc, char **argv)
         {"touch", required_argument, NULL, 't'},
         {"root", required_argument, NULL, 'r'},
         {"http-port", required_argument, NULL, 'p'},
-        {"ftp-port", required_argument, NULL, 'f'},
         {"help", no_argument, NULL, 'h'},
         {0}
     };
     const char *touch_path = NULL;
     const char *root = APP_SHARE_ROOT;
     int http_port = DEFAULT_HTTP_PORT;
-    int ftp_port = DEFAULT_FTP_PORT;
     const char *env;
 
     /* Environment defaults first; explicit options win. */
@@ -226,11 +223,6 @@ int main(int argc, char **argv)
         int value = atoi(env);
         if (value > 0 && value <= 65535)
             http_port = value;
-    }
-    if ((env = getenv("HOST_FTP_PORT")) && *env) {
-        int value = atoi(env);
-        if (value > 0 && value <= 65535)
-            ftp_port = value;
     }
 
     int option;
@@ -245,12 +237,9 @@ int main(int argc, char **argv)
         case 'p':
             http_port = atoi(optarg);
             break;
-        case 'f':
-            ftp_port = atoi(optarg);
-            break;
         case 'h':
             puts("Usage: fiio-disc-host [--touch /dev/input/eventN] [--root PATH]\n"
-                 "                          [--http-port N] [--ftp-port N]");
+                 "                          [--http-port N]");
             return EXIT_SUCCESS;
         default:
             goto invalid;
@@ -261,8 +250,6 @@ int main(int argc, char **argv)
 
     if (http_port <= 0 || http_port > 65535)
         http_port = DEFAULT_HTTP_PORT;
-    if (ftp_port <= 0 || ftp_port > 65535)
-        ftp_port = DEFAULT_FTP_PORT;
 
     struct sigaction action = {.sa_handler = request_exit};
     sigemptyset(&action.sa_mask);
@@ -273,10 +260,10 @@ int main(int argc, char **argv)
     /* Client disconnects must not kill the server threads. */
     signal(SIGPIPE, SIG_IGN);
 
-    return run_ui(touch_path, root, http_port, ftp_port) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    return run_ui(touch_path, root, http_port) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
 invalid:
     fputs("Usage: fiio-disc-host [--touch /dev/input/eventN] [--root PATH]\n"
-          "                          [--http-port N] [--ftp-port N]\n", stderr);
+          "                          [--http-port N]\n", stderr);
     return 2;
 }

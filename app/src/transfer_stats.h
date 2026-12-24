@@ -5,8 +5,8 @@
 
 /* Byte counters shared between the server threads and the UI thread.
  * "download" means data flowing from the player to a remote device
- * (HTTP GET / FTP RETR); "upload" means data written to the player
- * (HTTP PUT / FTP STOR). Counters only ever grow; the UI derives the
+ * (HTTP GET); "upload" means data written to the player
+ * (HTTP PUT). Counters only ever grow; the UI derives the
  * current speed from the difference between two samples. */
 
 void transfer_stats_add_download(uint64_t bytes);

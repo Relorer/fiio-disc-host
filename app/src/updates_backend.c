@@ -29,7 +29,7 @@
 #include <unistd.h>
 
 /* Append one line to data/update.log on the card. The card is served over
- * HTTP/FTP, so a failing check or install can be diagnosed from a computer
+ * HTTP, so a failing check or install can be diagnosed from a computer
  * without a serial cable. Failures here must never affect the update itself. */
 static void update_log(const char *fmt, ...)
 {

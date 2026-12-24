@@ -27,34 +27,18 @@ void radio_ui_restore_wifi(void) {}
 /* ---- servers stub with a preview hook ---- */
 static servers_status stub_servers = {
     .http_running = true, .http_port = 80,
-    .ftp_running = true, .ftp_port = 21,
-    .smb_running = true, .smb_port = 445,
-    .sftp_running = true, .sftp_port = 22,
-    .http_enabled = true, .ftp_enabled = true, .smb_enabled = true,
-    .sftp_enabled = true,
-    /* Fixed fake host key fingerprint so the left-edge badge and the
-     * credential hints are visible in the preview screenshots. */
-    .sftp_fingerprint =
-        "SHA256:qR8vL2mNpR4tYwE6uJ1cB5dF7gH0iK2lM9nO9pQ7xY=",
+    .http_enabled = true,
     .error = ""};
 
-void servers_configure(bool http_enabled, bool ftp_enabled, bool smb_enabled,
-                       bool sftp_enabled)
+void servers_configure(bool http_enabled)
 {
     stub_servers.http_enabled = http_enabled;
-    stub_servers.ftp_enabled = ftp_enabled;
-    stub_servers.smb_enabled = smb_enabled;
-    stub_servers.sftp_enabled = sftp_enabled;
     stub_servers.http_running = http_enabled;
-    stub_servers.ftp_running = ftp_enabled;
-    stub_servers.smb_running = smb_enabled;
-    stub_servers.sftp_running = sftp_enabled;
 }
-void servers_start(const char *root, int http_port, int ftp_port)
+void servers_start(const char *root, int http_port)
 {
     (void)root;
     stub_servers.http_port = http_port;
-    stub_servers.ftp_port = ftp_port;
 }
 void servers_stop(void) {}
 void servers_set_http_enabled(bool enabled)
@@ -62,31 +46,13 @@ void servers_set_http_enabled(bool enabled)
     stub_servers.http_enabled = enabled;
     stub_servers.http_running = enabled;
 }
-void servers_set_ftp_enabled(bool enabled)
-{
-    stub_servers.ftp_enabled = enabled;
-    stub_servers.ftp_running = enabled;
-}
-void servers_set_smb_enabled(bool enabled)
-{
-    stub_servers.smb_enabled = enabled;
-    stub_servers.smb_running = enabled;
-}
-void servers_set_sftp_enabled(bool enabled)
-{
-    stub_servers.sftp_enabled = enabled;
-    stub_servers.sftp_running = enabled;
-}
 void servers_get_status(servers_status *out) { *out = stub_servers; }
 int servers_http_port(void) { return stub_servers.http_port; }
 
-EXPORT void preview_set_servers(bool http, int http_port, bool ftp, int ftp_port,
-                                const char *error)
+EXPORT void preview_set_servers(bool http, int http_port, const char *error)
 {
     stub_servers.http_running = http;
     stub_servers.http_port = http_port;
-    stub_servers.ftp_running = ftp;
-    stub_servers.ftp_port = ftp_port;
     snprintf(stub_servers.error, sizeof(stub_servers.error), "%s", error ? error : "");
 }
 

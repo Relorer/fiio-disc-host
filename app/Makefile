@@ -2,14 +2,22 @@ ifeq ($(OS),Windows_NT)
 $(error Build inside Linux (WSL2 or Docker). The MIPS toolchain is a Linux x86_64 binary. See ../scripts/WSL_SETUP.md)
 endif
 
-# fiio-disc-host: HTTP + FTP file server app for the Fiio Snowsky Disc
-# (360x360 round screen). The app exposes the TF card over the local network
-# so computers and phones can browse, download and upload files.
-# Build from this directory:  make package
+# fiio-disc-host: HTTP server app for the Fiio Snowsky Disc
+# (360x360 round screen). The app serves the Disc Player web UI at the HTTP
+# root and the classic file browser under /files, exposing the TF card over
+# the local network so computers and phones can browse, download and upload
+# files. Build from this directory:  make package
 # The SDK (toolchain, LVGL, FreeType, tinyalsa, libdisc_hw) is expected at ../sdk.
+# The web UI is built on Windows with `npm ci && npm run build` inside
+# ../webapp; the package copies ../webapp/dist into the app's web/ folder.
 
 SDK_ROOT ?= ../sdk
 THIRD_PARTY := $(SDK_ROOT)/third_party
+
+# Staged location of the built web UI (npm run build inside ../webapp);
+# scripts/build_v273.sh passes an absolute path because it copies app/
+# into a separate build directory.
+WEBAPP_DIST ?= ../webapp/dist
 
 TOOLCHAIN := $(SDK_ROOT)/toolchain/bin/mips-linux-gnu-
 ifeq ($(wildcard $(TOOLCHAIN)gcc),)
@@ -61,8 +69,7 @@ PACKAGE_DIR := build/tfcard/apps/$(APP)
 OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_stats.o \
            build/localization.o build/updates_backend.o build/mdns.o \
            build/link_settings.o \
-           build/servers.o build/http_server.o build/ftp_server.o build/smb_server.o \
-           build/sftp_server.o \
+           build/servers.o build/http_server.o build/ws_server.o \
            build/pathutil.o \
            build/qr.o build/key_input.o build/screen_control.o build/status_bar.o \
            build/text_keyboard.o build/radio_ui.o build/fbdev.o build/evdev.o
@@ -84,6 +91,10 @@ LIBS := $(LVGL_LIB) $(FREETYPE_LIB) $(DISC_HW_LIB) $(TINYALSA_LIB)
 all: $(TARGET)
 
 package: verify app.json icon.png src/disc-demo.sh
+	@if [ ! -d $(WEBAPP_DIST) ]; then \
+	    echo "webapp dist missing: run npm ci && npm run build inside webapp/ (or pass WEBAPP_DIST=)" >&2; \
+	    exit 1; \
+	fi
 	mkdir -p $(PACKAGE_DIR)/licenses
 	install -m 0755 $(TARGET) $(PACKAGE_DIR)/$(APP)
 	install -m 0755 $(DISC_HW_LIB) $(PACKAGE_DIR)/libdisc_hw.so.1
@@ -91,6 +102,8 @@ package: verify app.json icon.png src/disc-demo.sh
 	install -m 0644 app.json $(PACKAGE_DIR)/app.json
 	install -m 0644 icon.png $(PACKAGE_DIR)/icon.png
 	install -m 0755 src/disc-demo.sh $(PACKAGE_DIR)/disc-demo.sh
+	mkdir -p $(PACKAGE_DIR)/web
+	cp -r $(WEBAPP_DIST)/. $(PACKAGE_DIR)/web/
 	install -m 0644 $(LVGL)/LICENSE $(PACKAGE_DIR)/licenses/LVGL.txt
 	install -m 0644 $(FREETYPE)/FTL.TXT $(PACKAGE_DIR)/licenses/FreeType.txt
 	install -m 0644 $(LV_DRIVERS)/LICENSE $(PACKAGE_DIR)/licenses/LVGL-drivers.txt

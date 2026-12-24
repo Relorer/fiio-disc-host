@@ -24,6 +24,7 @@
 #include "link_settings.h"
 #include "pathutil.h"
 #include "transfer_stats.h"
+#include "ws_server.h"
 
 #define HTTP_MAX_WORKERS 4
 #define HTTP_HEADER_LIMIT (16 * 1024)
@@ -225,6 +226,15 @@ static const char *content_type(const char *path)
         {".opus", "audio/opus"},
         {".mp4", "video/mp4"},
         {".m4v", "video/mp4"},
+        {".mjs", "text/javascript; charset=utf-8"},
+        {".woff", "font/woff"},
+        {".woff2", "font/woff2"},
+        {".ttf", "font/ttf"},
+        {".otf", "font/otf"},
+        {".dsf", "audio/x-dsf"},
+        {".ape", "audio/x-ape"},
+        {".wv", "audio/x-wavpack"},
+        {".alac", "audio/mp4"},
         {".mkv", "video/x-matroska"},
         {".avi", "video/x-msvideo"},
         {".mov", "video/quicktime"},
@@ -543,7 +553,7 @@ static bool cover_for(const char *dir_full, const char *dir_vpath,
 
 static void append_crumbs(text_buffer *html, const char *vpath)
 {
-    buffer_string(html, "<nav class=\"crumbs\"><a href=\"/\">Card</a>");
+    buffer_string(html, "<nav class=\"crumbs\"><a href=\"/files/\">Card</a>");
     char encoded[1024];
     const char *cursor = vpath;
     while (*cursor) {
@@ -568,7 +578,7 @@ static void append_crumbs(text_buffer *html, const char *vpath)
                 used += (size_t)snprintf(encoded + used, sizeof(encoded) - used, "%%%02X", c);
         }
         encoded[used] = '\0';
-        buffer_string(html, "<a href=\"");
+        buffer_string(html, "<a href=\"/files");
         buffer_escape(html, encoded, strlen(encoded));
         buffer_string(html, "\">");
         buffer_escape(html, name, part);
@@ -708,6 +718,11 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         bool memo_done = false;
         for (size_t i = 0; i < count; ++i) {
             const listing_entry *entry = &entries[i];
+            /* Hidden files and the Windows recycle bin stay out of the
+             * browser, exactly like the /api/manifest walk. */
+            if (entry->name[0] == '.' ||
+                strcmp(entry->name, "System Volume Information") == 0)
+                continue;
             char size_text[32] = "-";
             char date_text[32] = "-";
             if (!entry->directory)
@@ -723,7 +738,7 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
                           entry->directory ? 1 : 0,
                           icon_for_name(entry->name, entry->directory));
             if (has_cover) {
-                buffer_string(html, " data-cover=\"");
+                buffer_string(html, " data-cover=\"/files");
                 buffer_url_encode(html, cover_path, strlen(cover_path));
                 buffer_string(html, "\"");
             }
@@ -823,7 +838,7 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
         "var failed=0,i=0;"
         "function nextDel(){"
         "if(i>=sel.length){if(failed)alert(failed+' item(s) not deleted "
-        "(non-empty folders need FTP)');location.reload();return}"
+        "(only empty folders can be deleted)');location.reload();return}"
         "var tr=sel[i];i++;"
         "fetch(rowPath(tr),{method:'DELETE'}).then(function(r){if(!r.ok)failed++;nextDel()},"
         "function(){failed++;nextDel()})}"
@@ -1217,7 +1232,8 @@ static void handle_zip(int fd, const char *root, const char *query, bool head_on
 /* File transfer                                                       */
 /* ------------------------------------------------------------------ */
 
-static void serve_file(int fd, const char *full_path, const char *range, bool head_only)
+static void serve_file(int fd, const char *full_path, const char *range, bool head_only,
+                       const char *extra_headers)
 {
     struct stat info;
     if (stat(full_path, &info) != 0 || !S_ISREG(info.st_mode)) {
@@ -1262,15 +1278,16 @@ static void serve_file(int fd, const char *full_path, const char *range, bool he
         return;
     }
 
+    char extra[192];
+    const char *tail = extra_headers ? extra_headers : "";
     if (partial) {
-        char range_header[128];
-        snprintf(range_header, sizeof(range_header),
-                 "Content-Range: bytes %lld-%lld/%lld\r\n", start, end, total);
+        snprintf(extra, sizeof(extra), "Content-Range: bytes %lld-%lld/%lld\r\n%s",
+                 start, end, total, tail);
         send_status(fd, 206, "Partial Content", content_type(full_path), end - start + 1,
-                    range_header);
+                    extra);
     } else {
-        send_status(fd, 200, "OK", content_type(full_path), total,
-                    "Accept-Ranges: bytes\r\n");
+        snprintf(extra, sizeof(extra), "Accept-Ranges: bytes\r\n%s", tail);
+        send_status(fd, 200, "OK", content_type(full_path), total, extra);
     }
 
     if (!head_only) {
@@ -1388,6 +1405,104 @@ static void handle_put(int fd, const char *full_path, long long body_length,
 /* ------------------------------------------------------------------ */
 
 /* Reads and answers one request. Never closes fd; the caller owns it. */
+/* ------------------------------------------------------------------ */
+/* Web player manifest                                                 */
+/* ------------------------------------------------------------------ */
+
+/* One recursive JSON listing of the share for the web player's in-browser
+ * library scan: name, virtual path, kind, size and mtime of every entry.
+ * Dot files and the Windows recycle bin are skipped; the walk stops at
+ * MANIFEST_LIMIT entries and reports truncation instead of lying. */
+#define MANIFEST_LIMIT 20000
+#define MANIFEST_MAX_DEPTH 24
+
+static void buffer_json_escaped(text_buffer *html, const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        if (*p == '"' || *p == '\\')
+            buffer_printf(html, "\\%c", *p);
+        else if (*p < 0x20)
+            buffer_printf(html, "\\u%04X", *p);
+        else
+            buffer_append(html, (const char *)p, 1);
+    }
+}
+
+static void manifest_walk(text_buffer *html, const char *full_dir, const char *vdir,
+                          int depth, size_t *count, bool *truncated)
+{
+    DIR *dir = opendir(full_dir);
+    if (!dir)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (*truncated)
+            break;
+        if (entry->d_name[0] == '.' ||
+            strcmp(entry->d_name, "System Volume Information") == 0)
+            continue;
+        char full[PATH_MAX];
+        char vpath[PATH_MAX];
+        if (snprintf(full, sizeof(full), "%s/%s", full_dir, entry->d_name) >=
+                (int)sizeof(full) ||
+            snprintf(vpath, sizeof(vpath), "%s/%s", vdir, entry->d_name) >=
+                (int)sizeof(vpath))
+            continue;
+        struct stat info;
+        if (stat(full, &info) != 0)
+            continue;
+        if (*count >= MANIFEST_LIMIT) {
+            *truncated = true;
+            break;
+        }
+        ++*count;
+        buffer_string(html, *count > 1 ? ",{" : "{");
+        buffer_string(html, "\"name\":\"");
+        buffer_json_escaped(html, entry->d_name);
+        buffer_string(html, "\",\"path\":\"");
+        buffer_json_escaped(html, vpath);
+        buffer_string(html, "\"");
+        buffer_printf(html, ",\"is_dir\":%d,\"size\":%lld,\"mtime\":%lld",
+                      S_ISDIR(info.st_mode) ? 1 : 0, (long long)info.st_size,
+                      (long long)info.st_mtime);
+        buffer_string(html, "}");
+        if (S_ISDIR(info.st_mode) && depth + 1 < MANIFEST_MAX_DEPTH)
+            manifest_walk(html, full, vpath, depth + 1, count, truncated);
+    }
+    closedir(dir);
+}
+
+static void handle_manifest(int fd, const char *root, bool head_only)
+{
+    text_buffer entries = {0};
+    text_buffer html = {0};
+    size_t count = 0;
+    bool truncated = false;
+    manifest_walk(&entries, root, "", 0, &count, &truncated);
+    buffer_string(&html, "{\"root\":\"/\",\"truncated\":");
+    buffer_string(&html, truncated ? "true" : "false");
+    buffer_string(&html, ",\"entries\":[");
+    if (entries.data)
+        buffer_append(&html, entries.data, entries.length);
+    buffer_string(&html, "]}");
+    char head[320];
+    int written = snprintf(head, sizeof(head),
+                           "HTTP/1.1 200 OK\r\n"
+                           "Server: FiiO-Disc-Host/%s\r\n"
+                           "Content-Type: application/json\r\n"
+                           "Content-Length: %zu\r\n"
+                           "Cache-Control: no-store\r\n"
+                           "Connection: close\r\n\r\n",
+                           APP_VERSION, html.length);
+    if (written > 0 && (size_t)written < sizeof(head)) {
+        send_all(fd, head, (size_t)written);
+        if (!head_only && html.data)
+            send_all(fd, html.data, html.length);
+    }
+    free(html.data);
+    free(entries.data);
+}
+
 static void handle_connection(int fd, const char *root)
 {
     set_timeouts(fd);
@@ -1445,18 +1560,6 @@ static void handle_connection(int fd, const char *root)
     header_value(request_headers, "Content-Length", content_length, sizeof(content_length));
     header_value(request_headers, "Range", range, sizeof(range));
 
-    /* With an access password set, every request needs HTTP Basic auth. */
-    if (access_required()) {
-        char authorization[256] = {0};
-        header_value(request_headers, "Authorization", authorization, sizeof(authorization));
-        if (!basic_auth_ok(authorization)) {
-            free(headers);
-            send_status(fd, 401, "Unauthorized", "text/plain", 0,
-                        "WWW-Authenticate: Basic realm=\"FiiO Host\"\r\n");
-            return;
-        }
-    }
-
     bool method_known =
         strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 ||
         strcmp(method, "PUT") == 0 || strcmp(method, "DELETE") == 0 ||
@@ -1494,6 +1597,27 @@ static void handle_connection(int fd, const char *root)
         return;
     }
 
+    /* The gateway socket cannot carry Basic auth (browsers do not attach it
+     * to WebSocket handshakes). It only answers the connect handshake and
+     * exposes no card data, so it stays open like the LAN reference does. */
+    if (strcmp(vpath, "/api/websocket") == 0) {
+        ws_handle_upgrade(fd, request_headers);
+        free(headers);
+        return;
+    }
+
+    /* With an access password set, every request needs HTTP Basic auth. */
+    if (access_required()) {
+        char authorization[256] = {0};
+        header_value(request_headers, "Authorization", authorization, sizeof(authorization));
+        if (!basic_auth_ok(authorization)) {
+            free(headers);
+            send_status(fd, 401, "Unauthorized", "text/plain", 0,
+                        "WWW-Authenticate: Basic realm=\"FiiO Host\"\r\n");
+            return;
+        }
+    }
+
     if (strcmp(vpath, "/__zip") == 0) {
         if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0)
             handle_zip(fd, root, query, strcmp(method, "HEAD") == 0);
@@ -1505,8 +1629,62 @@ static void handle_connection(int fd, const char *root)
         return;
     }
 
+    /* The Disc Player web UI ships in the package's web/ folder and is
+     * served at the root; the classic file browser and every card operation
+     * (listing, GET, PUT, DELETE, MKCOL) live under /files. */
+    if (strcmp(vpath, "/") == 0 || strcmp(vpath, "/index.html") == 0) {
+        if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
+            char web_index[PATH_MAX];
+            snprintf(web_index, sizeof(web_index), "%s/index.html", WEB_ROOT);
+            serve_file(fd, web_index, range, strcmp(method, "HEAD") == 0,
+                       "Cache-Control: no-store\r\n");
+        } else {
+            free(headers);
+            send_simple(fd, 405, "Method Not Allowed", "Use GET.");
+        }
+        free(headers);
+        return;
+    }
+    if (strcmp(vpath, "/api/manifest") == 0) {
+        if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0)
+            handle_manifest(fd, root, strcmp(method, "HEAD") == 0);
+        else {
+            free(headers);
+            send_simple(fd, 405, "Method Not Allowed", "Use GET.");
+        }
+        free(headers);
+        return;
+    }
+
+    char share_vpath[PATH_MAX];
+    if (strcmp(vpath, "/files") == 0) {
+        snprintf(share_vpath, sizeof(share_vpath), "/");
+    } else if (strncmp(vpath, "/files/", 7) == 0) {
+        snprintf(share_vpath, sizeof(share_vpath), "%s", vpath + 6);
+    } else {
+        /* Anything else at the root is a static asset of the web UI. */
+        char web_full[PATH_MAX];
+        if (!pathutil_resolve(WEB_ROOT, vpath, web_full, sizeof(web_full))) {
+            free(headers);
+            send_simple(fd, 403, "Forbidden", "Path outside the web root.");
+            return;
+        }
+        if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
+            struct stat web_info;
+            if (stat(web_full, &web_info) == 0 && S_ISREG(web_info.st_mode)) {
+                serve_file(fd, web_full, range, strcmp(method, "HEAD") == 0,
+                           "Cache-Control: no-store\r\n");
+                free(headers);
+                return;
+            }
+        }
+        free(headers);
+        send_simple(fd, 404, "Not Found", "No such file.");
+        return;
+    }
+
     char full[PATH_MAX];
-    bool resolved = pathutil_resolve(root, vpath, full, sizeof(full));
+    bool resolved = pathutil_resolve(root, share_vpath, full, sizeof(full));
     if (!resolved) {
         free(headers);
         send_simple(fd, 403, "Forbidden", "Path outside the share.");
@@ -1522,13 +1700,27 @@ static void handle_connection(int fd, const char *root)
             return;
         }
         if (S_ISDIR(info.st_mode)) {
+            if (strcmp(vpath, "/files") == 0) {
+                /* Canonical form of the browser root carries the slash. */
+                text_buffer location = {0};
+                buffer_string(&location,
+                              "HTTP/1.1 301 Moved Permanently\r\nLocation: /files/"
+                              "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                if (location.data) {
+                    send_all(fd, location.data, location.length);
+                }
+                free(location.data);
+                free(headers);
+                return;
+            }
             size_t length = strlen(vpath);
             if (length && vpath[length - 1] != '/') {
                 /* Redirect to the canonical trailing-slash form so relative
                  * links inside the listing resolve correctly. */
                 text_buffer location = {0};
-                buffer_string(&location, "HTTP/1.1 301 Moved Permanently\r\nLocation: ");
-                buffer_url_encode(&location, vpath, length);
+                buffer_string(&location,
+                              "HTTP/1.1 301 Moved Permanently\r\nLocation: /files");
+                buffer_url_encode(&location, vpath + 6, length - 6);
                 buffer_string(&location, "/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 if (location.data) {
                     send_all(fd, location.data, location.length);
@@ -1538,7 +1730,7 @@ static void handle_connection(int fd, const char *root)
                 return;
             }
             text_buffer html = {0};
-            render_listing(&html, vpath, full);
+            render_listing(&html, share_vpath, full);
             if (html.data && !html.failed) {
                 char head[320];
                 int written = snprintf(head, sizeof(head),
@@ -1562,7 +1754,7 @@ static void handle_connection(int fd, const char *root)
             return;
         }
         free(headers);
-        serve_file(fd, full, range, head_only);
+        serve_file(fd, full, range, head_only, NULL);
         return;
     }
 

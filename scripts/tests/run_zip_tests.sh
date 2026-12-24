@@ -23,15 +23,15 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread \
     -I "$ROOT_DIR/app/src" \
     "$ROOT_DIR/scripts/tests/test_servers.c" \
     "$ROOT_DIR/app/src/http_server.c" \
-    "$ROOT_DIR/app/src/ftp_server.c" \
+    "$ROOT_DIR/app/src/ws_server.c" \
     "$ROOT_DIR/app/src/pathutil.c" \
     "$ROOT_DIR/app/src/transfer_stats.c" \
     "$ROOT_DIR/app/src/link_settings.c" \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
 mkdir -p /tmp/sdcard/apps/fiio-disc-host/data
-printf 'http=1\nftp=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
-"$BIN" "$SHARE" "$HTTP_PORT" 18098 > "$LOG" 2>&1 &
+printf 'http=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
+"$BIN" "$SHARE" "$HTTP_PORT" > "$LOG" 2>&1 &
 PID=$!
 trap 'kill $PID 2>/dev/null; wait $PID 2>/dev/null; rm -rf "$SHARE"' EXIT
 for _ in $(seq 1 50); do grep -q READY "$LOG" && break; sleep 0.1; done

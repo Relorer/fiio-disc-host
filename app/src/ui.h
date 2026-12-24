@@ -8,9 +8,9 @@
 /*
  * LVGL round-screen UI of fiio-disc-host (360x360).
  *
- * The main screen shows the HTTP link as a QR code, the HTTP and FTP URLs
- * and the live transfer speed whenever bytes are flowing. Tapping the Wi-Fi
- * row opens the radio_ui page. ui_poll() is called from the main loop every
+ * The main screen shows the HTTP link as a QR code, the address row and the
+ * live transfer speed whenever bytes are flowing. Tapping the Wi-Fi row
+ * opens the radio_ui page. ui_poll() is called from the main loop every
  * iteration: it refreshes the IP, the server state and the speed estimate.
  */
 
