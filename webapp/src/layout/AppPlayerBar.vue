@@ -94,7 +94,7 @@ const labels = computed(() => ({
       :artwork-title="track?.title ?? null"
       :cover="track ? coverFor(track) : null"
       :favorite-label="player.favoriteLabel.value"
-      :favorite="nowPlaying.favorite"
+      :favorite="player.favorite.value"
       :favorite-disabled="player.favoriteDisabled.value"
       :title-to="titleTo"
       :subtitle-links="artistLinks"

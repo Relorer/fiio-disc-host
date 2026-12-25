@@ -21,6 +21,7 @@ import {
   toggleBrowser,
 } from '../stores/browser'
 import { connection } from '../stores/connection'
+import { isLiked, toggleLike } from '../stores/hostState'
 import {
   MODE,
   changeVolume,
@@ -64,10 +65,15 @@ export function usePlayerControls() {
   const browserRow = computed<LibraryTrack | null>(() =>
     inBrowser.value && track.value?.path ? (trackByPath.value.get(track.value.path) ?? null) : null,
   )
+  const favorite = computed<boolean | null>(() =>
+    connection.mediaServer ? (track.value?.path ? isLiked(track.value.path) : null) : nowPlaying.value.favorite,
+  )
   const favoriteDisabled = computed(() =>
-    inBrowser.value
-      ? !controlsReady.value || !browserRow.value || typeof nowPlaying.value.favorite !== 'boolean'
-      : controlsDisabled.value || typeof playback.current.favorite !== 'boolean',
+    connection.mediaServer
+      ? !track.value?.path
+      : inBrowser.value
+        ? !controlsReady.value || !browserRow.value || typeof nowPlaying.value.favorite !== 'boolean'
+        : controlsDisabled.value || typeof playback.current.favorite !== 'boolean',
   )
   const volumeDisabled = computed(() => (inBrowser.value ? false : !ready.value))
   const volume = computed(() => (inBrowser.value ? browserPlayback.volume : connection.volume))
@@ -95,7 +101,7 @@ export function usePlayerControls() {
       : null,
   )
   const favoriteLabel = computed(() =>
-    t(nowPlaying.value.favorite ? 'unfavorite_the_current_track' : 'favorite_the_current_track'),
+    t(favorite.value ? 'unfavorite_the_current_track' : 'favorite_the_current_track'),
   )
   const volumeTitle = computed(() =>
     volume.value === null ? t('volume_unknown') : t('volume_value', { value: volume.value }),
@@ -114,6 +120,10 @@ export function usePlayerControls() {
   }
 
   function onFavorite(): void {
+    if (connection.mediaServer) {
+      if (track.value?.path) void toggleLike(track.value.path)
+      return
+    }
     if (!inBrowser.value) {
       void toggleFavorite()
       return
@@ -143,6 +153,7 @@ export function usePlayerControls() {
     controlsDisabled,
     modesDisabled,
     shuffleDisabled,
+    favorite,
     favoriteDisabled,
     volumeDisabled,
     volume,
