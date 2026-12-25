@@ -213,18 +213,23 @@ export function parseId3v2(
     const id = ascii(work, offset, idLength)
     if (!/^[A-Z0-9]+$/.test(id)) break
     let size: number
+    let frameFlags = 0
     if (major === 2) {
       size = (b8(work, offset + 3) << 16) | (b8(work, offset + 4) << 8) | b8(work, offset + 5)
       offset += 6
     } else if (major === 4) {
       size = syncsafe(work, offset + 4)
+      frameFlags = b8(work, offset + 9)
       offset += 10
     } else {
       size = u32(work, offset + 4)
+      frameFlags = b8(work, offset + 9)
       offset += 10
     }
     if (size <= 0) break
-    const body = work.subarray(offset, Math.min(offset + size, work.length))
+    let body = work.subarray(offset, Math.min(offset + size, work.length))
+    if (major === 4 && (frameFlags & 0x02) !== 0) body = removeUnsynced(body)
+    if (major === 4 && (frameFlags & 0x01) !== 0 && body.length > 4) body = body.subarray(4)
     if (id === 'TALB' || id === 'TAL') tags.album = textValue(body)
     else if (id === 'TIT2' || id === 'TT2') tags.title = textValue(body)
     else if (id === 'TPE1' || id === 'TP1') tags.artist = textValue(body)
@@ -283,12 +288,17 @@ function pictureFrame(body: Uint8Array, major: number): CoverBytes | null {
     b[i] === 0x89 && b[i + 1] === 0x50 && b[i + 2] === 0x4e && b[i + 3] === 0x47
   const isWebp = (b: Uint8Array, i: number) =>
     b[i] === 0x52 && b[i + 1] === 0x49 && b[i + 2] === 0x46 && b[i + 3] === 0x46
-  if (!isJpeg(data, 0) && !isPng(data, 0) && !isWebp(data, 0)) {
+  const isGif = (b: Uint8Array, i: number) =>
+    b[i] === 0x47 && b[i + 1] === 0x49 && b[i + 2] === 0x46 && b[i + 3] === 0x38
+  const isBmp = (b: Uint8Array, i: number) => b[i] === 0x42 && b[i + 1] === 0x4d
+  const isKnownImage = (b: Uint8Array, i: number) =>
+    isJpeg(b, i) || isPng(b, i) || isWebp(b, i) || isGif(b, i) || isBmp(b, i)
+  if (!isKnownImage(data, 0)) {
     // Handle slightly shifted description terminators or unsynced tags.
     let found = -1
     const probeLimit = Math.min(data.length - 4, 64)
     for (let i = 1; i < probeLimit; ++i) {
-      if (isJpeg(data, i) || isPng(data, i) || isWebp(data, i)) {
+      if (isKnownImage(data, i)) {
         found = i
         break
       }
@@ -299,6 +309,8 @@ function pictureFrame(body: Uint8Array, major: number): CoverBytes | null {
   if (isJpeg(data, 0)) mime = 'image/jpeg'
   else if (isPng(data, 0)) mime = 'image/png'
   else if (isWebp(data, 0)) mime = 'image/webp'
+  else if (isGif(data, 0)) mime = 'image/gif'
+  else if (isBmp(data, 0)) mime = 'image/bmp'
   else if (!mime || mime === 'image/' || mime === 'image/jpg') mime = 'image/jpeg'
   return { mime, bytes: data }
 }

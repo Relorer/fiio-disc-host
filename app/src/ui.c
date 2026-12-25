@@ -1538,6 +1538,7 @@ static lv_obj_t *updates_row(lv_obj_t *list, lv_coord_t height, lv_event_cb_t cb
 }
 
 static void updates_back(void);
+static void confirm_exit(lv_event_t *event);
 
 static void release_clicked(lv_event_t *event)
 {
@@ -1636,7 +1637,16 @@ static void render_updates(void)
         else
             snprintf(status_text, sizeof(status_text), "%s", status);
         progress_label = updates_hint(updates_list, status_text);
-        if (u->busy || u->installed)
+        if (u->installed) {
+            lv_obj_t *row = updates_row(updates_list, 48, confirm_exit, NULL);
+            lv_obj_t *label = lv_label_create(row);
+            lv_label_set_text(label, T(EXIT));
+            lv_obj_set_style_text_font(label, font_body, 0);
+            lv_obj_set_style_text_color(label, lv_color_hex(COL_LINK), 0);
+            lv_obj_center(label);
+            return;
+        }
+        if (u->busy)
             return;
     }
     if (updates_release_index >= 0 && updates_release_index < u->count) {

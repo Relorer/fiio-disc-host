@@ -607,11 +607,43 @@ export async function fetchEmbeddedCover(
       missedCoverKeys.add(key)
       return null
     }
-    const blob = new Blob([new Uint8Array(tags.cover.bytes)], { type: tags.cover.mime })
+    let blob = new Blob([new Uint8Array(tags.cover.bytes)], { type: tags.cover.mime })
+    blob = await normalizeCoverBlob(blob)
     await cacheSet(key, blob)
     return blob
   } catch {
     return null
+  }
+}
+
+/**
+ * Normalize extracted cover art into a compact browser-friendly JPEG preview
+ * when the original is not JPEG/PNG (e.g. BMP/GIF/WebP) or exceeds 512px/400KB.
+ */
+async function normalizeCoverBlob(blob: Blob): Promise<Blob> {
+  const needsTranscode =
+    (blob.type !== 'image/jpeg' && blob.type !== 'image/png') || blob.size > 400 * 1024
+  if (!needsTranscode || typeof createImageBitmap !== 'function' || typeof document === 'undefined') return blob
+  try {
+    const bitmap = await createImageBitmap(blob)
+    const maxDim = 512
+    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height))
+    const width = Math.max(1, Math.round(bitmap.width * scale))
+    const height = Math.max(1, Math.round(bitmap.height * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      bitmap.close()
+      return blob
+    }
+    ctx.drawImage(bitmap, 0, 0, width, height)
+    bitmap.close()
+    const jpeg = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88))
+    return jpeg && jpeg.size > 0 ? jpeg : blob
+  } catch {
+    return blob
   }
 }
 
