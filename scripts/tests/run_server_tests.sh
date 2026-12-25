@@ -228,23 +228,36 @@ send_record(sock, "9999", "")   # unknown read: ignored, socket stays alive
 send_record(sock, "0599", "0000")
 check("unknown reads do not kill the session", read_frame(sock).startswith("a599"))
 
-# Close politely and make sure the owner slot is released.
-sock.sendall(bytes([0x88, 0x80, 0, 0, 0, 0]) )
-sock.close()
+# The Host is a media server: any number of pages may connect at once,
+# no owner slot, no pairing. A second upgrade while the first socket is
+# alive must succeed and answer its own records.
+def open_ws(sock_ref, key_value):
+    sock_ref.sendall(
+        ("GET /api/websocket HTTP/1.1\r\n"
+         "Host: 127.0.0.1\r\n"
+         "Upgrade: websocket\r\n"
+         "Connection: Upgrade\r\n"
+         f"Sec-WebSocket-Key: {key_value}\r\n"
+         "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+    head_ref = b""
+    while b"\r\n\r\n" not in head_ref:
+        head_ref += sock_ref.recv(1)
+    return head_ref.partition(b"\r\n")[0]
 
 sock2 = socket.create_connection(("127.0.0.1", port), timeout=10)
-sock2.sendall(
-    ("GET /api/websocket HTTP/1.1\r\n"
-     "Host: 127.0.0.1\r\n"
-     "Upgrade: websocket\r\n"
-     "Connection: Upgrade\r\n"
-     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-     "Sec-WebSocket-Version: 13\r\n\r\n").encode())
-head2 = b""
-while b"\r\n\r\n" not in head2:
-    head2 += sock2.recv(1)
-check("owner slot released after close", b"101" in head2.partition(b"\r\n")[0])
+check("second concurrent connection accepted",
+      b"101" in open_ws(sock2, "x3FN1p6iFyGpVd3lL6zRqQ=="))
+send_record(sock2, "0599", "0000")
+check("second connection answered on its own", read_frame(sock2).startswith("a599"))
+send_record(sock, "0599", "0000")
+check("first connection still alive", read_frame(sock).startswith("a599"))
 sock2.close()
+sock.sendall(bytes([0x88, 0x80, 0, 0, 0, 0]))
+sock.close()
+
+sock3 = socket.create_connection(("127.0.0.1", port), timeout=10)
+check("connect again after every close", b"101" in open_ws(sock3, "dGhlIHNhbXBsZSBub25jZQ=="))
+sock3.close()
 
 failed = [n for n, okk in results if not okk]
 for n, okk in results:

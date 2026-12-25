@@ -17,7 +17,8 @@ media server: the browser builds the library and plays the audio.
 - `GET /api/websocket` (RFC6455 upgrade on the same port) → minimal gateway:
   answers `0599`→`a599<identity>`, `0501`→`a501{"soc_version":1,"currentVolume":60}`,
   `0105`→`a102 0000`, `0202`→`a202` empty; ignores `token:`/`request:` frames;
-  one owner socket at a time (second upgrade → HTTP 409).
+  any number of pages may connect at once (media server: no owner
+  slot, no pairing, no second-connection rejection).
 - Access password (PIN) gates everything with HTTP Basic, like before.
 
 ## What the Service Worker (webapp/src/cardmode/sw.ts) provides

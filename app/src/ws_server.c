@@ -1,12 +1,12 @@
 /* Minimal RFC6455 gateway socket for the web UI (see ws_server.h).
  *
  * Only the connect handshake is answered; the card library and the audio
- * live in the browser. One owner socket at a time, like the reference
- * gateway: a second upgrade attempt gets HTTP 409. */
+ * live in the browser. Any number of browser pages may connect at once:
+ * this is a media server, not a controllable player, so there is no
+ * owner slot and nothing to pair. */
 #include "ws_server.h"
 
 #include <errno.h>
-#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -248,9 +248,6 @@ static void ws_handle_record(int fd, const char *message, size_t length)
 
 /* ------------------------------------------------------------ the socket */
 
-static pthread_mutex_t owner_lock = PTHREAD_MUTEX_INITIALIZER;
-static int owner_fd = -1;
-
 static const char *header_lookup(const char *headers, const char *name)
 {
     size_t name_len = strlen(name);
@@ -291,16 +288,6 @@ void ws_handle_upgrade(int fd, const char *request_headers)
         write_all(fd, bad, strlen(bad));
         return;
     }
-    pthread_mutex_lock(&owner_lock);
-    if (owner_fd != -1) {
-        pthread_mutex_unlock(&owner_lock);
-        const char *busy = "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n"
-                           "Connection: close\r\n\r\n";
-        write_all(fd, busy, strlen(busy));
-        return;
-    }
-    owner_fd = fd;
-    pthread_mutex_unlock(&owner_lock);
 
     char accept_source[128];
     snprintf(accept_source, sizeof(accept_source),
@@ -321,12 +308,8 @@ void ws_handle_upgrade(int fd, const char *request_headers)
                            "Sec-WebSocket-Accept: %s\r\n\r\n",
                            accept);
     if (written <= 0 || (size_t)written >= sizeof(handshake) ||
-        write_all(fd, handshake, (size_t)written) != 0) {
-        pthread_mutex_lock(&owner_lock);
-        owner_fd = -1;
-        pthread_mutex_unlock(&owner_lock);
+        write_all(fd, handshake, (size_t)written) != 0)
         return;
-    }
 
     for (;;) {
         unsigned char head[2];
@@ -378,7 +361,4 @@ void ws_handle_upgrade(int fd, const char *request_headers)
         }
         free(payload);
     }
-    pthread_mutex_lock(&owner_lock);
-    owner_fd = -1;
-    pthread_mutex_unlock(&owner_lock);
 }
