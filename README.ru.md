@@ -7,8 +7,9 @@
 Стороннее приложение для плеера **FiiO Snowsky Disc** (прошивка 2.73).
 Сразу при запуске поднимается HTTP-сервер, а на круглом экране появляется
 **QR-код**: отсканируйте его телефоном — и в браузере откроется встроенный
-**веб-плеер Disc Player**, который индексирует TF-карту и играет музыку,
-подкасты, фильмы и сериалы **силами браузера**.
+**веб-плеер Disc Player** (на базе [snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player)),
+который индексирует TF-карту и играет музыку, подкасты, фильмы и сериалы
+**силами браузера**.
 
 ## Основные возможности
 
@@ -89,20 +90,19 @@
 | ![Переключатели соединений](preview/09-drawer-connections.png) | ![Пароль доступа](preview/10-drawer-access.png) |
 | ![Страница обновлений](preview/13-updates.png) | ![Открытая шара — подсказка под QR](preview/17-main-open-share.png) |
 
-### Веб-плеер и файловый обзор
+### Файловый обзор
 
-| ![Главная веб-плеера](webapp/docs/images/readme-home.jpg) | ![Альбомы](webapp/docs/images/readme-albums.jpg) |
-| --- | --- |
-| ![Текст песни](webapp/docs/images/readme-lyrics.jpg) | ![Плеер на телефоне](webapp/docs/images/readme-phone-player.jpg) |
 | ![Веб-обзор файлов](preview/web-01-listing.png) | ![Выбор файлов в вебе](preview/web-03-selection.png) |
+| --- | --- |
 
 ## Структура репозитория
 
 - `app/src/` — исходники на C (UI на LVGL 8.4, HTTP-сервер с Keep-Alive,
   `manifest_cache`, `power_manager`, мост `stock_db` к SQLite, QR-энкодер, mDNS, Wi-Fi-хелпер);
 - `app/compat/v273/` — стартовый shim прошивки (`disc_entry`/`disc_init`);
-- `webapp/` — веб-плеер Disc Player (Vue 3 + TypeScript SPA, card mode,
-  адаптивный сканер тегов / Web Worker, подкасты/фильмы/сериалы, My Wave, полноэкранный режим с текстами);
+- `webapp/` — веб-плеер Disc Player (на базе [eudj1n/snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player),
+  Vue 3 + TypeScript SPA, card mode, адаптивный сканер тегов / Web Worker,
+  подкасты/фильмы/сериалы, My Wave, полноэкранный режим с текстами);
 - `sdk/` — тулчейн, исходники LVGL/FreeType/lv_drivers и готовые nan2008 статические библиотеки;
 - `scripts/` — скрипты сборки, генерации иконки, превью и тестов;
 - `preview/` — иконка приложения и скриншоты UI;

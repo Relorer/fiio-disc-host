@@ -6,7 +6,8 @@
 
 A third-party app for the **FiiO Snowsky Disc** music player (firmware 2.73).
 The moment it starts, an HTTP server is up and the round screen shows a
-**QR code**: scan it and your phone opens the bundled **Disc Player web UI**,
+**QR code**: scan it and your phone opens the bundled **Disc Player web UI**
+(based on [snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player)),
 which indexes the TF card and plays music, podcasts, movies and series
 **through the browser** — the player itself acts purely as a media server.
 
@@ -91,20 +92,19 @@ the actual bound port on screen.
 | ![Connections switches](preview/09-drawer-connections.png) | ![Access password](preview/10-drawer-access.png) |
 | ![Updates page](preview/13-updates.png) | ![Open share hint](preview/17-main-open-share.png) |
 
-### Web player & file browser
+### File browser
 
-| ![Web player home](webapp/docs/images/readme-home.jpg) | ![Web player albums](webapp/docs/images/readme-albums.jpg) |
-| --- | --- |
-| ![Web player lyrics](webapp/docs/images/readme-lyrics.jpg) | ![Web player phone](webapp/docs/images/readme-phone-player.jpg) |
 | ![Web file browser](preview/web-01-listing.png) | ![Web multi-select](preview/web-03-selection.png) |
+| --- | --- |
 
 ## Repository layout
 
 - `app/src/` — C sources (LVGL 8.4 UI, HTTP server + Keep-Alive, `manifest_cache`,
   `power_manager`, `stock_db` SQLite bridge, QR encoder, mDNS, Wi-Fi helper);
 - `app/compat/v273/` — firmware startup shim (`disc_entry`/`disc_init`);
-- `webapp/` — Disc Player web UI (Vue 3 + TypeScript SPA with card mode,
-  adaptive tag scanner/Web Worker, podcasts/movies/series, My Wave, fullscreen lyrics);
+- `webapp/` — Disc Player web UI (based on [eudj1n/snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player),
+  Vue 3 + TypeScript SPA with card mode, adaptive tag scanner/Web Worker,
+  podcasts/movies/series, My Wave, fullscreen lyrics);
 - `sdk/` — toolchain, LVGL/FreeType/lv_drivers sources and prebuilt nan2008 static libs;
 - `scripts/` — build, icon, preview and test scripts;
 - `preview/` — app icon and UI screenshots;
