@@ -91,6 +91,11 @@ queue play straight from `/files/<path>` with byte-range seeking. There is no
 control session and no pairing; the disc-side controls are never taken by the
 firmware socket.
 
+Not provided, and answered in the page from the scan when it is missing:
+`/api/data/card/space` (the C server reads no filesystem statistics). The page
+therefore measures the sizes of the files it has fetched tags for. A card's
+total capacity is not reported: the Host has no mount to ask.
+
 ## Media-server mode (the patched upstream files)
 
 The vendored app keeps its upstream code except for this fork's `src/cardmode/`
