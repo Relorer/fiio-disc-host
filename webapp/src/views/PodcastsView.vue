@@ -5,9 +5,11 @@
  */
 import { computed, ref } from 'vue'
 import MediaImportButton from './MediaImportButton.vue'
+import Artwork from '../components/artwork/Artwork.vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { formatDuration, type LibraryTrack } from '../domain/track'
 import { playInBrowser } from '../stores/browser'
+import { coverFor } from '../stores/enrichment'
 import { hostState, isLiked, toggleLike } from '../stores/hostState'
 import { podcastTracks } from '../stores/library'
 import UiIcon from '../ui/UiIcon.vue'
@@ -81,6 +83,14 @@ const shownGroups = computed(() =>
   selectedAlbum.value ? grouped.value.filter((g) => g.album === selectedAlbum.value) : grouped.value,
 )
 
+function showCover(episodes: readonly LibraryTrack[]): Blob | null {
+  for (const ep of episodes) {
+    const cover = coverFor(ep)
+    if (cover) return cover
+  }
+  return null
+}
+
 function playEpisode(episodes: LibraryTrack[], index: number): void {
   playInBrowser(episodes, index)
 }
@@ -131,16 +141,24 @@ function playEpisode(episodes: LibraryTrack[], index: number): void {
 
     <div class="grid gap-24">
       <section v-for="group in shownGroups" :key="group.album">
-        <h2 class="mt-0 mb-10 flex items-center justify-between text-title3 font-bold tracking-heading">
-          <span>{{ group.album }}</span>
-          <span class="text-footnote font-normal text-muted">{{ group.episodes.length }} episodes</span>
-        </h2>
+        <div class="mb-12 flex items-center gap-14">
+          <div class="size-64 shrink-0 overflow-hidden rounded-10 bg-soft shadow-sm">
+            <Artwork :title="group.album" :cover="showCover(group.episodes)" />
+          </div>
+          <div class="min-w-0 flex-1">
+            <h2 class="m-0 truncate text-title3 font-bold tracking-heading">{{ group.album }}</h2>
+            <p class="m-0 mt-2 text-footnote text-muted">{{ group.episodes.length }} episodes</p>
+          </div>
+        </div>
         <div class="divide-y divide-line overflow-hidden rounded-12 border border-line bg-raised">
           <div
             v-for="(ep, idx) in group.episodes"
             :key="ep.path ?? `${group.album}-${idx}`"
             class="flex items-center gap-12 px-14 py-10 hover:bg-soft"
           >
+            <div class="size-40 shrink-0 overflow-hidden rounded-6 bg-soft">
+              <Artwork :title="ep.title || group.album" :cover="coverFor(ep)" />
+            </div>
             <button
               type="button"
               class="grid size-34 shrink-0 place-items-center rounded-full bg-soft text-ink hover:bg-accent hover:text-white"

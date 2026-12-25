@@ -110,7 +110,7 @@ describe('cardmode path helpers', () => {
   })
 
   it('keys the per-file caches by path|mtime|size', () => {
-    expect(fileKey('/a b.flac', 100, 200)).toBe('cardmode:file:v3:/a b.flac|100|200')
+    expect(fileKey('/a b.flac', 100, 200)).toBe('cardmode:file:v4:/a b.flac|100|200')
     expect(coverKey('/a b.flac', 100, 200)).toBe('cardmode:cover:/a b.flac|100|200')
   })
 })

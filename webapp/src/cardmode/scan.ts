@@ -112,15 +112,17 @@ export interface ScanOptions {
 const INITIAL_BYTES = 16 * 1024
 /** Upper bound when fetching an extended header (ID3v2 / FLAC / MP4 moov). */
 const MAX_EXTENDED_BYTES = 256 * 1024
-/** Upper bound for lazy embedded cover extraction (4 MiB). */
-const MAX_COVER_FETCH_BYTES = 4 * 1024 * 1024
+/** Upper bound for lazy embedded cover extraction (8 MiB, matches gateway MAX_COVER_BYTES). */
+const MAX_COVER_FETCH_BYTES = 8 * 1024 * 1024
+/** In-memory set of cover keys confirmed to have no embedded image. */
+const missedCoverKeys = new Set<string>()
 /** Tail window fetched only when a format needs ID3v1 or Ogg last granule. */
 const TAIL_BYTES = 1024
 const LEGACY_SIGNATURE_KEY = 'cardmode:scan:v1'
 
 /** The per-file cache key: `path|mtime|size` under a namespaced prefix. */
 export function fileKey(path: string, mtime: number, size: number): string {
-  return `cardmode:file:v3:${path}|${mtime}|${size}`
+  return `cardmode:file:v4:${path}|${mtime}|${size}`
 }
 
 /** The embedded-cover key: the Blob alone, beside the parsed record. */
@@ -397,7 +399,7 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
       // If ID3v2 extends past the 16 KiB head window and ANY core text tag is still
       // missing (e.g. a podcast APIC cover sits before TPE1/TALB/TCON), jump to the
       // remainder of the tag when reasonable, or skip past oversized APIC frames.
-      const missingCore = !tags.title || !tags.artist || !tags.album || !tags.genre
+      const missingCore = !tags.title || !tags.artist || !tags.album || !tags.genre || !tags.hasCover
       if (id3Size > head.length && missingCore && entry.size > head.length) {
         if (id3Size <= MAX_EXTENDED_BYTES) {
           const wantEnd = Math.min(entry.size - 1, id3Size + 4096)
@@ -407,8 +409,10 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
             tags = await parseTagsOffThread(format, head, null, { skipCover: true })
           }
         } else {
-          // Oversized ID3v2 (often a large embedded podcast cover): inspect the
-          // tail of the tag (last 16 KiB) where players commonly place text frames.
+          // Oversized ID3v2 (> 256 KiB) almost always holds an embedded cover (common in podcasts).
+          // Mark hasCover optimistically so lazy fetchEmbeddedCover() extracts it on demand.
+          tags.hasCover = true
+          // Inspect the tail of the tag (last 16 KiB) where players commonly place text frames.
           const probeStart = Math.max(head.length, id3Size - INITIAL_BYTES)
           const probeEnd = Math.min(entry.size - 1, id3Size + 4096)
           if (probeEnd > probeStart) {
@@ -577,6 +581,7 @@ export async function fetchEmbeddedCover(
   signal?: AbortSignal,
 ): Promise<Blob | null> {
   const key = coverKey(track.path, track.mtime, track.size)
+  if (missedCoverKeys.has(key)) return null
   const cached = await cacheGet<Blob>(key)
   if (cached) return cached
   const url = `/files${encodeCardPath(track.path)}`
@@ -598,7 +603,10 @@ export async function fetchEmbeddedCover(
           tags = parseAudioTags(track.format as AudioFormat, concatBytes(head, rest), null, { skipCover: false })
       }
     }
-    if (!tags.cover) return null
+    if (!tags.cover) {
+      missedCoverKeys.add(key)
+      return null
+    }
     const blob = new Blob([new Uint8Array(tags.cover.bytes)], { type: tags.cover.mime })
     await cacheSet(key, blob)
     return blob

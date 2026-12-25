@@ -270,11 +270,14 @@ async function coverResponse(path: string, fetchImpl: typeof fetch): Promise<Res
   if (!library.isReady) await ensureScan()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
-  if (track.hasCover) {
+  const canProbeEmbedded =
+    track.hasCover || track.format === 'mp3' || track.format === 'flac' || track.format === 'mp4'
+  if (canProbeEmbedded) {
     // Check IndexedDB first, otherwise extract lazily from the audio file now.
     const blob =
       (await cacheGet<Blob>(coverKey(path, track.mtime, track.size))) ?? (await fetchEmbeddedCover(track, fetchImpl))
     if (blob) {
+      track.hasCover = true
       coverObjectUrl(path, blob)
       return new Response(blob, {
         headers: {

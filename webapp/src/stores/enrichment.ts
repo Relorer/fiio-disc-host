@@ -72,7 +72,7 @@ const ALBUM_COVERS = 'enrichment:album-covers'
 const SCOPED_COVERS = 'enrichment:scoped-album-covers'
 const scopeKey = (title: string, artist: string) => JSON.stringify([title, artist])
 const coverKey = (path: string) => `cover:${path}`
-const NO_COVER = 'enrichment:no-cover'
+const NO_COVER = 'enrichment:no-cover:v2'
 const NO_DURATION = 'enrichment:no-duration'
 const YEARS = 'enrichment:years'
 const NO_YEAR = 'enrichment:no-year'
