@@ -92,11 +92,6 @@ the actual bound port on screen.
 | ![Connections switches](preview/09-drawer-connections.png) | ![Access password](preview/10-drawer-access.png) |
 | ![Updates page](preview/13-updates.png) | ![Open share hint](preview/17-main-open-share.png) |
 
-### File browser
-
-| ![Web file browser](preview/web-01-listing.png) | ![Web multi-select](preview/web-03-selection.png) |
-| --- | --- |
-
 ## Repository layout
 
 - `app/src/` — C sources (LVGL 8.4 UI, HTTP server + Keep-Alive, `manifest_cache`,

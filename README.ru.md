@@ -90,11 +90,6 @@
 | ![Переключатели соединений](preview/09-drawer-connections.png) | ![Пароль доступа](preview/10-drawer-access.png) |
 | ![Страница обновлений](preview/13-updates.png) | ![Открытая шара — подсказка под QR](preview/17-main-open-share.png) |
 
-### Файловый обзор
-
-| ![Веб-обзор файлов](preview/web-01-listing.png) | ![Выбор файлов в вебе](preview/web-03-selection.png) |
-| --- | --- |
-
 ## Структура репозитория
 
 - `app/src/` — исходники на C (UI на LVGL 8.4, HTTP-сервер с Keep-Alive,
