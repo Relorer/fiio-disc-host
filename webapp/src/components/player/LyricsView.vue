@@ -66,8 +66,8 @@ const dot = (progress: number) => ({
 })
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
-/** Whether the sheet keeps the current line in view; the Now sheet opens at its head, not following. */
-let following = false
+/** Auto-follow the currently sung line by default; manual scroll pauses until the line returns to view. */
+let following = true
 /** Until when the sheet's scrolling is the lyrics' own (a smooth scroll takes a moment). */
 let ownUntil = 0
 /** When the listener last scrolled the sheet. */

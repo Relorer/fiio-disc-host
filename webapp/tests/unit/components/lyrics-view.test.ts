@@ -67,16 +67,18 @@ function mountLyrics(positionMs: number) {
 }
 
 describe('LyricsView', () => {
-  it('leaves the Now sheet at its head until the lyrics are asked for', async () => {
+  it('auto-scrolls to follow the current line by default', async () => {
     const { view } = mountLyrics(25_500)
     await settle()
     await view.setProps({ positionMs: 26_500 })
     await settle()
-    expect(scrolled).toEqual([])
+    expect(scrolled).toEqual([1220, 1260])
   })
 
   it('shows the current line when asked, also while paused, and follows it from then on', async () => {
     const { view, follow } = mountLyrics(25_500)
+    await settle()
+    scrolled = []
     follow(false)
     await settle()
     // Line 25 (at 1450) in the middle of the sheet.
@@ -91,6 +93,8 @@ describe('LyricsView', () => {
     const { view, follow } = mountLyrics(25_500)
     const scroller = view.props('scroller')
     await view.setProps({ scroller: null })
+    await settle()
+    scrolled = []
     follow(false)
     await settle()
     expect(scrolled).toEqual([])
@@ -101,6 +105,8 @@ describe('LyricsView', () => {
 
   it('keeps the head folded away above the first lines', async () => {
     const { follow } = mountLyrics(500)
+    await settle()
+    scrolled = []
     follow(false)
     await settle()
     // Line 0 would sit in the middle at 220; the lyrics' start goes below the pinned line instead.
@@ -109,6 +115,8 @@ describe('LyricsView', () => {
 
   it('waits after a scroll by hand until the current line is back in view', async () => {
     const { view, follow, scrollBy } = mountLyrics(25_500)
+    await settle()
+    scrolled = []
     follow(false)
     await settle()
     clock += 5_000
@@ -127,6 +135,8 @@ describe('LyricsView', () => {
 
   it('does not take the sheet from a listener who is scrolling', async () => {
     const { view, follow, scrollBy } = mountLyrics(25_500)
+    await settle()
+    scrolled = []
     follow(false)
     await settle()
     clock += 5_000
