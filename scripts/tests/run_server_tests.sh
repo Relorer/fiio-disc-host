@@ -29,6 +29,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== compile =="
+mkdir -p "$ROOT_DIR/build"
 gcc -O1 -g -Wall -Wextra -Werror -pthread \
     -I "$ROOT_DIR/app/src" \
     "$ROOT_DIR/scripts/tests/test_servers.c" \

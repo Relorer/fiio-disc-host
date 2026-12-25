@@ -8,6 +8,7 @@ HTTP_PORT=${HTTP_PORT:-18099}
 SHARE=$(mktemp -d /tmp/fiio-zip-XXXXXX)
 BIN=$ROOT_DIR/build/test_servers
 LOG=$ROOT_DIR/build/test_zip.log
+mkdir -p "$ROOT_DIR/build"
 PASS=0
 FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  ok   $1"; }
