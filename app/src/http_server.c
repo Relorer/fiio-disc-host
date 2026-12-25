@@ -28,6 +28,7 @@
 #include "manifest_cache.h"
 #include "pathutil.h"
 #include "power_manager.h"
+#include "stock_db.h"
 #include "transfer_stats.h"
 #include "ws_server.h"
 
@@ -1800,6 +1801,89 @@ static bool handle_library_status(struct http_server *server, int fd, const char
     return keep_alive;
 }
 
+static bool send_json_response(int fd, const stock_db_json_t *json, bool head_only, bool keep_alive)
+{
+    if (!json || !json->data) {
+        send_simple_conn(fd, 500, "Internal Server Error", "Cannot build JSON response.", keep_alive);
+        return keep_alive;
+    }
+    send_status_conn(fd, 200, "OK", "application/json", (long long)json->length,
+                     "Cache-Control: no-store\r\n", keep_alive);
+    if (!head_only && json->length > 0 && send_all(fd, json->data, json->length) < 0)
+        return false;
+    return keep_alive;
+}
+
+static bool extract_json_path_field(const char *body, size_t len, char *out, size_t out_size)
+{
+    const char *key = strstr(body, "\"path\"");
+    if (!key)
+        return false;
+    const char *colon = strchr(key + 6, ':');
+    if (!colon)
+        return false;
+    const char *p = colon + 1;
+    while ((size_t)(p - body) < len && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+        ++p;
+    if ((size_t)(p - body) >= len || *p != '"')
+        return false;
+    ++p;
+    size_t used = 0;
+    while ((size_t)(p - body) < len && *p != '"' && used + 1 < out_size) {
+        if (*p == '\\' && (size_t)(p + 1 - body) < len) {
+            ++p;
+            out[used++] = *p++;
+        } else {
+            out[used++] = *p++;
+        }
+    }
+    out[used] = '\0';
+    return used > 0 && out[0] == '/';
+}
+
+static bool handle_stock_db_toggle(int fd, long long body_length, const char *buffered,
+                                   size_t buffered_length, size_t *consumed_body,
+                                   bool keep_alive)
+{
+    if (consumed_body)
+        *consumed_body = 0;
+    if (body_length <= 0 || body_length > 4096) {
+        send_simple_conn(fd, 400, "Bad Request", "Invalid body length.", false);
+        return false;
+    }
+    char body[4097];
+    size_t got_total = 0;
+    size_t take = buffered_length < (size_t)body_length ? buffered_length : (size_t)body_length;
+    if (take > 0) {
+        memcpy(body, buffered, take);
+        got_total = take;
+    }
+    if (consumed_body)
+        *consumed_body = take;
+    while (got_total < (size_t)body_length) {
+        ssize_t n = recv(fd, body + got_total, (size_t)body_length - got_total, 0);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (n == 0)
+            break;
+        got_total += (size_t)n;
+    }
+    body[got_total] = '\0';
+    char vpath[1024];
+    if (!extract_json_path_field(body, got_total, vpath, sizeof(vpath))) {
+        send_simple_conn(fd, 400, "Bad Request", "Missing valid path field.", keep_alive);
+        return keep_alive;
+    }
+    stock_db_json_t out = {0};
+    stock_db_toggle_favorite(vpath, &out);
+    bool ok = send_json_response(fd, &out, false, keep_alive);
+    stock_db_json_free(&out);
+    return ok;
+}
+
 static bool handle_metrics(struct http_server *server, int fd, const char *root,
                            bool head_only, bool keep_alive)
 {
@@ -1909,7 +1993,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
 
     bool method_known =
         strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 ||
-        strcmp(method, "PUT") == 0 || strcmp(method, "DELETE") == 0 ||
+        strcmp(method, "PUT") == 0 || strcmp(method, "POST") == 0 ||
+        strcmp(method, "DELETE") == 0 ||
         strcmp(method, "MKCOL") == 0 || strcmp(method, "OPTIONS") == 0;
     if (!method_known) {
         send_status_conn(fd, 405, "Method Not Allowed", "text/plain", 0,
@@ -2071,6 +2156,52 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                               consumed_body, keep_alive, &dummy);
         }
         send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/stock-db/status") == 0) {
+        if (is_get_or_head) {
+            stock_db_json_t out = {0};
+            stock_db_status_json(&out);
+            bool ok = send_json_response(fd, &out, head_only, keep_alive);
+            stock_db_json_free(&out);
+            return ok;
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/stock-db/favorites") == 0) {
+        if (is_get_or_head) {
+            stock_db_json_t out = {0};
+            stock_db_favorites_json(&out);
+            bool ok = send_json_response(fd, &out, head_only, keep_alive);
+            stock_db_json_free(&out);
+            return ok;
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/stock-db/favorites/toggle") == 0) {
+        if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0) {
+            long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
+            return handle_stock_db_toggle(fd, body, buffered_body, buffered_body_length,
+                                          consumed_body, keep_alive);
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/stock-db/playlists") == 0) {
+        if (is_get_or_head) {
+            stock_db_json_t out = {0};
+            stock_db_playlists_json(&out);
+            bool ok = send_json_response(fd, &out, head_only, keep_alive);
+            stock_db_json_free(&out);
+            return ok;
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
         return keep_alive;
     }
 

@@ -68,7 +68,7 @@ TARGET := build/$(APP)
 PACKAGE_DIR := build/tfcard/apps/$(APP)
 OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_stats.o \
            build/localization.o build/updates_backend.o build/mdns.o \
-           build/link_settings.o build/power_manager.o build/manifest_cache.o \
+           build/link_settings.o build/power_manager.o build/manifest_cache.o build/stock_db.o \
            build/servers.o build/http_server.o build/ws_server.o \
            build/pathutil.o build/web_bundle.o \
            build/qr.o build/key_input.o build/screen_control.o build/status_bar.o \

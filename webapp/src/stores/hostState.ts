@@ -238,6 +238,58 @@ async function importM3uPlaylistsFromCard(): Promise<void> {
   }
 }
 
+/** Pull favorites (MY_LOVE) and custom playlists directly from stock song.db when available. */
+async function syncFromStockDb(): Promise<void> {
+  try {
+    const [favRes, plRes] = await Promise.all([
+      fetch('/api/stock-db/favorites', { cache: 'no-store' }),
+      fetch('/api/stock-db/playlists', { cache: 'no-store' }),
+    ])
+    let changed = false
+    if (favRes.ok) {
+      const data = (await favRes.json()) as { favorites?: string[] }
+      if (Array.isArray(data.favorites)) {
+        for (const p of data.favorites) {
+          if (typeof p === 'string' && p.startsWith('/') && !state.likes.includes(p)) {
+            state.likes.push(p)
+            changed = true
+          }
+        }
+      }
+    }
+    if (plRes.ok) {
+      const data = (await plRes.json()) as {
+        playlists?: Array<{ id?: string; name?: string; paths?: string[] }>
+      }
+      if (Array.isArray(data.playlists)) {
+        for (const pl of data.playlists) {
+          if (!pl.id || !pl.name || !Array.isArray(pl.paths)) continue
+          const existing = state.playlists.find(
+            (x) => x.id === pl.id || x.name.toLowerCase() === pl.name?.toLowerCase(),
+          )
+          if (existing) {
+            if (existing.id === pl.id) {
+              existing.paths = [...pl.paths]
+              changed = true
+            }
+          } else {
+            state.playlists.push({
+              id: pl.id,
+              name: pl.name,
+              paths: pl.paths.filter((x): x is string => typeof x === 'string'),
+              updatedAt: Date.now(),
+            })
+            changed = true
+          }
+        }
+      }
+    }
+    if (changed) saveLocal()
+  } catch {
+    // Stock DB bridge unavailable or absent: continue with TF-card state.
+  }
+}
+
 export function loadHostState(): Promise<void> {
   loadingPromise ??= (async () => {
     loadLocal()
@@ -253,7 +305,7 @@ export function loadHostState(): Promise<void> {
     } catch {
       // Offline or older backend: keep local state.
     } finally {
-      await importM3uPlaylistsFromCard()
+      await Promise.all([syncFromStockDb(), importM3uPlaylistsFromCard()])
       state.loaded = true
     }
   })()
@@ -319,6 +371,12 @@ export async function toggleLike(path: string | null | undefined): Promise<boole
   const idx = state.likes.indexOf(path)
   if (idx >= 0) state.likes.splice(idx, 1)
   else state.likes.unshift(path)
+  // Best-effort sync directly into stock song.db MY_LOVE table.
+  void fetch('/api/stock-db/favorites/toggle', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  }).catch(() => undefined)
   await saveHostState()
   return idx < 0
 }
