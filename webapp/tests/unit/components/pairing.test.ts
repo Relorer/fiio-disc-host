@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import PairingForm from '../../../src/components/connection/PairingForm.vue'
+import ConnectionDialog from '../../../src/layout/ConnectionDialog.vue'
 import { chooseLocale } from '../../../src/i18n'
+import { connection, probeGateway } from '../../../src/stores/connection'
+import { closeDialog, openDialog } from '../../../src/stores/ui'
 
 describe('PairingForm', () => {
   it('asks for the serial number and checks its shape before emitting it', async () => {
@@ -27,5 +30,50 @@ describe('PairingForm', () => {
     const wrapper = mount(PairingForm, { props: { stored: true } })
     await wrapper.get('button').trigger('click')
     expect(wrapper.emitted('forget')).toHaveLength(1)
+  })
+})
+
+describe('ConnectionDialog on a media server', () => {
+  const realFetch = globalThis.fetch
+  afterEach(() => {
+    globalThis.fetch = realFetch
+    closeDialog()
+  })
+
+  it('keeps pairing and the one-owner note for a real player', async () => {
+    chooseLocale('en')
+    globalThis.fetch = (input: RequestInfo | URL) =>
+      Promise.resolve(
+        (input instanceof Request ? input.url : String(input)).includes('/api/health')
+          ? new Response(JSON.stringify({ api: 1, controlActive: false, readOnly: false, media: true }), {
+              status: 200,
+            })
+          : new Response('not found', { status: 404 }),
+      )
+    expect(await probeGateway()).toBe(true)
+    expect(connection.mediaServer).toBe(false)
+    openDialog('connection')
+    const dialog = mount(ConnectionDialog)
+    expect(dialog.text()).toContain('Serial number')
+    expect(dialog.text()).toContain('DISC accepts one control connection')
+  })
+
+  it('hides pairing and the one-owner note when health says media server', async () => {
+    chooseLocale('en')
+    globalThis.fetch = (input: RequestInfo | URL) =>
+      Promise.resolve(
+        (input instanceof Request ? input.url : String(input)).includes('/api/health')
+          ? new Response(
+              JSON.stringify({ api: 1, controlActive: false, readOnly: false, media: true, mediaServer: true }),
+              { status: 200 },
+            )
+          : new Response('not found', { status: 404 }),
+      )
+    expect(await probeGateway()).toBe(true)
+    expect(connection.mediaServer).toBe(true)
+    openDialog('connection')
+    const dialog = mount(ConnectionDialog)
+    expect(dialog.text()).not.toContain('Serial number')
+    expect(dialog.text()).not.toContain('DISC accepts one control connection')
   })
 })

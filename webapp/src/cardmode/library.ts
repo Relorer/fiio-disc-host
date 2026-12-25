@@ -89,6 +89,20 @@ const RESUME_COLUMNS = ['MUSIC_ID', 'IS_PLAYING', 'POSITION', 'IS_CUE', 'IS_ISO'
 /** Sane defaults for the Host: English UI, no battery to report, online lookups off. */
 const SETTINGS_ROW: unknown[] = [2, 100, 0, 0]
 
+/**
+ * The health answer of the card mode (sw.ts). `mediaServer` is this fork's
+ * own flag (upstream never sends it): the player offers no control channel
+ * and no pairing, so the UI hides the pairing form and the single-owner
+ * warning instead of offering them.
+ */
+export const CARD_HEALTH = {
+  api: 1,
+  controlActive: false,
+  readOnly: false,
+  media: true,
+  mediaServer: true,
+} as const
+
 /** One track row, positionally aligned with TRACK_COLUMNS. */
 export function trackRow(track: TrackRecord): unknown[] {
   return [

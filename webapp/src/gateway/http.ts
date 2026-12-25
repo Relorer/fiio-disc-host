@@ -27,6 +27,12 @@ export interface Health {
   historyWrites?: 'ok' | 'failing'
   /** The service keeps M3U lists in the card's visible Playlists folder (combined-009). */
   externalLists?: boolean
+  /**
+   * The page runs against a pure media server (the Host app): there is no
+   * player control and no pairing, so the pairing UI and the single-owner
+   * warning stay hidden. This fork's own flag; upstream never sends it.
+   */
+  mediaServer?: boolean
 }
 
 export interface DataResult {

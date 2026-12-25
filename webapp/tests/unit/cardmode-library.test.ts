@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  CARD_HEALTH,
   CardLibrary,
   TRACK_COLUMNS,
   type DataEnvelope,
@@ -69,6 +70,13 @@ describe('cardmode system_settings', () => {
     expect(envelope.rows).toEqual([[2, 100, 0, 0]])
     expect(envelope.rows_returned).toBe(1)
     expect(envelope.truncated).toBe(false)
+  })
+})
+
+describe('cardmode health', () => {
+  it('announces the media server so the UI hides pairing', () => {
+    expect(CARD_HEALTH).toMatchObject({ api: 1, controlActive: false, readOnly: false, media: true })
+    expect(CARD_HEALTH.mediaServer).toBe(true)
   })
 })
 

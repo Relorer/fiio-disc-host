@@ -7,7 +7,7 @@
  * /cardmode-sw.js (see vite.config.ts for the stable filename).
  */
 import { cacheGet } from '../lib/idb'
-import { CardLibrary } from './library'
+import { CARD_HEALTH, CardLibrary } from './library'
 import {
   cardPathFromUrl,
   coverKey,
@@ -194,7 +194,7 @@ async function lyricsResponse(path: string): Promise<Response> {
 async function handleApi(url: URL, request: Request): Promise<Response> {
   const { pathname } = url
   if (pathname === '/api/health') {
-    return jsonResponse(200, { api: 1, controlActive: false, readOnly: false, media: true })
+    return jsonResponse(200, CARD_HEALTH)
   }
   if (pathname.startsWith('/api/data/')) {
     const query = decodeURIComponent(pathname.slice('/api/data/'.length))

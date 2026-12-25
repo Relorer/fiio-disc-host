@@ -25,7 +25,10 @@ media server: the browser builds the library and plays the audio.
 
 Intercepts same-origin fetches the SPA makes and answers them from the card:
 
-- `/api/health` → `{"api":1,"controlActive":false,"readOnly":false,"media":true}`.
+- `/api/health` → `{"api":1,"controlActive":false,"readOnly":false,"media":true,`
+  `"mediaServer":true}`. `mediaServer` is this fork's flag: the SPA then hides
+  the pairing form and the one-owner note (the Host has no control to pair
+  for and serves any number of pages).
 - `/api/data/<query>` → DataResult envelope over the scanned library
   (queries and row shapes: docs/gateway-contract.md §2):
   system_settings, library_summary, tracks, favorites, playlists,
@@ -64,3 +67,16 @@ Search button); the command list always offers it. After the switch the bar
 appears, and tracks, albums and the queue play through
 `/api/media/audio/<path>` with byte-range seeking. The disc-side controls
 (pause/next/volume writes) are simply never taken by the firmware socket.
+
+## Media-server mode (the three upstream patches)
+
+The vendored app keeps its upstream code except for this fork's `src/cardmode/`
+layer and exactly three patched upstream files, all keyed by the `mediaServer`
+flag this app's Service Worker reports in `/api/health` (upstream never sends
+it):
+
+- `src/gateway/http.ts` — the optional `mediaServer` field on `Health`.
+- `src/stores/connection.ts` — `connection.mediaServer`, set in `probeGateway`.
+- `src/layout/ConnectionDialog.vue` — hides the pairing form and the
+  one-owner note when `mediaServer` is set: there is nothing to pair for and
+  any number of pages connect, so offering them only confuses.

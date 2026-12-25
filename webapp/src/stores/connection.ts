@@ -68,6 +68,8 @@ interface ConnectionModel {
   historyWrites: 'ok' | 'failing' | null
   /** M3U lists in the card's visible Playlists folder (combined-009): the automatic playlists live there. */
   externalLists: boolean
+  /** The gateway is a pure media server: no control, no pairing (this fork's Host app). */
+  mediaServer: boolean
   connection: ConnectionState
   identity: PlayerIdentity | null
   /** currentVolume from the last 0501 read (0..120); null when unknown. */
@@ -85,6 +87,7 @@ const state = reactive<ConnectionModel>({
   trash: false,
   historyWrites: null,
   externalLists: false,
+  mediaServer: false,
   connection: 'disconnected',
   identity: null,
   volume: null,
@@ -133,6 +136,7 @@ export async function probeGateway(): Promise<boolean> {
     state.historyWrites =
       health.historyWrites === 'ok' || health.historyWrites === 'failing' ? health.historyWrites : null
     state.externalLists = health.externalLists === true
+    state.mediaServer = health.mediaServer === true
   } catch {
     state.gateway = false
     state.notice = 'gateway_unreachable'

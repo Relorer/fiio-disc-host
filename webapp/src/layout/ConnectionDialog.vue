@@ -4,7 +4,10 @@
  * so there is no address form. Connect/Disconnect, identity, the one-owner
  * note, pairing with the player's serial number, and the service's
  * diagnostics (combined-008) behind a disclosure, and reading the collection
- * again (from the top bar, 2026-09-30). Opening never connects.
+ * again (from the top bar, 2026-09-30). Opening never connects. On a pure
+ * media server (health `mediaServer`, this fork's Host app) the pairing form
+ * and the one-owner note stay hidden: nothing controls the player and any
+ * number of pages may connect.
  */
 import { computed, watch, type DeepReadonly } from 'vue'
 import ConnectionStatus from '../components/connection/ConnectionStatus.vue'
@@ -193,8 +196,10 @@ const status = computed(() => {
         </UiPillButton>
       </div>
     </div>
-    <PairingForm :stored="pairing.stored" @save="saveToken" @forget="forgetToken" />
-    <p class="mt-23 text-footnote leading-[1.55] text-muted">{{ t('one_control_connection') }}</p>
+    <PairingForm v-if="!connection.mediaServer" :stored="pairing.stored" @save="saveToken" @forget="forgetToken" />
+    <p v-if="!connection.mediaServer" class="mt-23 text-footnote leading-[1.55] text-muted">
+      {{ t('one_control_connection') }}
+    </p>
     <details class="mt-16 border-t border-line pt-14 text-footnote" data-testid="diagnostics" @toggle="onDiagnostics">
       <summary class="cursor-pointer text-body font-medium">{{ t('about_title') }}</summary>
       <p v-if="!about.about" class="mt-10 text-muted">{{ about.loading ? '…' : t('about_unavailable') }}</p>
