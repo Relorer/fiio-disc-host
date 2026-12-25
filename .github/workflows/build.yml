@@ -40,6 +40,9 @@ jobs:
       - name: Restore build environment
         run: sh scripts/ci/restore_env.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fiio-env"
 
+      - name: Install host test dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
+
       - name: Test the C side
         env:
           FIO_DISC_HOST_SDK: ${{ runner.temp }}/fiio-env/sdk
