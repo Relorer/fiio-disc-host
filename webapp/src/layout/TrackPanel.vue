@@ -206,22 +206,25 @@ function addSimilarToPlaylist(): void {
         @click="play"
         >{{ playLabel }}</UiPillButton
       >
-      <UiCircleButton
-        icon="heart"
-        fill
-        :label="heartLabel"
-        :pressed="favorite === true"
-        :disabled="!heart"
-        data-testid="track-panel-heart"
-        @click="heart?.()"
-      />
-      <UiCircleButton
-        icon="playlist"
-        :label="t('add_to_playlist')"
-        :disabled="!onCard || !track.path"
-        data-testid="track-panel-add"
-        @click="addToPlaylist"
-      />
+      <!-- A pure media server keeps no favorites or playlists: it stores nothing. -->
+      <template v-if="!connection.mediaServer">
+        <UiCircleButton
+          icon="heart"
+          fill
+          :label="heartLabel"
+          :pressed="favorite === true"
+          :disabled="!heart"
+          data-testid="track-panel-heart"
+          @click="heart?.()"
+        />
+        <UiCircleButton
+          icon="playlist"
+          :label="t('add_to_playlist')"
+          :disabled="!onCard || !track.path"
+          data-testid="track-panel-add"
+          @click="addToPlaylist"
+        />
+      </template>
     </div>
     <TrackFacts
       v-if="facts"

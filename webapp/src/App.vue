@@ -33,7 +33,7 @@ import { connection, probeGateway, resumeAfterReload } from './stores/connection
 import { loadEnrichment } from './stores/enrichment'
 import { loadArtistPictures } from './stores/artistPictures'
 import { loadCollection, loadLibraryFacts, loadSavedCollection } from './stores/library'
-import { output } from './stores/output'
+import { output, setSide } from './stores/output'
 import { playerVisible } from './stores/playback'
 import { ui } from './stores/ui'
 import { handleShortcut } from './views/shortcuts'
@@ -60,8 +60,14 @@ onMounted(async () => {
   void loadEnrichment()
   void loadArtistPictures()
   if (await probeGateway()) {
-    // A tab that was connected before its reload takes control back (reads only).
-    void resumeAfterReload()
+    if (connection.mediaServer) {
+      // The Host is a pure media server: no control session to resume, and
+      // tracks play in this browser straight away.
+      setSide('browser')
+    } else {
+      // A tab that was connected before its reload takes control back (reads only).
+      void resumeAfterReload()
+    }
     await loadLibraryFacts()
     await loadCollection()
   } else {

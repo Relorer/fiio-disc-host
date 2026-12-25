@@ -11,25 +11,18 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import PageTabs from '../components/common/PageTabs.vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
-import { t, type MessageKey } from '../i18n'
+import { t } from '../i18n'
+import { connection } from '../stores/connection'
 import AppearanceSettings from './AppearanceSettings.vue'
 import ExternalSourcesSettings from './ExternalSourcesSettings.vue'
-
-interface Part {
-  id: 'appearance' | 'sources'
-  title: MessageKey
-  note: MessageKey
-}
-const PARTS: readonly Part[] = [
-  { id: 'appearance', title: 'appearance', note: 'saved_in_this_browser' },
-  { id: 'sources', title: 'external_sources', note: 'sources_note' },
-]
+import { activeSettingsPart, settingsParts } from './settingsParts'
 
 const route = useRoute()
-const part = computed<Part>(() => PARTS.find((item) => item.id === route.query.part) ?? (PARTS[0] as Part))
+const parts = computed(() => settingsParts(connection.mediaServer))
+const part = computed(() => activeSettingsPart(parts.value, route.query.part))
 const tabs = computed(() =>
-  PARTS.map((item) => ({
-    to: { path: '/settings', query: item === PARTS[0] ? {} : { part: item.id } },
+  parts.value.map((item, index) => ({
+    to: { path: '/settings', query: index === 0 ? {} : { part: item.id } },
     text: t(item.title),
     current: item.id === part.value.id,
   })),

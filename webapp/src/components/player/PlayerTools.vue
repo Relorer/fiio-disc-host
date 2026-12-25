@@ -8,29 +8,39 @@
 import UiIconButton from '../../ui/UiIconButton.vue'
 import VolumeControl from './VolumeControl.vue'
 
-defineProps<{
-  side: 'disc' | 'browser'
-  sideLabel: string
-  switching: boolean
-  visualizerLabel: string
-  /** The mini player's window (2026-10-21): offered where the browser has one. */
-  miniPlayerLabel: string
-  miniPlayerAvailable: boolean
-  miniPlayerOpen: boolean
-  miniPlayerDisabled: boolean
-  volume: number | null
-  volumeDisabled: boolean
-  volumeLabel: string
-  volumeTitle: string
-  soundLabel: string
-  muteLabel: string
-  unmuteLabel: string
-  queueLabel: string
-  queueExpanded: boolean
-  lyricsLabel: string
-  lyricsExpanded: boolean
-  queueDisabled: boolean
-}>()
+withDefaults(
+  defineProps<{
+    side: 'disc' | 'browser'
+    sideLabel: string
+    switching: boolean
+    /** The switch between the player and this browser; false on a pure media server, which has no player to switch to. */
+    sideSwitch?: boolean
+    /** The player's sound settings; false on a pure media server, which has no sound chain of its own. */
+    soundSettings?: boolean
+    visualizerLabel: string
+    /** The mini player's window (2026-10-21): offered where the browser has one. */
+    miniPlayerLabel: string
+    miniPlayerAvailable: boolean
+    miniPlayerOpen: boolean
+    miniPlayerDisabled: boolean
+    volume: number | null
+    volumeDisabled: boolean
+    volumeLabel: string
+    volumeTitle: string
+    soundLabel: string
+    muteLabel: string
+    unmuteLabel: string
+    queueLabel: string
+    queueExpanded: boolean
+    lyricsLabel: string
+    lyricsExpanded: boolean
+    queueDisabled: boolean
+  }>(),
+  {
+    sideSwitch: true,
+    soundSettings: true,
+  },
+)
 const emit = defineEmits<{
   side: []
   visualizer: []
@@ -46,6 +56,7 @@ const emit = defineEmits<{
 <template>
   <div class="flex items-center justify-end gap-10 text-muted compact:gap-7 rail:justify-center phone:gap-2">
     <UiIconButton
+      v-if="sideSwitch"
       :icon="side === 'disc' ? 'device' : 'browser'"
       :label="sideLabel"
       :disabled="switching"
@@ -86,6 +97,7 @@ const emit = defineEmits<{
     />
     <!-- The player's gain, filter and equalizer: disabled while this browser plays, which has none of them. -->
     <UiIconButton
+      v-if="soundSettings"
       icon="sliders"
       :label="soundLabel"
       :disabled="side === 'browser'"

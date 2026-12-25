@@ -181,7 +181,7 @@ watch(
             @click="addMusic"
             >{{ t('import_music') }}</UiPillButton
           >
-          <CardTabs current="space" :trash="connection.trash" />
+          <CardTabs current="space" :trash="connection.trash" :management="!connection.mediaServer" />
         </div>
       </ViewHeading>
     </template>

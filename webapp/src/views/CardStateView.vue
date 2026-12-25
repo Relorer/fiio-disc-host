@@ -329,7 +329,7 @@ const sourcesMeta = computed(() =>
     <template #heading>
       <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="sourcesMeta">
         <div class="flex flex-wrap items-center gap-12 self-end">
-          <CardTabs current="state" :trash="connection.trash" />
+          <CardTabs current="state" :trash="connection.trash" :management="!connection.mediaServer" />
         </div>
       </ViewHeading>
     </template>

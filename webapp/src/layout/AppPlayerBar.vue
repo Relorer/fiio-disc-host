@@ -123,6 +123,8 @@ const labels = computed(() => ({
       :side="output.side"
       :side-label="t(output.side === 'disc' ? 'side_disc' : 'side_browser')"
       :switching="output.switching"
+      :side-switch="!connection.mediaServer"
+      :sound-settings="!connection.mediaServer"
       :visualizer-label="t('visualizer_open')"
       :mini-player-label="t('mini_player_open')"
       :mini-player-available="miniPlayerSupported"

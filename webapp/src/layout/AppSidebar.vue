@@ -9,7 +9,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import BrandLogo from '../components/brand/BrandLogo.vue'
 import { t } from '../i18n'
-import { SECTIONS, sectionOf } from '../router'
+import { visibleSections, sectionOf } from '../router'
 import { connect, connection } from '../stores/connection'
 import { imports } from '../stores/imports'
 import { runFlag } from '../stores/runFlag'
@@ -19,6 +19,8 @@ import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
 
 const route = useRoute()
+/** The Host keeps no favorites or playlists: its navigation shows neither. */
+const sections = computed(() => visibleSections(connection.mediaServer))
 /**
  * Music on its way to the card or being scanned (it left the top bar, 2026-09-30), or the library's enrichment
  * going (2026-10-02): a dot on Card.
@@ -27,18 +29,22 @@ const importActive = computed(() => imports.transferring || imports.scan.phase =
 const label = () =>
   connection.gateway === false
     ? t('server_unavailable')
-    : t(
-        connection.connection === 'connected'
-          ? 'connected'
-          : connection.connection === 'connecting'
-            ? 'connecting'
-            : 'disconnected',
-      )
+    : connection.mediaServer
+      ? t('media_server_status')
+      : t(
+          connection.connection === 'connected'
+            ? 'connected'
+            : connection.connection === 'connecting'
+              ? 'connecting'
+              : 'disconnected',
+        )
 /**
  * The player away and the gateway there: the card connects again by itself on a press (owner, 2026-10-21), an
  * explicit action like the dialog's Connect; what stops it is told in the dialog, opened then.
  */
-const canConnect = computed(() => connection.connection === 'disconnected' && connection.gateway !== false)
+const canConnect = computed(
+  () => connection.connection === 'disconnected' && connection.gateway !== false && !connection.mediaServer,
+)
 async function connectFromCard(): Promise<void> {
   await connect()
   if (connection.connection !== 'connected') openDialog('connection')
@@ -56,7 +62,7 @@ async function connectFromCard(): Promise<void> {
       >YOUR MUSIC. YOUR SPACE.</span
     >
     <nav class="slim:mt-55 wide:slim:mt-63 phone:m-0 phone:flex phone:h-full phone:justify-around">
-      <template v-for="section in SECTIONS" :key="section.name">
+      <template v-for="section in sections" :key="section.name">
         <p
           v-if="section.name === 'albums' || section.name === 'settings'"
           class="mx-14 mt-30 mb-13 text-caption2 font-semibold tracking-caps text-muted slim:hidden phone:hidden"
@@ -118,7 +124,9 @@ async function connectFromCard(): Promise<void> {
         aria-hidden="true"
         class="size-6 shrink-0 rounded-full slim:hidden"
         :class="
-          connection.connection === 'connected' ? 'bg-[#82a773] shadow-[0_0_0_3px_var(--online-ring)]' : 'bg-[#a7a89e]'
+          connection.mediaServer || connection.connection === 'connected'
+            ? 'bg-[#82a773] shadow-[0_0_0_3px_var(--online-ring)]'
+            : 'bg-[#a7a89e]'
         "
       />
     </div>

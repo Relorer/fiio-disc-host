@@ -211,7 +211,9 @@ const lyricsMessage = computed(() => {
 const lookupOffered = computed(() => lyricsLookupAvailable())
 /** A source could help but none is allowed: where to allow them (2026-10-01, Settings' outside sources). Not said
  * for a track that has line timings already: word timings are an extra, asked for once the source is allowed. */
-const lookupOff = computed(() => lyricsLookupFits() && !lyricsLookupAvailable() && wantedLevel() !== 'word')
+const lookupOff = computed(
+  () => !connection.mediaServer && lyricsLookupFits() && !lyricsLookupAvailable() && wantedLevel() !== 'word',
+)
 const titleOf = (name: SourceName) => SOURCES.find((source) => source.name === name)?.title ?? name
 /** The sources a lookup asks (or would ask, when off), by their names. */
 const lookupNames = computed(() => (lookupOff.value ? fittingLyricsSources() : lookupLyricsSources()).map(titleOf))
@@ -394,6 +396,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
         :playback="nowPlaying"
         :side="inBrowser ? 'browser' : 'disc'"
         :switching="output.switching"
+        :side-switch="!connection.mediaServer"
+        :sound-settings="!connection.mediaServer"
         :output="device.facts?.output ?? null"
         :cover="nowCover"
         :status="status"

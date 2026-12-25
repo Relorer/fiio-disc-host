@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
+import CardTabs from '../../../src/components/card/CardTabs.vue'
 import PairingForm from '../../../src/components/connection/PairingForm.vue'
 import ConnectionDialog from '../../../src/layout/ConnectionDialog.vue'
 import ImportDialog from '../../../src/layout/ImportDialog.vue'
@@ -70,6 +71,8 @@ describe('media-server mode (health mediaServer)', () => {
     const dialog = mount(ConnectionDialog)
     expect(dialog.text()).not.toContain('Serial number')
     expect(dialog.text()).not.toContain('DISC accepts one control connection')
+    expect(dialog.text()).toContain('Host media server')
+    expect(dialog.findAll('button').some((button) => button.text().trim() === 'Connect')).toBe(false)
   })
 
   it('shows the import connect/pairing line for a real player', async () => {
@@ -88,5 +91,19 @@ describe('media-server mode (health mediaServer)', () => {
     openDialog('import')
     const dialog = mount(ImportDialog, { global: { plugins: [{ install: (app) => app.provide('router', {}) }] } })
     expect(dialog.find('[data-testid=import-flow]').exists()).toBe(false)
+  })
+
+  it('hides the card management tabs on a media server', async () => {
+    chooseLocale('en')
+    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true })
+    await probeGateway()
+    const options = { global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } } }
+    const player = mount(CardTabs, { props: { current: 'space', trash: true }, ...options })
+    expect(player.text()).toContain('Files')
+
+    const host = mount(CardTabs, { props: { current: 'space', trash: true, management: false }, ...options })
+    expect(host.text()).toContain('Space')
+    expect(host.text()).not.toContain('Files')
+    expect(host.text()).not.toContain('State')
   })
 })

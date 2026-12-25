@@ -780,6 +780,11 @@ export const en = {
   disconnect: 'Disconnect',
   firmware: 'Firmware',
   one_control_connection: 'DISC accepts one control connection. Disconnect the FiiO app or another page first.',
+  media_server_eyebrow: 'HOST MEDIA SERVER',
+  media_server_title: 'Host on your DISC',
+  media_server_status: 'Host media server · no pairing',
+  media_server_intro:
+    'This page is served by Host on the Disc. The Disc shares the music and this interface; any number of browsers can listen without pairing.',
   control_busy: 'Another client controls the player. Disconnect it first.',
   incompatible: 'This release was built for another firmware. Controls stay disabled.',
   closed_credential:

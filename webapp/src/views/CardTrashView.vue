@@ -47,7 +47,7 @@ async function empty(): Promise<void> {
 
 <template>
   <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="meta">
-    <CardTabs current="trash" :trash="connection.trash" />
+    <CardTabs current="trash" :trash="connection.trash" :management="!connection.mediaServer" />
   </ViewHeading>
   <p v-if="!connection.trash" role="status" class="text-footnote text-muted">{{ t('about_unavailable') }}</p>
   <template v-else>

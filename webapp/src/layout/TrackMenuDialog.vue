@@ -40,12 +40,17 @@ const items = computed<{ id: string; icon: IconName; label: string; enabled: boo
     label: t('play_label'),
     enabled: menu.value?.play != null && onCard.value,
   },
-  {
-    id: 'add',
-    icon: 'playlist',
-    label: t('add_to_playlist'),
-    enabled: Boolean(menu.value?.track.title) && onCard.value,
-  },
+  // A pure media server keeps no playlists: adding to one is the player's work.
+  ...(connection.mediaServer
+    ? []
+    : [
+        {
+          id: 'add',
+          icon: 'playlist' as const,
+          label: t('add_to_playlist'),
+          enabled: Boolean(menu.value?.track.title) && onCard.value,
+        },
+      ]),
   { id: 'album', icon: 'album', label: t('go_to_album'), enabled: Boolean(menu.value?.track.album) },
   { id: 'artist', icon: 'artist', label: t('go_to_artist'), enabled: Boolean(menu.value?.track.artist) },
   // combined-008: the service's store and audio route.

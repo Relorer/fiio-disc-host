@@ -328,6 +328,7 @@ const LINK = 'underline-offset-3 hover:text-ink hover:underline focus-visible:te
           t('play_album')
         }}</UiPillButton>
         <UiCircleButton
+          v-if="!connection.mediaServer"
           icon="playlist"
           :label="t('add_to_playlist')"
           :disabled="loading || !tracks.length"

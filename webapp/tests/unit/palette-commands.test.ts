@@ -18,15 +18,27 @@ describe('palette commands', () => {
   it('offers Add music for a real player', async () => {
     stubHealth({ api: 1, controlActive: false, readOnly: false, media: true })
     await probeGateway()
-    expect(commands.value.some((command) => command.id === 'import')).toBe(true)
+    const ids = commands.value.map((command) => command.id)
+    expect(ids).toContain('import')
+    expect(ids).toContain('side')
+    expect(ids).toContain('sound')
+    expect(ids).toContain('go:favorites')
+    expect(ids).toContain('go:playlists')
   })
 
   it('does not offer Add music on a pure media server', async () => {
     stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, mediaServer: true })
     await probeGateway()
-    expect(commands.value.some((command) => command.id === 'import')).toBe(false)
+    const ids = commands.value.map((command) => command.id)
+    expect(ids).not.toContain('import')
+    // The player's sound chain and the side that plays need a player to answer.
+    expect(ids).not.toContain('sound')
+    expect(ids).not.toContain('side')
+    // The sections the Host keeps nothing of are not offered either.
+    expect(ids).not.toContain('go:favorites')
+    expect(ids).not.toContain('go:playlists')
     // Everything else stays: the browser is still a player.
-    expect(commands.value.some((command) => command.id === 'side')).toBe(true)
-    expect(commands.value.some((command) => command.id === 'connection')).toBe(true)
+    expect(ids).toContain('connection')
+    expect(ids).toContain('go:albums')
   })
 })

@@ -22,61 +22,74 @@ import ArtistCredit from '../track/ArtistCredit.vue'
 import SeekBar from './SeekBar.vue'
 import VolumeControl from './VolumeControl.vue'
 
-const props = defineProps<{
-  playback: Playback
-  cover: Blob | null
-  status: string
-  positionMs: number | null
-  identity: string | null
-  seekFeedback: string | null
-  controlsDisabled: boolean
-  modesDisabled: boolean
-  seekDisabled: boolean
-  favoriteDisabled: boolean
-  /** The queue cannot be read (the player is not connected and this browser does not play). */
-  queueDisabled?: boolean
-  shuffle: boolean
-  repeat: boolean
-  /** Stock repeats one track (the repeat button's third state). */
-  repeatOne?: boolean
-  volume: number | null
-  volumeDisabled: boolean
-  labels: {
-    title: string
-    shuffle: string
-    previous: string
-    play: string
-    pause: string
-    next: string
-    repeat: string
-    favorite: string
-    seek: string
-    volume: string
-    volumeTitle: string
-    mute: string
-    unmute: string
-    output: string
-    /** The switch between the player and this browser, for the phone's full-screen player. */
-    switchSide: string
-    visualizer: string
-    /** The player's sound settings (gain, filter, equalizer). */
-    sound: string
-    format: string
-    /** "{rate}" stands for the output rate. */
-    resampled: string
-    playingFrom: string
-    /** The button that shows an observed cover in full size. */
-    coverFullSize: string
-    /** The full-screen player's button to the queue's sheet. */
-    queue: string
-  }
-  /** Where playback comes from, when known. */
-  context?: { text: string; to: RouteLocationRaw | null } | null
-  /** The stream the DAC gets (next image); shown when its rate differs from the file's. */
-  output?: OutputFacts | null
-  side?: 'disc' | 'browser'
-  switching?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    playback: Playback
+    cover: Blob | null
+    status: string
+    positionMs: number | null
+    identity: string | null
+    seekFeedback: string | null
+    controlsDisabled: boolean
+    modesDisabled: boolean
+    seekDisabled: boolean
+    favoriteDisabled: boolean
+    /** The queue cannot be read (the player is not connected and this browser does not play). */
+    queueDisabled?: boolean
+    shuffle: boolean
+    repeat: boolean
+    /** Stock repeats one track (the repeat button's third state). */
+    repeatOne?: boolean
+    volume: number | null
+    volumeDisabled: boolean
+    labels: {
+      title: string
+      shuffle: string
+      previous: string
+      play: string
+      pause: string
+      next: string
+      repeat: string
+      favorite: string
+      seek: string
+      volume: string
+      volumeTitle: string
+      mute: string
+      unmute: string
+      output: string
+      /** The switch between the player and this browser, for the phone's full-screen player. */
+      switchSide: string
+      visualizer: string
+      /** The player's sound settings (gain, filter, equalizer). */
+      sound: string
+      format: string
+      /** "{rate}" stands for the output rate. */
+      resampled: string
+      playingFrom: string
+      /** The button that shows an observed cover in full size. */
+      coverFullSize: string
+      /** The full-screen player's button to the queue's sheet. */
+      queue: string
+    }
+    /** Where playback comes from, when known. */
+    context?: { text: string; to: RouteLocationRaw | null } | null
+    /** The stream the DAC gets (next image); shown when its rate differs from the file's. */
+    output?: OutputFacts | null
+    side?: 'disc' | 'browser'
+    switching?: boolean
+    /** The switch between the player and this browser; false on a pure media server, which has no player to switch to. */
+    sideSwitch?: boolean
+    /** The player's sound settings; false on a pure media server, which has no sound chain of its own. */
+    soundSettings?: boolean
+  }>(),
+  {
+    side: undefined,
+    context: undefined,
+    output: undefined,
+    sideSwitch: true,
+    soundSettings: true,
+  },
+)
 const outputRate = computed(() =>
   props.output && resampled(props.output, props.playback.track?.sampleRate) && props.output.rate
     ? formatRate(props.output.rate)
@@ -256,9 +269,11 @@ const emit = defineEmits<{
         @change="(value) => emit('volume', value)"
         @mute="emit('mute')"
       />
-      <!-- Phones have no room in the mini player: the switch lives here (owner, 2026-09-30). -->
+      <!-- Phones have no room in the mini player: the switch lives here (owner, 2026-09-30).
+           A pure media server only ever plays here, so its line says so without a button. -->
       <div class="mt-20 flex items-center gap-10">
         <button
+          v-if="sideSwitch"
           type="button"
           class="flex items-center gap-8 rounded-18 border border-line px-12 py-7 text-footnote text-muted hover:enabled:text-ink"
           :class="side === 'browser' ? 'border-accent text-ink' : ''"
@@ -270,6 +285,10 @@ const emit = defineEmits<{
           <UiIcon :name="side === 'browser' ? 'browser' : 'device'" class="size-16" />
           {{ labels.output }}
         </button>
+        <span v-else class="flex items-center gap-8 rounded-18 border border-accent px-12 py-7 text-footnote text-ink">
+          <UiIcon name="browser" class="size-16" />
+          {{ labels.output }}
+        </span>
         <UiIconButton
           v-if="side === 'browser'"
           icon="visualizer"
@@ -278,6 +297,7 @@ const emit = defineEmits<{
           @click="emit('visualizer')"
         />
         <UiIconButton
+          v-if="soundSettings"
           icon="sliders"
           :label="labels.sound"
           :disabled="side === 'browser'"

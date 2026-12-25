@@ -26,6 +26,7 @@ import {
   openArtistImages,
   type ImageRole,
 } from '../stores/artistPictures'
+import { connection } from '../stores/connection'
 import {
   albumIdentityKey,
   coverLookupAllowed,
@@ -247,8 +248,12 @@ function onAction(id: string): void {
   else if (artistName.value && (id === 'remove-photo' || id === 'remove-background'))
     void forgetArtistImage(artistName.value, id === 'remove-photo' ? 'photo' : 'background')
 }
-const settingsNeeded = computed(() =>
-  artistName.value ? !artistImagesAllowed() || !identifyAllowed() : !coverLookupAllowed() || !identifyAllowed(),
+// A pure media server has no outside sources at all (it keeps no choice and
+// writes nothing to the card), so it does not point at Settings' sources tab.
+const settingsNeeded = computed(
+  () =>
+    !connection.mediaServer &&
+    (artistName.value ? !artistImagesAllowed() || !identifyAllowed() : !coverLookupAllowed() || !identifyAllowed()),
 )
 </script>
 

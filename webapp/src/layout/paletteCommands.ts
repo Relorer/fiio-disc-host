@@ -7,7 +7,7 @@ import { computed } from 'vue'
 import type { Router } from 'vue-router'
 import { indexOf } from '../domain/globalSearch'
 import { t } from '../i18n'
-import { SECTIONS } from '../router'
+import { visibleSections } from '../router'
 import { chooseAppearance, darkActive } from '../stores/appearance'
 import { connection } from '../stores/connection'
 import { switchSide } from '../stores/handoff'
@@ -29,7 +29,7 @@ export interface Command {
 }
 
 export const commands = computed<Command[]>(() => [
-  ...SECTIONS.map<Command>((section) => ({
+  ...visibleSections(connection.mediaServer).map<Command>((section) => ({
     id: `go:${section.name}`,
     label: t('go_to_section', { name: t(section.title) }),
     icon: section.icon,
@@ -59,14 +59,20 @@ export const commands = computed<Command[]>(() => [
           },
         },
       ]),
-  { id: 'sound', label: t('sound_title'), icon: 'sliders', run: () => openDialog('sound') },
-  {
-    id: 'side',
-    label: t(output.side === 'disc' ? 'cmd_to_browser' : 'cmd_to_disc'),
-    icon: output.side === 'disc' ? 'browser' : 'device',
-    enabled: !output.switching,
-    run: switchSide,
-  },
+  // The player's own sound chain and the side that plays: both speak to the
+  // player, which a pure media server does not control.
+  ...(connection.mediaServer
+    ? []
+    : [
+        { id: 'sound', label: t('sound_title'), icon: 'sliders' as const, run: () => openDialog('sound') },
+        {
+          id: 'side',
+          label: t(output.side === 'disc' ? 'cmd_to_browser' : 'cmd_to_disc'),
+          icon: output.side === 'disc' ? ('browser' as const) : ('device' as const),
+          enabled: !output.switching,
+          run: switchSide,
+        },
+      ]),
   // The mini player's window, where the browser has one (2026-10-21).
   ...(miniPlayerSupported
     ? [
@@ -87,7 +93,12 @@ export const commands = computed<Command[]>(() => [
     enabled: library.status !== 'loading',
     run: () => void loadCollection(true),
   },
-  { id: 'connection', label: t('disc_connection'), icon: 'device', run: () => openDialog('connection') },
+  {
+    id: 'connection',
+    label: t(connection.mediaServer ? 'media_server_status' : 'disc_connection'),
+    icon: 'device',
+    run: () => openDialog('connection'),
+  },
 ])
 
 export const commandIndex = computed(() => indexOf(commands.value, (command) => [command.label, command.words]))
