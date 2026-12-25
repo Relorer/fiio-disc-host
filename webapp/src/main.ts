@@ -10,4 +10,4 @@ createApp(App).use(router).mount('#app')
 // Japanese and Korean names get their language, dialogs included (docs/typography.md).
 followScriptLanguages(document.body)
 // Card mode: the service worker answers the gateway API from the TF card.
-registerCardMode()
+void registerCardMode()
