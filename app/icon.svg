@@ -133,11 +133,12 @@
       <rect x="0" y="0" width="680" height="518"/>
     </clipPath>
     <g clip-path="url(#glyphClip)">
-      <!-- Play triangle, optically centred on the front tile: the same visual
-           weight as the source glyph, white with rounded corners. -->
+      <!-- Play triangle: outer box and mass centre matched to the source glyph
+           (measured on the podcasts PNG: 65x75 px, mass centre on the front
+           tile's centre), corners softened by the round join. -->
       <g fill="#FFF6F4">
-        <path d="M 207 255 L 447 380 L 207 505 Z" stroke="#FFF6F4"
-              stroke-width="18" stroke-linejoin="round"/>
+        <path d="M 197 273 L 393 381 L 197 489 Z" stroke="#FFF6F4"
+              stroke-width="52" stroke-linejoin="round"/>
       </g>
     </g>
   </g>
