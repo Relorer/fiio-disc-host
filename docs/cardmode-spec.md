@@ -46,6 +46,15 @@ Intercepts same-origin fetches the SPA makes and answers them from the card:
   does not retry those).
 - Everything else under /api/* → 404.
 
+## Registration gate
+
+main.ts registers the worker only when this origin is the Host app: the C
+server stamps its SPA shell (`GET /`, `/index.html`) with `X-Fio-Disc-Host: 1`,
+and register.ts re-fetches its own address and looks for it (always 200 — a
+probe of a missing route would log a console error on every foreign backend).
+A player gateway or the upstream mock serves the same page without the marker,
+so their `/api/*` stays untouched.
+
 ## Library scan (SW)
 
 1. Fetch `/api/manifest`, keep playable extensions (.mp3 .flac .m4a .aac

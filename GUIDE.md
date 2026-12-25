@@ -60,7 +60,7 @@ licence texts. `make verify` checks the ELF (MIPS o32, NaN2008, interpreter
 | --- | --- |
 | `app/src/main.c` | fbdev/evdev/touch bootstrap, servers before `lv_init` |
 | `app/src/ui.c` | main screen: QR card, credential hint under the QR, links, speed row, Wi-Fi row, exit dialog |
-| `app/src/http_server.c` | HTTP/1.1 server: the web UI at the root (`/api/manifest` card listing included), the classic browser + GET/HEAD/PUT/DELETE/MKCOL/OPTIONS under `/files`, Range, drag-&-drop upload page |
+| `app/src/http_server.c` | HTTP/1.1 server: the web UI at the root (`/api/manifest` card listing included, the SPA shell stamped `X-Fio-Disc-Host: 1` for the card-mode gate), the classic browser + GET/HEAD/PUT/DELETE/MKCOL/OPTIONS under `/files`, Range, drag-&-drop upload page |
 | `app/src/ws_server.c` | minimal RFC6455 gateway socket (`/api/websocket`): answers the Disc Player connect handshake (`a599`/`a501`/`a102`/`a202`), one owner at a time |
 | `app/src/servers.c` | start/stop bundle with the HTTP port fallback (80 → 8080) and a runtime switch |
 | `app/src/link_settings.c` | persisted on/off switches for HTTP and mDNS (settings drawer; both on by default) |

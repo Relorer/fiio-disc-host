@@ -74,6 +74,7 @@ echo "$BODY" | grep -q "Disc Player"      && ok "GET / serves the SPA"          
 BODY=$(curl -s "$H/index.html")
 echo "$BODY" | grep -q "Disc Player"      && ok "GET /index.html serves the SPA" || bad "GET /index.html serves the SPA"
 curl -s "$H/assets/app.js" | grep -q "spa asset" && ok "static asset served"     || bad "static asset served"
+curl -sI "$H/" | grep -qi "X-Fio-Disc-Host: 1"  && ok "SPA shell carries the host marker" || bad "SPA shell carries the host marker"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/no-such-asset.js")
 [ "$CODE" = "404" ] && ok "404 for missing asset" || bad "missing asset (got $CODE)"
 

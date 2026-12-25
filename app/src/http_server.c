@@ -1636,8 +1636,13 @@ static void handle_connection(int fd, const char *root)
         if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
             char web_index[PATH_MAX];
             snprintf(web_index, sizeof(web_index), "%s/index.html", WEB_ROOT);
+            /* The marker the page reads to enable card mode: only this app
+             * serves the web UI together with /api/manifest, so it stamps
+             * its SPA shell. A fetch of "/" always succeeds, unlike a probe
+             * of a route foreign backends do not have. */
             serve_file(fd, web_index, range, strcmp(method, "HEAD") == 0,
-                       "Cache-Control: no-store\r\n");
+                       "Cache-Control: no-store\r\n"
+                       "X-Fio-Disc-Host: 1\r\n");
         } else {
             free(headers);
             send_simple(fd, 405, "Method Not Allowed", "Use GET.");
