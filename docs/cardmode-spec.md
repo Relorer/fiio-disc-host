@@ -1,12 +1,13 @@
 # Card-mode web spec (Host app ↔ vendored Disc Player UI)
 
 The Host firmware serves the vendored Disc Player SPA (webapp/dist) at the HTTP
-root and the classic file browser under /files. The player itself is a pure
-media server: the browser builds the library and plays the audio.
+root (with `X-Fio-Disc-Host: 1`) and the classic file browser under /files. The
+player itself is a pure media server: the browser builds the library and plays
+the audio. No pairing, no control session, no Service Worker.
 
 ## Endpoints the firmware provides (C side, app/src/http_server.c)
 
-- `GET /` and `/index.html` → `WEB_ROOT/index.html` (no-store).
+- `GET /` and `/index.html` → `WEB_ROOT/index.html` (no-store, `X-Fio-Disc-Host: 1`).
 - Any other root path that exists under `WEB_ROOT` → that file (no-store).
 - `GET /files` / `/files/<vpath>` → classic file browser / file on the TF card,
   with HTTP Range support (206, Accept-Ranges). PUT/DELETE/MKCOL under /files.
@@ -21,41 +22,57 @@ media server: the browser builds the library and plays the audio.
   slot, no pairing, no second-connection rejection).
 - Access password (PIN) gates everything with HTTP Basic, like before.
 
-## What the Service Worker (webapp/src/cardmode/sw.ts) provides
+## Page-local card transport (webapp/src/cardmode/client.ts)
 
-Intercepts same-origin fetches the SPA makes and answers them from the card:
+Plain HTTP on a LAN is not a secure context, so browsers refuse Service Worker
+registration. Instead `cardmode/register.ts` installs a fetch transport inside
+the page (before `App.vue` mounts and probes `/api/health`), reusing the pure
+`scan.ts`, `tags.ts` and `library.ts` code:
 
 - `/api/health` → `{"api":1,"controlActive":false,"readOnly":false,"media":true,`
-  `"mediaServer":true}`. `mediaServer` is this fork's flag: the SPA then hides
-  the pairing form and the one-owner note (the Host has no control to pair
-  for and serves any number of pages).
+  `"mediaServer":true}`.
 - `/api/data/<query>` → DataResult envelope over the scanned library
   (queries and row shapes: docs/gateway-contract.md §2):
   system_settings, library_summary, tracks, favorites, playlists,
   playlist_tracks, recently_played, most_played, queue_state, queue,
   resume_point. Stable order = PATH sort; paging limit<=500, offset>=0.
-- `/api/media/audio/<card path>` → passthrough to `/files/<path>` keeping the
-  Range header (byte-range streaming is what the <audio> element needs).
 - `/api/media/info/<path>` → MediaInfo JSON from parsed tags.
 - `/api/media/cover/<path>` → embedded cover or sidecar folder cover, else 204.
 - `/api/media/lyrics/<path>` → sidecar .lrc or embedded lyrics with
   `x-lyrics-source`, else 204.
-- `/api/data/<query>` and the info/cover/lyrics routes wait for the scan when
-  the worker cold-started (a data read answers 503 "Scanning library", which
-  the client retries; the media meta routes await instead, since the client
-  does not retry those).
-- Everything else under /api/* → 404.
+- `/api/media/current-lyrics` → 204 (the Host has no current track of its own).
+- Everything else under /api/* → 404, except `/api/manifest` and `/files/*`,
+  which go straight to the firmware.
+
+Every `/api/data/*` read (except `system_settings`) and the info/cover/lyrics
+routes await the current scan inside the transport, so a large card never runs
+into the client's 7.3 s busy-retry ceiling. A `/api/data/library_summary` read
+kicks off a fresh manifest scan so music added while the page stayed open shows
+up on the next refresh.
+
+### Audio and cover URLs
+
+`gateway/address.ts` exposes `installCardTransport({fetch, audioUrl, coverUrl})`;
+`gatewayFetch` routes through it and `gateway/media.ts` asks it for URLs:
+
+- `audioUrl(path)` → `/files/<encoded card path>` — the `<audio>` element
+  streams straight from the firmware with byte ranges (206/Content-Range).
+- `coverUrl(path)` → a `blob:` URL of a cover already read (MediaSession and
+  favicon), else a sidecar `/files/...` URL, else `''` (the app's own icon).
+  The Host sends no CSP header, so `blob:` is allowed there; the upstream
+  hosted build keeps its `img-src 'self'` CSP and never installs card mode.
 
 ## Registration gate
 
-main.ts registers the worker only when this origin is the Host app: the C
-server stamps its SPA shell (`GET /`, `/index.html`) with `X-Fio-Disc-Host: 1`,
-and register.ts re-fetches its own address and looks for it (always 200 — a
-probe of a missing route would log a console error on every foreign backend).
-A player gateway or the upstream mock serves the same page without the marker,
-so their `/api/*` stays untouched.
+main.ts awaits `registerCardMode()` before mounting the app, so the boot's
+`/api/health` probe always sees the transport. The C server stamps its SPA shell
+(`GET /`, `/index.html`) with `X-Fio-Disc-Host: 1`, and `register.ts` re-fetches
+its own `document.baseURI` and looks for it (always 200 — probing a missing route
+would log a console error on every foreign backend). A player gateway or the
+upstream mock serves the same page without the marker, so their `/api/*` stays
+untouched.
 
-## Library scan (SW)
+## Library scan (client)
 
 1. Fetch `/api/manifest`, keep playable extensions (.mp3 .flac .m4a .aac
    .ogg .oga .opus .wav), sort by path (stable IDs from that order).
@@ -68,33 +85,65 @@ so their `/api/*` stays untouched.
 
 ## Playing on the browser side
 
-The SPA plays on the disc side until the side switch says otherwise, and the
-switch lives in the player bar — which only shows once a track is known. In
-card mode the firmware never reports one (`a202` is empty), so the entry
-point is the search-palette command «Play in this browser» (Ctrl+K / the
-Search button); the command list always offers it. After the switch the bar
-appears, and tracks, albums and the queue play through
-`/api/media/audio/<path>` with byte-range seeking. The disc-side controls
-(pause/next/volume writes) are simply never taken by the firmware socket.
+`App.vue` sets the output side to `browser` as soon as health reports
+`mediaServer`: the player bar appears immediately and tracks, albums and the
+queue play straight from `/files/<path>` with byte-range seeking. There is no
+control session and no pairing; the disc-side controls are never taken by the
+firmware socket.
 
 ## Media-server mode (the patched upstream files)
 
 The vendored app keeps its upstream code except for this fork's `src/cardmode/`
 layer and a handful of patched upstream files, all keyed by the `mediaServer`
-flag this app's Service Worker reports in `/api/health` (upstream never sends
+flag this app's client transport reports in `/api/health` (upstream never sends
 it):
 
 - `src/gateway/http.ts` — the optional `mediaServer` field on `Health`.
-- `src/stores/connection.ts` — `connection.mediaServer`, set in `probeGateway`.
-- `src/layout/ConnectionDialog.vue` — hides the pairing form and the
-  one-owner note when `mediaServer` is set: there is nothing to pair for and
-  any number of pages connect, so offering them only confuses.
-- `src/layout/ImportDialog.vue` — hides its connect/pairing flow line
-  likewise.
-- `src/layout/paletteCommands.ts` — leaves the «Add music» command out on a
-  media server: the import flow needs the player's stock import routes.
+- `src/gateway/address.ts` — `CardTransport`, `installCardTransport`, and the
+  `gatewayFetch` hook.
+- `src/gateway/media.ts` — `audioUrl`/`coverUrl` from the card transport.
+- `src/stores/connection.ts` — `connection.mediaServer`, set in `probeGateway`;
+  on a media server the reviewed contract files (`compatibility.json`,
+  `commands.json`, `origins.json`) are not fetched: the Host publishes none.
+- `src/App.vue` — start on the browser output side on a media server.
+- `src/main.ts` — install card mode before mounting the app, and keep the views
+  a media server cannot serve out of the address space (the card's files, trash
+  and enrichment-state tabs go to the Card page; favorites, playlists and the
+  player's automatic lists go to Home).
+- `src/router.ts` — `visibleSections()` drops Favorites and Playlists from the
+  navigation of a media server, and `MEDIA_SERVER_ROUTES` names the routes the
+  guard above redirects.
+- `src/layout/ConnectionDialog.vue` — Host-specific title/eyebrow/intro and
+  status, hides pairing, the one-owner note, Connect/Disconnect and the
+  player diagnostics (the Host has no `/api/about`).
+- `src/layout/AppSidebar.vue` — Host status label and green dot, no reconnect
+  button, and the sections `visibleSections()` drops.
+- `src/layout/ImportDialog.vue` — hides its connect/pairing flow line.
+- `src/layout/paletteCommands.ts` — leaves «Add music», «Sound settings» and
+  the output switch out, and labels the connection command with the Host status.
 - `src/views/CardView.vue` and `src/views/CollectionGate.vue` — the same
   hiding for the two «Add music» buttons they render.
+- `src/components/card/CardTabs.vue` and the four card views — only the Space
+  tab on a media server: the file manager, the trash and the library state all
+  act on the player's card, which this Host does not own.
+- `src/views/SettingsView.vue` with the added `src/views/settingsParts.ts` —
+  Settings offers Appearance only; the outside sources are kept on the player
+  and every lookup saves into its card.
+- `src/layout/AppPlayerBar.vue` and `src/layout/ListeningPanel.vue` pass
+  `sideSwitch`/`soundSettings` false to `src/components/player/PlayerTools.vue`
+  and `src/components/player/NowPlayingDetails.vue`: the switch of which side
+  plays and the player's equalizer need a player to answer, so a media server
+  only states that the music plays in this browser.
+- `src/layout/TrackMenuDialog.vue`, `src/layout/TrackPanel.vue` and
+  `src/views/AlbumView.vue` — no favorite or playlist actions: the Host keeps
+  neither.
+- `src/layout/InfoPanel.vue` — no «allow the outside sources» note, since
+  Settings has no such part here.
+- `src/i18n/en.ts` and `src/i18n/ru.ts` — paired Host media-server strings.
+
+The unit test `webapp/tests/unit/components/media-server.test.ts` pins what the
+media-server interface leaves out; the card transport itself is pinned by
+`tests/unit/cardmode-*.test.ts`.
 
 ## Narrow-window layout (patched upstream files)
 

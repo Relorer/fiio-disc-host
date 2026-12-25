@@ -142,10 +142,18 @@ export async function probeGateway(): Promise<boolean> {
     state.notice = 'gateway_unreachable'
     return false
   }
-  const [profile, commands, reachable] = await Promise.allSettled([loadCompatibility(), loadCommands(), loadOrigins()])
-  if (profile.status === 'fulfilled') compatibility = profile.value
-  if (commands.status === 'fulfilled') catalog.value = commands.value
-  if (reachable.status === 'fulfilled') origins.value = reachable.value
+  // A pure media server has no reviewed firmware profile, command catalog or
+  // service origin list: skip those contract files instead of fetching 404s.
+  if (!state.mediaServer) {
+    const [profile, commands, reachable] = await Promise.allSettled([
+      loadCompatibility(),
+      loadCommands(),
+      loadOrigins(),
+    ])
+    if (profile.status === 'fulfilled') compatibility = profile.value
+    if (commands.status === 'fulfilled') catalog.value = commands.value
+    if (reachable.status === 'fulfilled') origins.value = reachable.value
+  }
   return true
 }
 

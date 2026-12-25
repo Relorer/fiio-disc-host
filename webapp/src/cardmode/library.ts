@@ -90,7 +90,7 @@ const RESUME_COLUMNS = ['MUSIC_ID', 'IS_PLAYING', 'POSITION', 'IS_CUE', 'IS_ISO'
 const SETTINGS_ROW: unknown[] = [2, 100, 0, 0]
 
 /**
- * The health answer of the card mode (sw.ts). `mediaServer` is this fork's
+ * The health answer of the card mode (client.ts). `mediaServer` is this fork's
  * own flag (upstream never sends it): the player offers no control channel
  * and no pairing, so the UI hides the pairing form and the single-owner
  * warning instead of offering them.

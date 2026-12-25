@@ -5,7 +5,7 @@
  * Older images do not serve them; health reports `media: true` when they do.
  */
 import { coverType, MAX_COVER_BYTES } from './artwork'
-import { gatewayUrl } from './address'
+import { cardTransport, gatewayUrl } from './address'
 import type { GatewayHttp } from './http'
 
 export interface MediaInfo {
@@ -49,12 +49,12 @@ export function mediaPath(path: string): string {
 
 /** The audio file itself for this browser (combined-008): the service answers byte ranges. */
 export function audioUrl(path: string): string {
-  return gatewayUrl(`/api/media/audio${mediaPath(path)}`)
+  return cardTransport()?.audioUrl(path) ?? gatewayUrl(`/api/media/audio${mediaPath(path)}`)
 }
 
 /** The file's cover by its address, for the browser's media session: same-origin, so the page's policy allows it. */
 export function coverUrl(path: string): string {
-  return gatewayUrl(`/api/media/cover${mediaPath(path)}`)
+  return cardTransport()?.coverUrl(path) ?? gatewayUrl(`/api/media/cover${mediaPath(path)}`)
 }
 
 const count = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null)

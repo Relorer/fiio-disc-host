@@ -6,7 +6,7 @@
 #include <stdio.h>
 
 /* The web UI of a release: a plain ustar archive of the app's web/ folder
- * (index.html, cardmode-sw.js, theme.js, assets/...). A release ships it next
+ * (index.html, assets/...). A release ships it next
  * to the bare binary so an in-app update replaces both at once: the HTTP
  * server reads web/ on every request, so swapping the folder is enough, the
  * running server needs no restart (only the page reloads).

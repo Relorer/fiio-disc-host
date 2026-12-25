@@ -237,8 +237,8 @@ int main(void)
     expect(has_file(path), "index.html lands in the live folder");
     snprintf(path, sizeof(path), "%s/assets/index-abc123.js", live);
     expect(has_file(path), "the hashed chunk lands in assets/");
-    snprintf(path, sizeof(path), "%s/cardmode-sw.js", live);
-    expect(content_is(path, "service worker\n"), "file content comes from the archive");
+    snprintf(path, sizeof(path), "%s/theme.js", live);
+    expect(content_is(path, "extra asset\n"), "file content comes from the archive");
     snprintf(path, sizeof(path), "%s.old/keep.txt", live);
     expect(content_is(path, "live"), "the previous folder is kept as web.old");
     snprintf(path, sizeof(path), "%s.new", live);
@@ -428,7 +428,7 @@ mkdir -p "$tmp/cases"
 fixture="$tmp/fixture"
 mkdir -p "$fixture/assets"
 printf '<html>shell</html>\n' >"$fixture/index.html"
-printf 'service worker\n' >"$fixture/cardmode-sw.js"
+printf 'extra asset\n' >"$fixture/theme.js"
 printf 'console.log(1)\n' >"$fixture/assets/index-abc123.js"
 tar -C "$fixture" --format=ustar -cf "$tmp/cases/fixture-ustar.tar" .
 tar -C "$fixture" --format=pax -cf "$tmp/cases/fixture-pax.tar" .

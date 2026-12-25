@@ -1,7 +1,6 @@
 import { defineConfig, loadEnv, type ProxyOptions } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
-import { resolve } from 'node:path'
 
 // Development talks to a real gateway (the emulator or a player) through the
 // dev server, so the page stays same-origin. The gateway admits only its own
@@ -36,18 +35,8 @@ export default defineConfig(({ mode }) => {
       assetsInlineLimit: 0,
       modulePreload: { polyfill: false },
       sourcemap: false,
-      rollupOptions: {
-        // The card-mode service worker is a second entry, emitted with a
-        // stable root filename (registered as cardmode-sw.js next to
-        // index.html); every other asset keeps its content hash.
-        input: {
-          index: resolve(process.cwd(), 'index.html'),
-          cardmodeSw: resolve(process.cwd(), 'src/cardmode/sw.ts'),
-        },
-        output: {
-          entryFileNames: (chunk) => (chunk.name === 'cardmodeSw' ? 'cardmode-sw.js' : 'assets/[name]-[hash].js'),
-        },
-      },
+      // Card mode runs inside the page (src/cardmode/client.ts), so the SPA
+      // needs no second entry and works over plain HTTP without a service worker.
     },
     server: gateway ? { proxy: gatewayProxy(gateway) } : {},
   }

@@ -24,6 +24,22 @@ export const SECTIONS = [
 
 export type SectionName = (typeof SECTIONS)[number]['name']
 
+/**
+ * What a pure media server (this fork's Host app) leaves out of the navigation:
+ * favorites and playlists live in the player's database, which the Host does
+ * not run, so those pages would stay empty and their buttons would ask for a
+ * pairing the Host has no use for.
+ */
+const MEDIA_SERVER_ONLY: readonly SectionName[] = ['favorites', 'playlists']
+
+/** The sections a page offers; the Host's list drops what only a paired player keeps. */
+export function visibleSections(mediaServer: boolean): (typeof SECTIONS)[number][] {
+  return mediaServer ? SECTIONS.filter((section) => !MEDIA_SERVER_ONLY.includes(section.name)) : [...SECTIONS]
+}
+
+/** The routes that only a paired player keeps (the Host redirects them to Home). */
+export const MEDIA_SERVER_ROUTES: readonly string[] = ['favorites', 'disliked', 'playlists', 'playlist', 'list']
+
 /** The section a route belongs to (detail pages highlight their list); the search page belongs to none. */
 export function sectionOf(name: unknown): SectionName | null {
   if (name === 'search') return null

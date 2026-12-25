@@ -30,6 +30,25 @@ export function normalizeGateway(value: string): string | null {
 
 let base = hosted ? (normalizeGateway(readPreference(KEY) ?? '') ?? DEFAULT_GATEWAY) : ''
 
+/**
+ * A page-local transport for the Host app: it answers the gateway API from the
+ * TF card without a Service Worker (plain HTTP cannot register one). Installed
+ * by cardmode/register only when the page was served by Host.
+ */
+export interface CardTransport {
+  fetch: typeof fetch
+  audioUrl: (path: string) => string
+  coverUrl: (path: string) => string
+}
+let card: CardTransport | null = null
+
+export function installCardTransport(transport: CardTransport | null): void {
+  card = transport
+}
+export function cardTransport(): CardTransport | null {
+  return card
+}
+
 /** The hosted page's gateway ('' on the card, where paths are relative). */
 export const gatewayBase = (): string => base
 
@@ -51,8 +70,9 @@ export function gatewaySocketUrl(): string {
   return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/websocket`
 }
 
-/** fetch() for the gateway: the hosted page declares the local address space it calls. */
+/** fetch() for the gateway: the Host transport, or the hosted page's local address space. */
 export function gatewayFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  if (card && !base) return card.fetch(input, init)
   if (!base || typeof input !== 'string' || !input.startsWith('/')) return fetch(input, init)
   return fetch(gatewayUrl(input), { ...init, targetAddressSpace: 'local' } as RequestInit)
 }

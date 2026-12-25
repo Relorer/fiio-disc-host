@@ -1,20 +1,20 @@
 /**
- * The card-mode registration gate: the worker is only registered when the
+ * The card-mode gate: page-local card transport is installed only when the
  * origin's SPA shell carries the Host marker header, so a player gateway or
- * the test mock keeps its own /api/* untouched.
+ * the test mock keeps its own /api/* untouched. No Service Worker is needed:
+ * the Host is plain HTTP, where browsers refuse worker registration.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { cardTransport, installCardTransport } from '../../src/gateway/address'
 import { registerCardMode } from '../../src/cardmode/register'
 
 describe('card-mode registration', () => {
   const realFetch = globalThis.fetch
-  const realNavigator = globalThis.navigator
   const realDocument = globalThis.document
-  const registers: string[] = []
 
   /** Serve the shell with these response headers (or refuse the fetch). */
-  function stub(headers: Record<string, string> | 'throws', secure = true): void {
+  function stub(headers: Record<string, string> | 'throws'): void {
     Object.defineProperty(globalThis, 'document', {
       configurable: true,
       value: { baseURI: 'http://127.0.0.1:4870/' },
@@ -25,50 +25,39 @@ describe('card-mode registration', () => {
       if (url !== 'http://127.0.0.1:4870/') return Promise.resolve(new Response('', { status: 404 }))
       return Promise.resolve(new Response('<!doctype html>', { status: 200, headers }))
     }
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      value: secure ? { serviceWorker: { register: register } } : {},
-    })
-  }
-  const register = (script: string): Promise<unknown> => {
-    registers.push(script)
-    return Promise.resolve({})
   }
 
   afterEach(() => {
     globalThis.fetch = realFetch
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: realNavigator })
     Object.defineProperty(globalThis, 'document', { configurable: true, value: realDocument })
-    registers.length = 0
+    installCardTransport(null)
   })
 
-  it('registers when the shell carries the Host marker', async () => {
+  it('installs the card transport when the shell carries the Host marker', async () => {
     stub({ 'x-fio-disc-host': '1', 'content-type': 'text/html' })
     await registerCardMode()
-    expect(registers).toEqual(['http://127.0.0.1:4870/cardmode-sw.js'])
+    expect(cardTransport()).not.toBeNull()
+    const response = await cardTransport()?.fetch('/api/health')
+    expect(response?.status).toBe(200)
+    expect(await response?.json()).toMatchObject({ api: 1, mediaServer: true })
+    expect(cardTransport()?.audioUrl('/Music/a b.flac')).toBe('/files/Music/a%20b.flac')
   })
 
   it('stays out of a shell without the marker (a player gateway)', async () => {
     stub({ 'content-type': 'text/html' })
     await registerCardMode()
-    expect(registers).toEqual([])
+    expect(cardTransport()).toBeNull()
   })
 
   it('stays out of an unrelated marker value', async () => {
     stub({ 'x-fio-disc-host': '0' })
     await registerCardMode()
-    expect(registers).toEqual([])
+    expect(cardTransport()).toBeNull()
   })
 
   it('stays out when the probe cannot run', async () => {
     stub('throws')
     await registerCardMode()
-    expect(registers).toEqual([])
-  })
-
-  it('does nothing where service workers are unavailable', async () => {
-    stub({ 'x-fio-disc-host': '1' }, false)
-    await registerCardMode()
-    expect(registers).toEqual([])
+    expect(cardTransport()).toBeNull()
   })
 })
