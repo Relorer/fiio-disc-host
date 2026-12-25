@@ -12,7 +12,10 @@
  * Windows preview it runs in demo mode with fake releases.
  *
  * A release carries the binary and, from v0.1.0 on, the web UI as a separate
- * asset (see web_bundle.h), so one update replaces both halves of the app. */
+ * asset (see web_bundle.h), so one update replaces both halves of the app.
+ * From v0.1.2 on it can also carry the app icon, which the card's file browser
+ * reads next to app.json; a release without that asset keeps the icon already
+ * on the card. */
 
 typedef struct {
     char tag[24], notes[1024], digest[72];
@@ -21,6 +24,10 @@ typedef struct {
      * split and only the binary has to be replaced. */
     char web_digest[72];
     unsigned web_size;
+    /* The release's app icon: icon_size 0 when it ships none, in which case
+     * the icon on the card is left alone. */
+    char icon_digest[72];
+    unsigned icon_size;
     bool available;
 } release_t;
 

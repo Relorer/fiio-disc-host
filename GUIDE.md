@@ -132,21 +132,22 @@ licence texts. `make verify` checks the ELF (MIPS o32, NaN2008, interpreter
   (WSL, needs `libcurl4-openssl-dev`) drives the real backend against GitHub
   releases under ASan. `bash scripts/tests/run_updates_install_harness.sh`
   goes all the way and installs the newest release into a temporary card
-  image: the binary replace, the web bundle unpack and both backups are
-  checked against the real release assets.
+  image: the binary replace, the web bundle unpack, the icon replace and both
+  backups are checked against the real release assets.
 
 ## Releases and in-app updates
 
 `.github/workflows/build.yml` restores the build environment from this
 repository's `build-deps-v1` release (`scripts/ci/restore_env.sh`, checked
 against `ci/SHA256SUMS`), runs the C tests listed above, builds the package
-and - on a `vX.Y.Z` tag - publishes a GitHub Release with three assets:
+and - on a `vX.Y.Z` tag - publishes a GitHub Release with four assets:
 
 | Asset | What it is |
 | --- | --- |
 | `fiio-disc-host.zip` | the whole package for the TF card |
 | `fiio-disc-host-fw273-v1.bin` | the bare binary the device installs |
 | `fiio-disc-host-web.tar` | the package's `web/` folder as a ustar archive |
+| `fiio-disc-host-icon.png` | the package's `icon.png`, the card's app icon |
 
 Publishing a release is therefore: bump nothing by hand (the tag name becomes
 `APP_VERSION`), `git tag v0.2.0 && git push origin v0.2.0`.
@@ -165,18 +166,24 @@ digest. Installing then, in order:
    so open browser pages only need a reload;
 3. rename the verified part file over the running binary, keeping
    `fiio-disc-host.bak`;
-4. drop the `web.old` backup.
+4. drop the `web.old` backup;
+5. if the release ships `fiio-disc-host-icon.png`: download it, check its size,
+   digest and PNG header, and rename it over `icon.png` next to `app.json`.
+   The card's file browser reads that file, so the icon on the player follows
+   the release without a reinstall.
 
 A broken archive stops the update before the binary changes, and a failed
 binary rename puts the old `web` folder back, so the app is never left with a
-new server and an old interface. Releases that predate the web asset update
-the binary only. After the update the page says «Close and reopen Host» - the
-running process is still the old binary until it restarts.
+new server and an old interface. The icon goes in last and only ever logs a
+failure: a picture that cannot be fetched never undoes an update that already
+worked. Releases that predate the web or icon asset simply update less. After
+the update the page says «Close and reopen Host» - the running process is still
+the old binary until it restarts.
 
 Everything else in the package (`libdisc_hw.so.1`, `libtinyalsa.so.1`,
-`app.json`, `icon.png`, `disc-demo.sh`, the licenses) follows the firmware
-ABI and the app identity, so it does not travel per release: a release that
-changes one of those has to be installed from `fiio-disc-host.zip` by hand.
+`app.json`, `disc-demo.sh`, the licenses) follows the firmware ABI and the app
+identity, so it does not travel per release: a release that changes one of
+those has to be installed from `fiio-disc-host.zip` by hand.
 
 ## Windows LVGL preview
 

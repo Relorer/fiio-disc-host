@@ -99,6 +99,60 @@ int main(void)
     parse("[\"unterminated", false);
     parse("[{\"a\":\"b\"}", false);
 
+    /* Release listing: which release is offered, and which halves of it the
+     * device will install (binary, web bundle, icon). */
+    {
+        char dig[4][72], bad[72];
+        for (int i = 0; i < 4; ++i) {
+            memcpy(dig[i], "sha256:", 7);
+            memset(dig[i] + 7, 'a' + i, 64);
+            dig[i][71] = '\0';
+        }
+        memcpy(bad, "md5:", 4);
+        memset(bad + 4, '9', 67); /* right length, wrong prefix: refused */
+        bad[71] = '\0';
+
+        char rel_full[768], rel_old[768], rel_split[768], payload[2560];
+        snprintf(rel_full, sizeof(rel_full),
+                 "{\"tag_name\":\"v9.9.9\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_WEB_ASSET "\",\"size\":1050000,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_ICON_ASSET "\",\"size\":16000,\"digest\":\"%s\"},"
+                 "{\"name\":\"fiio-disc-host.zip\",\"size\":1300000,\"digest\":\"%s\"}]}",
+                 dig[0], dig[1], dig[2], dig[3]);
+        snprintf(rel_old, sizeof(rel_old),
+                 "{\"tag_name\":\"v0.0.1\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"\"},"
+                 "{\"name\":\"" APP_UPDATE_WEB_ASSET "\",\"size\":1050000,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_ICON_ASSET "\",\"size\":900000,\"digest\":\"%s\"}]}",
+                 bad, dig[1]);
+        snprintf(rel_split, sizeof(rel_split),
+                 "{\"tag_name\":\"v9.9.8\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"%s\"}]}",
+                 dig[0]);
+        snprintf(payload, sizeof(payload), "[%s,%s,%s]", rel_full, rel_old, rel_split);
+
+        json_val releases = parse(payload, true);
+        fill_releases(&releases);
+        expect(pending.count == 3, "three releases listed");
+
+        const release_t *full = &pending.items[0];
+        expect(!strcmp(full->tag, "v9.9.9") && full->available, "newer release offered");
+        expect(full->size == 1700000u && full->digest[7] == 'a', "binary asset kept");
+        expect(full->web_size == 1050000u && full->web_digest[7] == 'b', "web asset kept");
+        expect(full->icon_size == 16000u && full->icon_digest[7] == 'c', "icon asset kept");
+
+        const release_t *old = &pending.items[1];
+        expect(!old->available, "older release not offered");
+        expect(old->web_size == 0, "digest with the wrong prefix refused");
+        expect(old->icon_size == 0, "icon above the size cap refused");
+
+        const release_t *split = &pending.items[2];
+        expect(split->available && split->web_size == 0 && split->icon_size == 0,
+               "binary-only release carries the binary alone");
+        json_free(&releases);
+    }
+
     printf("PASS=%d FAIL=%d\n", failures ? 0 : 1, failures);
     return failures ? 1 : 0;
 }

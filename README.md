@@ -71,9 +71,10 @@ swaps the displayed address between `fiio-host.local` and the raw IP.
 Tapping the vertical version number on the right opens the **Updates** page:
 GitHub release check (`Relorer/fiio-disc-host`), release list and install
 with progress (download → SHA-256 verify → unpack the release's web UI over
-`web/` → replace the binary, keeping a backup). The release carries both
-halves, so one update replaces the server and the player interface together;
-an open browser page only has to reload.
+`web/` → replace the binary, keeping a backup → replace the app icon the card's
+file browser shows). The release carries all of it, so one update replaces the
+server, the player interface and the icon together; an open browser page only
+has to reload.
 
 Environment variables (all optional):
 
