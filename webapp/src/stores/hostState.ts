@@ -61,6 +61,9 @@ export interface UploadProgress {
   totalFiles: number
   loadedBytes: number
   totalBytes: number
+  fileLoadedBytes: number
+  fileTotalBytes: number
+  speedBps: number
   currentName: string
 }
 
@@ -426,6 +429,25 @@ export async function moveTrackInHostPlaylist(id: string, from: number, to: numb
 
 /* ------------------------------------------- File upload & video list */
 
+function putFileWithProgress(
+  url: string,
+  file: File,
+  onBytes: (loaded: number) => void,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', url, true)
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream')
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onBytes(event.loaded)
+    }
+    xhr.onload = () => resolve(xhr.status >= 200 && xhr.status < 300)
+    xhr.onerror = () => resolve(false)
+    xhr.onabort = () => resolve(false)
+    xhr.send(file)
+  })
+}
+
 export async function uploadFilesToCard(
   targetFolder: string,
   items: UploadItem[],
@@ -433,9 +455,25 @@ export async function uploadFilesToCard(
 ): Promise<{ uploaded: number; failed: number }> {
   const base = normalizeFolder(targetFolder)
   const totalBytes = items.reduce((sum, item) => sum + item.file.size, 0)
-  let loadedBytes = 0
+  let doneBytes = 0
   let uploaded = 0
   let failed = 0
+  const startedAt = Date.now()
+
+  const emit = (fileIndex: number, fileLoaded: number, fileTotal: number, name: string) => {
+    const loaded = Math.min(totalBytes, doneBytes + fileLoaded)
+    const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000)
+    onProgress?.({
+      doneFiles: fileIndex,
+      totalFiles: items.length,
+      loadedBytes: loaded,
+      totalBytes,
+      fileLoadedBytes: fileLoaded,
+      fileTotalBytes: fileTotal,
+      speedBps: loaded / elapsedSec,
+      currentName: name,
+    })
+  }
 
   await ensureDir(base)
   for (let i = 0; i < items.length; ++i) {
@@ -446,35 +484,17 @@ export async function uploadFilesToCard(
     const dir = fullPath.slice(0, fullPath.lastIndexOf('/'))
     if (dir && dir !== base) await ensureDir(dir)
 
-    onProgress?.({
-      doneFiles: i,
-      totalFiles: items.length,
-      loadedBytes,
-      totalBytes,
-      currentName: item.file.name,
+    emit(i, 0, item.file.size, item.file.name)
+    const ok = await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, (loaded) => {
+      emit(i, loaded, item.file.size, item.file.name)
     })
-
-    try {
-      const response = await fetch(`/files${encodeCardPath(fullPath)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': item.file.type || 'application/octet-stream' },
-        body: item.file,
-      })
-      if (response.ok) uploaded++
-      else failed++
-    } catch {
-      failed++
-    }
-    loadedBytes += item.file.size
+    if (ok) uploaded++
+    else failed++
+    doneBytes += item.file.size
+    emit(i + 1, item.file.size, item.file.size, item.file.name)
   }
 
-  onProgress?.({
-    doneFiles: items.length,
-    totalFiles: items.length,
-    loadedBytes: totalBytes,
-    totalBytes,
-    currentName: '',
-  })
+  emit(items.length, 0, 0, '')
 
   // Force manifest cache rebuild so new files appear immediately.
   try {
