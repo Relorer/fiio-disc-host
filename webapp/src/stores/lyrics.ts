@@ -24,6 +24,7 @@ import { reactive, readonly, watch } from 'vue'
 import { lyricsLevel, parseLyrics, sidecarPath, type Lyrics, type LyricsLevel } from '../domain/lyrics'
 import { trackKey } from '../domain/track'
 import { findLyricsOnline, ONLINE_LYRICS_SOURCES, type OnlineLyricsSource } from '../gateway/lyricsOnline'
+import { findAndSaveLyrics } from '../cardmode/mediaSync'
 import { currentLyrics, mediaLyrics, type LyricsSource } from '../gateway/media'
 import { uploadFile } from '../gateway/upload'
 import { connection, http, originAllowed } from './connection'
@@ -122,6 +123,22 @@ async function load(path: string | null, media: boolean, cue: boolean): Promise<
     state.status = 'none'
   } catch {
     if (current === request) state.status = 'none'
+  }
+  if (current === request && connection.mediaServer && state.status === 'none') {
+    const active = nowPlaying.value.track
+    if (active && active.path === path && !cue) {
+      const saved = await findAndSaveLyrics({
+        path,
+        title: active.title,
+        artist: active.artist,
+        album: active.album,
+        durationMs: active.durationMs,
+      })
+      if (current === request && saved) {
+        settle(saved.text, saved.saved ? 'sidecar' : 'lrclib')
+      }
+    }
+    return
   }
   if (current === request && lyricsLookupAutomatic()) void lookUpLyrics()
 }

@@ -118,8 +118,8 @@ const status = computed(() => {
 
 <template>
   <UiDialog
-    :open="ui.dialog === 'connection'"
-    :eyebrow="t(connection.mediaServer ? 'media_server_eyebrow' : 'your_player')"
+    :open="ui.dialog === 'connection' && !connection.mediaServer"
+    :eyebrow="t('your_player')"
     :close-label="t('close')"
     wide
     @close="closeDialog"

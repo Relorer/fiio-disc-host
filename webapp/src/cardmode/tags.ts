@@ -83,7 +83,20 @@ const b8 = (b: Uint8Array, at: number): number => b[at] ?? 0
 const syncsafe = (b: Uint8Array, o: number) =>
   ((b8(b, o) & 0x7f) << 21) | ((b8(b, o + 1) & 0x7f) << 14) | ((b8(b, o + 2) & 0x7f) << 7) | (b8(b, o + 3) & 0x7f)
 
-/** ID3 text frame encoding byte: 0 ISO-8859-1, 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8. */
+/** Decode bytes as UTF-8 when valid, otherwise Windows-1251 (covers Cyrillic legacy tags cleanly). */
+function decodeUtf8OrWin1251(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    try {
+      return new TextDecoder('windows-1251').decode(bytes)
+    } catch {
+      return Array.from(bytes, (b) => String.fromCharCode(b)).join('')
+    }
+  }
+}
+
+/** ID3 text frame encoding byte: 0 ISO-8859-1/Win1251, 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8. */
 export function decodeText(encoding: number, bytes: Uint8Array): string {
   if (encoding === 1) {
     const bom = bytes.length >= 2 ? u16(bytes, 0) : 0
@@ -91,19 +104,15 @@ export function decodeText(encoding: number, bytes: Uint8Array): string {
     return new TextDecoder('utf-16le').decode(bom === 0xfffe ? bytes.subarray(2) : bytes)
   }
   if (encoding === 2) return new TextDecoder('utf-16be').decode(bytes)
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
-    // Encoding 0 (ISO-8859-1) lands here for non-UTF-8 bytes.
-    return Array.from(bytes, (b) => String.fromCharCode(b)).join('')
-  }
+  return decodeUtf8OrWin1251(bytes)
 }
 
 function textValue(bytes: Uint8Array): string {
   if (!bytes.length) return ''
   const encoding = b8(bytes, 0)
   const body = bytes.subarray(1)
-  const end = body.indexOf(0)
+  // Use encoding-aware terminator: UTF-16 contains 0x00 high/low bytes on every ASCII char.
+  const end = textTerminator(body, 0, encoding)
   return decodeText(encoding, end >= 0 ? body.subarray(0, end) : body)
     .replace(/\0+$/, '')
     .trim()
@@ -334,7 +343,7 @@ export function parseId3v1(tail: Uint8Array): Partial<AudioTags> {
   const field = (start: number, length: number) => {
     let end = start
     while (end < start + length && tail[end] !== 0) ++end
-    return ascii(tail, start, end - start).trim()
+    return decodeUtf8OrWin1251(tail.subarray(start, end)).trim()
   }
   const title = field(3, 30)
   const artist = field(33, 30)
@@ -437,7 +446,7 @@ export function parseFlac(bytes: Uint8Array, options: ParseOptions = {}): Partia
       }
       const readString = () => {
         const length = readLength()
-        const value = new TextDecoder().decode(body.subarray(cursor, cursor + length))
+        const value = decodeUtf8OrWin1251(body.subarray(cursor, cursor + length))
         cursor += length
         return value
       }
@@ -668,7 +677,7 @@ export function parseOgg(bytes: Uint8Array, tail: Uint8Array | null): Partial<Au
     const count = readVlq()
     for (let i = 0; i < count && position < comment.length; ++i) {
       const fieldLength = readVlq()
-      const raw = new TextDecoder().decode(comment.subarray(position, position + fieldLength))
+      const raw = decodeUtf8OrWin1251(comment.subarray(position, position + fieldLength))
       position += fieldLength
       const equals = raw.indexOf('=')
       const field = (equals >= 0 ? raw.slice(0, equals) : raw).toUpperCase()
@@ -804,7 +813,7 @@ export function parseMp4(bytes: Uint8Array, options: ParseOptions = {}): Partial
       continue
     }
     const payload = bytes.subarray(offset + 16, offset + size)
-    const text = new TextDecoder().decode(payload)
+    const text = decodeUtf8OrWin1251(payload)
     if (id === '©nam') tags.title = text
     else if (id === '©ART') tags.artist = text
     else if (id === '©alb') tags.album = text

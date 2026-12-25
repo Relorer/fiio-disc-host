@@ -40,6 +40,8 @@
 #define LIBRARY_INDEX_MAX_BYTES (16 * 1024 * 1024)
 #define LIBRARY_INDEX_DIR ".fiio-disc-host"
 #define LIBRARY_INDEX_FILE ".fiio-disc-host/library.json"
+#define HOST_STATE_FILE ".fiio-disc-host/state.json"
+#define HOST_STATE_MAX_BYTES (4 * 1024 * 1024)
 
 struct http_server {
     int listen_fd;
@@ -2024,6 +2026,49 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
             return handle_library_index_put(fd, root, body, buffered_body,
                                             buffered_body_length, consumed_body, keep_alive);
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/host/state") == 0) {
+        if (is_get_or_head) {
+            char state_path[PATH_MAX];
+            if (snprintf(state_path, sizeof(state_path), "%s/%s", root, HOST_STATE_FILE)
+                    >= (int)sizeof(state_path)) {
+                send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", keep_alive);
+                return keep_alive;
+            }
+            serve_opts_t opts = {
+                .range = range,
+                .if_none_match = if_none_match,
+                .cache_control = "no-store",
+                .head_only = head_only,
+                .keep_alive = keep_alive,
+                .allow_gzip = false,
+                .client_accepts_gzip = false,
+            };
+            return serve_file_ex(server, fd, state_path, &opts);
+        }
+        if (strcmp(method, "PUT") == 0) {
+            long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
+            if (body < 0 || body > HOST_STATE_MAX_BYTES) {
+                send_simple_conn(fd, body < 0 ? 411 : 413,
+                                 body < 0 ? "Length Required" : "Payload Too Large",
+                                 "Host state exceeds limit or missing Content-Length.", false);
+                return false;
+            }
+            char dir_path[PATH_MAX];
+            char state_path[PATH_MAX];
+            if (snprintf(dir_path, sizeof(dir_path), "%s/%s", root, LIBRARY_INDEX_DIR) >= (int)sizeof(dir_path) ||
+                snprintf(state_path, sizeof(state_path), "%s/%s", root, HOST_STATE_FILE) >= (int)sizeof(state_path)) {
+                send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", false);
+                return false;
+            }
+            mkdir(dir_path, 0755);
+            bool dummy = false;
+            return handle_put(fd, state_path, body, buffered_body, buffered_body_length,
+                              consumed_body, keep_alive, &dummy);
         }
         send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", keep_alive);
         return keep_alive;

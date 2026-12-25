@@ -10,6 +10,7 @@ import { commandCatalog, connection } from '../stores/connection'
 import { controlsReady, favoriteTrack, toggleFavorite, transport } from '../stores/controls'
 import { coverFor } from '../stores/enrichment'
 import { isFavorite } from '../stores/favorites'
+import { isLiked, toggleLike } from '../stores/hostState'
 import { toggleBrowser } from '../stores/browser'
 import { inBrowser, nowIsPlaying, nowPlaying } from '../stores/output'
 import { playback } from '../stores/playback'
@@ -34,7 +35,7 @@ export const trackRowProps = computed(() => ({
   openLabel: t('open_track'),
   artistTo: artistRoute,
   albumTo: trackAlbumRoute,
-  favoriteOf: isFavorite,
+  favoriteOf: (track: Track) => (connection.mediaServer ? isLiked(track.path) : isFavorite(track)),
   favoriteLabels: {
     favorite: t('in_favorites'),
     add: t('favorite_the_current_track'),
@@ -43,12 +44,14 @@ export const trackRowProps = computed(() => ({
     removeAny: t('remove_from_favorites'),
     addAny: t('add_to_favorites'),
   },
-  // Any library row can be favorited where the service and the card admit it (next image).
-  favoriteAddable: favoritesAddable.value && controlsReady.value,
+  // Any library row can be favorited in Host mode (synced to /api/host/state) or when the service admits it.
+  favoriteAddable: connection.mediaServer || (favoritesAddable.value && controlsReady.value),
   onLove: onRowLove,
-  favoriteRemovable: favoritesRemovable.value && controlsReady.value,
-  // The player's current-track heart (0104); a track playing in this browser takes the any-row hearts.
-  favoriteDisabled: inBrowser.value || !controlsReady.value || typeof playback.current.favorite !== 'boolean',
+  favoriteRemovable: connection.mediaServer || (favoritesRemovable.value && controlsReady.value),
+  // The player's current-track heart (0104); in Host mode likes toggle directly on any row.
+  favoriteDisabled: connection.mediaServer
+    ? false
+    : inBrowser.value || !controlsReady.value || typeof playback.current.favorite !== 'boolean',
 }))
 
 /** The catalog on the card admits removing favorites (love/song, service combined-006). */
@@ -68,14 +71,28 @@ const favoritesAddable = computed(
 
 /** A row's heart when the service can favorite any library track. */
 export const onRowLove = (track: Track): void => {
+  if (connection.mediaServer) {
+    void toggleLike(track.path)
+    return
+  }
   const id = (track as Partial<LibraryTrack>).id
   if (typeof id === 'number') void favoriteTrack({ id, path: track.path, title: track.title, cue: track.cue === true })
 }
 
 /** A favorite that is not playing: confirmed first, as adding it back needs it playing. */
 export const onRowUnfavorite = (track: Track): void => {
+  if (connection.mediaServer) {
+    void toggleLike(track.path)
+    return
+  }
   openPlaylistDialog({ mode: 'unfavorite', track: { ...track } })
 }
 
-/** The heart of the current row: one guarded 0104 with readback. */
-export const onRowFavorite = (): void => void toggleFavorite()
+/** The heart of the current row: one guarded 0104 with readback (or direct toggle in Host mode). */
+export const onRowFavorite = (): void => {
+  if (connection.mediaServer) {
+    void toggleLike(nowPlaying.value.track?.path)
+    return
+  }
+  void toggleFavorite()
+}

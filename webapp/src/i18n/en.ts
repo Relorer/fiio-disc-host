@@ -1052,6 +1052,12 @@ export const en = {
   cmd_theme_words: 'theme appearance colours',
   cmd_to_browser: 'Play in this browser',
   cmd_to_disc: 'Play on DISC',
+  my_wave: 'My Wave',
+  podcasts: 'Podcasts',
+  movies: 'Movies',
+  series: 'Series',
+  media_settings: 'Media & folders',
+  media_settings_note: 'Configure podcast genres/folders, video folders, import paths and online lyrics/cover saving.',
 } as const
 
 export type MessageKey = keyof typeof en

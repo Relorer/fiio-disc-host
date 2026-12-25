@@ -93,12 +93,16 @@ export const commands = computed<Command[]>(() => [
     enabled: library.status !== 'loading',
     run: () => void loadCollection(true),
   },
-  {
-    id: 'connection',
-    label: t(connection.mediaServer ? 'media_server_status' : 'disc_connection'),
-    icon: 'device',
-    run: () => openDialog('connection'),
-  },
+  ...(connection.mediaServer
+    ? []
+    : [
+        {
+          id: 'connection',
+          label: t('disc_connection'),
+          icon: 'device' as const,
+          run: () => openDialog('connection'),
+        },
+      ]),
 ])
 
 export const commandIndex = computed(() => indexOf(commands.value, (command) => [command.label, command.words]))

@@ -133,12 +133,11 @@
       <rect x="0" y="0" width="680" height="518"/>
     </clipPath>
     <g clip-path="url(#glyphClip)">
-      <!-- Play triangle: outer box and mass centre matched to the source glyph
-           (measured on the podcasts PNG: 65x75 px, mass centre on the front
-           tile's centre), corners softened by the round join. -->
-      <g fill="#FFF6F4">
-        <path d="M 197 273 L 393 381 L 197 489 Z" stroke="#FFF6F4"
-              stroke-width="52" stroke-linejoin="round"/>
+      <!-- Ringed white disc mark matching the web app BrandLogo.vue
+           (outer ring + inner ring centered on the front tile). -->
+      <g fill="none" stroke="#FFF6F4" stroke-width="24">
+        <circle cx="264" cy="382" r="118"/>
+        <circle cx="264" cy="382" r="42"/>
       </g>
     </g>
   </g>

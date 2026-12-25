@@ -9,11 +9,15 @@ import type { IconName } from './ui/icons'
 
 export const SECTIONS = [
   { name: 'home', path: '/', icon: 'home', title: 'home' },
+  { name: 'wave', path: '/wave', icon: 'visualizer', title: 'my_wave' },
   { name: 'new', path: '/new', icon: 'clock', title: 'new_section' },
   { name: 'albums', path: '/albums', icon: 'album', title: 'albums' },
   { name: 'artists', path: '/artists', icon: 'artist', title: 'artists' },
   { name: 'genres', path: '/genres', icon: 'genre', title: 'genres', phone: false },
   { name: 'tracks', path: '/tracks', icon: 'music', title: 'tracks' },
+  { name: 'podcasts', path: '/podcasts', icon: 'karaoke', title: 'podcasts' },
+  { name: 'movies', path: '/movies', icon: 'film', title: 'movies', phone: false },
+  { name: 'series', path: '/series', icon: 'tv', title: 'series', phone: false },
   { name: 'favorites', path: '/favorites', icon: 'heart', title: 'favorites' },
   { name: 'playlists', path: '/playlists', icon: 'playlist', title: 'playlists' },
   // Settings (owner, 2026-10-01: a page under Your player); on phones the top bar's gear opens it.
@@ -24,21 +28,13 @@ export const SECTIONS = [
 
 export type SectionName = (typeof SECTIONS)[number]['name']
 
-/**
- * What a pure media server (this fork's Host app) leaves out of the navigation:
- * favorites and playlists live in the player's database, which the Host does
- * not run, so those pages would stay empty and their buttons would ask for a
- * pairing the Host has no use for.
- */
-const MEDIA_SERVER_ONLY: readonly SectionName[] = ['favorites', 'playlists']
-
-/** The sections a page offers; the Host's list drops what only a paired player keeps. */
-export function visibleSections(mediaServer: boolean): (typeof SECTIONS)[number][] {
-  return mediaServer ? SECTIONS.filter((section) => !MEDIA_SERVER_ONLY.includes(section.name)) : [...SECTIONS]
+/** Routes available only on a paired stock player; Host mode now supports Favorites & Playlists directly. */
+export function visibleSections(mediaServer?: boolean): (typeof SECTIONS)[number][] {
+  return mediaServer ? [...SECTIONS] : [...SECTIONS]
 }
 
-/** The routes that only a paired player keeps (the Host redirects them to Home). */
-export const MEDIA_SERVER_ROUTES: readonly string[] = ['favorites', 'disliked', 'playlists', 'playlist', 'list']
+/** Routes that redirect to Home in Host mode (none — Host implements Likes & Playlists directly). */
+export const MEDIA_SERVER_ROUTES: readonly string[] = []
 
 /** The section a route belongs to (detail pages highlight their list); the search page belongs to none. */
 export function sectionOf(name: unknown): SectionName | null {
@@ -54,12 +50,16 @@ export function sectionOf(name: unknown): SectionName | null {
 
 const routes: RouteRecordRaw[] = [
   { path: '/', name: 'home', component: () => import('./views/HomeView.vue') },
+  { path: '/wave', name: 'wave', component: () => import('./views/WaveView.vue') },
   { path: '/new', name: 'new', component: () => import('./views/NewView.vue') },
   { path: '/albums', name: 'albums', component: () => import('./views/AlbumsView.vue') },
   { path: '/artists', name: 'artists', component: () => import('./views/ArtistsView.vue') },
   { path: '/genres', name: 'genres', component: () => import('./views/GenresView.vue') },
   { path: '/genre/:name', name: 'genre', component: () => import('./views/GenreView.vue') },
   { path: '/tracks', name: 'tracks', component: () => import('./views/TracksView.vue') },
+  { path: '/podcasts', name: 'podcasts', component: () => import('./views/PodcastsView.vue') },
+  { path: '/movies', name: 'movies', component: () => import('./views/MoviesView.vue') },
+  { path: '/series', name: 'series', component: () => import('./views/SeriesView.vue') },
   { path: '/favorites', name: 'favorites', component: () => import('./views/FavoritesView.vue') },
   { path: '/disliked', name: 'disliked', component: () => import('./views/DislikedView.vue') },
   { path: '/playlists', name: 'playlists', component: () => import('./views/PlaylistsView.vue') },

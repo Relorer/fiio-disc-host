@@ -13,6 +13,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import BrandLogo from '../components/brand/BrandLogo.vue'
 import { t } from '../i18n'
+import { connection } from '../stores/connection'
 import { openDialog, openPalette, pageCrumbs, type Crumb } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
@@ -77,7 +78,13 @@ const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
       </button>
       <span class="hidden phone:contents">
         <UiIconButton icon="search" :label="t('search')" class="w-28" @click="$router.push({ name: 'search' })" />
-        <UiIconButton icon="device" :label="t('disc_connection')" class="w-28" @click="openDialog('connection')" />
+        <UiIconButton
+          v-if="!connection.mediaServer"
+          icon="device"
+          :label="t('disc_connection')"
+          class="w-28"
+          @click="openDialog('connection')"
+        />
       </span>
       <UiIconButton icon="settings" :label="t('settings')" class="phone:w-28" @click="$router.push('/settings')" />
     </div>

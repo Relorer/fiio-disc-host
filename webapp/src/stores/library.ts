@@ -21,6 +21,7 @@ import { adoptPlayerLanguage } from '../i18n'
 import { cacheGet, cacheSet } from '../lib/idb'
 import { http } from './connection'
 import { albumCoverState, enrichment, wantDurations } from './enrichment'
+import { isPodcastTrack } from './hostState'
 
 /** Same bound as the reference Library synchronization. */
 export const MAX_TRACKS = 10_000
@@ -72,15 +73,19 @@ function enriched(tracks: readonly LibraryTrack[]): LibraryTrack[] {
       : track,
   )
 }
-export const tracks = computed(() => enriched(state.tracks))
+export const allTracks = computed(() => enriched(state.tracks))
+/** Music-only tracks: podcasts (by configured folder/genre) stay exclusively in Podcasts. */
+const musicRaw = computed(() => state.tracks.filter((track) => !isPodcastTrack(track)))
+export const podcastTracks = computed(() => enriched(state.tracks.filter((track) => isPodcastTrack(track))))
+export const tracks = computed(() => enriched(musicRaw.value))
 export const favorites = computed(() => enriched(state.favorites))
 /** Stock title groups: an album page shows one, with its artists as filters. */
-export const titleGroups = computed(() => groupAlbums(state.tracks))
+export const titleGroups = computed(() => groupAlbums(musicRaw.value))
 /** Albums as listed: title groups split into releases where one title holds several. */
-export const albums = computed(() => groupReleases(state.tracks))
-export const artists = computed(() => groupArtists(state.tracks))
-export const genres = computed(() => groupGenres(state.tracks))
-/** Library rows by path, for the context of what is playing. */
+export const albums = computed(() => groupReleases(musicRaw.value))
+export const artists = computed(() => groupArtists(musicRaw.value))
+export const genres = computed(() => groupGenres(musicRaw.value))
+/** Library rows by path, for the context of what is playing (includes podcasts). */
 export const trackByPath = computed(
   () => new Map(state.tracks.flatMap((track) => (track.path ? [[track.path, track] as const] : []))),
 )

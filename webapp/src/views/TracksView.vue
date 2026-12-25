@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
+import MediaImportButton from './MediaImportButton.vue'
 import GenreFilter from '../components/genre/GenreFilter.vue'
 import TrackList from '../components/track/TrackList.vue'
 import TrackListSkeleton from '../components/track/TrackListSkeleton.vue'
@@ -8,7 +9,9 @@ import { genreTracks, sameGenre } from '../domain/genre'
 import { sortTracks, TRACK_SORTS } from '../domain/history'
 import type { SelectionTarget, TrackKey } from '../gateway/selection'
 import { t } from '../i18n'
+import { connection } from '../stores/connection'
 import { history, loadHistory, sourceOf } from '../stores/history'
+import { hostState } from '../stores/hostState'
 import { tracks, library } from '../stores/library'
 import { trackSort } from '../stores/preferences'
 import UiChips from '../ui/UiChips.vue'
@@ -67,6 +70,12 @@ const columns = computed(() => ({
         :meta="loading ? null : countLine(genre !== null, items.length)"
       >
         <div class="flex flex-wrap items-center gap-12 self-end">
+          <MediaImportButton
+            v-if="connection.mediaServer"
+            :target-folder="hostState.settings.musicImportFolder"
+            accept="audio/*"
+            label="Import music"
+          />
           <GenreFilter
             v-if="options.length"
             v-model="genre"

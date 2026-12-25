@@ -1122,4 +1122,11 @@ export const ru: Messages = {
   cmd_theme_words: 'тема оформление цвета',
   cmd_to_browser: 'Слушать в этом браузере',
   cmd_to_disc: 'Слушать на DISC',
+  my_wave: 'My Wave',
+  podcasts: 'Подкасты',
+  movies: 'Фильмы',
+  series: 'Сериалы',
+  media_settings: 'Медиа и папки',
+  media_settings_note:
+    'Настройте жанры и папки для подкастов, пути к фильмам и сериалам, папки импорта и автосохранение текстов и обложек.',
 }

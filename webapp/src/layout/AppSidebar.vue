@@ -94,8 +94,9 @@ async function connectFromCard(): Promise<void> {
         </RouterLink>
       </template>
     </nav>
-    <!-- The device card opens the dialog; a connect button takes the dot's place while the player is away. -->
+    <!-- The device card opens the dialog; hidden in Host media server mode. -->
     <div
+      v-if="!connection.mediaServer"
       class="mt-auto flex items-center gap-10 rounded-11 border border-line bg-raised px-10 py-13 compact:gap-7 compact:px-8 compact:py-12 slim:justify-center slim:border-0 slim:bg-transparent slim:p-12 phone:hidden"
     >
       <button

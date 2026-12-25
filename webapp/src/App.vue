@@ -23,6 +23,7 @@ import './stores/pins'
 import { onCardScanState, type CardScanState } from './cardmode/client'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { loadEnrichment } from './stores/enrichment'
+import { loadHostState } from './stores/hostState'
 import { loadArtistPictures } from './stores/artistPictures'
 import { loadCollection, loadLibraryFacts, loadSavedCollection } from './stores/library'
 import { output, setSide } from './stores/output'
@@ -78,6 +79,7 @@ onMounted(async () => {
     }
   })
   void readLocalAccess()
+  void loadHostState()
   void loadEnrichment()
   void loadArtistPictures()
   // Stale-while-revalidate: show saved collection immediately before network probe finishes.
@@ -149,7 +151,7 @@ watchEffect(() => {
   <AppPlayerBar v-if="barVisible" />
   <ListeningPanel />
   <SearchPalette />
-  <ConnectionDialog />
+  <ConnectionDialog v-if="!connection.mediaServer" />
   <TrackMenuDialog />
   <SoundDialog />
   <ImportDialog />

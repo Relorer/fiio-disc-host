@@ -10,29 +10,38 @@ import { activeSettingsPart, settingsParts } from '../../../src/views/settingsPa
 /** A pure media server (the Host app) shares music only: it keeps no favorites
  * or playlists, so those sections and their routes stay away from it. */
 describe('sections of a media server', () => {
-  it('keeps the collection pages and drops what the player alone keeps', () => {
-    const playerNames = visibleSections(false).map((section) => section.name)
-    expect(playerNames).toEqual(expect.arrayContaining(['favorites', 'playlists']))
+  it('keeps the collection pages plus wave, podcasts, video, likes and playlists', () => {
     const hostNames = visibleSections(true).map((section) => section.name)
     expect(hostNames).toEqual(
-      expect.arrayContaining(['home', 'new', 'albums', 'artists', 'tracks', 'settings', 'card']),
+      expect.arrayContaining([
+        'home',
+        'wave',
+        'new',
+        'albums',
+        'artists',
+        'tracks',
+        'podcasts',
+        'movies',
+        'series',
+        'favorites',
+        'playlists',
+        'settings',
+        'card',
+      ]),
     )
-    expect(hostNames).not.toContain('favorites')
-    expect(hostNames).not.toContain('playlists')
   })
 
-  it('names the routes the Host redirects to Home', () => {
-    expect(MEDIA_SERVER_ROUTES).toEqual(
-      expect.arrayContaining(['favorites', 'disliked', 'playlists', 'playlist', 'list']),
-    )
+  it('keeps no Host redirects for supported likes and playlists routes', () => {
+    expect(MEDIA_SERVER_ROUTES).toEqual([])
   })
 })
 
 describe('settings of a media server', () => {
-  it('offers Appearance only, whatever the address asks for', () => {
-    expect(settingsParts(false).map((part) => part.id)).toEqual(['appearance', 'sources'])
-    expect(settingsParts(true).map((part) => part.id)).toEqual(['appearance'])
+  it('offers Appearance and Media & folders in Host mode', () => {
+    expect(settingsParts(false).map((part) => part.id)).toEqual(['appearance', 'media', 'sources'])
+    expect(settingsParts(true).map((part) => part.id)).toEqual(['appearance', 'media'])
     expect(activeSettingsPart(settingsParts(true), 'sources').id).toBe('appearance')
+    expect(activeSettingsPart(settingsParts(true), 'media').id).toBe('media')
     expect(activeSettingsPart(settingsParts(false), 'nope').id).toBe('appearance')
   })
 })

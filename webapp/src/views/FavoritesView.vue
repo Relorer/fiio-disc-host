@@ -9,16 +9,25 @@ import { computed } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import TrackList from '../components/track/TrackList.vue'
 import TrackListSkeleton from '../components/track/TrackListSkeleton.vue'
+import { formatDuration, type LibraryTrack } from '../domain/track'
 import { t } from '../i18n'
+import { playInBrowser } from '../stores/browser'
+import { connection } from '../stores/connection'
 import { disliked } from '../stores/disliked'
-import { favorites, library, trackByPath } from '../stores/library'
+import { hostState, toggleLike } from '../stores/hostState'
+import { allTracks, favorites, library, trackByPath } from '../stores/library'
 import { openTrackMenu, openTrackPanel } from '../stores/ui'
+import UiIcon from '../ui/UiIcon.vue'
 import { countLine } from './captions'
 import CollectionGate from './CollectionGate.vue'
 import { onRowFavorite, onRowUnfavorite, trackRowProps } from './trackRows'
 import { playFrom } from './playAlbum'
 
-const items = computed(() => favorites.value)
+const hostLikedTracks = computed<LibraryTrack[]>(() => {
+  const byPath = new Map(allTracks.value.flatMap((tr) => (tr.path ? [[tr.path, tr] as const] : [])))
+  return hostState.likes.map((path) => byPath.get(path)).filter((tr): tr is LibraryTrack => Boolean(tr))
+})
+const items = computed(() => (connection.mediaServer ? hostLikedTracks.value : favorites.value))
 /** Not on the card: the library, read with the favorites, has no such file. */
 const unavailable = (track: { path: string | null }) =>
   library.status === 'ready' && (track.path === null || !trackByPath.value.has(track.path))
@@ -31,7 +40,51 @@ const columns = computed(() => ({
 </script>
 
 <template>
-  <CollectionGate :count="items.length">
+  <template v-if="connection.mediaServer">
+    <ViewHeading :eyebrow="t('my_collection')" :title="t('favorites')" :meta="countLine(false, hostLikedTracks.length)" />
+    <div
+      v-if="!hostLikedTracks.length"
+      class="max-w-640 rounded-14 border border-line bg-raised p-24 text-body text-muted"
+    >
+      No liked tracks yet. Tap the heart icon on any track in My Wave, Podcasts, or Tracks to save it to the player
+      card.
+    </div>
+    <div v-else class="divide-y divide-line overflow-hidden rounded-12 border border-line bg-raised">
+      <div
+        v-for="(track, idx) in hostLikedTracks"
+        :key="track.path ?? idx"
+        class="flex items-center gap-12 px-14 py-10 hover:bg-soft"
+      >
+        <button
+          type="button"
+          class="grid size-34 shrink-0 place-items-center rounded-full bg-soft text-ink hover:bg-accent hover:text-white"
+          :aria-label="`Play ${track.title}`"
+          @click="playInBrowser(hostLikedTracks, idx)"
+        >
+          <UiIcon name="play" filled class="size-14 translate-x-1" />
+        </button>
+        <div class="min-w-0 flex-1">
+          <p class="m-0 truncate text-body font-medium">{{ track.title }}</p>
+          <p class="m-0 truncate text-caption text-muted">
+            {{ [track.artist, track.album].filter(Boolean).join(' · ') || '—' }}
+          </p>
+        </div>
+        <button
+          v-if="track.path"
+          type="button"
+          class="grid size-30 shrink-0 place-items-center rounded-full text-accent hover:bg-hover"
+          aria-label="Remove like"
+          @click="toggleLike(track.path)"
+        >
+          <UiIcon name="heart" filled class="size-16" />
+        </button>
+        <span class="shrink-0 text-footnote text-muted tabular-nums">
+          {{ formatDuration(track.durationMs) ?? '—:—' }}
+        </span>
+      </div>
+    </div>
+  </template>
+  <CollectionGate v-else :count="items.length">
     <template #heading="{ loading }">
       <ViewHeading
         :eyebrow="t('my_collection')"
