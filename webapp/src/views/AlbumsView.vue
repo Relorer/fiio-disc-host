@@ -17,6 +17,7 @@ import { albumCardRoute, albumLines, countLine, genreAlbumRoute } from './captio
 import { playAlbumCard, playFrom } from './playAlbum'
 import CollectionGate from './CollectionGate.vue'
 import { useGenreFilter } from './genreFilter'
+import { useProgressiveList } from './useProgressiveList'
 import GenreFilter from '../components/genre/GenreFilter.vue'
 import UiTextButton from '../ui/UiTextButton.vue'
 
@@ -31,6 +32,7 @@ const mixed = (album: Album) =>
   albumTracks(tracks.value, album.title, albumScope(album)).some((track) => track.genre !== genre.value)
 // Pinned albums lead the list (combined-008), each order kept below them.
 const items = computed(() => pinnedFirst(sortAlbums(source.value, albumSort.value, locale.value), albumPinnedAt))
+const { visible: shownItems, sentinel, hasMore } = useProgressiveList(items, 48)
 const sorts = computed(() => ALBUM_SORTS.map((value) => ({ value, text: t(`sort_${value}`) })))
 </script>
 
@@ -62,7 +64,7 @@ const sorts = computed(() => ALBUM_SORTS.map((value) => ({ value, text: t(`sort_
     </template>
     <CoverGrid>
       <CoverCard
-        v-for="album in items"
+        v-for="album in shownItems"
         :key="album.key"
         :title="album.title"
         :pinned-label="isPinnedAlbum(album) ? t('pinned_mark') : null"
@@ -76,5 +78,6 @@ const sorts = computed(() => ALBUM_SORTS.map((value) => ({ value, text: t(`sort_
         "
       />
     </CoverGrid>
+    <div v-if="hasMore" ref="sentinel" aria-hidden="true" class="h-1" />
   </CollectionGate>
 </template>

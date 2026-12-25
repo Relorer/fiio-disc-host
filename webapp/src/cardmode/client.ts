@@ -1,65 +1,185 @@
 /**
  * Card-mode transport running inside the page (no Service Worker).
  *
- * The Host serves the player over plain HTTP on the local network, where
- * browsers refuse service worker registration (a secure context is required).
- * Instead, this module installs a fetch implementation that answers the
- * gateway API from the card itself: /api/health, /api/data/<query> from the
- * library scan, and /api/media/<route>/<card path> from /files (with Range
- * kept for audio and cached tag data for info/cover/lyrics). Everything else
- * goes straight to the Host's own HTTP server (/api/manifest, /files, assets).
- *
- * The pure scan, tag parsing and query logic is shared with the earlier
- * service worker (scan.ts, tags.ts, library.ts), so there is one library
- * implementation and no browser secure-context requirement.
+ * Implements stale-while-revalidate startup, progressive non-blocking library
+ * updates, lazy on-demand embedded cover extraction, and bounded ObjectURL
+ * caching.
  */
 import { cacheGet } from '../lib/idb'
 import { CARD_HEALTH, CardLibrary } from './library'
+import { loadLibrarySnapshot } from './snapshot'
 import {
   cardPathFromUrl,
   coverKey,
   coverSidecars,
   decodeLyricsBytes,
   encodeCardPath,
+  fetchEmbeddedCover,
   fileKey,
   lyricsSidecarPath,
   scanLibrary,
   type ScannedFile,
 } from './scan'
 
+export interface CardScanState {
+  phase: 'idle' | 'cached' | 'scanning' | 'ready' | 'error'
+  done: number
+  total: number
+  deviceId: string
+  cardId: string
+  revision: string
+}
+
 const library = new CardLibrary()
 /** Every manifest path: sidecar covers and lyrics exist only when listed. */
 let cardPaths = new Set<string>()
 let scanPromise: Promise<void> | null = null
+let hydrated = false
 let scanning = false
-/** Object URLs of covers already read, for MediaSession artwork and the favicon. */
+let lastScanCompletedAt = 0
+const RESCAN_COOLDOWN_MS = 5000
+let scanController: AbortController | null = null
+let scanState: CardScanState = {
+  phase: 'idle',
+  done: 0,
+  total: 0,
+  deviceId: '',
+  cardId: '',
+  revision: '',
+}
+const scanListeners = new Set<(state: CardScanState) => void>()
+
+function updateScanState(patch: Partial<CardScanState>): void {
+  scanState = { ...scanState, ...patch }
+  for (const listener of scanListeners) listener(scanState)
+}
+
+export function getCardScanState(): CardScanState {
+  return scanState
+}
+
+export function onCardScanState(listener: (state: CardScanState) => void): () => void {
+  scanListeners.add(listener)
+  listener(scanState)
+  return () => scanListeners.delete(listener)
+}
+
+/** Bounded LRU-ish Object URL cache for covers (prevents unbounded RAM growth). */
+const MAX_COVER_URLS = 256
 const coverUrls = new Map<string, string>()
 
-/** The scan, at most once at a time. A failed pass resets so the next read tries again. */
-export function ensureScan(): Promise<void> {
-  if (!scanPromise) {
+function coverObjectUrl(path: string, blob: Blob): string {
+  const existing = coverUrls.get(path)
+  if (existing) {
+    // Refresh insertion order.
+    coverUrls.delete(path)
+    coverUrls.set(path, existing)
+    return existing
+  }
+  if (typeof URL.createObjectURL !== 'function') return ''
+  if (coverUrls.size >= MAX_COVER_URLS) {
+    const oldest = coverUrls.keys().next().value
+    if (oldest !== undefined) {
+      const oldUrl = coverUrls.get(oldest)
+      if (oldUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(oldUrl)
+      coverUrls.delete(oldest)
+    }
+  }
+  const url = URL.createObjectURL(blob)
+  coverUrls.set(path, url)
+  return url
+}
+
+/** Load cached snapshot immediately if present (zero network wait). */
+async function hydrateFromSnapshot(): Promise<boolean> {
+  if (hydrated) return library.isReady
+  hydrated = true
+  try {
+    const snap = await loadLibrarySnapshot()
+    if (snap && snap.tracks.length > 0) {
+      library.setTracks(snap.tracks)
+      cardPaths = new Set(snap.paths)
+      updateScanState({
+        phase: 'cached',
+        done: snap.tracks.length,
+        total: snap.tracks.length,
+        deviceId: snap.deviceId,
+        cardId: snap.cardId,
+        revision: snap.revision,
+      })
+      return true
+    }
+  } catch {
+    // Ignore storage errors and fall back to network scan.
+  }
+  return false
+}
+
+/**
+ * Ensure a scan has been started. If a cached snapshot is available, it is
+ * loaded immediately while revalidation runs in the background.
+ */
+export function ensureScan(forceRefresh = false): Promise<void> {
+  if (!scanPromise || forceRefresh) {
+    if (forceRefresh && scanController) scanController.abort()
+    const controller = new AbortController()
+    scanController = controller
     scanning = true
-    scanPromise = scanLibrary()
-      .then((scanned) => {
-        library.setTracks(scanned.tracks)
-        cardPaths = scanned.paths
-      })
-      .catch((error: unknown) => {
-        scanPromise = null
-        console.warn('card-mode scan failed', error)
-      })
-      .finally(() => {
-        scanning = false
-      })
+    updateScanState({ phase: 'scanning' })
+    scanPromise = (async () => {
+      if (!forceRefresh) await hydrateFromSnapshot()
+      try {
+        const scanned = await scanLibrary({
+          signal: controller.signal,
+          forceRefresh,
+          onProgress: (progress) => {
+            library.setTracks(progress.tracks)
+            cardPaths = progress.paths
+            updateScanState({
+              phase: progress.done >= progress.total ? 'ready' : 'scanning',
+              done: progress.done,
+              total: progress.total,
+            })
+          },
+        })
+        if (!controller.signal.aborted) {
+          library.setTracks(scanned.tracks)
+          cardPaths = scanned.paths
+          lastScanCompletedAt = Date.now()
+          updateScanState({
+            phase: 'ready',
+            done: scanned.tracks.length,
+            total: scanned.tracks.length,
+            deviceId: scanned.deviceId ?? scanState.deviceId,
+            cardId: scanned.cardId ?? scanState.cardId,
+            revision: scanned.revision ?? scanState.revision,
+          })
+        }
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) {
+          scanPromise = null
+          updateScanState({ phase: library.isReady ? 'ready' : 'error' })
+          console.warn('card-mode scan failed', error)
+        }
+      } finally {
+        if (scanController === controller) {
+          scanning = false
+          scanController = null
+        }
+      }
+    })()
   }
   return scanPromise
 }
 
-/** Re-read /api/manifest (cached tag records make an unchanged card cheap). */
+/** Re-check /api/library/status and manifest in the background. */
 function rescan(): Promise<void> {
   if (scanning) return scanPromise ?? Promise.resolve()
+  if (lastScanCompletedAt > 0 && Date.now() - lastScanCompletedAt < RESCAN_COOLDOWN_MS) {
+    return Promise.resolve()
+  }
   scanPromise = null
-  return ensureScan()
+  return ensureScan(false)
 }
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -85,19 +205,27 @@ async function fileFetch(path: string, range: string | null, fetchImpl: typeof f
   const headers: Record<string, string> = {}
   if (range !== null) headers.Range = range
   try {
-    return await fetchImpl(`/files${encodeCardPath(path)}`, { headers, cache: 'no-store' })
+    return await fetchImpl(`/files${encodeCardPath(path)}`, { headers, cache: 'no-cache' })
   } catch {
     return textResponse(404, 'No such file\n')
   }
 }
 
 async function dataResponse(query: string, params: URLSearchParams): Promise<Response> {
-  // Every collection reload starts with library_summary: re-read /api/manifest
-  // (cached tag records make an unchanged card cheap) so music added while the
-  // page stayed open shows up. Data reads await the scan instead of returning
-  // 503: on a large card a scan can outlast the client's busy-retry window.
-  if (query === 'library_summary') void rescan()
-  if (query !== 'system_settings') await ensureScan()
+  if (query !== 'system_settings') {
+    // Hydrate cached snapshot immediately without blocking if already available.
+    await hydrateFromSnapshot()
+    if (query === 'library_summary') {
+      if (library.isReady) {
+        // Stale-while-revalidate: serve immediately and check updates in background.
+        void rescan()
+      } else {
+        await ensureScan()
+      }
+    } else if (!library.isReady) {
+      await ensureScan()
+    }
+  }
   const answer = library.answer(query, params)
   if ('text' in answer) return textResponse(answer.status, answer.text)
   return jsonResponse(answer.status, answer.envelope)
@@ -109,9 +237,8 @@ function audioResponse(path: string, request: Request, fetchImpl: typeof fetch):
 }
 
 async function infoResponse(path: string): Promise<Response> {
-  // A cold start answers before the scan finished: wait for it, the client's
-  // media reads are not retried the way data reads (503) are.
-  await ensureScan()
+  await hydrateFromSnapshot()
+  if (!library.isReady) await ensureScan()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
   const sidecarCover = coverSidecars(path).some((candidate) => cardPaths.has(candidate))
@@ -138,26 +265,22 @@ async function infoResponse(path: string): Promise<Response> {
   })
 }
 
-/** A same-origin URL for a cover already read, for MediaSession and the favicon. */
-function coverObjectUrl(path: string, blob: Blob): string {
-  let url = coverUrls.get(path)
-  if (!url && typeof URL.createObjectURL === 'function') {
-    url = URL.createObjectURL(blob)
-    coverUrls.set(path, url)
-  }
-  return url ?? ''
-}
-
 async function coverResponse(path: string, fetchImpl: typeof fetch): Promise<Response> {
-  await ensureScan()
+  await hydrateFromSnapshot()
+  if (!library.isReady) await ensureScan()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
   if (track.hasCover) {
-    const blob = await cacheGet<Blob>(coverKey(path, track.mtime, track.size))
+    // Check IndexedDB first, otherwise extract lazily from the audio file now.
+    const blob =
+      (await cacheGet<Blob>(coverKey(path, track.mtime, track.size))) ?? (await fetchEmbeddedCover(track, fetchImpl))
     if (blob) {
       coverObjectUrl(path, blob)
       return new Response(blob, {
-        headers: { 'Content-Type': blob.type === '' ? 'image/jpeg' : blob.type, 'Cache-Control': 'no-store' },
+        headers: {
+          'Content-Type': blob.type === '' ? 'image/jpeg' : blob.type,
+          'Cache-Control': 'private, max-age=604800',
+        },
       })
     }
   }
@@ -173,7 +296,8 @@ async function coverResponse(path: string, fetchImpl: typeof fetch): Promise<Res
 }
 
 async function lyricsResponse(path: string, fetchImpl: typeof fetch): Promise<Response> {
-  await ensureScan()
+  await hydrateFromSnapshot()
+  if (!library.isReady) await ensureScan()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
   const headers = {
@@ -204,7 +328,6 @@ async function handleApi(url: URL, request: Request, fetchImpl: typeof fetch): P
     const query = decodeURIComponent(pathname.slice('/api/data/'.length))
     return dataResponse(query, url.searchParams)
   }
-  // The Host has no "now playing" of its own: the lyrics panel stays quiet.
   if (pathname === '/api/media/current-lyrics') return noContent()
   const media = /^\/api\/media\/(audio|info|cover|lyrics)(\/.+)$/.exec(pathname)
   if (!media) return textResponse(404, 'Unknown route\n')
@@ -241,8 +364,6 @@ export function cardCoverUrl(path: string): string {
 export function cardFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const fetchImpl: typeof fetch = (input, init) => fetch(input, init)
   const raw = input instanceof Request ? input.url : input instanceof URL ? input.href : input
-  // The app only calls same-origin paths; the dummy base lets relative URLs
-  // parse on Node too (where document.location does not exist).
   const url = new URL(raw, 'http://card.local')
   if (!url.pathname.startsWith('/api/')) return fetchImpl(input, init)
   const request = input instanceof Request ? input : new Request(url.href, init)

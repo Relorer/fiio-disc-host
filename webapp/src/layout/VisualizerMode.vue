@@ -28,6 +28,7 @@ import {
 } from '../domain/spectrum'
 import { timeLabel } from '../domain/track'
 import { t } from '../i18n'
+import { isPageVisible, onPageVisibilityChange } from '../lib/visibility'
 import {
   browserAnalyser,
   browserHasNext,
@@ -118,6 +119,10 @@ let last = performance.now()
 let frame = 0
 
 function render(now: number): void {
+  if (!isPageVisible()) {
+    frame = 0
+    return
+  }
   frame = requestAnimationFrame(render)
   const element = canvas.value
   const context = element?.getContext('2d')
@@ -212,6 +217,7 @@ function onKey(event: KeyboardEvent): void {
   }
 }
 
+let stopVisualizerVisibility: (() => void) | null = null
 onMounted(() => {
   root.value?.focus({ preventScroll: true })
   accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || accent
@@ -230,11 +236,23 @@ onMounted(() => {
   fit()
   place()
   last = performance.now()
-  frame = requestAnimationFrame(render)
+  if (isPageVisible()) frame = requestAnimationFrame(render)
+  stopVisualizerVisibility = onPageVisibilityChange((visible) => {
+    if (visible) {
+      if (!frame) {
+        last = performance.now()
+        frame = requestAnimationFrame(render)
+      }
+    } else {
+      cancelAnimationFrame(frame)
+      frame = 0
+    }
+  })
   wake()
 })
 onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
+  stopVisualizerVisibility?.()
   clearTimeout(idleTimer)
   resize?.disconnect()
   image?.close()

@@ -24,6 +24,7 @@ import { artistRoute, countLine } from './captions'
 import { playFrom } from './playAlbum'
 import CollectionGate from './CollectionGate.vue'
 import { useGenreFilter } from './genreFilter'
+import { useProgressiveList } from './useProgressiveList'
 
 const route = useRoute()
 const router = useRouter()
@@ -51,6 +52,7 @@ const items = computed(() =>
     (artist) => artistPinnedAt(artist.name),
   ),
 )
+const { visible: shownItems, sentinel, hasMore } = useProgressiveList(items, 48)
 </script>
 
 <template>
@@ -78,7 +80,7 @@ const items = computed(() =>
     </template>
     <CoverGrid>
       <CoverCard
-        v-for="artist in items"
+        v-for="artist in shownItems"
         :key="artist.name"
         :title="artist.name"
         :to="artistRoute(artist.name)"
@@ -90,5 +92,6 @@ const items = computed(() =>
         @play="playFrom({ kind: 'artist', artist: artist.name })"
       />
     </CoverGrid>
+    <div v-if="hasMore" ref="sentinel" aria-hidden="true" class="h-1" />
   </CollectionGate>
 </template>

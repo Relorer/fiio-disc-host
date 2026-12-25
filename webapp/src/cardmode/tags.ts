@@ -19,6 +19,11 @@ export interface CoverBytes {
   bytes: Uint8Array
 }
 
+export interface ParseOptions {
+  /** Skip extracting embedded cover bytes during fast initial indexing. */
+  skipCover?: boolean
+}
+
 export interface AudioTags {
   format: AudioFormat
   title: string | null
@@ -33,6 +38,8 @@ export interface AudioTags {
   channels: number | null
   bitRate: number | null
   cover: CoverBytes | null
+  /** True when an embedded cover frame/block exists even if bytes were skipped. */
+  hasCover?: boolean
   lyrics: string | null
 }
 
@@ -136,7 +143,17 @@ function yearFromText(text: string): number | null {
 
 /* ------------------------------------------------------------------ ID3v2 */
 
-export function parseId3v2(bytes: Uint8Array): { tags: Partial<AudioTags>; tagSize: number } {
+/** Total byte length of a leading ID3v2 tag (header + body + optional footer), or 0. */
+export function probeId3v2Size(bytes: Uint8Array): number {
+  if (bytes.length < 10 || ascii(bytes, 0, 3) !== 'ID3') return 0
+  const footer = (b8(bytes, 5) & 0x10) !== 0
+  return syncsafe(bytes, 6) + 10 + (footer ? 10 : 0)
+}
+
+export function parseId3v2(
+  bytes: Uint8Array,
+  options: ParseOptions = {},
+): { tags: Partial<AudioTags>; tagSize: number } {
   const tags: Partial<AudioTags> = {}
   if (bytes.length < 10 || ascii(bytes, 0, 3) !== 'ID3') return { tags, tagSize: 0 }
   const major = b8(bytes, 3)
@@ -179,8 +196,11 @@ export function parseId3v2(bytes: Uint8Array): { tags: Partial<AudioTags>; tagSi
     else if (id === 'TYER' || id === 'TDRC' || id === 'TYE') tags.year = yearFromText(textValue(body))
     else if (id === 'USLT' || id === 'ULT') tags.lyrics = lyricsFrame(body, major)
     else if (id === 'APIC' || id === 'PIC') {
-      const cover = pictureFrame(body, major)
-      if (cover) tags.cover = cover
+      tags.hasCover = true
+      if (!options.skipCover) {
+        const cover = pictureFrame(body, major)
+        if (cover) tags.cover = cover
+      }
     }
     offset += size
   }
@@ -334,7 +354,48 @@ export function parseId3v1(tail: Uint8Array): Partial<AudioTags> {
 
 /* ------------------------------------------------------------------ FLAC */
 
-export function parseFlac(bytes: Uint8Array): Partial<AudioTags> {
+export interface FlacBlockSpan {
+  type: number
+  /** Byte offset of the 4-byte block header within the file. */
+  offset: number
+  /** Payload length in bytes (excluding the 4-byte header). */
+  size: number
+  isLast: boolean
+}
+
+export interface FlacMetadataPlan {
+  blocks: FlacBlockSpan[]
+  hasPicture: boolean
+  /** Byte offset immediately after the last header found in `bytes`, if not last. */
+  nextHeaderOffset: number | null
+}
+
+/** Walks FLAC metadata block headers inside `bytes` without needing picture payloads. */
+export function probeFlacMetadataPlan(bytes: Uint8Array): FlacMetadataPlan {
+  const blocks: FlacBlockSpan[] = []
+  let hasPicture = false
+  let nextHeaderOffset: number | null = null
+  if (bytes.length < 8 || ascii(bytes, 0, 4) !== 'fLaC') return { blocks, hasPicture, nextHeaderOffset }
+  let offset = 4
+  while (offset + 4 <= bytes.length) {
+    const header = b8(bytes, offset)
+    const isLast = (header & 0x80) !== 0
+    const type = header & 0x7f
+    const size = (b8(bytes, offset + 1) << 16) | (b8(bytes, offset + 2) << 8) | b8(bytes, offset + 3)
+    blocks.push({ type, offset, size, isLast })
+    if (type === 6) hasPicture = true
+    const end = offset + 4 + size
+    if (isLast) return { blocks, hasPicture, nextHeaderOffset: null }
+    if (end + 4 > bytes.length) {
+      nextHeaderOffset = end
+      return { blocks, hasPicture, nextHeaderOffset }
+    }
+    offset = end
+  }
+  return { blocks, hasPicture, nextHeaderOffset }
+}
+
+export function parseFlac(bytes: Uint8Array, options: ParseOptions = {}): Partial<AudioTags> {
   const tags: Partial<AudioTags> = {}
   if (bytes.length < 42 || ascii(bytes, 0, 4) !== 'fLaC') return tags
   let offset = 4
@@ -347,6 +408,14 @@ export function parseFlac(bytes: Uint8Array): Partial<AudioTags> {
     const last = (header & 0x80) !== 0
     const type = header & 0x7f
     const size = (b8(bytes, offset + 1) << 16) | (b8(bytes, offset + 2) << 8) | b8(bytes, offset + 3)
+    if (type === 6) {
+      tags.hasCover = true
+      if (options.skipCover) {
+        offset += 4 + size
+        if (last) break
+        continue
+      }
+    }
     if (offset + 4 + size > bytes.length) break
     const body = bytes.subarray(offset + 4, offset + 4 + size)
     if (type === 0 && body.length >= 18) {
@@ -668,7 +737,24 @@ const MP4_GENRES: Record<number, string> = {
   28: 'Vocal',
 }
 
-export function parseMp4(bytes: Uint8Array): Partial<AudioTags> {
+export interface Mp4MoovRange {
+  offset: number
+  size: number
+}
+
+/** Finds the top-level `moov` box inside `bytes`, or null if not yet reached. */
+export function probeMp4MoovRange(bytes: Uint8Array): Mp4MoovRange | null {
+  let offset = 0
+  while (offset + 8 <= bytes.length) {
+    const size = u32(bytes, offset)
+    if (size < 8) break
+    if (ascii(bytes, offset + 4, 4) === 'moov') return { offset, size }
+    offset += size
+  }
+  return null
+}
+
+export function parseMp4(bytes: Uint8Array, options: ParseOptions = {}): Partial<AudioTags> {
   const tags: Partial<AudioTags> = {}
   const findBox = (start: number, end: number, name: string): [number, number] | null => {
     let offset = start
@@ -705,21 +791,28 @@ export function parseMp4(bytes: Uint8Array): Partial<AudioTags> {
     const size = u32(bytes, offset)
     if (size < 16) break
     const id = ascii(bytes, offset + 4, 4)
-    const payload = bytes.subarray(offset + 16, offset + size)
-    if (id === 'covr' && payload.length) {
-      const png = payload[0] === 0x89 && payload[1] === 0x50
-      tags.cover = { mime: png ? 'image/png' : 'image/jpeg', bytes: payload }
-    } else {
-      const text = new TextDecoder().decode(payload)
-      if (id === '©nam') tags.title = text
-      else if (id === '©ART') tags.artist = text
-      else if (id === '©alb') tags.album = text
-      else if (id === 'trkn' && payload.length >= 2) tags.trackNumber = payload[1] || null
-      else if (id === '©day') {
-        const year = yearFromText(text)
-        if (year !== null) tags.year = year
-      } else if (id === 'gnre' && payload.length >= 2) tags.genre = MP4_GENRES[b8(payload, 1)] ?? null
+    if (id === 'covr') {
+      tags.hasCover = true
+      if (!options.skipCover) {
+        const payload = bytes.subarray(offset + 16, offset + size)
+        if (payload.length) {
+          const png = payload[0] === 0x89 && payload[1] === 0x50
+          tags.cover = { mime: png ? 'image/png' : 'image/jpeg', bytes: payload }
+        }
+      }
+      offset += size
+      continue
     }
+    const payload = bytes.subarray(offset + 16, offset + size)
+    const text = new TextDecoder().decode(payload)
+    if (id === '©nam') tags.title = text
+    else if (id === '©ART') tags.artist = text
+    else if (id === '©alb') tags.album = text
+    else if (id === 'trkn' && payload.length >= 2) tags.trackNumber = payload[1] || null
+    else if (id === '©day') {
+      const year = yearFromText(text)
+      if (year !== null) tags.year = year
+    } else if (id === 'gnre' && payload.length >= 2) tags.genre = MP4_GENRES[b8(payload, 1)] ?? null
     offset += size
   }
   return tags
@@ -757,28 +850,35 @@ export const PLAYABLE = new Set<AudioFormat>(['mp3', 'flac', 'ogg', 'opus', 'wav
 /**
  * Parse tags from a file's head (and, for Ogg, its tail). `head` is the first
  * bytes of the file, `tail` the last bytes (null for small files or when the
- * head already covers the whole file).
+ * head already covers the whole file). When `options.skipCover` is set,
+ * embedded picture bytes are skipped while `hasCover` is still detected.
  */
-export function parseAudioTags(format: AudioFormat, head: Uint8Array, tail: Uint8Array | null): AudioTags {
+export function parseAudioTags(
+  format: AudioFormat,
+  head: Uint8Array,
+  tail: Uint8Array | null,
+  options: ParseOptions = {},
+): AudioTags {
   const tags = emptyTags(format)
   if (ascii(head, 0, 3) === 'ID3') {
-    const { tags: id3, tagSize } = parseId3v2(head)
+    const { tags: id3, tagSize } = parseId3v2(head, options)
     assign(tags, id3)
     if (format === 'mp3') assign(tags, parseMp3(head, tagSize))
   } else if (format === 'mp3') {
     assign(tags, parseMp3(head, 0))
   } else if (ascii(head, 0, 4) === 'fLaC') {
-    assign(tags, parseFlac(head))
+    assign(tags, parseFlac(head, options))
   } else if (ascii(head, 0, 4) === 'RIFF') {
     assign(tags, parseWav(head))
   } else if (ascii(head, 0, 4) === 'OggS') {
     assign(tags, parseOgg(head, tail))
   } else if (head.length >= 12 && ascii(head, 4, 4) === 'ftyp') {
-    assign(tags, parseMp4(head))
+    assign(tags, parseMp4(head, options))
   }
   if (!tags.title && tail) {
     const start = tail.length >= 128 ? tail.length - 128 : 0
     assign(tags, parseId3v1(tail.subarray(start)))
   }
+  if (tags.cover) tags.hasCover = true
   return tags
 }

@@ -4,31 +4,23 @@
  * scrolling workspace (top bar, view), fixed player (only while a track is
  * observed), listening panel, dialogs, toast.
  */
-import { computed, onBeforeUnmount, onMounted, watch, watchEffect } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { t } from './i18n'
 import AppPlayerBar from './layout/AppPlayerBar.vue'
 import AppSidebar from './layout/AppSidebar.vue'
 import SidebarToggle from './layout/SidebarToggle.vue'
 import AppToast from './layout/AppToast.vue'
 import AppTopbar from './layout/AppTopbar.vue'
-import ConnectionDialog from './layout/ConnectionDialog.vue'
-import ImportDialog from './layout/ImportDialog.vue'
-import KaraokeMode from './layout/KaraokeMode.vue'
-import VisualizerMode from './layout/VisualizerMode.vue'
-import CoverViewer from './layout/CoverViewer.vue'
-import PlaylistDialog from './layout/PlaylistDialog.vue'
 import ListeningPanel from './layout/ListeningPanel.vue'
 import MiniPlayer from './layout/MiniPlayer.vue'
 import './layout/mediaSession'
 import './layout/documentTitle'
 import './layout/favicon'
-import SearchPalette from './layout/SearchPalette.vue'
-import SoundDialog from './layout/SoundDialog.vue'
-import TrackMenuDialog from './layout/TrackMenuDialog.vue'
 import './stores/appearance'
 // combined-008: disliked tracks (and their skip rule) and pins follow the store once health reports it.
 import './stores/disliked'
 import './stores/pins'
+import { onCardScanState, type CardScanState } from './cardmode/client'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { loadEnrichment } from './stores/enrichment'
 import { loadArtistPictures } from './stores/artistPictures'
@@ -38,6 +30,23 @@ import { playerVisible } from './stores/playback'
 import { ui } from './stores/ui'
 import { handleShortcut } from './views/shortcuts'
 import { readLocalAccess } from './stores/localAccess'
+
+/* Lazy-loaded overlays and dialogs to shrink the initial JS bundle. */
+const ConnectionDialog = defineAsyncComponent(() => import('./layout/ConnectionDialog.vue'))
+const ImportDialog = defineAsyncComponent(() => import('./layout/ImportDialog.vue'))
+const KaraokeMode = defineAsyncComponent(() => import('./layout/KaraokeMode.vue'))
+const VisualizerMode = defineAsyncComponent(() => import('./layout/VisualizerMode.vue'))
+const CoverViewer = defineAsyncComponent(() => import('./layout/CoverViewer.vue'))
+const PlaylistDialog = defineAsyncComponent(() => import('./layout/PlaylistDialog.vue'))
+const SearchPalette = defineAsyncComponent(() => import('./layout/SearchPalette.vue'))
+const SoundDialog = defineAsyncComponent(() => import('./layout/SoundDialog.vue'))
+const TrackMenuDialog = defineAsyncComponent(() => import('./layout/TrackMenuDialog.vue'))
+
+const cardScan = ref<CardScanState>({ phase: 'idle', done: 0, total: 0, deviceId: '', cardId: '', revision: '' })
+let stopScanWatch: (() => void) | null = null
+const scanPercent = computed(() =>
+  cardScan.value.total > 0 ? Math.min(100, Math.round((cardScan.value.done / cardScan.value.total) * 100)) : 0,
+)
 
 /** The bar shows while the player has a track, and always on this browser's side: it holds the switch back. */
 const barVisible = computed(() => playerVisible.value || output.side === 'browser')
@@ -56,9 +65,23 @@ function skipToContent(event: MouseEvent): void {
 
 onMounted(async () => {
   document.addEventListener('keydown', handleShortcut)
+  let lastRefreshPhase: CardScanState['phase'] = 'idle'
+  let lastRefreshedRev = ''
+  stopScanWatch = onCardScanState((next) => {
+    const prev = lastRefreshPhase
+    lastRefreshPhase = next.phase
+    cardScan.value = next
+    // Refresh the library view once a background card-mode scan finishes updating tags.
+    if (prev === 'scanning' && next.phase === 'ready' && next.total > 0 && next.revision !== lastRefreshedRev) {
+      lastRefreshedRev = next.revision
+      void loadCollection(true)
+    }
+  })
   void readLocalAccess()
   void loadEnrichment()
   void loadArtistPictures()
+  // Stale-while-revalidate: show saved collection immediately before network probe finishes.
+  void loadSavedCollection()
   if (await probeGateway()) {
     if (connection.mediaServer) {
       // The Host is a pure media server: no control session to resume, and
@@ -75,7 +98,10 @@ onMounted(async () => {
     await loadSavedCollection()
   }
 })
-onBeforeUnmount(() => document.removeEventListener('keydown', handleShortcut))
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', handleShortcut)
+  stopScanWatch?.()
+})
 // The player's height drives the layout through --player (styles/main.css).
 watchEffect(() => {
   document.documentElement.dataset.player = barVisible.value ? 'shown' : 'hidden'
@@ -106,6 +132,17 @@ watchEffect(() => {
       tabindex="-1"
       class="mx-auto max-w-1680 px-44 pt-34 pb-44 outline-none wide:px-60 wide:pt-40 wide:pb-48 compact:px-26 compact:pt-28 phone:px-18 phone:pt-23 phone:pb-28 listening:px-30"
     >
+      <div
+        v-if="cardScan.phase === 'scanning' && cardScan.total > 0"
+        role="status"
+        aria-live="polite"
+        class="mb-14 flex items-center gap-12 rounded-10 bg-soft px-14 py-8 text-footnote text-muted"
+      >
+        <span class="shrink-0 tabular-nums">{{ cardScan.done }} / {{ cardScan.total }} ({{ scanPercent }}%)</span>
+        <div class="h-4 min-w-0 flex-1 overflow-hidden rounded-full bg-line">
+          <div class="h-full bg-accent transition-[width] duration-200" :style="{ width: `${scanPercent}%` }" />
+        </div>
+      </div>
       <RouterView />
     </main>
   </div>

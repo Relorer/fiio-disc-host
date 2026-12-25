@@ -7,7 +7,7 @@
  * latest addition, highest ID from library_summary): while the signature is
  * unchanged, the page opens from the cache without paging the player.
  */
-import { computed, reactive, readonly, toRaw } from 'vue'
+import { computed, markRaw, reactive, readonly, toRaw } from 'vue'
 import { albumScope, featuredChoice, groupAlbums, groupReleases } from '../domain/album'
 import { groupArtists } from '../domain/artist'
 import { groupGenres } from '../domain/genre'
@@ -140,9 +140,11 @@ export async function refreshSummary(): Promise<void> {
 function apply(snapshot: Omit<Snapshot, 'signature'>, source: 'player' | 'saved' = 'player'): void {
   state.source = source
   state.savedAt = snapshot.savedAt ?? null
-  state.tracks = snapshot.tracks
-  state.favorites = snapshot.favorites
-  state.playlists = snapshot.playlists
+  // Keep large track/favorite/playlist arrays non-deeply reactive (shallow entries)
+  // so 5,000-20,000 tracks do not allocate deep Vue proxies.
+  state.tracks = snapshot.tracks.map((track) => markRaw(track))
+  state.favorites = snapshot.favorites.map((track) => markRaw(track))
+  state.playlists = snapshot.playlists.map((list) => markRaw(list))
   state.truncated = (state.summary?.tracks ?? 0) > MAX_TRACKS
   state.status = 'ready'
   // Durations the database lacks come from the files when the gateway serves media.

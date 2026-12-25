@@ -26,6 +26,7 @@ import {
 } from '../domain/lyrics'
 import { timeLabel } from '../domain/track'
 import { t } from '../i18n'
+import { isPageVisible, onPageVisibilityChange } from '../lib/visibility'
 import { coverFor } from '../stores/enrichment'
 import { lyrics } from '../stores/lyrics'
 import { nowColourStyle } from '../stores/nowColours'
@@ -52,22 +53,25 @@ const cover = computed(() => (track.value ? coverFor(track.value) : null))
 const lines = computed<readonly LyricLine[]>(() => (lyrics.lyrics?.lines ?? []) as readonly LyricLine[])
 const synced = computed(() => Boolean(lyrics.lyrics?.synced))
 
-/* A frame clock while synced lyrics play, so the sweep moves smoothly between position ticks. */
+/* A frame clock while synced lyrics play and the page is visible. */
 const now = ref(performance.now())
 let frame = 0
 function tick(): void {
+  if (!isPageVisible()) {
+    frame = 0
+    return
+  }
   now.value = performance.now()
   frame = requestAnimationFrame(tick)
 }
-watch(
-  () => isPlaying.value && synced.value,
-  (running) => {
-    cancelAnimationFrame(frame)
-    now.value = performance.now()
-    if (running) frame = requestAnimationFrame(tick)
-  },
-  { immediate: true },
-)
+function syncKaraokeClock(): void {
+  cancelAnimationFrame(frame)
+  frame = 0
+  now.value = performance.now()
+  if (isPlaying.value && synced.value && isPageVisible()) frame = requestAnimationFrame(tick)
+}
+watch(() => isPlaying.value && synced.value, syncKaraokeClock, { immediate: true })
+const stopKaraokeVisibility = onPageVisibilityChange(syncKaraokeClock)
 const position = computed(() => livePosition(nowPositionMs.value, nowPositionAt.value, now.value, isPlaying.value))
 const active = computed(() => (lyrics.lyrics ? activeLine(lyrics.lyrics as Lyrics, position.value) : -1))
 const range = computed(() => karaokeRange(lines.value.length, active.value))
@@ -189,6 +193,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
+  stopKaraokeVisibility()
   clearTimeout(idleTimer)
   resize?.disconnect()
   document.removeEventListener('keydown', onKey)

@@ -16,6 +16,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch, type DeepReadonly } from 'vue'
 import { activeLine, livePosition, pauseDots, silentLine, type Lyrics } from '../../domain/lyrics'
+import { isPageVisible, onPageVisibilityChange } from '../../lib/visibility'
 
 const props = defineProps<{
   lyrics: DeepReadonly<Lyrics> | null
@@ -34,18 +35,25 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ seek: [ms: number] }>()
 const box = ref<HTMLElement | null>(null)
-/* A 100 ms clock while synced lyrics play, so lines change on their stamps, not on the next tick. */
+/* A 100 ms clock while synced lyrics play and the page is visible. */
 const now = ref(performance.now())
 let clock: ReturnType<typeof setInterval> | undefined
-watch(
-  () => Boolean(props.playing && props.lyrics?.synced),
-  (running) => {
-    clearInterval(clock)
-    clock = running ? setInterval(() => (now.value = performance.now()), 100) : undefined
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => clearInterval(clock))
+function syncClock(): void {
+  clearInterval(clock)
+  const running = Boolean(props.playing && props.lyrics?.synced && isPageVisible())
+  if (running) {
+    now.value = performance.now()
+    clock = setInterval(() => (now.value = performance.now()), 100)
+  } else {
+    clock = undefined
+  }
+}
+watch(() => Boolean(props.playing && props.lyrics?.synced), syncClock, { immediate: true })
+const stopVisibility = onPageVisibilityChange(syncClock)
+onBeforeUnmount(() => {
+  clearInterval(clock)
+  stopVisibility()
+})
 const position = computed(() => livePosition(props.positionMs, props.positionAt ?? null, now.value, props.playing))
 const active = computed(() => (props.lyrics ? activeLine(props.lyrics as Lyrics, position.value) : -1))
 const pause = computed(() =>

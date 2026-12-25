@@ -24,6 +24,7 @@ import { mediaCover, mediaInfo } from '../gateway/media'
 import { currentPlayback, readPlayback } from '../gateway/playback'
 import type { GatewaySession } from '../gateway/session'
 import { cacheGet, cacheSet } from '../lib/idb'
+import { networkScheduler } from '../cardmode/scheduler'
 import { connection, http, onSessionOpened } from './connection'
 import { playerOptions } from './playerOptions'
 
@@ -137,12 +138,14 @@ export function coverFor(track: Pick<Track, 'path' | 'album' | 'artist'>): Blob 
   return cover
 }
 
-/* Background media reads: covers first, then durations, two at a time. */
+/* Background media reads: covers first, then durations, adapting concurrency
+ * to page visibility and playback state (paused while hidden or buffering). */
 const coverTasks: (() => Promise<void>)[] = []
 const durationTasks: (() => Promise<void>)[] = []
 let running = 0
 function pump(): void {
-  while (running < 2) {
+  const limit = Math.min(2, networkScheduler.concurrency)
+  while (running < limit) {
     const task = coverTasks.shift() ?? durationTasks.shift()
     if (!task) return
     running++
@@ -152,6 +155,7 @@ function pump(): void {
     })
   }
 }
+networkScheduler.onModeChange(() => pump())
 const pendingCovers = new Set<string>()
 const recent = (miss: number | undefined) => miss !== undefined && Date.now() - miss < RECHECK_MS
 

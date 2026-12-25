@@ -14,13 +14,29 @@ const emit = defineEmits<{ tone: [colours: CoverColours] }>()
 const canvas = ref<HTMLCanvasElement | null>(null)
 const drawn = ref(false)
 let bitmap: ImageBitmap | null = null
-let observer: ResizeObserver | null = null
+let resizeObserver: ResizeObserver | null = null
+let visibilityObserver: IntersectionObserver | null = null
+let visible = typeof IntersectionObserver !== 'function'
+let pendingDecode = false
+
+/** Bucket target thumbnail dimensions (64, 96, 256, 512) to keep decoded GPU memory small. */
+function targetBitmapSize(element: HTMLCanvasElement | null): number | null {
+  if (!element) return null
+  const ratio = Math.min(2, devicePixelRatio || 1)
+  const needed = Math.max(element.clientWidth, element.clientHeight) * ratio
+  if (needed <= 0) return null
+  if (needed <= 64) return 64
+  if (needed <= 96) return 96
+  if (needed <= 256) return 256
+  if (needed <= 512) return 512
+  return null
+}
 
 function draw(): void {
   const element = canvas.value
   const context = element?.getContext('2d')
   if (!element || !context || !bitmap) return
-  const ratio = devicePixelRatio || 1
+  const ratio = Math.min(2, devicePixelRatio || 1)
   const width = Math.max(1, Math.round(element.clientWidth * ratio))
   const height = Math.max(1, Math.round(element.clientHeight * ratio))
   element.width = width
@@ -44,8 +60,18 @@ function sampleColours(image: ImageBitmap): CoverColours | null {
 }
 
 async function decode(blob: Blob): Promise<void> {
+  if (!visible) {
+    pendingDecode = true
+    return
+  }
+  pendingDecode = false
   try {
-    const next = await createImageBitmap(blob)
+    const size = targetBitmapSize(canvas.value)
+    const next = size
+      ? await createImageBitmap(blob, { resizeWidth: size, resizeHeight: size, resizeQuality: 'medium' }).catch(() =>
+          createImageBitmap(blob),
+        )
+      : await createImageBitmap(blob)
     bitmap?.close()
     bitmap = next
     draw()
@@ -59,18 +85,33 @@ async function decode(blob: Blob): Promise<void> {
 }
 
 onMounted(() => {
-  void decode(props.blob)
-  if (canvas.value) {
-    observer = new ResizeObserver(draw)
-    observer.observe(canvas.value)
+  const element = canvas.value
+  if (element) {
+    resizeObserver = new ResizeObserver(draw)
+    resizeObserver.observe(element)
+    if (typeof IntersectionObserver === 'function') {
+      visibilityObserver = new IntersectionObserver(
+        (entries) => {
+          const nowVisible = entries.some((entry) => entry.isIntersecting)
+          if (nowVisible && !visible) {
+            visible = true
+            if (pendingDecode || !bitmap) void decode(props.blob)
+          }
+        },
+        { rootMargin: '300px 0px' },
+      )
+      visibilityObserver.observe(element)
+    }
   }
+  void decode(props.blob)
 })
 watch(
   () => props.blob,
   (blob) => void decode(blob),
 )
 onBeforeUnmount(() => {
-  observer?.disconnect()
+  visibilityObserver?.disconnect()
+  resizeObserver?.disconnect()
   bitmap?.close()
 })
 </script>

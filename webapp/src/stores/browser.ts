@@ -31,6 +31,7 @@ import { hosted } from '../gateway/address'
 import { audioUrl } from '../gateway/media'
 import type { SelectionTarget } from '../gateway/selection'
 import { readPreference, writePreference } from '../lib/storage'
+import { setSchedulerPlayback } from '../cardmode/scheduler'
 import { connection, http } from './connection'
 import { loadHistory } from './history'
 import { pairingToken } from './pairing'
@@ -149,8 +150,17 @@ function element(): HTMLAudioElement {
   if (hosted) audio.crossOrigin = 'anonymous'
   audio.preload = 'auto'
   audio.volume = state.volume / 100
-  audio.addEventListener('playing', () => (state.playing = true))
-  audio.addEventListener('pause', () => (state.playing = false))
+  audio.addEventListener('playing', () => {
+    state.playing = true
+    setSchedulerPlayback(true, false)
+  })
+  audio.addEventListener('waiting', () => {
+    if (state.playing) setSchedulerPlayback(true, true)
+  })
+  audio.addEventListener('pause', () => {
+    state.playing = false
+    setSchedulerPlayback(false, false)
+  })
   audio.addEventListener('timeupdate', () => {
     const current = browserTrack.value
     if (!current || !audio) return
