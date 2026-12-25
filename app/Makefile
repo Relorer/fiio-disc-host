@@ -102,6 +102,9 @@ package: verify app.json icon.png src/disc-demo.sh
 	install -m 0644 app.json $(PACKAGE_DIR)/app.json
 	install -m 0644 icon.png $(PACKAGE_DIR)/icon.png
 	install -m 0755 src/disc-demo.sh $(PACKAGE_DIR)/disc-demo.sh
+	# web/ is wiped first: vite's bundles are hash-named, a copy over the
+	# previous package would keep stale chunks forever.
+	rm -rf $(PACKAGE_DIR)/web
 	mkdir -p $(PACKAGE_DIR)/web
 	cp -r $(WEBAPP_DIST)/. $(PACKAGE_DIR)/web/
 	install -m 0644 $(LVGL)/LICENSE $(PACKAGE_DIR)/licenses/LVGL.txt
