@@ -10,7 +10,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { coverColours, type CoverColours } from '../../domain/coverColours'
 
 const props = withDefaults(defineProps<{ blob: Blob; tone?: boolean }>(), { tone: false })
-const emit = defineEmits<{ tone: [colours: CoverColours] }>()
+const emit = defineEmits<{ tone: [colours: CoverColours]; error: [] }>()
 const canvas = ref<HTMLCanvasElement | null>(null)
 const drawn = ref(false)
 let bitmap: ImageBitmap | null = null
@@ -81,6 +81,8 @@ async function decode(blob: Blob): Promise<void> {
     }
   } catch {
     bitmap = null
+    drawn.value = false
+    emit('error')
   }
 }
 
@@ -89,7 +91,13 @@ onMounted(() => {
   if (element) {
     resizeObserver = new ResizeObserver(draw)
     resizeObserver.observe(element)
-    if (typeof IntersectionObserver === 'function') {
+    // Decode right away if the element is near the viewport (avoid staying stuck at opacity-0).
+    const rect = element.getBoundingClientRect()
+    const nearViewport =
+      rect.width > 0 && rect.height > 0 && rect.bottom >= -300 && rect.top <= (window.innerHeight || 900) + 300
+    if (nearViewport || typeof IntersectionObserver !== 'function') {
+      visible = true
+    } else {
       visibilityObserver = new IntersectionObserver(
         (entries) => {
           const nowVisible = entries.some((entry) => entry.isIntersecting)

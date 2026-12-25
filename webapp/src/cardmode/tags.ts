@@ -275,9 +275,31 @@ function pictureFrame(body: Uint8Array, major: number): CoverBytes | null {
   cursor += 1 // picture type
   const term = textTerminator(body, cursor, encoding)
   if (term < 0) return null
-  const data = body.subarray(term + (encoding === 1 || encoding === 2 ? 2 : 1))
+  let data = body.subarray(term + (encoding === 1 || encoding === 2 ? 2 : 1))
   if (!data.length) return null
-  if (!mime || mime === 'image/') mime = 'image/jpeg'
+  // Strip any leading padding/BOM if present before JPEG/PNG magic bytes.
+  const isJpeg = (b: Uint8Array, i: number) => b[i] === 0xff && b[i + 1] === 0xd8 && b[i + 2] === 0xff
+  const isPng = (b: Uint8Array, i: number) =>
+    b[i] === 0x89 && b[i + 1] === 0x50 && b[i + 2] === 0x4e && b[i + 3] === 0x47
+  const isWebp = (b: Uint8Array, i: number) =>
+    b[i] === 0x52 && b[i + 1] === 0x49 && b[i + 2] === 0x46 && b[i + 3] === 0x46
+  if (!isJpeg(data, 0) && !isPng(data, 0) && !isWebp(data, 0)) {
+    // Handle slightly shifted description terminators or unsynced tags.
+    let found = -1
+    const probeLimit = Math.min(data.length - 4, 64)
+    for (let i = 1; i < probeLimit; ++i) {
+      if (isJpeg(data, i) || isPng(data, i) || isWebp(data, i)) {
+        found = i
+        break
+      }
+    }
+    if (found < 0) return null
+    data = data.subarray(found)
+  }
+  if (isJpeg(data, 0)) mime = 'image/jpeg'
+  else if (isPng(data, 0)) mime = 'image/png'
+  else if (isWebp(data, 0)) mime = 'image/webp'
+  else if (!mime || mime === 'image/' || mime === 'image/jpg') mime = 'image/jpeg'
   return { mime, bytes: data }
 }
 
