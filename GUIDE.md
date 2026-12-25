@@ -74,6 +74,7 @@ licence texts. `make verify` checks the ELF (MIPS o32, NaN2008, interpreter
 | `app/src/web_bundle.c` | strict ustar reader that unpacks a release's web UI over `web/` (folder swap + rollback) |
 | `app/src/mdns.c` | minimal mDNS responder: the player shows up on the LAN as «FiiO Host» (`_http._tcp`, `fiio-host.local`) |
 | `app/compat/v273/` | firmware startup shim |
+| `app/icon.svg` → `app/icon.png` | the app icon: the podcasts app icon SVG (rotated tile behind, frosted front tile, rim lights) kept as-is, retinted to the Host reds with a play triangle; `scripts/make_icon.py` renders it at 160x160 through headless Edge |
 | `webapp/` | vendored Disc Player SPA + card-mode Service Worker (see `webapp/AGENTS.md`, `webapp/VENDORED.md`) |
 | `scripts/preview/` | Windows LVGL preview (stub display + hooks) |
 | `scripts/tests/` | QR and server host tests |
