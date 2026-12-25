@@ -14,12 +14,37 @@ import UiIcon from '../ui/UiIcon.vue'
 
 const selectedAlbum = ref<string | null>(null)
 
+/**
+ * Map visually identical Cyrillic/Latin homoglyphs so tags like
+ * "Животные в Cтудии" (Latin C) and "Животные в Студии" (Cyrillic С)
+ * merge into a single podcast group.
+ */
+const HOMOGLYPHS: Record<string, string> = {
+  a: 'а',
+  b: 'в',
+  c: 'с',
+  e: 'е',
+  h: 'н',
+  k: 'к',
+  m: 'м',
+  o: 'о',
+  p: 'р',
+  t: 'т',
+  x: 'х',
+  y: 'у',
+}
+
+function normalizeShowKey(name: string): string {
+  const base = name.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase()
+  return Array.from(base, (ch) => HOMOGLYPHS[ch] ?? ch).join('')
+}
+
 function showNameFor(track: LibraryTrack): string {
-  const album = (track.album ?? '').trim()
+  const album = (track.album ?? '').normalize('NFC').replace(/\s+/g, ' ').trim()
   if (album) return album
-  const artist = (track.artist ?? '').trim()
+  const artist = (track.artist ?? '').normalize('NFC').replace(/\s+/g, ' ').trim()
   if (artist) return artist
-  const albumArtist = (track.albumArtist ?? '').trim()
+  const albumArtist = (track.albumArtist ?? '').normalize('NFC').replace(/\s+/g, ' ').trim()
   if (albumArtist) return albumArtist
   // Fall back to the subfolder name inside a configured podcast folder (e.g. /Podcasts/MyShow/ep.mp3).
   const path = track.path ?? ''
@@ -30,7 +55,7 @@ function showNameFor(track: LibraryTrack): string {
       if (lower.startsWith(`${base}/`)) {
         const rel = path.slice(base.length + 1)
         const slash = rel.indexOf('/')
-        if (slash > 0) return rel.slice(0, slash)
+        if (slash > 0) return rel.slice(0, slash).normalize('NFC').replace(/\s+/g, ' ').trim()
       }
     }
   }
@@ -38,16 +63,18 @@ function showNameFor(track: LibraryTrack): string {
 }
 
 const grouped = computed(() => {
-  const map = new Map<string, LibraryTrack[]>()
+  const map = new Map<string, { album: string; episodes: LibraryTrack[] }>()
   for (const track of podcastTracks.value) {
     const album = showNameFor(track)
-    const list = map.get(album)
-    if (list) list.push(track)
-    else map.set(album, [track])
+    const key = normalizeShowKey(album)
+    const existing = map.get(key)
+    if (existing) {
+      existing.episodes.push(track)
+    } else {
+      map.set(key, { album, episodes: [track] })
+    }
   }
-  return [...map.entries()]
-    .map(([album, episodes]) => ({ album, episodes }))
-    .sort((a, b) => a.album.localeCompare(b.album))
+  return [...map.values()].sort((a, b) => a.album.localeCompare(b.album))
 })
 
 const shownGroups = computed(() =>

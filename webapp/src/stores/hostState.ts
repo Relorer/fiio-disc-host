@@ -188,6 +188,56 @@ function loadLocal(): void {
 
 let loadingPromise: Promise<void> | null = null
 
+/** Import any existing .m3u / .m3u8 playlist files already stored on the TF card. */
+async function importM3uPlaylistsFromCard(): Promise<void> {
+  try {
+    const res = await fetch('/api/manifest', { cache: 'no-cache' })
+    if (!res.ok) return
+    const manifest = (await res.json()) as Manifest
+    const m3uEntries = manifest.entries.filter(
+      (e) => !e.is_dir && /\.(m3u8?|M3U8?)$/.test(e.name),
+    )
+    if (!m3uEntries.length) return
+    let changed = false
+    for (const entry of m3uEntries) {
+      const name = fileStem(entry.name).trim()
+      if (!name) continue
+      // Skip if we already track a playlist with the same name (case-insensitive).
+      if (state.playlists.some((p) => p.name.toLowerCase() === name.toLowerCase())) continue
+      const fileRes = await fetch(`/files${encodeCardPath(entry.path)}`, { cache: 'no-cache' })
+      if (!fileRes.ok) continue
+      const text = await fileRes.text()
+      const baseDir = entry.path.slice(0, entry.path.lastIndexOf('/')) || ''
+      const paths: string[] = []
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trim()
+        if (!line || line.startsWith('#')) continue
+        let resolved = line.replace(/\\/g, '/')
+        if (resolved.startsWith('../')) {
+          const parent = baseDir.slice(0, baseDir.lastIndexOf('/')) || ''
+          resolved = `${parent}/${resolved.slice(3)}`
+        } else if (!resolved.startsWith('/')) {
+          resolved = `${baseDir}/${resolved}`
+        }
+        resolved = resolved.replace(/\/+/g, '/')
+        if (resolved && !paths.includes(resolved)) paths.push(resolved)
+      }
+      if (paths.length) {
+        state.playlists.push({
+          id: `m3u-${entry.path}`,
+          name,
+          paths,
+          updatedAt: entry.mtime ? entry.mtime * 1000 : Date.now(),
+        })
+        changed = true
+      }
+    }
+    if (changed) saveLocal()
+  } catch {
+    // Non-fatal: keep existing playlists.
+  }
+}
+
 export function loadHostState(): Promise<void> {
   loadingPromise ??= (async () => {
     loadLocal()
@@ -203,6 +253,7 @@ export function loadHostState(): Promise<void> {
     } catch {
       // Offline or older backend: keep local state.
     } finally {
+      await importM3uPlaylistsFromCard()
       state.loaded = true
     }
   })()
