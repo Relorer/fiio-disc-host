@@ -51,7 +51,8 @@ static void apply_wifi_power_save(bool enable)
         const char *cmd = enable
             ? "iw dev wlan0 set power_save on >/dev/null 2>&1"
             : "iw dev wlan0 set power_save off >/dev/null 2>&1";
-        (void)system(cmd);
+        int rc = system(cmd);
+        (void)rc;
     }
     wifi_ps_applied = true;
     wifi_ps_enabled = enable;
