@@ -1253,7 +1253,7 @@ static void serve_file(int fd, const char *full_path, const char *range, bool he
     bool unsatisfiable = false;
     if (range && strncasecmp(range, "bytes=", 6) == 0) {
         const char *spec = range + 6;
-        char *dash = strchr(spec, '-');
+        const char *dash = strchr(spec, '-');
         if (dash) {
             long long from = dash == spec ? 0 : strtoll(spec, NULL, 10);
             long long to = dash[1] ? strtoll(dash + 1, NULL, 10) : total - 1;
