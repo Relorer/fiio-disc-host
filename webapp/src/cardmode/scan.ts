@@ -127,7 +127,7 @@ export function fileKey(path: string, mtime: number, size: number): string {
 
 /** The embedded-cover key: the Blob alone, beside the parsed record. */
 export function coverKey(path: string, mtime: number, size: number): string {
-  return `cardmode:cover:${path}|${mtime}|${size}`
+  return `cardmode:cover:v2:${path}|${mtime}|${size}`
 }
 
 export function basename(path: string): string {

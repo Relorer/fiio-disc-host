@@ -22,6 +22,7 @@ import {
   nextInBrowser,
   previousInBrowser,
   seekInBrowser,
+  setBrowserVolume,
   toggleBrowser,
 } from '../stores/browser'
 import { coverFor } from '../stores/enrichment'
@@ -121,6 +122,25 @@ function onSeekBar(event: MouseEvent): void {
 
 function onLineClick(line: LyricLine): void {
   if (synced.value && line.timeMs !== null) seekInBrowser(line.timeMs)
+}
+
+const lastNonZeroVolume = ref(browserPlayback.volume > 0 ? browserPlayback.volume : 100)
+const volume = computed(() => browserPlayback.volume)
+const volumeIcon = computed(() => (volume.value === 0 ? 'muted' : 'volume'))
+
+function onVolumeInput(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (value > 0) lastNonZeroVolume.value = value
+  setBrowserVolume(value)
+}
+
+function toggleMute(): void {
+  if (volume.value > 0) {
+    lastNonZeroVolume.value = volume.value
+    setBrowserVolume(0)
+  } else {
+    setBrowserVolume(lastNonZeroVolume.value || 100)
+  }
 }
 
 async function onDislike(): Promise<void> {
@@ -351,6 +371,31 @@ onBeforeUnmount(() => {
               <UiIcon name="lyrics" class="size-17" />
             </button>
           </div>
+        </div>
+
+        <!-- Compact Apple Music–style volume slider -->
+        <div
+          class="mt-14 flex items-center gap-10 transition-opacity duration-500"
+          :class="idle ? 'opacity-45' : 'opacity-100'"
+        >
+          <button
+            type="button"
+            class="grid size-24 shrink-0 place-items-center rounded-full text-white/65 hover:text-white"
+            :aria-label="volume === 0 ? 'Unmute' : 'Mute'"
+            @click="toggleMute"
+          >
+            <UiIcon :name="volumeIcon" class="size-16" />
+          </button>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            :value="volume"
+            aria-label="Volume"
+            class="h-4 flex-1 cursor-pointer appearance-none rounded-full bg-white/25 accent-white"
+            @input="onVolumeInput"
+          />
+          <UiIcon name="volume" class="size-16 shrink-0 text-white/65" />
         </div>
       </div>
 

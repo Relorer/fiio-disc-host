@@ -199,11 +199,43 @@ function playable(index: number): boolean {
   return !failed.has(index) && playableIn(path, (type) => element().canPlayType(type))
 }
 
+/** Optional infinite-stream provider used by My Wave to top up the queue ahead. */
+type WaveProvider = (current: BrowserTrack | null, existingPaths: ReadonlySet<string>, count: number) => PlayableTrack[]
+let waveProvider: WaveProvider | null = null
+
+export function setBrowserWaveProvider(provider: WaveProvider | null): void {
+  waveProvider = provider
+}
+
+function toBrowserTrack(track: PlayableTrack | null): BrowserTrack {
+  return {
+    path: track?.path ?? null,
+    title: track?.title ?? '',
+    artist: track?.artist ?? null,
+    album: track?.album ?? null,
+    offsetMs: track?.cue ? (track.cueOffsetMs ?? 0) : 0,
+    durationMs: track?.cue ? track.durationMs : null,
+    cueTitle: track?.cue ? track.title : null,
+  }
+}
+
+function topUpWaveIfNeeded(): void {
+  if (!waveProvider || state.index < 0) return
+  if (state.queue.length - 1 - state.index > 3) return
+  const existing = new Set(state.queue.map((t) => t.path).filter((p): p is string => Boolean(p)))
+  const more = waveProvider(state.queue[state.index] ?? null, existing, 8)
+  if (!more.length) return
+  for (const track of more) {
+    state.queue.push(toBrowserTrack(track))
+  }
+}
+
 /** Loads a row and plays it from a position within the track. */
 function load(index: number, positionMs = 0, play = true): void {
   const current = state.queue[index]
   if (!current?.path) return
   state.index = index
+  topUpWaveIfNeeded()
   const player = element()
   const url = audioUrl(current.path)
   if (!player.src.endsWith(url)) player.src = url
@@ -288,6 +320,8 @@ export interface PlayOptions {
   positionMs?: number
   origin?: BrowserOrigin | null
   repeat?: Repeat
+  /** Keep the active infinite My Wave provider when starting playback. */
+  keepWave?: boolean
 }
 
 type PlayableTrack = Pick<Track, 'path' | 'title' | 'artist' | 'album' | 'durationMs' | 'cue' | 'cueOffsetMs'>
@@ -304,19 +338,11 @@ export function playInBrowser(
   options: PlayOptions = {},
 ): boolean {
   failed = new Set()
+  if (!options.keepWave) waveProvider = null
   state.context = context
   state.origin = options.origin ?? null
   if (options.repeat) state.repeat = options.repeat
-  state.queue = tracks.map((track) => ({
-    path: track?.path ?? null,
-    title: track?.title ?? '',
-    artist: track?.artist ?? null,
-    album: track?.album ?? null,
-    offsetMs: track?.cue ? (track.cueOffsetMs ?? 0) : 0,
-    // A CUE track ends where its duration says; a whole file at its end.
-    durationMs: track?.cue ? track.durationMs : null,
-    cueTitle: track?.cue ? track.title : null,
-  }))
+  state.queue = tracks.map(toBrowserTrack)
   const start = Math.max(0, Math.min(from, state.queue.length - 1))
   const first = playable(start) ? start : nextIndex(state.queue.length, start, 'off', playable, true)
   if (first === null || first < start) {
@@ -383,6 +409,7 @@ export function stopInBrowser(): void {
   audio?.pause()
   if (audio) audio.removeAttribute('src')
   failed = new Set()
+  waveProvider = null
   state.queue = []
   state.index = -1
   state.playing = false
