@@ -15,7 +15,7 @@ import ViewHeading from '../components/common/ViewHeading.vue'
 import type { LibraryTrack } from '../domain/track'
 import { findAndSaveCover, findAndSaveLyrics } from '../cardmode/mediaSync'
 import { browserTrack, playInBrowser } from '../stores/browser'
-import { isLiked, likedSet, toggleLike } from '../stores/hostState'
+import { isDisliked, isLiked, likedSet, toggleDislike, toggleLike } from '../stores/hostState'
 import { tracks } from '../stores/library'
 import { toast } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
@@ -26,7 +26,7 @@ const lastTrack = ref<LibraryTrack | null>(null)
 const fetchingMeta = ref(false)
 const metaNote = ref('')
 
-const playableMusic = computed(() => tracks.value.filter((t) => Boolean(t.path)))
+const playableMusic = computed(() => tracks.value.filter((t) => Boolean(t.path) && !isDisliked(t.path)))
 const current = computed(() => {
   const path = browserTrack.value?.path
   return path ? (playableMusic.value.find((t) => t.path === path) ?? lastTrack.value) : lastTrack.value
@@ -182,6 +182,21 @@ async function fetchMissingMedia(): Promise<void> {
       >
         <UiIcon name="heart" :filled="isLiked(current.path)" class="size-16" />
         <span>{{ isLiked(current.path) ? 'Liked' : 'Like' }}</span>
+      </button>
+      <button
+        v-if="current?.path"
+        type="button"
+        class="inline-flex items-center gap-8 rounded-full border border-line bg-surface px-16 py-9 text-body hover:bg-hover"
+        :class="isDisliked(current.path) ? 'text-accent' : 'text-secondary'"
+        @click="
+          async () => {
+            const added = await toggleDislike(current?.path)
+            if (added) skipNext()
+          }
+        "
+      >
+        <UiIcon name="ban" class="size-16" />
+        <span>Dislike</span>
       </button>
       <button
         v-if="current?.path"

@@ -15,6 +15,7 @@ import { t } from '../i18n'
 import { connection } from '../stores/connection'
 import { coverFor } from '../stores/enrichment'
 import { switchSide } from '../stores/handoff'
+import { isDisliked, toggleDislike } from '../stores/hostState'
 import { imports } from '../stores/imports'
 import { operation } from '../stores/operation'
 import { playback } from '../stores/playback'
@@ -23,6 +24,7 @@ import { openDialog, togglePanel, ui } from '../stores/ui'
 import { creditArtists, creditLabel } from '../domain/artist'
 import { albumRoute, artistRoute } from '../views/captions'
 import { usePlaybackContext } from './usePlaybackContext'
+import UiIcon from '../ui/UiIcon.vue'
 import { miniPlayerOpen, miniPlayerSupported, toggleMiniPlayer } from './miniPlayer'
 import { usePlayerControls } from './usePlayerControls'
 import { openVisualizer } from './visualizer'
@@ -86,22 +88,36 @@ const labels = computed(() => ({
       data-testid="player-working"
       class="player-working pointer-events-none absolute inset-x-0 -top-px h-2 overflow-hidden"
     />
-    <NowPlayingSummary
-      :open-label="t('open_now_playing')"
-      :expanded="ui.panelTarget === 'now'"
-      :title="title"
-      :subtitle="subtitle"
-      :artwork-title="track?.title ?? null"
-      :cover="track ? coverFor(track) : null"
-      :favorite-label="player.favoriteLabel.value"
-      :favorite="player.favorite.value"
-      :favorite-disabled="player.favoriteDisabled.value"
-      :title-to="titleTo"
-      :subtitle-links="artistLinks"
-      :context="context"
-      @open="(opener) => togglePanel('now', opener)"
-      @favorite="player.onFavorite"
-    />
+    <div class="flex min-w-0 items-center gap-6">
+      <NowPlayingSummary
+        class="min-w-0 flex-1"
+        :open-label="t('open_now_playing')"
+        :expanded="ui.panelTarget === 'now'"
+        :title="title"
+        :subtitle="subtitle"
+        :artwork-title="track?.title ?? null"
+        :cover="track ? coverFor(track) : null"
+        :favorite-label="player.favoriteLabel.value"
+        :favorite="player.favorite.value"
+        :favorite-disabled="player.favoriteDisabled.value"
+        :title-to="titleTo"
+        :subtitle-links="artistLinks"
+        :context="context"
+        @open="(opener) => togglePanel('now', opener)"
+        @favorite="player.onFavorite"
+      />
+      <button
+        v-if="connection.mediaServer && track?.path"
+        type="button"
+        class="grid size-28 shrink-0 place-items-center rounded-full hover:bg-hover"
+        :class="isDisliked(track.path) ? 'text-accent' : 'text-muted hover:text-ink'"
+        aria-label="Dislike"
+        title="Add to Disliked playlist"
+        @click="toggleDislike(track.path)"
+      >
+        <UiIcon name="ban" class="size-15" />
+      </button>
+    </div>
     <PlayerTransport
       :state="nowPlaying.state"
       :position-ms="nowPositionMs"

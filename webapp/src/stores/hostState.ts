@@ -216,8 +216,11 @@ async function syncFromStockDb(): Promise<void> {
         playlists?: Array<{ id?: string; name?: string; paths?: string[] }>
       }
       if (Array.isArray(data.playlists)) {
-        // Show only playlists that exist in the player's own database.
-        state.playlists = data.playlists
+        // Show playlists from the player's own database, preserving the local Disliked playlist if present.
+        const existingDisliked = state.playlists.find(
+          (p) => p.name.toLowerCase() === DISLIKED_PLAYLIST_NAME.toLowerCase(),
+        )
+        const stockPlaylists = data.playlists
           .filter((pl): pl is { id: string; name: string; paths: string[] } =>
             Boolean(pl.id && pl.name && Array.isArray(pl.paths)),
           )
@@ -227,6 +230,13 @@ async function syncFromStockDb(): Promise<void> {
             paths: pl.paths.filter((x): x is string => typeof x === 'string'),
             updatedAt: Date.now(),
           }))
+        if (
+          existingDisliked &&
+          !stockPlaylists.some((p) => p.name.toLowerCase() === DISLIKED_PLAYLIST_NAME.toLowerCase())
+        ) {
+          stockPlaylists.push(existingDisliked)
+        }
+        state.playlists = stockPlaylists
         changed = true
       }
     }
@@ -308,6 +318,49 @@ export function isPodcastTrack(track: { path?: string | null; genre?: string | n
 
 /* ------------------------------------------------- Likes (favorites) */
 
+export const DISLIKED_PLAYLIST_NAME = 'Disliked'
+
+export function isDisliked(path: string | null | undefined): boolean {
+  if (!path) return false
+  const pl = state.playlists.find((p) => p.name.toLowerCase() === DISLIKED_PLAYLIST_NAME.toLowerCase())
+  return Boolean(pl && pl.paths.includes(path))
+}
+
+export async function toggleDislike(path: string | null | undefined): Promise<boolean> {
+  if (!path) return false
+  let pl = state.playlists.find((p) => p.name.toLowerCase() === DISLIKED_PLAYLIST_NAME.toLowerCase())
+  if (!pl) {
+    pl = {
+      id: `pl-disliked-${Date.now().toString(36)}`,
+      name: DISLIKED_PLAYLIST_NAME,
+      paths: [],
+      updatedAt: Date.now(),
+    }
+    state.playlists.push(pl)
+  }
+  const idx = pl.paths.indexOf(path)
+  const nowDisliked = idx < 0
+  if (idx >= 0) {
+    pl.paths.splice(idx, 1)
+  } else {
+    pl.paths.unshift(path)
+    // Remove like if the track was previously liked.
+    const likeIdx = state.likes.indexOf(path)
+    if (likeIdx >= 0) {
+      state.likes.splice(likeIdx, 1)
+      void fetch('/api/stock-db/favorites/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      }).catch(() => undefined)
+    }
+  }
+  pl.updatedAt = Date.now()
+  await saveHostState()
+  void exportPlaylistM3u8(pl)
+  return nowDisliked
+}
+
 export function isLiked(path: string | null | undefined): boolean {
   return Boolean(path && likedSet.value.has(path))
 }
@@ -315,8 +368,21 @@ export function isLiked(path: string | null | undefined): boolean {
 export async function toggleLike(path: string | null | undefined): Promise<boolean> {
   if (!path) return false
   const idx = state.likes.indexOf(path)
-  if (idx >= 0) state.likes.splice(idx, 1)
-  else state.likes.unshift(path)
+  if (idx >= 0) {
+    state.likes.splice(idx, 1)
+  } else {
+    state.likes.unshift(path)
+    // Remove from Disliked playlist if present.
+    const disliked = state.playlists.find((p) => p.name.toLowerCase() === DISLIKED_PLAYLIST_NAME.toLowerCase())
+    if (disliked) {
+      const dIdx = disliked.paths.indexOf(path)
+      if (dIdx >= 0) {
+        disliked.paths.splice(dIdx, 1)
+        disliked.updatedAt = Date.now()
+        void exportPlaylistM3u8(disliked)
+      }
+    }
+  }
   // Best-effort sync directly into stock song.db MY_LOVE table.
   void fetch('/api/stock-db/favorites/toggle', {
     method: 'POST',
