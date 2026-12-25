@@ -158,6 +158,7 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
   if (Array.isArray(raw.playlists)) {
     state.playlists = raw.playlists
       .filter((p): p is HostPlaylist => typeof p.id === 'string' && typeof p.name === 'string')
+      .filter((p) => !p.id.startsWith('m3u-'))
       .map((p) => ({
         id: p.id,
         name: p.name,
@@ -188,56 +189,6 @@ function loadLocal(): void {
 
 let loadingPromise: Promise<void> | null = null
 
-/** Import any existing .m3u / .m3u8 playlist files already stored on the TF card. */
-async function importM3uPlaylistsFromCard(): Promise<void> {
-  try {
-    const res = await fetch('/api/manifest', { cache: 'no-cache' })
-    if (!res.ok) return
-    const manifest = (await res.json()) as Manifest
-    const m3uEntries = manifest.entries.filter(
-      (e) => !e.is_dir && /\.(m3u8?|M3U8?)$/.test(e.name),
-    )
-    if (!m3uEntries.length) return
-    let changed = false
-    for (const entry of m3uEntries) {
-      const name = fileStem(entry.name).trim()
-      if (!name) continue
-      // Skip if we already track a playlist with the same name (case-insensitive).
-      if (state.playlists.some((p) => p.name.toLowerCase() === name.toLowerCase())) continue
-      const fileRes = await fetch(`/files${encodeCardPath(entry.path)}`, { cache: 'no-cache' })
-      if (!fileRes.ok) continue
-      const text = await fileRes.text()
-      const baseDir = entry.path.slice(0, entry.path.lastIndexOf('/')) || ''
-      const paths: string[] = []
-      for (const rawLine of text.split(/\r?\n/)) {
-        const line = rawLine.trim()
-        if (!line || line.startsWith('#')) continue
-        let resolved = line.replace(/\\/g, '/')
-        if (resolved.startsWith('../')) {
-          const parent = baseDir.slice(0, baseDir.lastIndexOf('/')) || ''
-          resolved = `${parent}/${resolved.slice(3)}`
-        } else if (!resolved.startsWith('/')) {
-          resolved = `${baseDir}/${resolved}`
-        }
-        resolved = resolved.replace(/\/+/g, '/')
-        if (resolved && !paths.includes(resolved)) paths.push(resolved)
-      }
-      if (paths.length) {
-        state.playlists.push({
-          id: `m3u-${entry.path}`,
-          name,
-          paths,
-          updatedAt: entry.mtime ? entry.mtime * 1000 : Date.now(),
-        })
-        changed = true
-      }
-    }
-    if (changed) saveLocal()
-  } catch {
-    // Non-fatal: keep existing playlists.
-  }
-}
-
 /** Pull favorites (MY_LOVE) and custom playlists directly from stock song.db when available. */
 async function syncFromStockDb(): Promise<void> {
   try {
@@ -262,31 +213,23 @@ async function syncFromStockDb(): Promise<void> {
         playlists?: Array<{ id?: string; name?: string; paths?: string[] }>
       }
       if (Array.isArray(data.playlists)) {
-        for (const pl of data.playlists) {
-          if (!pl.id || !pl.name || !Array.isArray(pl.paths)) continue
-          const existing = state.playlists.find(
-            (x) => x.id === pl.id || x.name.toLowerCase() === pl.name?.toLowerCase(),
+        // Show only playlists that exist in the player's own database.
+        state.playlists = data.playlists
+          .filter((pl): pl is { id: string; name: string; paths: string[] } =>
+            Boolean(pl.id && pl.name && Array.isArray(pl.paths)),
           )
-          if (existing) {
-            if (existing.id === pl.id) {
-              existing.paths = [...pl.paths]
-              changed = true
-            }
-          } else {
-            state.playlists.push({
-              id: pl.id,
-              name: pl.name,
-              paths: pl.paths.filter((x): x is string => typeof x === 'string'),
-              updatedAt: Date.now(),
-            })
-            changed = true
-          }
-        }
+          .map((pl) => ({
+            id: pl.id,
+            name: pl.name,
+            paths: pl.paths.filter((x): x is string => typeof x === 'string'),
+            updatedAt: Date.now(),
+          }))
+        changed = true
       }
     }
     if (changed) saveLocal()
   } catch {
-    // Stock DB bridge unavailable or absent: continue with TF-card state.
+    // Stock DB bridge unavailable or absent: keep only stock-prefixed entries.
   }
 }
 
@@ -305,7 +248,7 @@ export function loadHostState(): Promise<void> {
     } catch {
       // Offline or older backend: keep local state.
     } finally {
-      await Promise.all([syncFromStockDb(), importM3uPlaylistsFromCard()])
+      await syncFromStockDb()
       state.loaded = true
     }
   })()
