@@ -8,9 +8,11 @@ name: Build
 #
 # Downloads:
 #   - every run uploads a "fiio-disc-host" build artifact (Actions page);
-#   - pushing a v* tag additionally creates a GitHub Release with the zip and
-#     the bare binary (the in-app update backend installs that binary; the
-#     GitHub API digest becomes the SHA-256 check).
+#   - pushing a v* tag additionally creates a GitHub Release with the zip, the
+#     bare binary and the web bundle. The in-app update installs the binary and
+#     unpacks the web bundle over the app's web/ folder, so one update replaces
+#     both halves of the app (see app/src/web_bundle.c). The GitHub API digest
+#     of each asset is the SHA-256 check the device verifies.
 
 on:
   push:
@@ -38,6 +40,15 @@ jobs:
       - name: Restore build environment
         run: sh scripts/ci/restore_env.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fiio-env"
 
+      - name: Test the C side
+        env:
+          FIO_DISC_HOST_SDK: ${{ runner.temp }}/fiio-env/sdk
+        run: |
+          sh scripts/check_sources.sh
+          bash scripts/tests/run_web_bundle_tests.sh
+          bash scripts/tests/run_updates_parser_tests.sh
+          bash scripts/tests/run_server_tests.sh
+
       - name: Build app
         run: |
           export FIO_DISC_HOST_DEPS="$RUNNER_TEMP/fiio-env/deps"
@@ -53,6 +64,13 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/fiio-env/appbuild/build/tfcard/apps"
           cp fiio-disc-host/fiio-disc-host "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin"
+          # The web UI as its own release asset, so an in-app update also
+          # replaces the interface (app/src/web_bundle.c). Packed from inside
+          # web/ - the reader takes the member names as the folder contents -
+          # and in ustar: the device reader accepts plain ustar headers only.
+          tar -C fiio-disc-host/web --format=ustar \
+              -cf "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" .
+          tar -tf "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" | head -5
           zip -r -X "$GITHUB_WORKSPACE/fiio-disc-host.zip" fiio-disc-host
           unzip -l "$GITHUB_WORKSPACE/fiio-disc-host.zip"
 
@@ -60,7 +78,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fiio-disc-host
-          path: fiio-disc-host.zip
+          path: |
+            fiio-disc-host.zip
+            fiio-disc-host-web.tar
           if-no-files-found: error
 
       - name: Create GitHub Release
@@ -79,10 +99,12 @@ jobs:
               # refresh the assets instead of failing on the existing release.
               gh release upload "$GITHUB_REF_NAME" \
                 "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
-                "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" --clobber
+                "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" \
+                "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" --clobber
               exit 0
           fi
           gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
             "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" \
+            "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" \
             --title "fiio-disc-host $GITHUB_REF_NAME" \
             --verify-tag --notes-file "$RUNNER_TEMP/changes.md"

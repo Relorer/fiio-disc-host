@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Host harness: exercise the real update backend's install path (download +
-# SHA-256 verify + chmod + backup + rename) against GitHub on ext4.
+# Host harness: exercise the real update backend's install path against GitHub
+# on ext4 - download, SHA-256 verify, chmod, backup and rename of the binary,
+# plus the release's web bundle: download, verify, unpack and folder swap.
 set -eu
 cd "$(dirname "$0")/../.."
 ROOT_DIR="$PWD"
@@ -8,13 +9,16 @@ ROOT_DIR="$PWD"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp app/src/{app.h,updates_backend.c,updates_backend.h,localization.h,localization_strings.inc} "$tmp/"
+cp app/src/{web_bundle.c,web_bundle.h} "$tmp/"
 sed -i "s|/tmp/sdcard|$tmp/card|;s/^#define APP_VERSION .*/#define APP_VERSION \"0.0.0\"/" "$tmp/app.h"
 target="$tmp/card/apps/fiio-disc-host/fiio-disc-host"
-mkdir -p "$(dirname "$target")"
+web="$tmp/card/apps/fiio-disc-host/web"
+mkdir -p "$(dirname "$target")" "$web"
 echo original > "$target"
+echo before-update > "$web/keep.txt"
 BIN="$tmp/test"
 gcc -O2 -g -Wall -Wextra -I "$tmp" -DUPDATES_HAVE_CURL \
-    -x c - "$tmp/updates_backend.c" -o "$BIN" -lcurl -pthread -ldl <<'CEOF'
+    -x c - "$tmp/updates_backend.c" "$tmp/web_bundle.c" -o "$BIN" -lcurl -pthread -ldl <<'CEOF'
 #include "updates_backend.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -42,6 +46,8 @@ int main(void)
         printf("no available release\n");
         return 1;
     }
+    printf("release: %s binary=%u web=%u\n", u->items[pick].tag, u->items[pick].size,
+           u->items[pick].web_size);
     updates_backend_install(pick);
     wait_idle();
     u = updates_backend();
@@ -54,3 +60,12 @@ CEOF
 test -x "$target"
 test "$(cat "$target.bak")" = original
 test ! -e "$target.part"
+test ! -e "$tmp/card/apps/fiio-disc-host/web-bundle.tar.part"
+# The web folder the update installed: the release's own shell, and nothing
+# left of the previous folder beyond the backup the update prunes on success.
+test -s "$web/index.html"
+grep -q 'type="module"' "$web/index.html"
+test ! -e "$web/keep.txt"
+test ! -e "$web.old"
+test ! -e "$web.new"
+echo "update harness: binary and web bundle installed"

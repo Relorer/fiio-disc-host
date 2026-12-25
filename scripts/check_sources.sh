@@ -4,8 +4,15 @@
 #   sh scripts/check_sources.sh
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-SDK="$ROOT/sdk"
+# The vendored sdk/ tree locally, the restored dependency snapshot in CI
+# (scripts/ci/restore_env.sh extracts it there).
+SDK=${FIO_DISC_HOST_SDK:-"$ROOT/sdk"}
 TP="$SDK/third_party"
+if [ ! -d "$TP/lvgl" ]; then
+    echo "ERROR: SDK with third_party/lvgl not found (looked in $SDK)." >&2
+    echo "Set FIO_DISC_HOST_SDK or restore the dependency snapshot first." >&2
+    exit 1
+fi
 cd "$ROOT/app/src" || exit 1
 fail=0
 for f in *.c; do

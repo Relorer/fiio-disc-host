@@ -9,11 +9,18 @@
  * installs it over the running binary (backup + rename). The interface and
  * the state machine mirror the podcasts app backend; on the device the
  * network part uses libcurl (linked by the firmware-sysroot build), in the
- * Windows preview it runs in demo mode with fake releases. */
+ * Windows preview it runs in demo mode with fake releases.
+ *
+ * A release carries the binary and, from v0.1.0 on, the web UI as a separate
+ * asset (see web_bundle.h), so one update replaces both halves of the app. */
 
 typedef struct {
     char tag[24], notes[1024], digest[72];
     unsigned size;
+    /* The release's web bundle: web_size 0 when the release predates the
+     * split and only the binary has to be replaced. */
+    char web_digest[72];
+    unsigned web_size;
     bool available;
 } release_t;
 

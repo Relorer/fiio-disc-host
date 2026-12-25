@@ -7,6 +7,11 @@
  *             SHA-256 (OpenSSL via dlopen), chmod 0755, back up the running
  *             binary and rename the part file over it.
  *
+ * The release's web UI is a second asset: it is downloaded, digest-checked and
+ * unpacked (web_bundle_install) before the binary is put in place, so a broken
+ * archive never leaves a new binary serving an old interface, and a failed
+ * binary install puts the old web folder back.
+ *
  * The repository to poll is configurable: env HOST_UPDATE_REPO, then the
  * file APP_DATA_ROOT "/update-source", then the APP_UPDATE_REPO macro.
  * The firmware-sysroot build (build_v273.sh) defines UPDATES_HAVE_CURL and
@@ -16,6 +21,7 @@
 
 #include "app.h"
 #include "localization.h"
+#include "web_bundle.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -63,6 +69,11 @@ static void update_log(const char *fmt, ...)
 #endif
 #ifndef APP_UPDATE_ASSET
 #define APP_UPDATE_ASSET "fiio-disc-host-fw273-v1.bin"
+#endif
+/* The same release's web UI as a ustar archive of the package's web/ folder;
+ * releases without it update the binary only (web_size stays 0). */
+#ifndef APP_UPDATE_WEB_ASSET
+#define APP_UPDATE_WEB_ASSET "fiio-disc-host-web.tar"
 #endif
 
 /* Canonical status keys: they must match status_translations[] in
@@ -609,15 +620,28 @@ static bool list_releases(void)
             const json_val *name = json_get(asset, "name");
             const json_val *size = json_get(asset, "size");
             const json_val *digest = json_get(asset, "digest");
-            if (!name || name->type != JV_STR || strcmp(name->str, APP_UPDATE_ASSET) ||
-                !size || size->type != JV_NUM || !digest || digest->type != JV_STR)
+            if (!name || name->type != JV_STR || !size || size->type != JV_NUM ||
+                !digest || digest->type != JV_STR)
+                continue;
+            bool binary = !strcmp(name->str, APP_UPDATE_ASSET);
+            bool web = !strcmp(name->str, APP_UPDATE_WEB_ASSET);
+            if (!binary && !web)
                 continue;
             unsigned bytes = (unsigned)size->num;
-            item->size = bytes;
-            if (strlen(digest->str) == 71 && !strncmp(digest->str, "sha256:", 7) &&
-                bytes > 4096 && bytes <= 32u * 1024u * 1024u) {
-                copy_str(item->digest, sizeof(item->digest), digest->str);
-                item->available = version_number(item->tag) > version_number("v" APP_VERSION);
+            /* GitHub adds the digest only once an upload finished, so an
+             * asset without one, or outside the card's limits, is skipped. */
+            bool usable = strlen(digest->str) == 71 && !strncmp(digest->str, "sha256:", 7) &&
+                          bytes >= (binary ? 4096u : 1024u) && bytes <= 32u * 1024u * 1024u;
+            if (binary) {
+                item->size = bytes;
+                if (usable) {
+                    copy_str(item->digest, sizeof(item->digest), digest->str);
+                    item->available =
+                        version_number(item->tag) > version_number("v" APP_VERSION);
+                }
+            } else if (usable) {
+                item->web_size = bytes;
+                copy_str(item->web_digest, sizeof(item->web_digest), digest->str);
             }
         }
     }
@@ -657,16 +681,18 @@ static bool list_releases(void)
 #include <sys/mman.h>
 #include <sys/statvfs.h>
 
-static bool verify_binary(FILE *file, const release_t *release)
+/* Maps the downloaded file, checks it starts the way its asset type must and
+ * compares its SHA-256 with the digest GitHub reports for the asset. The
+ * firmware ships OpenSSL 1.1; the other sonames are tried too so the digest
+ * check never depends on one exact library name. */
+static bool verify_download(FILE *file, unsigned size, const char *digest, bool binary)
 {
     struct stat info;
     if (fflush(file) || fsync(fileno(file)) || fstat(fileno(file), &info) ||
-        info.st_size != (off_t)release->size) {
+        info.st_size != (off_t)size) {
         update_log("verify: size mismatch or sync error");
         return false;
     }
-    /* The firmware ships OpenSSL 1.1; try the other sonames too so the
-     * digest check never depends on one exact library name. */
     static const char *sonames[] = {"libcrypto.so.1.1", "libcrypto.so.3",
                                     "libcrypto.so.1.0.0", "libcrypto.so"};
     void *lib = NULL;
@@ -678,23 +704,27 @@ static bool verify_binary(FILE *file, const release_t *release)
     }
     unsigned char *(*sha)(const unsigned char *, size_t, unsigned char *) =
         dlsym(lib, "SHA256");
-    void *map = mmap(NULL, release->size, PROT_READ, MAP_PRIVATE, fileno(file), 0);
+    void *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fileno(file), 0);
     bool ok = false;
     if (map != MAP_FAILED && sha) {
         const unsigned char *bytes = map;
-        unsigned char digest[32];
-        if (!memcmp(bytes, "\177ELF\1\1", 6) && bytes[18] == 8 && bytes[19] == 0 &&
-            sha(bytes, release->size, digest)) {
+        /* A binary has to be a MIPS ELF, an archive has to open with a ustar
+         * record: both guards exist so a wrong file is never read into the app. */
+        bool shape = binary ? (!memcmp(bytes, "\177ELF\1\1", 6) && bytes[18] == 8 &&
+                               bytes[19] == 0)
+                            : !memcmp(bytes + 257, "ustar", 5);
+        unsigned char out[32];
+        if (shape && sha(bytes, size, out)) {
             char hex[65];
             for (int i = 0; i < 32; ++i)
-                snprintf(hex + 2 * i, 3, "%02x", digest[i]);
-            ok = !strcmp(hex, release->digest + 7);
+                snprintf(hex + 2 * i, 3, "%02x", out[i]);
+            ok = !strcmp(hex, digest + 7);
             if (!ok)
                 update_log("verify: digest mismatch");
         } else {
-            update_log("verify: bad ELF header or missing SHA256");
+            update_log("verify: bad %s header or missing SHA256", binary ? "ELF" : "ustar");
         }
-        munmap(map, release->size);
+        munmap(map, size);
     }
     dlclose(lib);
     return ok;
@@ -738,6 +768,45 @@ static bool publish_binary(const char *path, const char *part)
     return true;
 }
 
+/* The release's web UI: download, digest-check, unpack over the app's web/
+ * folder. The HTTP server opens the folder per request, so the running server
+ * serves the new files at once; only open browser pages need a reload. */
+static bool install_web_bundle(const release_t *release)
+{
+    char part[256], url[352], why[160] = "the archive could not be read";
+    snprintf(part, sizeof(part), APP_TF_ROOT "/apps/fiio-disc-host/web-bundle.tar.part");
+    snprintf(url, sizeof(url),
+             "https://github.com/%s/releases/download/%s/%s", repo_name(), release->tag,
+             APP_UPDATE_WEB_ASSET);
+    update_log("web: start size=%u url=%s", release->web_size, url);
+    FILE *file = fopen(part, "w+b");
+    if (!file) {
+        update_log("web: cannot create %s (%s)", part, strerror(errno));
+        return false;
+    }
+    bool downloaded = curl_fetch(url, NULL, file, release->web_size, &download_percent);
+    bool verified = downloaded &&
+                    verify_download(file, release->web_size, release->web_digest, false);
+    if (!downloaded)
+        copy_str(why, sizeof(why), "download failed");
+    else if (!verified)
+        copy_str(why, sizeof(why), "digest or size mismatch");
+    if (fclose(file))
+        verified = false;
+    bool installed = false;
+    if (verified) {
+        FILE *archive = fopen(part, "rb");
+        if (archive) {
+            installed = web_bundle_install(archive, WEB_ROOT, why, sizeof(why));
+            fclose(archive);
+        }
+    }
+    if (!installed)
+        update_log("web: not installed (%s)", why);
+    remove(part);
+    return installed;
+}
+
 static bool install_release(void)
 {
     const release_t *release = &updates.items[release_index];
@@ -760,7 +829,7 @@ static bool install_release(void)
     bool downloaded = curl_fetch(url, NULL, file, release->size, &download_percent);
     if (!downloaded)
         update_log("install: download failed");
-    bool verified = downloaded && verify_binary(file, release);
+    bool verified = downloaded && verify_download(file, release->size, release->digest, true);
     int access_ok = access(part, X_OK) == 0;
     int chmod_result = access_ok ? 0 : fchmod(fileno(file), 0755);
     if (!access_ok && chmod_result)
@@ -768,12 +837,27 @@ static bool install_release(void)
     bool ok = downloaded && verified && (access_ok || !chmod_result);
     if (fclose(file))
         ok = false;
+    /* The web UI goes in first: once the archive is validated the binary is the
+     * last thing to change, so a broken archive never leaves a new binary
+     * serving an old interface, and a failing publish puts the old folder back. */
+    bool web_swapped = false;
+    if (ok && release->web_size) {
+        web_swapped = install_web_bundle(release);
+        ok = web_swapped;
+    }
     if (ok && publish_binary(path, part)) {
+        if (web_swapped)
+            web_bundle_prune(WEB_ROOT);
         update_log("install: done");
         return true;
     }
     if (!ok)
         update_log("install: failed");
+    if (web_swapped) {
+        char why[160] = {0};
+        if (!web_bundle_rollback(WEB_ROOT, why, sizeof(why)))
+            update_log("web: rollback failed (%s)", why);
+    }
     remove(part);
     return false;
 }

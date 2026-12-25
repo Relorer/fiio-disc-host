@@ -21,9 +21,10 @@ SDK="$ROOT/sdk"
 
 (
     cd "$WS/ci"
-    # Build-deps snapshots live on the upstream release; re-upload them under
-    # build-deps-v1 of the Host repo and switch this URL when they are hosted there.
-    base=https://github.com/Relorer/fiio-disc-transmitter/releases/download/build-deps-v1
+    # The verified snapshots are hosted as the build-deps-v1 release of this
+    # repository (byte-identical to the upstream fiio-disc-transmitter ones,
+    # checked against ci/SHA256SUMS).
+    base=https://github.com/Relorer/fiio-disc-host/releases/download/build-deps-v1
     for file in deps.tar.gz sdk.tar.gz; do
         digest=$(awk -v name="$file" '$2 == name {print $1}' SHA256SUMS)
         verify() {

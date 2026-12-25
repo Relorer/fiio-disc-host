@@ -71,6 +71,7 @@ licence texts. `make verify` checks the ELF (MIPS o32, NaN2008, interpreter
 | `app/src/radio_ui.c`, `disc-demo.sh` | Wi-Fi helper port (firmware 2.73) |
 | `app/src/localization.c`, `text_keyboard.c` | 10-language UI + per-language keyboard layouts (podcasts port) |
 | `app/src/updates_backend.c` | GitHub releases check/install backend (libcurl on device, demo releases otherwise) |
+| `app/src/web_bundle.c` | strict ustar reader that unpacks a release's web UI over `web/` (folder swap + rollback) |
 | `app/src/mdns.c` | minimal mDNS responder: the player shows up on the LAN as «FiiO Host» (`_http._tcp`, `fiio-host.local`) |
 | `app/compat/v273/` | firmware startup shim |
 | `webapp/` | vendored Disc Player SPA + card-mode Service Worker (see `webapp/AGENTS.md`, `webapp/VENDORED.md`) |
@@ -117,9 +118,61 @@ licence texts. `make verify` checks the ELF (MIPS o32, NaN2008, interpreter
 - **Update JSON parser:** `bash scripts/tests/run_updates_parser_tests.sh`
   (WSL, ASan) regression suite for the versions-page crash class (array
   children allocation, escapes at the end of strings, malformed input).
+- **Web bundle unpacker:** `bash scripts/tests/run_web_bundle_tests.sh`
+  (WSL, ASan) feeds `web_bundle.c` real `tar` output (ustar and pax) plus
+  handcrafted archives: the `web/` folder swap, backup and rollback, and the
+  refusals - `..` and absolute names, dot parts, symlink and device entries,
+  a missing `index.html`, a header whose checksum does not add up, a member
+  cut short, an oversized member, a member flood.
 - **Update live check (optional):** `bash scripts/tests/run_updates_harness.sh`
   (WSL, needs `libcurl4-openssl-dev`) drives the real backend against GitHub
-  releases under ASan.
+  releases under ASan. `bash scripts/tests/run_updates_install_harness.sh`
+  goes all the way and installs the newest release into a temporary card
+  image: the binary replace, the web bundle unpack and both backups are
+  checked against the real release assets.
+
+## Releases and in-app updates
+
+`.github/workflows/build.yml` restores the build environment from this
+repository's `build-deps-v1` release (`scripts/ci/restore_env.sh`, checked
+against `ci/SHA256SUMS`), runs the C tests listed above, builds the package
+and - on a `vX.Y.Z` tag - publishes a GitHub Release with three assets:
+
+| Asset | What it is |
+| --- | --- |
+| `fiio-disc-host.zip` | the whole package for the TF card |
+| `fiio-disc-host-fw273-v1.bin` | the bare binary the device installs |
+| `fiio-disc-host-web.tar` | the package's `web/` folder as a ustar archive |
+
+Publishing a release is therefore: bump nothing by hand (the tag name becomes
+`APP_VERSION`), `git tag v0.2.0 && git push origin v0.2.0`.
+
+The **Updates** page on the player polls `Relorer/fiio-disc-host`
+(`HOST_UPDATE_REPO` or `data/update-source` override), and a release becomes
+installable when it is newer and its binary asset carries a GitHub SHA-256
+digest. Installing then, in order:
+
+1. download the binary to `fiio-disc-host.part`, check the size and digest,
+   `chmod 0755`;
+2. if the release ships `fiio-disc-host-web.tar`: download it, check the size
+   and digest, unpack it into `web.new` with the strict reader
+   (`app/src/web_bundle.c`), then swap folders - `web` becomes `web.old` and
+   `web.new` takes its place. The HTTP server opens the folder per request,
+   so open browser pages only need a reload;
+3. rename the verified part file over the running binary, keeping
+   `fiio-disc-host.bak`;
+4. drop the `web.old` backup.
+
+A broken archive stops the update before the binary changes, and a failed
+binary rename puts the old `web` folder back, so the app is never left with a
+new server and an old interface. Releases that predate the web asset update
+the binary only. After the update the page says «Close and reopen Host» - the
+running process is still the old binary until it restarts.
+
+Everything else in the package (`libdisc_hw.so.1`, `libtinyalsa.so.1`,
+`app.json`, `icon.png`, `disc-demo.sh`, the licenses) follows the firmware
+ABI and the app identity, so it does not travel per release: a release that
+changes one of those has to be installed from `fiio-disc-host.zip` by hand.
 
 ## Windows LVGL preview
 

@@ -70,8 +70,10 @@ the Wi-Fi row simply retries the connection; once connected, the same tap
 swaps the displayed address between `fiio-host.local` and the raw IP.
 Tapping the vertical version number on the right opens the **Updates** page:
 GitHub release check (`Relorer/fiio-disc-host`), release list and install
-with progress (download → SHA-256 verify → replace the binary, keeping a
-backup).
+with progress (download → SHA-256 verify → unpack the release's web UI over
+`web/` → replace the binary, keeping a backup). The release carries both
+halves, so one update replaces the server and the player interface together;
+an open browser page only has to reload.
 
 Environment variables (all optional):
 
