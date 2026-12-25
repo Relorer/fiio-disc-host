@@ -24,4 +24,7 @@ desktop.ini
 /ci/*.tar.gz
 /ci/*.part.*
 
+# Written by scripts/wsl_build.ps1 on every run
+scripts/.wsl-build-staged.sh
+
 __pycache__/

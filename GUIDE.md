@@ -36,6 +36,12 @@ Both produce `app/build/tfcard/apps/fiio-disc-host/` containing
 licence texts. `make verify` checks the ELF (MIPS o32, NaN2008, interpreter
 `/lib/ld-linux-mipsn8.so.1`, GLIBC ≤ 2.28, `RPATH=$ORIGIN`).
 
+Only the firmware-sysroot build (2) links libcurl and defines
+`UPDATES_HAVE_CURL`, so only that build has an **Updates** page that really
+polls GitHub and installs: the WSL build has no libcurl and its update backend
+runs in demo mode with fake releases (good for laying out the screen, not
+something to put on a card). GitHub Actions always builds (2).
+
 ### Firmware 2.73 gotchas
 
 - The binary is linked `-nostdlib` with the compat objects
