@@ -95,9 +95,13 @@ const loading = computed(
       :title="t('a_little_quiet_here')"
       :text="t('collection_appears_after_adding_music')"
     >
-      <UiPillButton v-if="connection.gateway" icon="add-music" variant="secondary" @click="addMusic">{{
-        t('import_music')
-      }}</UiPillButton>
+      <UiPillButton
+        v-if="connection.gateway && !connection.mediaServer"
+        icon="add-music"
+        variant="secondary"
+        @click="addMusic"
+        >{{ t('import_music') }}</UiPillButton
+      >
     </EmptyState>
     <!-- Loaded content settles in after its skeleton. -->
     <div v-else class="animate-content-in motion-reduce:animate-none"><slot /></div>

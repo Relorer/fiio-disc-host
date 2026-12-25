@@ -171,9 +171,16 @@ watch(
     <template #heading="{ loading }">
       <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="loading ? null : meta">
         <div class="flex flex-wrap items-center gap-12 self-end">
-          <UiPillButton icon="add-music" variant="secondary" data-testid="card-add-music" @click="addMusic">{{
-            t('import_music')
-          }}</UiPillButton>
+          <!-- Uploading needs the player's import routes: not offered on a
+               pure media server (the Host app). -->
+          <UiPillButton
+            v-if="!connection.mediaServer"
+            icon="add-music"
+            variant="secondary"
+            data-testid="card-add-music"
+            @click="addMusic"
+            >{{ t('import_music') }}</UiPillButton
+          >
           <CardTabs current="space" :trash="connection.trash" />
         </div>
       </ViewHeading>

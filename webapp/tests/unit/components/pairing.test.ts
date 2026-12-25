@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 import PairingForm from '../../../src/components/connection/PairingForm.vue'
 import ConnectionDialog from '../../../src/layout/ConnectionDialog.vue'
+import ImportDialog from '../../../src/layout/ImportDialog.vue'
 import { chooseLocale } from '../../../src/i18n'
 import { connection, probeGateway } from '../../../src/stores/connection'
 import { closeDialog, openDialog } from '../../../src/stores/ui'
@@ -33,8 +34,17 @@ describe('PairingForm', () => {
   })
 })
 
-describe('ConnectionDialog on a media server', () => {
+describe('media-server mode (health mediaServer)', () => {
   const realFetch = globalThis.fetch
+  /** Answer /api/health with these fields, anything else with 404. */
+  function stubHealth(body: Record<string, unknown>): void {
+    globalThis.fetch = (input: RequestInfo | URL) =>
+      Promise.resolve(
+        (input instanceof Request ? input.url : String(input)).includes('/api/health')
+          ? new Response(JSON.stringify(body), { status: 200 })
+          : new Response('not found', { status: 404 }),
+      )
+  }
   afterEach(() => {
     globalThis.fetch = realFetch
     closeDialog()
@@ -42,14 +52,7 @@ describe('ConnectionDialog on a media server', () => {
 
   it('keeps pairing and the one-owner note for a real player', async () => {
     chooseLocale('en')
-    globalThis.fetch = (input: RequestInfo | URL) =>
-      Promise.resolve(
-        (input instanceof Request ? input.url : String(input)).includes('/api/health')
-          ? new Response(JSON.stringify({ api: 1, controlActive: false, readOnly: false, media: true }), {
-              status: 200,
-            })
-          : new Response('not found', { status: 404 }),
-      )
+    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true })
     expect(await probeGateway()).toBe(true)
     expect(connection.mediaServer).toBe(false)
     openDialog('connection')
@@ -60,20 +63,30 @@ describe('ConnectionDialog on a media server', () => {
 
   it('hides pairing and the one-owner note when health says media server', async () => {
     chooseLocale('en')
-    globalThis.fetch = (input: RequestInfo | URL) =>
-      Promise.resolve(
-        (input instanceof Request ? input.url : String(input)).includes('/api/health')
-          ? new Response(
-              JSON.stringify({ api: 1, controlActive: false, readOnly: false, media: true, mediaServer: true }),
-              { status: 200 },
-            )
-          : new Response('not found', { status: 404 }),
-      )
+    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, mediaServer: true })
     expect(await probeGateway()).toBe(true)
     expect(connection.mediaServer).toBe(true)
     openDialog('connection')
     const dialog = mount(ConnectionDialog)
     expect(dialog.text()).not.toContain('Serial number')
     expect(dialog.text()).not.toContain('DISC accepts one control connection')
+  })
+
+  it('shows the import connect/pairing line for a real player', async () => {
+    chooseLocale('en')
+    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true })
+    await probeGateway()
+    openDialog('import')
+    const dialog = mount(ImportDialog, { global: { plugins: [{ install: (app) => app.provide('router', {}) }] } })
+    expect(dialog.get('[data-testid=import-flow]').text()).toContain('Pairing')
+  })
+
+  it('hides the import connect/pairing line on a media server', async () => {
+    chooseLocale('en')
+    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, mediaServer: true })
+    await probeGateway()
+    openDialog('import')
+    const dialog = mount(ImportDialog, { global: { plugins: [{ install: (app) => app.provide('router', {}) }] } })
+    expect(dialog.find('[data-testid=import-flow]').exists()).toBe(false)
   })
 })

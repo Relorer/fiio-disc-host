@@ -3,7 +3,10 @@
  * Adding music (reference #import-dialog): three steps — memory card, DISC
  * library, collection — each started by the user. Folders keep their
  * structure (picker or drop); transfer stops at the first unconfirmed file;
- * the scan runs once; the collection refreshes after its observed end.
+ * the scan runs once; the collection refreshes after its observed end. On a
+ * pure media server (health `mediaServer`, this fork's Host app) the
+ * connect/pairing flow line stays hidden; the palette does not offer this
+ * dialog there at all.
  */
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -123,7 +126,10 @@ function openNew(): void {
       }}</UiTextButton>
     </p>
 
+    <!-- On a pure media server (the Host app) there is nothing to import
+         into and nothing to pair for, so this flow is not offered. -->
     <p
+      v-if="!connection.mediaServer"
       role="status"
       class="mt-14 mb-18 flex flex-wrap items-center gap-x-12 gap-y-6 text-footnote leading-[1.55] text-secondary"
       data-testid="import-flow"

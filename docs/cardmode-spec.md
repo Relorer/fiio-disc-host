@@ -68,10 +68,10 @@ appears, and tracks, albums and the queue play through
 `/api/media/audio/<path>` with byte-range seeking. The disc-side controls
 (pause/next/volume writes) are simply never taken by the firmware socket.
 
-## Media-server mode (the three upstream patches)
+## Media-server mode (the patched upstream files)
 
 The vendored app keeps its upstream code except for this fork's `src/cardmode/`
-layer and exactly three patched upstream files, all keyed by the `mediaServer`
+layer and a handful of patched upstream files, all keyed by the `mediaServer`
 flag this app's Service Worker reports in `/api/health` (upstream never sends
 it):
 
@@ -80,3 +80,9 @@ it):
 - `src/layout/ConnectionDialog.vue` — hides the pairing form and the
   one-owner note when `mediaServer` is set: there is nothing to pair for and
   any number of pages connect, so offering them only confuses.
+- `src/layout/ImportDialog.vue` — hides its connect/pairing flow line
+  likewise.
+- `src/layout/paletteCommands.ts` — leaves the «Add music» command out on a
+  media server: the import flow needs the player's stock import routes.
+- `src/views/CardView.vue` and `src/views/CollectionGate.vue` — the same
+  hiding for the two «Add music» buttons they render.

@@ -9,6 +9,7 @@ import { indexOf } from '../domain/globalSearch'
 import { t } from '../i18n'
 import { SECTIONS } from '../router'
 import { chooseAppearance, darkActive } from '../stores/appearance'
+import { connection } from '../stores/connection'
 import { switchSide } from '../stores/handoff'
 import { setImportDestination } from '../stores/imports'
 import { library, loadCollection } from '../stores/library'
@@ -43,15 +44,21 @@ export const commands = computed<Command[]>(() => [
     words: t('cmd_theme_words'),
     run: () => chooseAppearance(darkActive.value ? 'light' : 'dark'),
   },
-  {
-    id: 'import',
-    label: t('import_music'),
-    icon: 'add-music',
-    run: () => {
-      setImportDestination('')
-      openDialog('import')
-    },
-  },
+  // Uploading files needs the player's import routes: on a pure media
+  // server (the Host app) there is nothing to import into.
+  ...(connection.mediaServer
+    ? []
+    : [
+        {
+          id: 'import',
+          label: t('import_music'),
+          icon: 'add-music' as const,
+          run: () => {
+            setImportDestination('')
+            openDialog('import')
+          },
+        },
+      ]),
   { id: 'sound', label: t('sound_title'), icon: 'sliders', run: () => openDialog('sound') },
   {
     id: 'side',
