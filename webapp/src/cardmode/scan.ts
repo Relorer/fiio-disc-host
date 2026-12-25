@@ -119,7 +119,7 @@ const LEGACY_SIGNATURE_KEY = 'cardmode:scan:v1'
 
 /** The per-file cache key: `path|mtime|size` under a namespaced prefix. */
 export function fileKey(path: string, mtime: number, size: number): string {
-  return `cardmode:file:${path}|${mtime}|${size}`
+  return `cardmode:file:v2:${path}|${mtime}|${size}`
 }
 
 /** The embedded-cover key: the Blob alone, beside the parsed record. */
@@ -389,19 +389,65 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
 
     if (format === 'mp3') {
       const id3Size = probeId3v2Size(head)
-      // If ID3v2 text frames sit past 16 KiB and no title was found yet, expand once.
-      if (id3Size > head.length && !tags.title && id3Size <= MAX_EXTENDED_BYTES && entry.size > head.length) {
-        const wantEnd = Math.min(entry.size - 1, id3Size + 4096)
-        const more = await fetchRange(url, head.length, wantEnd, fetchImpl, signal)
-        if (more) {
-          head = concatBytes(head, more)
-          tags = await parseTagsOffThread(format, head, null, { skipCover: true })
+      // If ID3v2 extends past the 16 KiB head window and ANY core text tag is still
+      // missing (e.g. a podcast APIC cover sits before TPE1/TALB/TCON), jump to the
+      // remainder of the tag when reasonable, or skip past oversized APIC frames.
+      const missingCore = !tags.title || !tags.artist || !tags.album || !tags.genre
+      if (id3Size > head.length && missingCore && entry.size > head.length) {
+        if (id3Size <= MAX_EXTENDED_BYTES) {
+          const wantEnd = Math.min(entry.size - 1, id3Size + 4096)
+          const more = await fetchRange(url, head.length, wantEnd, fetchImpl, signal)
+          if (more) {
+            head = concatBytes(head, more)
+            tags = await parseTagsOffThread(format, head, null, { skipCover: true })
+          }
+        } else {
+          // Oversized ID3v2 (often a large embedded podcast cover): inspect the
+          // tail of the tag (last 16 KiB) where players commonly place text frames.
+          const probeStart = Math.max(head.length, id3Size - INITIAL_BYTES)
+          const probeEnd = Math.min(entry.size - 1, id3Size + 4096)
+          if (probeEnd > probeStart) {
+            const after = await fetchRange(url, probeStart, probeEnd, fetchImpl, signal)
+            if (after) {
+              const dv = new DataView(after.buffer, after.byteOffset, after.byteLength)
+              const txt = (pos: number, len: number) =>
+                String.fromCharCode(...after.subarray(pos, pos + len))
+              // Scan aligned frame headers near the end of the tag.
+              for (let pos = 0; pos + 10 <= after.length; ++pos) {
+                const id = txt(pos, 4)
+                if (id !== 'TIT2' && id !== 'TPE1' && id !== 'TPE2' && id !== 'TALB' && id !== 'TCON') continue
+                const fsize = dv.getUint32(pos + 4)
+                if (fsize <= 0 || fsize > 4096 || pos + 10 + fsize > after.length) continue
+                const synthetic = new Uint8Array(10 + 10 + fsize)
+                synthetic.set([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0], 0)
+                const total = 10 + fsize
+                synthetic[6] = (total >> 21) & 0x7f
+                synthetic[7] = (total >> 14) & 0x7f
+                synthetic[8] = (total >> 7) & 0x7f
+                synthetic[9] = total & 0x7f
+                synthetic.set(after.subarray(pos, pos + 10 + fsize), 10)
+                const extra = await parseTagsOffThread('mp3', synthetic, null, { skipCover: true })
+                if (!tags.title && extra.title) tags.title = extra.title
+                if (!tags.artist && extra.artist) tags.artist = extra.artist
+                if (!tags.album && extra.album) tags.album = extra.album
+                if (!tags.genre && extra.genre) tags.genre = extra.genre
+                pos += 9 + fsize
+              }
+            }
+          }
         }
       }
-      // Only read ID3v1 tail when we still lack a title on a larger file.
-      if (!tags.title && entry.size > head.length) {
+      // Only read ID3v1 tail when title or artist is still missing on a larger file.
+      if ((!tags.title || !tags.artist) && entry.size > head.length) {
         tail = await fetchRange(url, Math.max(0, entry.size - TAIL_BYTES), entry.size - 1, fetchImpl, signal)
-        if (tail) tags = await parseTagsOffThread(format, head, tail, { skipCover: true })
+        if (tail) {
+          const withTail = await parseTagsOffThread(format, head, tail, { skipCover: true })
+          if (!tags.title && withTail.title) tags.title = withTail.title
+          if (!tags.artist && withTail.artist) tags.artist = withTail.artist
+          if (!tags.album && withTail.album) tags.album = withTail.album
+          if (!tags.genre && withTail.genre) tags.genre = withTail.genre
+          if (tags.year === null && withTail.year !== null) tags.year = withTail.year
+        }
       }
     } else if (format === 'flac') {
       const plan = probeFlacMetadataPlan(head)

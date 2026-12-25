@@ -83,27 +83,53 @@ const b8 = (b: Uint8Array, at: number): number => b[at] ?? 0
 const syncsafe = (b: Uint8Array, o: number) =>
   ((b8(b, o) & 0x7f) << 21) | ((b8(b, o + 1) & 0x7f) << 14) | ((b8(b, o + 2) & 0x7f) << 7) | (b8(b, o + 3) & 0x7f)
 
-/** Decode bytes as UTF-8 when valid, otherwise Windows-1251 (covers Cyrillic legacy tags cleanly). */
+/** Heuristic: true when bytes contain >= 2 high bytes typical of Windows-1251 Cyrillic. */
+function looksLikeWin1251(bytes: Uint8Array): boolean {
+  let high = 0
+  for (let i = 0; i < bytes.length; ++i) {
+    const c = b8(bytes, i)
+    if ((c >= 0xc0 && c <= 0xff) || c === 0xa8 || c === 0xb8) {
+      high++
+      if (high >= 2) return true
+    }
+  }
+  return false
+}
+
+/** Decode bytes as UTF-8 when valid, otherwise Windows-1251 for Cyrillic or Latin-1. */
 function decodeUtf8OrWin1251(bytes: Uint8Array): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
-    try {
-      return new TextDecoder('windows-1251').decode(bytes)
-    } catch {
-      return Array.from(bytes, (b) => String.fromCharCode(b)).join('')
+    if (looksLikeWin1251(bytes)) {
+      try {
+        return new TextDecoder('windows-1251').decode(bytes)
+      } catch {
+        // Fall through to Latin-1.
+      }
     }
+    return Array.from(bytes, (b) => String.fromCharCode(b)).join('')
   }
+}
+
+/** Drop a trailing lone byte from UTF-16 buffers so TextDecoder never emits U+FFFD. */
+function alignEven(bytes: Uint8Array): Uint8Array {
+  return (bytes.length & 1) === 1 ? bytes.subarray(0, bytes.length - 1) : bytes
+}
+
+/** Remove NUL bytes and replacement characters left by malformed/truncated tags. */
+function cleanTagText(text: string): string {
+  return text.replace(/\0+/g, '').replace(/\uFFFD+/g, '').trim()
 }
 
 /** ID3 text frame encoding byte: 0 ISO-8859-1/Win1251, 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8. */
 export function decodeText(encoding: number, bytes: Uint8Array): string {
   if (encoding === 1) {
     const bom = bytes.length >= 2 ? u16(bytes, 0) : 0
-    if (bom === 0xfeff) return new TextDecoder('utf-16be').decode(bytes.subarray(2))
-    return new TextDecoder('utf-16le').decode(bom === 0xfffe ? bytes.subarray(2) : bytes)
+    const raw = bom === 0xfeff || bom === 0xfffe ? bytes.subarray(2) : bytes
+    return new TextDecoder(bom === 0xfeff ? 'utf-16be' : 'utf-16le').decode(alignEven(raw))
   }
-  if (encoding === 2) return new TextDecoder('utf-16be').decode(bytes)
+  if (encoding === 2) return new TextDecoder('utf-16be').decode(alignEven(bytes))
   return decodeUtf8OrWin1251(bytes)
 }
 
@@ -113,9 +139,7 @@ function textValue(bytes: Uint8Array): string {
   const body = bytes.subarray(1)
   // Use encoding-aware terminator: UTF-16 contains 0x00 high/low bytes on every ASCII char.
   const end = textTerminator(body, 0, encoding)
-  return decodeText(encoding, end >= 0 ? body.subarray(0, end) : body)
-    .replace(/\0+$/, '')
-    .trim()
+  return cleanTagText(decodeText(encoding, end >= 0 ? body.subarray(0, end) : body))
 }
 
 /**
@@ -200,6 +224,7 @@ export function parseId3v2(
     if (id === 'TALB' || id === 'TAL') tags.album = textValue(body)
     else if (id === 'TIT2' || id === 'TT2') tags.title = textValue(body)
     else if (id === 'TPE1' || id === 'TP1') tags.artist = textValue(body)
+    else if ((id === 'TPE2' || id === 'TP2') && !tags.artist) tags.artist = textValue(body)
     else if (id === 'TCON' || id === 'TCO') tags.genre = textValue(body)
     else if (id === 'TRCK' || id === 'TRK') tags.trackNumber = trackFromText(textValue(body))
     else if (id === 'TYER' || id === 'TDRC' || id === 'TYE') tags.year = yearFromText(textValue(body))
@@ -813,9 +838,10 @@ export function parseMp4(bytes: Uint8Array, options: ParseOptions = {}): Partial
       continue
     }
     const payload = bytes.subarray(offset + 16, offset + size)
-    const text = decodeUtf8OrWin1251(payload)
+    const text = cleanTagText(decodeUtf8OrWin1251(payload))
     if (id === '©nam') tags.title = text
     else if (id === '©ART') tags.artist = text
+    else if (id === 'aART' && !tags.artist) tags.artist = text
     else if (id === '©alb') tags.album = text
     else if (id === 'trkn' && payload.length >= 2) tags.trackNumber = payload[1] || null
     else if (id === '©day') {

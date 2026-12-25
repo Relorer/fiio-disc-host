@@ -14,10 +14,33 @@ import UiIcon from '../ui/UiIcon.vue'
 
 const selectedArtist = ref<string | null>(null)
 
+function showNameFor(track: LibraryTrack): string {
+  const artist = (track.artist ?? '').trim()
+  if (artist) return artist
+  const albumArtist = (track.albumArtist ?? '').trim()
+  if (albumArtist) return albumArtist
+  const album = (track.album ?? '').trim()
+  if (album) return album
+  // Fall back to the subfolder name inside a configured podcast folder (e.g. /Podcasts/MyShow/ep.mp3).
+  const path = track.path ?? ''
+  if (path) {
+    const lower = path.toLowerCase()
+    for (const folder of hostState.settings.podcastFolders) {
+      const base = folder.replace(/\/+$/, '').toLowerCase()
+      if (lower.startsWith(`${base}/`)) {
+        const rel = path.slice(base.length + 1)
+        const slash = rel.indexOf('/')
+        if (slash > 0) return rel.slice(0, slash)
+      }
+    }
+  }
+  return 'Unknown host'
+}
+
 const grouped = computed(() => {
   const map = new Map<string, LibraryTrack[]>()
   for (const track of podcastTracks.value) {
-    const artist = (track.artist ?? '').trim() || 'Unknown host'
+    const artist = showNameFor(track)
     const list = map.get(artist)
     if (list) list.push(track)
     else map.set(artist, [track])

@@ -8,8 +8,8 @@
 import { cacheGet, cacheSet } from '../lib/idb'
 import type { TrackRecord } from './library'
 
-export const SNAPSHOT_SCHEMA_VERSION = 2
-export const SNAPSHOT_KEY = 'cardmode:snapshot:v2'
+export const SNAPSHOT_SCHEMA_VERSION = 3
+export const SNAPSHOT_KEY = 'cardmode:snapshot:v3'
 
 export interface LibrarySnapshot {
   schemaVersion: number
