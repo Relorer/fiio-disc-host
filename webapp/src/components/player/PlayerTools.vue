@@ -59,7 +59,7 @@ const emit = defineEmits<{
       v-if="side === 'browser'"
       icon="visualizer"
       :label="visualizerLabel"
-      class="phone:hidden"
+      class="narrow:hidden"
       data-testid="visualizer-open"
       @click="emit('visualizer')"
     />
@@ -69,7 +69,7 @@ const emit = defineEmits<{
       :label="miniPlayerLabel"
       :pressed="miniPlayerOpen"
       :disabled="miniPlayerDisabled"
-      class="phone:hidden"
+      class="narrow:hidden"
       data-testid="mini-player-open"
       @click="emit('miniPlayer')"
     />

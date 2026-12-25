@@ -95,3 +95,21 @@ it):
   media server: the import flow needs the player's stock import routes.
 - `src/views/CardView.vue` and `src/views/CollectionGate.vue` — the same
   hiding for the two «Add music» buttons they render.
+
+## Narrow-window layout (patched upstream files)
+
+The bottom player bar is fixed to the window and never scrolls sideways, so a
+grid column narrower than its controls cuts them off outside the window. The
+vendored bar gave its right-hand block 32px in the rail band (541–800px) while
+up to five buttons live there:
+
+- `src/layout/AppPlayerBar.vue` — `rail:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto]`:
+  the tools column takes what its buttons need, the other two shrink to it.
+- `src/components/player/PlayerTools.vue` — the visualizer and the mini player
+  follow the phone's rule below 600px (`narrow:hidden`), leaving the side
+  switch, the lyrics and the queue, which the band still has room for. Both
+  stay within reach: `V` opens the visualizer (views/shortcuts.ts) and the
+  search palette still carries the Mini player command.
+
+`tests/e2e/narrow.spec.ts` walks the rail band and fails on any control cut
+off by the window's edge (and on a window that scrolls sideways).
