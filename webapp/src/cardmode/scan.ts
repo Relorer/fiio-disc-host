@@ -18,6 +18,7 @@ import { cacheGet, cacheSet } from '../lib/idb'
 import { networkScheduler, RequestPriority } from './scheduler'
 import { loadLibrarySnapshot, saveLibrarySnapshot, SNAPSHOT_SCHEMA_VERSION } from './snapshot'
 import {
+  cleanTagText,
   formatFromName,
   parseAudioTags,
   PLAYABLE,
@@ -119,7 +120,7 @@ const LEGACY_SIGNATURE_KEY = 'cardmode:scan:v1'
 
 /** The per-file cache key: `path|mtime|size` under a namespaced prefix. */
 export function fileKey(path: string, mtime: number, size: number): string {
-  return `cardmode:file:v2:${path}|${mtime}|${size}`
+  return `cardmode:file:v3:${path}|${mtime}|${size}`
 }
 
 /** The embedded-cover key: the Blob alone, beside the parsed record. */
@@ -227,17 +228,21 @@ export function decodeLyricsBytes(bytes: Uint8Array): string {
 
 /** The library record of one manifest entry plus its parsed file. */
 export function trackFromScan(entry: ManifestEntry, file: ScannedFile): TrackRecord {
-  const name = basename(entry.path)
-  const title = file.title !== null && file.title.trim() !== '' ? file.title : fileStem(name)
+  const name = cleanTagText(basename(entry.path))
+  const rawTitle = file.title !== null ? cleanTagText(file.title) : ''
+  const title = rawTitle !== '' ? rawTitle : cleanTagText(fileStem(name))
+  const artist = file.artist !== null ? cleanTagText(file.artist) || null : null
+  const album = file.album !== null ? cleanTagText(file.album) || null : null
+  const genre = file.genre !== null ? cleanTagText(file.genre) || null : null
   return {
     id: 0,
     path: entry.path,
     name,
     title,
-    artist: file.artist,
-    album: file.album,
-    albumArtist: file.artist,
-    genre: file.genre,
+    artist,
+    album,
+    albumArtist: artist,
+    genre,
     disc: file.track !== null ? 1 : null,
     track: file.track,
     durationMs: file.durationMs,

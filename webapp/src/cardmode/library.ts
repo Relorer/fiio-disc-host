@@ -182,8 +182,22 @@ export class CardLibrary {
 
   /** Adopts a scanned table: re-sorts by PATH and assigns IDs from that order. */
   setTracks(scanned: readonly TrackRecord[]): void {
+    const clean = (s: string) =>
+      s
+        .replace(/[\u0000-\u001f\u007f]+/g, '')
+        .replace(/\uFFFD+/g, '')
+        .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+        .trim()
     this.tracks = [...scanned]
-      .map((track) => ({ ...track }))
+      .map((track) => ({
+        ...track,
+        name: clean(track.name),
+        title: clean(track.title),
+        artist: track.artist !== null ? clean(track.artist) || null : null,
+        album: track.album !== null ? clean(track.album) || null : null,
+        albumArtist: track.albumArtist !== null ? clean(track.albumArtist) || null : null,
+        genre: track.genre !== null ? clean(track.genre) || null : null,
+      }))
       .sort(byPath)
       .map((track, index) => ({ ...track, id: index + 1 }))
     this.byPath = new Map(this.tracks.map((track) => [track.path, track]))

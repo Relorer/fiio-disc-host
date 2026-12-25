@@ -117,9 +117,13 @@ function alignEven(bytes: Uint8Array): Uint8Array {
   return (bytes.length & 1) === 1 ? bytes.subarray(0, bytes.length - 1) : bytes
 }
 
-/** Remove NUL bytes and replacement characters left by malformed/truncated tags. */
-function cleanTagText(text: string): string {
-  return text.replace(/\0+/g, '').replace(/\uFFFD+/g, '').trim()
+/** Remove NUL/control bytes, lone surrogates, and replacement chars (U+FFFD). */
+export function cleanTagText(text: string): string {
+  return text
+    .replace(/[\u0000-\u001f\u007f]+/g, '')
+    .replace(/\uFFFD+/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+    .trim()
 }
 
 /** ID3 text frame encoding byte: 0 ISO-8859-1/Win1251, 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8. */
@@ -368,7 +372,7 @@ export function parseId3v1(tail: Uint8Array): Partial<AudioTags> {
   const field = (start: number, length: number) => {
     let end = start
     while (end < start + length && tail[end] !== 0) ++end
-    return decodeUtf8OrWin1251(tail.subarray(start, end)).trim()
+    return cleanTagText(decodeUtf8OrWin1251(tail.subarray(start, end)))
   }
   const title = field(3, 30)
   const artist = field(33, 30)
@@ -485,9 +489,10 @@ export function parseFlac(bytes: Uint8Array, options: ParseOptions = {}): Partia
         const raw = readString()
         const equals = raw.indexOf('=')
         const field = (equals >= 0 ? raw.slice(0, equals) : raw).toUpperCase()
-        const value = equals >= 0 ? raw.slice(equals + 1) : ''
+        const value = cleanTagText(equals >= 0 ? raw.slice(equals + 1) : '')
         if (field === 'TITLE') tags.title = value
         else if (field === 'ARTIST') tags.artist = value
+        else if (field === 'ALBUMARTIST' && !tags.artist) tags.artist = value
         else if (field === 'ALBUM') tags.album = value
         else if (field === 'TRACKNUMBER') {
           const track = trackFromText(value)
@@ -706,9 +711,10 @@ export function parseOgg(bytes: Uint8Array, tail: Uint8Array | null): Partial<Au
       position += fieldLength
       const equals = raw.indexOf('=')
       const field = (equals >= 0 ? raw.slice(0, equals) : raw).toUpperCase()
-      const value = equals >= 0 ? raw.slice(equals + 1) : ''
+      const value = cleanTagText(equals >= 0 ? raw.slice(equals + 1) : '')
       if (field === 'TITLE') tags.title = value
       else if (field === 'ARTIST') tags.artist = value
+      else if (field === 'ALBUMARTIST' && !tags.artist) tags.artist = value
       else if (field === 'ALBUM') tags.album = value
       else if (field === 'TRACKNUMBER') {
         const track = trackFromText(value)

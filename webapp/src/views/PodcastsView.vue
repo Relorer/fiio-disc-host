@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * Podcasts section: tracks matched by Settings' podcast genres or folders,
- * grouped by artist (show/author). Excluded from all Music sections.
+ * grouped by album (show name). Excluded from all Music sections.
  */
 import { computed, ref } from 'vue'
 import MediaImportButton from './MediaImportButton.vue'
@@ -12,15 +12,15 @@ import { hostState, isLiked, toggleLike } from '../stores/hostState'
 import { podcastTracks } from '../stores/library'
 import UiIcon from '../ui/UiIcon.vue'
 
-const selectedArtist = ref<string | null>(null)
+const selectedAlbum = ref<string | null>(null)
 
 function showNameFor(track: LibraryTrack): string {
+  const album = (track.album ?? '').trim()
+  if (album) return album
   const artist = (track.artist ?? '').trim()
   if (artist) return artist
   const albumArtist = (track.albumArtist ?? '').trim()
   if (albumArtist) return albumArtist
-  const album = (track.album ?? '').trim()
-  if (album) return album
   // Fall back to the subfolder name inside a configured podcast folder (e.g. /Podcasts/MyShow/ep.mp3).
   const path = track.path ?? ''
   if (path) {
@@ -34,24 +34,24 @@ function showNameFor(track: LibraryTrack): string {
       }
     }
   }
-  return 'Unknown host'
+  return 'Unknown album'
 }
 
 const grouped = computed(() => {
   const map = new Map<string, LibraryTrack[]>()
   for (const track of podcastTracks.value) {
-    const artist = showNameFor(track)
-    const list = map.get(artist)
+    const album = showNameFor(track)
+    const list = map.get(album)
     if (list) list.push(track)
-    else map.set(artist, [track])
+    else map.set(album, [track])
   }
   return [...map.entries()]
-    .map(([artist, episodes]) => ({ artist, episodes }))
-    .sort((a, b) => a.artist.localeCompare(b.artist))
+    .map(([album, episodes]) => ({ album, episodes }))
+    .sort((a, b) => a.album.localeCompare(b.album))
 })
 
 const shownGroups = computed(() =>
-  selectedArtist.value ? grouped.value.filter((g) => g.artist === selectedArtist.value) : grouped.value,
+  selectedAlbum.value ? grouped.value.filter((g) => g.album === selectedAlbum.value) : grouped.value,
 )
 
 function playEpisode(episodes: LibraryTrack[], index: number): void {
@@ -83,35 +83,35 @@ function playEpisode(episodes: LibraryTrack[], index: number): void {
       <button
         type="button"
         class="rounded-full border px-14 py-6 text-footnote"
-        :class="selectedArtist === null ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink'"
-        @click="selectedArtist = null"
+        :class="selectedAlbum === null ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink'"
+        @click="selectedAlbum = null"
       >
         All ({{ grouped.length }})
       </button>
       <button
         v-for="group in grouped"
-        :key="group.artist"
+        :key="group.album"
         type="button"
         class="rounded-full border px-14 py-6 text-footnote"
         :class="
-          selectedArtist === group.artist ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink'
+          selectedAlbum === group.album ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink'
         "
-        @click="selectedArtist = group.artist"
+        @click="selectedAlbum = group.album"
       >
-        {{ group.artist }} ({{ group.episodes.length }})
+        {{ group.album }} ({{ group.episodes.length }})
       </button>
     </div>
 
     <div class="grid gap-24">
-      <section v-for="group in shownGroups" :key="group.artist">
+      <section v-for="group in shownGroups" :key="group.album">
         <h2 class="mt-0 mb-10 flex items-center justify-between text-title3 font-bold tracking-heading">
-          <span>{{ group.artist }}</span>
+          <span>{{ group.album }}</span>
           <span class="text-footnote font-normal text-muted">{{ group.episodes.length }} episodes</span>
         </h2>
         <div class="divide-y divide-line overflow-hidden rounded-12 border border-line bg-raised">
           <div
             v-for="(ep, idx) in group.episodes"
-            :key="ep.path ?? `${group.artist}-${idx}`"
+            :key="ep.path ?? `${group.album}-${idx}`"
             class="flex items-center gap-12 px-14 py-10 hover:bg-soft"
           >
             <button
@@ -124,7 +124,7 @@ function playEpisode(episodes: LibraryTrack[], index: number): void {
             </button>
             <div class="min-w-0 flex-1">
               <p class="m-0 truncate text-body font-medium">{{ ep.title }}</p>
-              <p v-if="ep.album" class="m-0 truncate text-caption text-muted">{{ ep.album }}</p>
+              <p v-if="ep.artist" class="m-0 truncate text-caption text-muted">{{ ep.artist }}</p>
             </div>
             <button
               v-if="ep.path"
