@@ -173,6 +173,23 @@ void radio_ui_poll(void)
     busy = false;
 }
 
+int radio_ui_fd(void)
+{
+    return channel;
+}
+
+uint32_t radio_ui_next_timeout_ms(void)
+{
+    if (!child_pid)
+        return UINT32_MAX;
+    uint32_t elapsed = now_ms() - operation_at;
+    if (stopping)
+        return elapsed >= RADIO_STOP_MS ? 0 : (RADIO_STOP_MS - elapsed);
+    if (busy)
+        return elapsed >= RADIO_TIMEOUT_MS ? 0 : (RADIO_TIMEOUT_MS - elapsed);
+    return UINT32_MAX;
+}
+
 int radio_ui_mode(void)
 {
     if (!child_pid || stopping)

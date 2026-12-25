@@ -24,6 +24,11 @@ void key_input_close(void)
     key_fd = -1;
 }
 
+int key_input_fd(void)
+{
+    return key_fd;
+}
+
 void key_input_poll(void)
 {
     if (key_fd < 0)

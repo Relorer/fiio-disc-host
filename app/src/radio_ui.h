@@ -2,6 +2,7 @@
 #define FIO_DISC_HOST_RADIO_UI_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Wi-Fi helper process management.
  *
@@ -17,6 +18,8 @@
 void radio_ui_restore_wifi(void);
 void radio_ui_retry(void);
 void radio_ui_poll(void);
+int radio_ui_fd(void);
+uint32_t radio_ui_next_timeout_ms(void);
 void radio_ui_close(void);
 
 /* 0 = helper stopped, 1 = Wi-Fi helper running */

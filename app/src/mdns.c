@@ -27,6 +27,7 @@ void mdns_set_enabled(bool enabled)
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -167,11 +168,12 @@ static size_t read_question_name(const unsigned char *message, size_t length, si
 
 static struct {
     int socket_fd;
+    int wake_pipe[2];
     pthread_t thread;
-    bool running;
+    volatile bool running;
     mdns_get_addr_fn get_addr;
     mdns_get_port_fn get_port;
-} responder;
+} responder = {.socket_fd = -1, .wake_pipe = {-1, -1}};
 
 static void full_instance_name(char *out, size_t out_size)
 {
@@ -324,10 +326,37 @@ static void *mdns_thread(void *unused)
     unsigned char buffer[1500];
     time_t last_refresh = time(NULL);
     while (responder.running) {
-        struct pollfd poll_fd = {.fd = responder.socket_fd, .events = POLLIN};
-        int ready = poll(&poll_fd, 1, 250); /* short tick: stop() joins fast */
+        /* Wait on the multicast socket and the shutdown pipe so stop() returns
+         * immediately without burning CPU on a 250 ms timer. When already
+         * linked, refresh the IP every 30 s; while waiting for an address,
+         * check every 5 s so a Wi-Fi connect re-announces promptly. */
+        int poll_timeout_ms = had_ip ? 30000 : 5000;
+        struct pollfd fds[2];
+        nfds_t nfds = 0;
+        fds[nfds].fd = responder.socket_fd;
+        fds[nfds].events = POLLIN;
+        fds[nfds].revents = 0;
+        ++nfds;
+        int wake_idx = -1;
+        if (responder.wake_pipe[0] >= 0) {
+            wake_idx = (int)nfds;
+            fds[nfds].fd = responder.wake_pipe[0];
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            ++nfds;
+        }
+        int ready = poll(fds, nfds, poll_timeout_ms);
+        if (!responder.running || (wake_idx >= 0 && (fds[wake_idx].revents & POLLIN))) {
+            if (wake_idx >= 0) {
+                char drain[16];
+                while (read(responder.wake_pipe[0], drain, sizeof(drain)) > 0) {
+                }
+            }
+            break;
+        }
         time_t now = time(NULL);
-        if (now - last_refresh >= 5) {
+        int refresh_interval = had_ip ? 30 : 5;
+        if (now - last_refresh >= refresh_interval) {
             last_refresh = now;
             char current[48] = {0};
             char current_iface[16] = {0};
@@ -343,7 +372,7 @@ static void *mdns_thread(void *unused)
                 had_ip = false;
             }
         }
-        if (ready <= 0)
+        if (ready <= 0 || !(fds[0].revents & POLLIN))
             continue;
         struct sockaddr_in source;
         socklen_t source_length = sizeof(source);
@@ -403,12 +432,27 @@ void mdns_start(mdns_get_addr_fn get_addr, mdns_get_port_fn get_port)
     }
     setsockopt(socket_fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &request, sizeof(request));
 
+    responder.wake_pipe[0] = -1;
+    responder.wake_pipe[1] = -1;
+    if (pipe2(responder.wake_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+        responder.wake_pipe[0] = -1;
+        responder.wake_pipe[1] = -1;
+    }
+
     responder.socket_fd = socket_fd;
     responder.running = true;
     if (pthread_create(&responder.thread, NULL, mdns_thread, NULL) != 0) {
         responder.running = false;
         close(socket_fd);
         responder.socket_fd = -1;
+        if (responder.wake_pipe[0] >= 0) {
+            close(responder.wake_pipe[0]);
+            responder.wake_pipe[0] = -1;
+        }
+        if (responder.wake_pipe[1] >= 0) {
+            close(responder.wake_pipe[1]);
+            responder.wake_pipe[1] = -1;
+        }
     }
 }
 
@@ -417,10 +461,23 @@ void mdns_stop(void)
     if (!responder.running)
         return;
     responder.running = false;
+    if (responder.wake_pipe[1] >= 0) {
+        char byte = 1;
+        ssize_t ignored = write(responder.wake_pipe[1], &byte, 1);
+        (void)ignored;
+    }
     pthread_join(responder.thread, NULL);
     if (responder.socket_fd >= 0) {
         close(responder.socket_fd);
         responder.socket_fd = -1;
+    }
+    if (responder.wake_pipe[0] >= 0) {
+        close(responder.wake_pipe[0]);
+        responder.wake_pipe[0] = -1;
+    }
+    if (responder.wake_pipe[1] >= 0) {
+        close(responder.wake_pipe[1]);
+        responder.wake_pipe[1] = -1;
     }
 }
 

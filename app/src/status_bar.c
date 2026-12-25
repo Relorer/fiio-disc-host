@@ -106,6 +106,12 @@ void status_bar_set_visible(bool visible)
         lv_obj_add_flag(bar_obj, LV_OBJ_FLAG_HIDDEN);
 }
 
+void status_bar_force_update(void)
+{
+    battery_updated_at = 0;
+    status_bar_update();
+}
+
 void status_bar_update(void)
 {
     if (battery_updated_at && lv_tick_elaps(battery_updated_at) < STATUS_BAR_INTERVAL_MS)

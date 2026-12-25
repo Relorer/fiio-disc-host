@@ -17,39 +17,87 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
+#ifndef _WIN32
+#include <sys/sendfile.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
 #include "app.h"
 #include "link_settings.h"
+#include "manifest_cache.h"
 #include "pathutil.h"
+#include "power_manager.h"
 #include "transfer_stats.h"
 #include "ws_server.h"
 
-#define HTTP_MAX_WORKERS 4
+#define HTTP_MAX_WORKERS 8
 #define HTTP_HEADER_LIMIT (16 * 1024)
-#define HTTP_COPY_SIZE (32 * 1024)
+#define HTTP_COPY_SIZE (64 * 1024)
 #define HTTP_TIMEOUT_SEC 300
-#define HTTP_ACCEPT_POLL_MS 400
+#define HTTP_KEEPALIVE_TIMEOUT_SEC 5
+#define HTTP_MAX_REQUESTS_PER_CONN 64
+#define LIBRARY_INDEX_MAX_BYTES (16 * 1024 * 1024)
+#define LIBRARY_INDEX_DIR ".fiio-disc-host"
+#define LIBRARY_INDEX_FILE ".fiio-disc-host/library.json"
 
 struct http_server {
     int listen_fd;
+    int wake_pipe[2];
     volatile bool stopping;
     pthread_t accept_thread;
     pthread_mutex_t lock;
     int workers;
     char root[PATH_MAX];
+    /* In-memory diagnostics counters (no disk writes). */
+    uint64_t requests_total;
+    uint64_t keepalive_reused;
+    uint64_t bytes_sent;
+    uint64_t gzip_served;
+    uint64_t not_modified;
+    uint64_t manifest_requests;
+    uint64_t status_requests;
 };
+
+static void note_request(struct http_server *server, bool reused)
+{
+    if (!server)
+        return;
+    pthread_mutex_lock(&server->lock);
+    ++server->requests_total;
+    if (reused)
+        ++server->keepalive_reused;
+    pthread_mutex_unlock(&server->lock);
+}
+
+static void note_response(struct http_server *server, uint64_t bytes,
+                          bool gzip, bool was_304, bool is_manifest, bool is_status)
+{
+    if (!server)
+        return;
+    pthread_mutex_lock(&server->lock);
+    server->bytes_sent += bytes;
+    if (gzip)
+        ++server->gzip_served;
+    if (was_304)
+        ++server->not_modified;
+    if (is_manifest)
+        ++server->manifest_requests;
+    if (is_status)
+        ++server->status_requests;
+    pthread_mutex_unlock(&server->lock);
+}
 
 /* ------------------------------------------------------------------ */
 /* Socket helpers                                                      */
 /* ------------------------------------------------------------------ */
 
-static void set_timeouts(int fd)
+static void set_timeouts_sec(int fd, int recv_sec, int send_sec)
 {
-    struct timeval timeout = {.tv_sec = HTTP_TIMEOUT_SEC, .tv_usec = 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    struct timeval rcv = {.tv_sec = recv_sec, .tv_usec = 0};
+    struct timeval snd = {.tv_sec = send_sec, .tv_usec = 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcv, sizeof(rcv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &snd, sizeof(snd));
 }
 
 /* Sends as much as possible; returns the number of bytes written or -1. */
@@ -255,26 +303,55 @@ static const char *content_type(const char *path)
 /* Requests and responses                                              */
 /* ------------------------------------------------------------------ */
 
-static void send_status(int fd, int status, const char *reason, const char *content_type_header,
-                        long long length, const char *extra_headers)
+static void send_status_conn(int fd, int status, const char *reason,
+                             const char *content_type_header, long long length,
+                             const char *extra_headers, bool keep_alive)
 {
-    char head[768];
-    int written = snprintf(head, sizeof(head),
+    char head[1024];
+    const char *conn_hdr = keep_alive
+        ? "Connection: keep-alive\r\nKeep-Alive: timeout=5, max=64\r\n"
+        : "Connection: close\r\n";
+    int written;
+    if (status == 304 || status == 204) {
+        if (content_type_header && content_type_header[0]) {
+            written = snprintf(head, sizeof(head),
+                               "HTTP/1.1 %d %s\r\n"
+                               "Server: FiiO-Disc-Host/%s\r\n"
+                               "Content-Type: %s\r\n"
+                               "%s"
+                               "%s"
+                               "\r\n",
+                               status, reason, APP_VERSION, content_type_header,
+                               conn_hdr, extra_headers ? extra_headers : "");
+        } else {
+            written = snprintf(head, sizeof(head),
+                               "HTTP/1.1 %d %s\r\n"
+                               "Server: FiiO-Disc-Host/%s\r\n"
+                               "%s"
+                               "%s"
+                               "\r\n",
+                               status, reason, APP_VERSION,
+                               conn_hdr, extra_headers ? extra_headers : "");
+        }
+    } else {
+        written = snprintf(head, sizeof(head),
                            "HTTP/1.1 %d %s\r\n"
                            "Server: FiiO-Disc-Host/%s\r\n"
                            "Content-Type: %s\r\n"
                            "Content-Length: %lld\r\n"
-                           "Connection: close\r\n"
+                           "%s"
                            "%s"
                            "\r\n",
                            status, reason, APP_VERSION,
                            content_type_header ? content_type_header : "",
-                           length, extra_headers ? extra_headers : "");
+                           length, conn_hdr, extra_headers ? extra_headers : "");
+    }
     if (written > 0 && (size_t)written < sizeof(head))
         send_all(fd, head, (size_t)written);
 }
 
-static void send_simple(int fd, int status, const char *reason, const char *message)
+static void send_simple_conn(int fd, int status, const char *reason, const char *message,
+                             bool keep_alive)
 {
     char body[512];
     int written = snprintf(body, sizeof(body),
@@ -286,8 +363,114 @@ static void send_simple(int fd, int status, const char *reason, const char *mess
                            status, status, reason, message);
     if (written <= 0)
         return;
-    send_status(fd, status, reason, "text/html; charset=utf-8", (long long)written, NULL);
+    send_status_conn(fd, status, reason, "text/html; charset=utf-8", (long long)written,
+                     NULL, keep_alive);
     send_all(fd, body, (size_t)written);
+}
+
+static void send_simple(int fd, int status, const char *reason, const char *message)
+{
+    send_simple_conn(fd, status, reason, message, false);
+}
+
+static bool header_contains_token(const char *value, const char *token)
+{
+    if (!value || !token)
+        return false;
+    size_t tlen = strlen(token);
+    const char *p = value;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',')
+            ++p;
+        const char *start = p;
+        while (*p && *p != ',' && *p != ';')
+            ++p;
+        const char *end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t'))
+            --end;
+        if ((size_t)(end - start) == tlen && strncasecmp(start, token, tlen) == 0) {
+            /* Skip explicit q=0 rejection (e.g. gzip;q=0). */
+            if (*p == ';') {
+                const char *q = strstr(p, "q=");
+                const char *comma = strchr(p, ',');
+                if (q && (!comma || q < comma)) {
+                    double qval = strtod(q + 2, NULL);
+                    if (qval <= 0.0)
+                        goto skip_params;
+                }
+            }
+            return true;
+        }
+    skip_params:
+        while (*p && *p != ',')
+            ++p;
+    }
+    return false;
+}
+
+static bool should_keep_alive(const char *version, const char *conn_header, int req_count)
+{
+    if (req_count + 1 >= HTTP_MAX_REQUESTS_PER_CONN)
+        return false;
+    if (conn_header && conn_header[0]) {
+        if (header_contains_token(conn_header, "close"))
+            return false;
+        if (header_contains_token(conn_header, "keep-alive"))
+            return true;
+    }
+    return strcasecmp(version, "HTTP/1.1") == 0;
+}
+
+static void make_file_etag(const struct stat *info, char *out, size_t out_size)
+{
+    snprintf(out, out_size, "W/\"%llx-%llx\"",
+             (unsigned long long)info->st_size,
+             (unsigned long long)info->st_mtime);
+}
+
+static bool etag_equal_weak(const char *a, const char *b)
+{
+    if (a[0] == 'W' && a[1] == '/')
+        a += 2;
+    if (b[0] == 'W' && b[1] == '/')
+        b += 2;
+    return strcmp(a, b) == 0;
+}
+
+static bool etag_matches(const char *if_none_match, const char *etag)
+{
+    if (!if_none_match || !if_none_match[0] || !etag || !etag[0])
+        return false;
+    const char *p = if_none_match;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',')
+            ++p;
+        if (!*p)
+            break;
+        if (*p == '*')
+            return true;
+        char token[96];
+        size_t len = 0;
+        while (*p && *p != ',' && len + 1 < sizeof(token))
+            token[len++] = *p++;
+        while (len > 0 && (token[len - 1] == ' ' || token[len - 1] == '\t'))
+            --len;
+        token[len] = '\0';
+        if (etag_equal_weak(token, etag))
+            return true;
+    }
+    return false;
+}
+
+static bool is_gzip_compressible_ext(const char *path)
+{
+    const char *dot = strrchr(path, '.');
+    if (!dot)
+        return false;
+    return strcasecmp(dot, ".html") == 0 || strcasecmp(dot, ".htm") == 0 ||
+           strcasecmp(dot, ".js") == 0 || strcasecmp(dot, ".mjs") == 0 ||
+           strcasecmp(dot, ".css") == 0 || strcasecmp(dot, ".svg") == 0 ||
+           strcasecmp(dot, ".json") == 0;
 }
 
 /* Percent-decodes target into out; false when out is too small. */
@@ -1232,27 +1415,150 @@ static void handle_zip(int fd, const char *root, const char *query, bool head_on
 /* File transfer                                                       */
 /* ------------------------------------------------------------------ */
 
-static void serve_file(int fd, const char *full_path, const char *range, bool head_only,
-                       const char *extra_headers)
+static bool send_file_range(int fd, int file, off_t start, long long length,
+                            uint64_t *sent_out)
+{
+    long long remaining = length;
+    off_t offset = start;
+    uint64_t sent_total = 0;
+
+#ifndef _WIN32
+    /* Zero-copy sendfile() on Linux; falls back cleanly to read/send. */
+    while (remaining > 0) {
+        size_t want = remaining > HTTP_COPY_SIZE ? HTTP_COPY_SIZE : (size_t)remaining;
+        ssize_t sent = sendfile(fd, file, &offset, want);
+        if (sent > 0) {
+            transfer_stats_add_download((uint64_t)sent);
+            sent_total += (uint64_t)sent;
+            remaining -= sent;
+            continue;
+        }
+        if (sent < 0 && errno == EINTR)
+            continue;
+        if (sent < 0 && (errno == EINVAL || errno == ENOSYS) && sent_total == 0)
+            break; /* fall through to read/send */
+        if (sent_out)
+            *sent_out = sent_total;
+        return false;
+    }
+    if (remaining == 0) {
+        if (sent_out)
+            *sent_out = sent_total;
+        return true;
+    }
+#endif
+
+    if (offset && lseek(file, offset, SEEK_SET) == (off_t)-1) {
+        if (sent_out)
+            *sent_out = sent_total;
+        return false;
+    }
+    char *chunk = malloc(HTTP_COPY_SIZE);
+    if (!chunk) {
+        if (sent_out)
+            *sent_out = sent_total;
+        return false;
+    }
+    bool ok = true;
+    while (remaining > 0) {
+        size_t want = remaining > HTTP_COPY_SIZE ? HTTP_COPY_SIZE : (size_t)remaining;
+        ssize_t got = read(file, chunk, want);
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            ok = false;
+            break;
+        }
+        if (got == 0) {
+            ok = false;
+            break;
+        }
+        if (send_all(fd, chunk, (size_t)got) < 0) {
+            ok = false;
+            break;
+        }
+        transfer_stats_add_download((uint64_t)got);
+        sent_total += (uint64_t)got;
+        remaining -= got;
+    }
+    free(chunk);
+    if (sent_out)
+        *sent_out = sent_total;
+    return ok;
+}
+
+typedef struct {
+    const char *range;
+    const char *if_none_match;
+    const char *extra_headers;
+    const char *cache_control;
+    bool head_only;
+    bool keep_alive;
+    bool allow_gzip;
+    bool client_accepts_gzip;
+} serve_opts_t;
+
+static bool serve_file_ex(struct http_server *server, int fd, const char *full_path,
+                          const serve_opts_t *opts)
 {
     struct stat info;
     if (stat(full_path, &info) != 0 || !S_ISREG(info.st_mode)) {
-        send_simple(fd, 404, "Not Found", "File not found.");
-        return;
-    }
-    int file = open(full_path, O_RDONLY | O_CLOEXEC);
-    if (file < 0) {
-        send_simple(fd, 403, "Forbidden", "Cannot open this file.");
-        return;
+        send_simple_conn(fd, 404, "Not Found", "File not found.", opts->keep_alive);
+        return opts->keep_alive;
     }
 
-    long long total = (long long)info.st_size;
+    char etag[64];
+    make_file_etag(&info, etag, sizeof(etag));
+    const char *cache_ctl = opts->cache_control ? opts->cache_control : "private, no-cache";
+    const char *tail = opts->extra_headers ? opts->extra_headers : "";
+
+    /* Conditional GET revalidation (only for full requests, not Range). */
+    if ((!opts->range || !opts->range[0]) && etag_matches(opts->if_none_match, etag)) {
+        char extra[512];
+        snprintf(extra, sizeof(extra), "ETag: %s\r\nCache-Control: %s\r\n%s",
+                 etag, cache_ctl, tail);
+        send_status_conn(fd, 304, "Not Modified", NULL, 0, extra, opts->keep_alive);
+        note_response(server, 0, false, true, false, false);
+        return opts->keep_alive;
+    }
+
+    /* Serve pre-compressed .gz asset when available and client accepts gzip. */
+    char gz_path[PATH_MAX + 4];
+    const char *open_path = full_path;
+    struct stat serve_info = info;
+    bool using_gzip = false;
+    if (opts->allow_gzip && opts->client_accepts_gzip &&
+        (!opts->range || !opts->range[0]) && is_gzip_compressible_ext(full_path)) {
+        if (snprintf(gz_path, sizeof(gz_path), "%s.gz", full_path) < (int)sizeof(gz_path)) {
+            struct stat gz_info;
+            if (stat(gz_path, &gz_info) == 0 && S_ISREG(gz_info.st_mode) &&
+                gz_info.st_size < info.st_size) {
+                open_path = gz_path;
+                serve_info = gz_info;
+                using_gzip = true;
+            }
+        }
+    }
+
+    int file = open(open_path, O_RDONLY | O_CLOEXEC);
+    if (file < 0 && using_gzip) {
+        using_gzip = false;
+        open_path = full_path;
+        serve_info = info;
+        file = open(open_path, O_RDONLY | O_CLOEXEC);
+    }
+    if (file < 0) {
+        send_simple_conn(fd, 403, "Forbidden", "Cannot open this file.", opts->keep_alive);
+        return opts->keep_alive;
+    }
+
+    long long total = (long long)serve_info.st_size;
     long long start = 0;
     long long end = total - 1;
     bool partial = false;
     bool unsatisfiable = false;
-    if (range && strncasecmp(range, "bytes=", 6) == 0) {
-        const char *spec = range + 6;
+    if (!using_gzip && opts->range && strncasecmp(opts->range, "bytes=", 6) == 0) {
+        const char *spec = opts->range + 6;
         const char *dash = strchr(spec, '-');
         if (dash) {
             long long from = dash == spec ? 0 : strtoll(spec, NULL, 10);
@@ -1272,86 +1578,80 @@ static void serve_file(int fd, const char *full_path, const char *range, bool he
     }
 
     if (unsatisfiable) {
+        close(file);
         char range_header[128];
         snprintf(range_header, sizeof(range_header), "Content-Range: bytes */%lld\r\n", total);
-        send_status(fd, 416, "Range Not Satisfiable", "text/plain", 0, range_header);
-        return;
+        send_status_conn(fd, 416, "Range Not Satisfiable", "text/plain", 0, range_header,
+                         opts->keep_alive);
+        return opts->keep_alive;
     }
 
-    char extra[192];
-    const char *tail = extra_headers ? extra_headers : "";
+    char extra[640];
+    const char *gz_hdr = using_gzip ? "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n" : "";
     if (partial) {
-        snprintf(extra, sizeof(extra), "Content-Range: bytes %lld-%lld/%lld\r\n%s",
-                 start, end, total, tail);
-        send_status(fd, 206, "Partial Content", content_type(full_path), end - start + 1,
-                    extra);
+        snprintf(extra, sizeof(extra),
+                 "Content-Range: bytes %lld-%lld/%lld\r\nETag: %s\r\nCache-Control: %s\r\n%s%s",
+                 start, end, total, etag, cache_ctl, gz_hdr, tail);
+        send_status_conn(fd, 206, "Partial Content", content_type(full_path), end - start + 1,
+                         extra, opts->keep_alive);
     } else {
-        snprintf(extra, sizeof(extra), "Accept-Ranges: bytes\r\n%s", tail);
-        send_status(fd, 200, "OK", content_type(full_path), total, extra);
+        snprintf(extra, sizeof(extra),
+                 "Accept-Ranges: bytes\r\nETag: %s\r\nCache-Control: %s\r\n%s%s",
+                 etag, cache_ctl, gz_hdr, tail);
+        send_status_conn(fd, 200, "OK", content_type(full_path), total, extra, opts->keep_alive);
     }
 
-    if (!head_only) {
-        if (start && lseek(file, start, SEEK_SET) == (off_t)-1)
-            goto close_file;
-        long long remaining = end - start + 1;
-        char *chunk = malloc(HTTP_COPY_SIZE);
-        if (!chunk)
-            goto close_file;
-        while (remaining > 0) {
-            size_t want = remaining > HTTP_COPY_SIZE ? HTTP_COPY_SIZE : (size_t)remaining;
-            ssize_t got = read(file, chunk, want);
-            if (got < 0) {
-                if (errno == EINTR)
-                    continue;
-                break;
-            }
-            if (got == 0)
-                break;
-            if (send_all(fd, chunk, (size_t)got) < 0)
-                break;
-            transfer_stats_add_download((uint64_t)got);
-            remaining -= got;
-        }
-        free(chunk);
-    }
+    bool ok = true;
+    uint64_t sent_bytes = 0;
+    if (!opts->head_only && total > 0)
+        ok = send_file_range(fd, file, (off_t)start, end - start + 1, &sent_bytes);
 
-close_file:
     close(file);
+    note_response(server, sent_bytes, using_gzip, false, false, false);
+    return ok && opts->keep_alive;
 }
 
 /* Uploads the request body into full_path. The data lands in a ".part"
  * file first and is renamed into place so readers never see a half file.
  * "buffered"/"buffered_length" are body bytes that already arrived together
- * with the request headers and must be written before reading the socket. */
-static void handle_put(int fd, const char *full_path, long long body_length,
-                       const char *buffered, size_t buffered_length)
+ * with the request headers and must be written before reading the socket.
+ * Returns true if the connection framing is clean and can stay alive. */
+static bool handle_put(int fd, const char *full_path, long long body_length,
+                       const char *buffered, size_t buffered_length,
+                       size_t *consumed_from_buffered, bool keep_alive,
+                       bool *modified_out)
 {
+    if (modified_out)
+        *modified_out = false;
+    if (consumed_from_buffered)
+        *consumed_from_buffered = 0;
     if (body_length < 0) {
-        send_simple(fd, 411, "Length Required", "Send a Content-Length header.");
-        return;
+        send_simple_conn(fd, 411, "Length Required", "Send a Content-Length header.", false);
+        return false;
     }
     char part_path[PATH_MAX + 8];
     if (snprintf(part_path, sizeof(part_path), "%s.part", full_path) >= (int)sizeof(part_path)) {
-        send_simple(fd, 400, "Bad Request", "Path too long.");
-        return;
+        send_simple_conn(fd, 400, "Bad Request", "Path too long.", false);
+        return false;
     }
     struct stat info;
     bool existed = stat(full_path, &info) == 0 && S_ISREG(info.st_mode);
 
     char *chunk = malloc(HTTP_COPY_SIZE);
     if (!chunk) {
-        send_simple(fd, 500, "Internal Server Error", "Out of memory.");
-        return;
+        send_simple_conn(fd, 500, "Internal Server Error", "Out of memory.", false);
+        return false;
     }
     int file = open(part_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (file < 0) {
         free(chunk);
-        send_simple(fd, 403, "Forbidden", "Cannot create this file.");
-        return;
+        send_simple_conn(fd, 403, "Forbidden", "Cannot create this file.", false);
+        return false;
     }
 
     long long remaining = body_length;
     size_t buffered_left = buffered_length;
+    size_t consumed = 0;
     bool failed = false;
     while (remaining > 0) {
         size_t want = remaining > HTTP_COPY_SIZE ? HTTP_COPY_SIZE : (size_t)remaining;
@@ -1361,6 +1661,7 @@ static void handle_put(int fd, const char *full_path, long long body_length,
             memcpy(chunk, buffered, take);
             buffered += take;
             buffered_left -= take;
+            consumed += take;
             got = (ssize_t)take;
         } else {
             got = recv(fd, chunk, want, 0);
@@ -1383,204 +1684,245 @@ static void handle_put(int fd, const char *full_path, long long body_length,
     }
     close(file);
     free(chunk);
+    if (consumed_from_buffered)
+        *consumed_from_buffered = consumed;
 
     if (failed || remaining > 0) {
         unlink(part_path);
-        send_simple(fd, 400, "Bad Request", "Upload was interrupted.");
-        return;
+        send_simple_conn(fd, 400, "Bad Request", "Upload was interrupted.", false);
+        return false;
     }
     if (rename(part_path, full_path) != 0) {
         unlink(part_path);
-        send_simple(fd, 500, "Internal Server Error", "Cannot finish the upload.");
-        return;
+        send_simple_conn(fd, 500, "Internal Server Error", "Cannot finish the upload.", false);
+        return false;
     }
+    if (modified_out)
+        *modified_out = true;
     if (!existed)
-        send_status(fd, 201, "Created", NULL, 0, NULL);
+        send_status_conn(fd, 201, "Created", NULL, 0, NULL, keep_alive);
     else
-        send_status(fd, 204, "No Content", NULL, 0, NULL);
+        send_status_conn(fd, 204, "No Content", NULL, 0, NULL, keep_alive);
+    return keep_alive;
 }
 
 /* ------------------------------------------------------------------ */
-/* Connection handling                                                 */
+/* Web player manifest, library status, shared index & metrics         */
 /* ------------------------------------------------------------------ */
 
-/* Reads and answers one request. Never closes fd; the caller owns it. */
-/* ------------------------------------------------------------------ */
-/* Web player manifest                                                 */
-/* ------------------------------------------------------------------ */
-
-/* One recursive JSON listing of the share for the web player's in-browser
- * library scan: name, virtual path, kind, size and mtime of every entry.
- * Dot files and the Windows recycle bin are skipped; the walk stops at
- * MANIFEST_LIMIT entries and reports truncation instead of lying. */
-#define MANIFEST_LIMIT 20000
-#define MANIFEST_MAX_DEPTH 24
-
-static void buffer_json_escaped(text_buffer *html, const char *s)
+static bool query_has_flag(const char *query, const char *name)
 {
-    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
-        if (*p == '"' || *p == '\\')
-            buffer_printf(html, "\\%c", *p);
-        else if (*p < 0x20)
-            buffer_printf(html, "\\u%04X", *p);
-        else
-            buffer_append(html, (const char *)p, 1);
-    }
-}
-
-static void manifest_walk(text_buffer *html, const char *full_dir, const char *vdir,
-                          int depth, size_t *count, bool *truncated)
-{
-    DIR *dir = opendir(full_dir);
-    if (!dir)
-        return;
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL) {
-        if (*truncated)
-            break;
-        if (entry->d_name[0] == '.' ||
-            strcmp(entry->d_name, "System Volume Information") == 0)
-            continue;
-        char full[PATH_MAX];
-        char vpath[PATH_MAX];
-        if (snprintf(full, sizeof(full), "%s/%s", full_dir, entry->d_name) >=
-                (int)sizeof(full) ||
-            snprintf(vpath, sizeof(vpath), "%s/%s", vdir, entry->d_name) >=
-                (int)sizeof(vpath))
-            continue;
-        struct stat info;
-        if (stat(full, &info) != 0)
-            continue;
-        if (*count >= MANIFEST_LIMIT) {
-            *truncated = true;
-            break;
+    if (!query || !name)
+        return false;
+    size_t nlen = strlen(name);
+    const char *p = query;
+    while (*p) {
+        if (strncmp(p, name, nlen) == 0 &&
+            (p[nlen] == '=' || p[nlen] == '&' || p[nlen] == '\0')) {
+            if (p[nlen] != '=')
+                return true;
+            return p[nlen + 1] == '1' || p[nlen + 1] == 't' || p[nlen + 1] == 'y';
         }
-        ++*count;
-        buffer_string(html, *count > 1 ? ",{" : "{");
-        buffer_string(html, "\"name\":\"");
-        buffer_json_escaped(html, entry->d_name);
-        buffer_string(html, "\",\"path\":\"");
-        buffer_json_escaped(html, vpath);
-        buffer_string(html, "\"");
-        buffer_printf(html, ",\"is_dir\":%d,\"size\":%lld,\"mtime\":%lld",
-                      S_ISDIR(info.st_mode) ? 1 : 0, (long long)info.st_size,
-                      (long long)info.st_mtime);
-        buffer_string(html, "}");
-        if (S_ISDIR(info.st_mode) && depth + 1 < MANIFEST_MAX_DEPTH)
-            manifest_walk(html, full, vpath, depth + 1, count, truncated);
+        const char *amp = strchr(p, '&');
+        if (!amp)
+            break;
+        p = amp + 1;
     }
-    closedir(dir);
+    return false;
 }
 
-static void handle_manifest(int fd, const char *root, bool head_only)
+static bool handle_manifest(struct http_server *server, int fd, const char *root,
+                            const char *query, const char *if_none_match,
+                            bool head_only, bool keep_alive)
 {
-    text_buffer entries = {0};
-    text_buffer html = {0};
-    size_t count = 0;
-    bool truncated = false;
-    manifest_walk(&entries, root, "", 0, &count, &truncated);
-    buffer_string(&html, "{\"root\":\"/\",\"truncated\":");
-    buffer_string(&html, truncated ? "true" : "false");
-    buffer_string(&html, ",\"entries\":[");
-    if (entries.data)
-        buffer_append(&html, entries.data, entries.length);
-    buffer_string(&html, "]}");
-    char head[320];
-    int written = snprintf(head, sizeof(head),
-                           "HTTP/1.1 200 OK\r\n"
-                           "Server: FiiO-Disc-Host/%s\r\n"
-                           "Content-Type: application/json\r\n"
-                           "Content-Length: %zu\r\n"
-                           "Cache-Control: no-store\r\n"
-                           "Connection: close\r\n\r\n",
-                           APP_VERSION, html.length);
-    if (written > 0 && (size_t)written < sizeof(head)) {
-        send_all(fd, head, (size_t)written);
-        if (!head_only && html.data)
-            send_all(fd, html.data, html.length);
+    bool force = query_has_flag(query, "refresh");
+    manifest_snapshot_t *snap = manifest_cache_get(root, force);
+    if (!snap) {
+        send_simple_conn(fd, 500, "Internal Server Error", "Cannot build manifest.", keep_alive);
+        return keep_alive;
     }
-    free(html.data);
-    free(entries.data);
-}
 
-static void handle_connection(int fd, const char *root)
-{
-    set_timeouts(fd);
+    char extra[192];
+    snprintf(extra, sizeof(extra), "ETag: %s\r\nCache-Control: no-cache\r\n", snap->etag);
 
-    char *headers = malloc(HTTP_HEADER_LIMIT + 1);
-    if (!headers) {
-        send_simple(fd, 500, "Internal Server Error", "Out of memory.");
-        return;
+    if (!force && etag_matches(if_none_match, snap->etag)) {
+        send_status_conn(fd, 304, "Not Modified", NULL, 0, extra, keep_alive);
+        note_response(server, 0, false, true, true, false);
+        manifest_snapshot_release(snap);
+        return keep_alive;
     }
-    size_t used = 0;
-    bool complete = false;
-    while (used + 1 < HTTP_HEADER_LIMIT) {
-        ssize_t got = recv(fd, headers + used, HTTP_HEADER_LIMIT - used, 0);
-        if (got < 0) {
-            if (errno == EINTR)
-                continue;
-            break;
-        }
-        if (got == 0)
-            break;
-        used += (size_t)got;
-        headers[used] = '\0';
-        if (strstr(headers, "\r\n\r\n")) {
-            complete = true;
-            break;
+
+    send_status_conn(fd, 200, "OK", "application/json", (long long)snap->length, extra,
+                     keep_alive);
+    bool ok = true;
+    uint64_t sent = 0;
+    if (!head_only && snap->data && snap->length > 0) {
+        if (send_all(fd, snap->data, snap->length) < 0)
+            ok = false;
+        else {
+            sent = (uint64_t)snap->length;
+            transfer_stats_add_download(sent);
         }
     }
-    if (!complete) {
-        free(headers);
-        return;
-    }
+    note_response(server, sent, false, false, true, false);
+    manifest_snapshot_release(snap);
+    return ok && keep_alive;
+}
 
-    /* Terminate the header block; the request line and the headers live in
-     * [headers, body_start), any body bytes that arrived in the same segment
-     * stay in [body_start + 4, headers + used). */
-    char *body_start = strstr(headers, "\r\n\r\n");
-    *body_start = '\0';
-    char *request_headers = strstr(headers, "\r\n");
-    request_headers = request_headers ? request_headers + 2 : headers;
-    const char *buffered_body = body_start + 4;
-    size_t buffered_body_length = used - (size_t)(body_start - headers) - 4;
+static bool handle_library_status(struct http_server *server, int fd, const char *root,
+                                  bool head_only, bool keep_alive)
+{
+    manifest_status_t st;
+    manifest_cache_status(root, &st);
+    char body[512];
+    int len = snprintf(body, sizeof(body),
+                       "{\"deviceId\":\"%s\",\"cardId\":\"%s\",\"revision\":\"%llu\","
+                       "\"etag\":%s%s%s,\"tracks\":%zu,\"entries\":%zu,"
+                       "\"truncated\":%s,\"cached\":%s,\"dirty\":%s,\"scanning\":%s}",
+                       st.device_id, st.card_id, (unsigned long long)st.revision,
+                       st.etag[0] ? "" : "\"", st.etag[0] ? st.etag : "", st.etag[0] ? "" : "\"",
+                       st.track_count, st.entry_count,
+                       st.truncated ? "true" : "false",
+                       st.cached ? "true" : "false",
+                       st.dirty ? "true" : "false",
+                       st.building ? "true" : "false");
+    if (len < 0)
+        len = 0;
+    send_status_conn(fd, 200, "OK", "application/json", (long long)len,
+                     "Cache-Control: no-store\r\n", keep_alive);
+    if (!head_only && len > 0) {
+        if (send_all(fd, body, (size_t)len) < 0)
+            return false;
+    }
+    note_response(server, (uint64_t)len, false, false, false, true);
+    return keep_alive;
+}
+
+static bool handle_metrics(struct http_server *server, int fd, const char *root,
+                           bool head_only, bool keep_alive)
+{
+    manifest_status_t st;
+    manifest_cache_status(root, &st);
+    uint64_t reqs, reused, bytes, gz, nm, mreq, sreq;
+    int workers;
+    pthread_mutex_lock(&server->lock);
+    reqs = server->requests_total;
+    reused = server->keepalive_reused;
+    bytes = server->bytes_sent;
+    gz = server->gzip_served;
+    nm = server->not_modified;
+    mreq = server->manifest_requests;
+    sreq = server->status_requests;
+    workers = server->workers;
+    pthread_mutex_unlock(&server->lock);
+
+    char body[768];
+    int len = snprintf(body, sizeof(body),
+                       "{\"requests\":%llu,\"keepAliveReused\":%llu,\"bytesSent\":%llu,"
+                       "\"gzipServed\":%llu,\"notModified\":%llu,"
+                       "\"manifestRequests\":%llu,\"statusRequests\":%llu,"
+                       "\"manifestHits\":%llu,\"manifestMisses\":%llu,"
+                       "\"manifestBuildMs\":%llu,\"activeWorkers\":%d,"
+                       "\"powerState\":\"%s\",\"powerMode\":%d,"
+                       "\"loopIterations\":%llu,\"wakeups\":%llu}",
+                       (unsigned long long)reqs, (unsigned long long)reused,
+                       (unsigned long long)bytes, (unsigned long long)gz,
+                       (unsigned long long)nm, (unsigned long long)mreq,
+                       (unsigned long long)sreq,
+                       (unsigned long long)st.cache_hits,
+                       (unsigned long long)st.cache_misses,
+                       (unsigned long long)st.last_build_ms,
+                       workers,
+                       power_manager_state_name(power_manager_state()),
+                       (int)power_manager_mode(),
+                       (unsigned long long)power_manager_loop_iterations(),
+                       (unsigned long long)power_manager_wakeups());
+    if (len < 0)
+        len = 0;
+    send_status_conn(fd, 200, "OK", "application/json", (long long)len,
+                     "Cache-Control: no-store\r\n", keep_alive);
+    if (!head_only && len > 0) {
+        if (send_all(fd, body, (size_t)len) < 0)
+            return false;
+    }
+    return keep_alive;
+}
+
+static bool handle_library_index_put(int fd, const char *root, long long body_length,
+                                     const char *buffered, size_t buffered_length,
+                                     size_t *consumed_from_buffered, bool keep_alive)
+{
+    if (consumed_from_buffered)
+        *consumed_from_buffered = 0;
+    if (body_length < 0 || body_length > LIBRARY_INDEX_MAX_BYTES) {
+        send_simple_conn(fd, body_length < 0 ? 411 : 413,
+                         body_length < 0 ? "Length Required" : "Payload Too Large",
+                         "Library index exceeds limit or missing Content-Length.", false);
+        return false;
+    }
+    char dir_path[PATH_MAX];
+    char idx_path[PATH_MAX];
+    if (snprintf(dir_path, sizeof(dir_path), "%s/%s", root, LIBRARY_INDEX_DIR) >= (int)sizeof(dir_path) ||
+        snprintf(idx_path, sizeof(idx_path), "%s/%s", root, LIBRARY_INDEX_FILE) >= (int)sizeof(idx_path)) {
+        send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", false);
+        return false;
+    }
+    mkdir(dir_path, 0755);
+    bool dummy = false;
+    return handle_put(fd, idx_path, body_length, buffered, buffered_length,
+                      consumed_from_buffered, keep_alive, &dummy);
+}
+
+/* Handles one request parsed from headers/request_headers.
+ * Returns true if the connection should stay open for another request. */
+static bool handle_request(struct http_server *server, int fd, const char *root,
+                           char *headers, char *request_headers,
+                           const char *buffered_body, size_t buffered_body_length,
+                           size_t *consumed_body, int req_count)
+{
+    if (consumed_body)
+        *consumed_body = 0;
 
     char method[16] = {0};
     char target[1024] = {0};
     char version[16] = {0};
     if (sscanf(headers, "%15s %1023s %15s", method, target, version) != 3) {
-        free(headers);
-        send_simple(fd, 400, "Bad Request", "Malformed request line.");
-        return;
+        send_simple_conn(fd, 400, "Bad Request", "Malformed request line.", false);
+        return false;
     }
-    (void)version;
 
     char content_length[32] = {0};
     char range[128] = {0};
+    char conn_header[64] = {0};
+    char accept_encoding[128] = {0};
+    char if_none_match[192] = {0};
     header_value(request_headers, "Content-Length", content_length, sizeof(content_length));
     header_value(request_headers, "Range", range, sizeof(range));
+    header_value(request_headers, "Connection", conn_header, sizeof(conn_header));
+    header_value(request_headers, "Accept-Encoding", accept_encoding, sizeof(accept_encoding));
+    header_value(request_headers, "If-None-Match", if_none_match, sizeof(if_none_match));
+
+    bool keep_alive = !server->stopping && should_keep_alive(version, conn_header, req_count);
+    bool accept_gz = header_contains_token(accept_encoding, "gzip");
 
     bool method_known =
         strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 ||
         strcmp(method, "PUT") == 0 || strcmp(method, "DELETE") == 0 ||
         strcmp(method, "MKCOL") == 0 || strcmp(method, "OPTIONS") == 0;
     if (!method_known) {
-        free(headers);
-        send_status(fd, 405, "Method Not Allowed", "text/plain", 0,
-                    "Allow: GET, HEAD, PUT, DELETE, MKCOL, OPTIONS\r\n");
-        return;
+        send_status_conn(fd, 405, "Method Not Allowed", "text/plain", 0,
+                         "Allow: GET, HEAD, PUT, DELETE, MKCOL, OPTIONS\r\n", keep_alive);
+        return keep_alive;
     }
     if (strcmp(method, "OPTIONS") == 0) {
-        free(headers);
-        send_status(fd, 200, "OK", "text/plain", 0,
-                    "Allow: GET, HEAD, PUT, DELETE, MKCOL, OPTIONS\r\n");
-        return;
+        send_status_conn(fd, 200, "OK", "text/plain", 0,
+                         "Allow: GET, HEAD, PUT, DELETE, MKCOL, OPTIONS\r\n", keep_alive);
+        return keep_alive;
     }
 
     if (target[0] != '/') {
-        free(headers);
-        send_simple(fd, 400, "Bad Request", "Use an absolute URL path.");
-        return;
+        send_simple_conn(fd, 400, "Bad Request", "Use an absolute URL path.", false);
+        return false;
     }
     const char *query = NULL;
     char *mark = strpbrk(target, "?#");
@@ -1592,18 +1934,14 @@ static void handle_connection(int fd, const char *root)
     }
     char vpath[PATH_MAX];
     if (!url_decode(target, vpath, sizeof(vpath))) {
-        free(headers);
-        send_simple(fd, 400, "Bad Request", "Path too long.");
-        return;
+        send_simple_conn(fd, 400, "Bad Request", "Path too long.", keep_alive);
+        return keep_alive;
     }
 
-    /* The gateway socket cannot carry Basic auth (browsers do not attach it
-     * to WebSocket handshakes). It only answers the connect handshake and
-     * exposes no card data, so it stays open like the LAN reference does. */
+    /* WebSocket upgrade takes over the socket and closes on exit. */
     if (strcmp(vpath, "/api/websocket") == 0) {
         ws_handle_upgrade(fd, request_headers);
-        free(headers);
-        return;
+        return false;
     }
 
     /* With an access password set, every request needs HTTP Basic auth. */
@@ -1611,54 +1949,91 @@ static void handle_connection(int fd, const char *root)
         char authorization[256] = {0};
         header_value(request_headers, "Authorization", authorization, sizeof(authorization));
         if (!basic_auth_ok(authorization)) {
-            free(headers);
-            send_status(fd, 401, "Unauthorized", "text/plain", 0,
-                        "WWW-Authenticate: Basic realm=\"FiiO Host\"\r\n");
-            return;
+            send_status_conn(fd, 401, "Unauthorized", "text/plain", 0,
+                             "WWW-Authenticate: Basic realm=\"FiiO Host\"\r\n", keep_alive);
+            return keep_alive;
         }
     }
 
     if (strcmp(vpath, "/__zip") == 0) {
-        if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0)
+        if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
             handle_zip(fd, root, query, strcmp(method, "HEAD") == 0);
-        else {
-            free(headers);
-            send_simple(fd, 405, "Method Not Allowed", "Use GET.");
+            return false; /* streaming ZIP has no Content-Length */
         }
-        free(headers);
-        return;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
     }
 
-    /* The Disc Player web UI ships in the package's web/ folder and is
-     * served at the root; the classic file browser and every card operation
-     * (listing, GET, PUT, DELETE, MKCOL) live under /files. */
+    bool is_get_or_head = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
+    bool head_only = strcmp(method, "HEAD") == 0;
+
     if (strcmp(vpath, "/") == 0 || strcmp(vpath, "/index.html") == 0) {
-        if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
+        if (is_get_or_head) {
             char web_index[PATH_MAX];
             snprintf(web_index, sizeof(web_index), "%s/index.html", WEB_ROOT);
-            /* The marker the page reads to enable card mode: only this app
-             * serves the web UI together with /api/manifest, so it stamps
-             * its SPA shell. A fetch of "/" always succeeds, unlike a probe
-             * of a route foreign backends do not have. */
-            serve_file(fd, web_index, range, strcmp(method, "HEAD") == 0,
-                       "Cache-Control: no-store\r\n"
-                       "X-Fio-Disc-Host: 1\r\n");
-        } else {
-            free(headers);
-            send_simple(fd, 405, "Method Not Allowed", "Use GET.");
+            serve_opts_t opts = {
+                .range = range,
+                .if_none_match = if_none_match,
+                .extra_headers = "X-Fio-Disc-Host: 1\r\n",
+                .cache_control = "no-cache",
+                .head_only = head_only,
+                .keep_alive = keep_alive,
+                .allow_gzip = true,
+                .client_accepts_gzip = accept_gz,
+            };
+            return serve_file_ex(server, fd, web_index, &opts);
         }
-        free(headers);
-        return;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
     }
+
     if (strcmp(vpath, "/api/manifest") == 0) {
-        if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0)
-            handle_manifest(fd, root, strcmp(method, "HEAD") == 0);
-        else {
-            free(headers);
-            send_simple(fd, 405, "Method Not Allowed", "Use GET.");
+        if (is_get_or_head)
+            return handle_manifest(server, fd, root, query, if_none_match, head_only, keep_alive);
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/library/status") == 0) {
+        if (is_get_or_head)
+            return handle_library_status(server, fd, root, head_only, keep_alive);
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/library/index") == 0) {
+        if (is_get_or_head) {
+            char idx_path[PATH_MAX];
+            if (snprintf(idx_path, sizeof(idx_path), "%s/%s", root, LIBRARY_INDEX_FILE)
+                    >= (int)sizeof(idx_path)) {
+                send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", keep_alive);
+                return keep_alive;
+            }
+            serve_opts_t opts = {
+                .range = range,
+                .if_none_match = if_none_match,
+                .cache_control = "no-cache",
+                .head_only = head_only,
+                .keep_alive = keep_alive,
+                .allow_gzip = false,
+                .client_accepts_gzip = accept_gz,
+            };
+            return serve_file_ex(server, fd, idx_path, &opts);
         }
-        free(headers);
-        return;
+        if (strcmp(method, "PUT") == 0) {
+            long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
+            return handle_library_index_put(fd, root, body, buffered_body,
+                                            buffered_body_length, consumed_body, keep_alive);
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/metrics") == 0) {
+        if (is_get_or_head)
+            return handle_metrics(server, fd, root, head_only, keep_alive);
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
     }
 
     char share_vpath[PATH_MAX];
@@ -1670,149 +2045,217 @@ static void handle_connection(int fd, const char *root)
         /* Anything else at the root is a static asset of the web UI. */
         char web_full[PATH_MAX];
         if (!pathutil_resolve(WEB_ROOT, vpath, web_full, sizeof(web_full))) {
-            free(headers);
-            send_simple(fd, 403, "Forbidden", "Path outside the web root.");
-            return;
+            send_simple_conn(fd, 403, "Forbidden", "Path outside the web root.", keep_alive);
+            return keep_alive;
         }
-        if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
+        if (is_get_or_head) {
             struct stat web_info;
             if (stat(web_full, &web_info) == 0 && S_ISREG(web_info.st_mode)) {
-                serve_file(fd, web_full, range, strcmp(method, "HEAD") == 0,
-                           "Cache-Control: no-store\r\n");
-                free(headers);
-                return;
+                /* Hashed Vite assets under /assets/ are immutable for 1 year. */
+                const char *cache_ctl = strncmp(vpath, "/assets/", 8) == 0
+                    ? "public, max-age=31536000, immutable"
+                    : "public, max-age=3600";
+                serve_opts_t opts = {
+                    .range = range,
+                    .if_none_match = if_none_match,
+                    .cache_control = cache_ctl,
+                    .head_only = head_only,
+                    .keep_alive = keep_alive,
+                    .allow_gzip = true,
+                    .client_accepts_gzip = accept_gz,
+                };
+                return serve_file_ex(server, fd, web_full, &opts);
             }
         }
-        free(headers);
-        send_simple(fd, 404, "Not Found", "No such file.");
-        return;
+        send_simple_conn(fd, 404, "Not Found", "No such file.", keep_alive);
+        return keep_alive;
     }
 
     char full[PATH_MAX];
-    bool resolved = pathutil_resolve(root, share_vpath, full, sizeof(full));
-    if (!resolved) {
-        free(headers);
-        send_simple(fd, 403, "Forbidden", "Path outside the share.");
-        return;
+    if (!pathutil_resolve(root, share_vpath, full, sizeof(full))) {
+        send_simple_conn(fd, 403, "Forbidden", "Path outside the share.", keep_alive);
+        return keep_alive;
     }
 
-    if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
-        bool head_only = strcmp(method, "HEAD") == 0;
+    if (is_get_or_head) {
         struct stat info;
         if (stat(full, &info) != 0) {
-            free(headers);
-            send_simple(fd, 404, "Not Found", "No such file or folder.");
-            return;
+            send_simple_conn(fd, 404, "Not Found", "No such file or folder.", keep_alive);
+            return keep_alive;
         }
         if (S_ISDIR(info.st_mode)) {
             if (strcmp(vpath, "/files") == 0) {
-                /* Canonical form of the browser root carries the slash. */
-                text_buffer location = {0};
-                buffer_string(&location,
-                              "HTTP/1.1 301 Moved Permanently\r\nLocation: /files/"
-                              "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                if (location.data) {
-                    send_all(fd, location.data, location.length);
-                }
-                free(location.data);
-                free(headers);
-                return;
+                char extra[] = "Location: /files/\r\n";
+                send_status_conn(fd, 301, "Moved Permanently", NULL, 0, extra, keep_alive);
+                return keep_alive;
             }
             size_t length = strlen(vpath);
             if (length && vpath[length - 1] != '/') {
-                /* Redirect to the canonical trailing-slash form so relative
-                 * links inside the listing resolve correctly. */
                 text_buffer location = {0};
-                buffer_string(&location,
-                              "HTTP/1.1 301 Moved Permanently\r\nLocation: /files");
+                buffer_string(&location, "Location: /files");
                 buffer_url_encode(&location, vpath + 6, length - 6);
-                buffer_string(&location, "/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                if (location.data) {
-                    send_all(fd, location.data, location.length);
-                }
+                buffer_string(&location, "/\r\n");
+                if (location.data && !location.failed)
+                    send_status_conn(fd, 301, "Moved Permanently", NULL, 0,
+                                     location.data, keep_alive);
+                else
+                    send_simple_conn(fd, 500, "Internal Server Error", "Out of memory.", false);
                 free(location.data);
-                free(headers);
-                return;
+                return keep_alive;
             }
             text_buffer html = {0};
             render_listing(&html, share_vpath, full);
+            bool ok = true;
             if (html.data && !html.failed) {
-                char head[320];
-                int written = snprintf(head, sizeof(head),
-                                       "HTTP/1.1 200 OK\r\n"
-                                       "Server: FiiO-Disc-Host/%s\r\n"
-                                       "Content-Type: text/html; charset=utf-8\r\n"
-                                       "Content-Length: %zu\r\n"
-                                       "Cache-Control: no-store\r\n"
-                                       "Connection: close\r\n\r\n",
-                                       APP_VERSION, html.length);
-                if (written > 0 && (size_t)written < sizeof(head)) {
-                    send_all(fd, head, (size_t)written);
-                    if (!head_only)
-                        send_all(fd, html.data, html.length);
-                }
+                send_status_conn(fd, 200, "OK", "text/html; charset=utf-8",
+                                 (long long)html.length, "Cache-Control: no-store\r\n",
+                                 keep_alive);
+                if (!head_only && send_all(fd, html.data, html.length) < 0)
+                    ok = false;
+                else
+                    note_response(server, (uint64_t)html.length, false, false, false, false);
             } else {
-                send_simple(fd, 500, "Internal Server Error", "Cannot build the listing.");
+                send_simple_conn(fd, 500, "Internal Server Error",
+                                 "Cannot build the listing.", keep_alive);
             }
             free(html.data);
-            free(headers);
-            return;
+            return ok && keep_alive;
         }
-        free(headers);
-        serve_file(fd, full, range, head_only, NULL);
-        return;
+        serve_opts_t opts = {
+            .range = range,
+            .if_none_match = if_none_match,
+            .cache_control = "private, no-cache",
+            .head_only = head_only,
+            .keep_alive = keep_alive,
+            .allow_gzip = false,
+            .client_accepts_gzip = false,
+        };
+        return serve_file_ex(server, fd, full, &opts);
     }
 
     if (strcmp(method, "PUT") == 0) {
         struct stat info;
         if (stat(full, &info) == 0 && S_ISDIR(info.st_mode)) {
-            free(headers);
-            send_simple(fd, 409, "Conflict", "That name is a directory.");
-            return;
+            send_simple_conn(fd, 409, "Conflict", "That name is a directory.", keep_alive);
+            return keep_alive;
         }
         long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
-        handle_put(fd, full, body, buffered_body, buffered_body_length);
-        free(headers);
-        return;
+        bool modified = false;
+        bool ok = handle_put(fd, full, body, buffered_body, buffered_body_length,
+                             consumed_body, keep_alive, &modified);
+        if (modified)
+            manifest_cache_invalidate();
+        return ok;
     }
 
     if (strcmp(method, "DELETE") == 0) {
         if (strcmp(full, root) == 0) {
-            free(headers);
-            send_simple(fd, 403, "Forbidden", "The share root cannot be deleted.");
-            return;
+            send_simple_conn(fd, 403, "Forbidden", "The share root cannot be deleted.", keep_alive);
+            return keep_alive;
         }
         struct stat info;
         if (lstat(full, &info) != 0) {
-            free(headers);
-            send_simple(fd, 404, "Not Found", "No such file or folder.");
-            return;
+            send_simple_conn(fd, 404, "Not Found", "No such file or folder.", keep_alive);
+            return keep_alive;
         }
         int result = S_ISDIR(info.st_mode) ? rmdir(full) : unlink(full);
         if (result != 0) {
-            free(headers);
-            send_simple(fd, errno == ENOTEMPTY ? 409 : 403,
-                        errno == ENOTEMPTY ? "Conflict" : "Forbidden", strerror(errno));
-            return;
+            send_simple_conn(fd, errno == ENOTEMPTY ? 409 : 403,
+                             errno == ENOTEMPTY ? "Conflict" : "Forbidden",
+                             strerror(errno), keep_alive);
+            return keep_alive;
         }
-        free(headers);
-        send_status(fd, 204, "No Content", NULL, 0, NULL);
-        return;
+        manifest_cache_invalidate();
+        send_status_conn(fd, 204, "No Content", NULL, 0, NULL, keep_alive);
+        return keep_alive;
     }
 
     if (strcmp(method, "MKCOL") == 0) {
         if (mkdir(full, 0755) == 0) {
-            free(headers);
-            send_status(fd, 201, "Created", NULL, 0, NULL);
+            manifest_cache_invalidate();
+            send_status_conn(fd, 201, "Created", NULL, 0, NULL, keep_alive);
         } else if (errno == EEXIST) {
-            free(headers);
-            send_simple(fd, 405, "Method Not Allowed", "That name already exists.");
+            send_simple_conn(fd, 405, "Method Not Allowed", "That name already exists.",
+                             keep_alive);
         } else {
-            free(headers);
-            send_simple(fd, 409, "Conflict", "Parent folder missing or no permission.");
+            send_simple_conn(fd, 409, "Conflict", "Parent folder missing or no permission.",
+                             keep_alive);
         }
+        return keep_alive;
+    }
+    return false;
+}
+
+static void handle_connection(struct http_server *server, int fd, const char *root)
+{
+    char *headers = malloc(HTTP_HEADER_LIMIT + 1);
+    if (!headers) {
+        send_simple(fd, 500, "Internal Server Error", "Out of memory.");
         return;
     }
+
+    size_t used = 0;
+    for (int req_count = 0; !server->stopping && req_count < HTTP_MAX_REQUESTS_PER_CONN; ++req_count) {
+        /* Shorter receive timeout while waiting for the next keep-alive request
+         * so idle sockets release worker threads quickly. */
+        set_timeouts_sec(fd, HTTP_KEEPALIVE_TIMEOUT_SEC, HTTP_TIMEOUT_SEC);
+
+        char *body_start = used > 0 ? strstr(headers, "\r\n\r\n") : NULL;
+        bool complete = body_start != NULL;
+        while (!complete && used + 1 < HTTP_HEADER_LIMIT) {
+            ssize_t got = recv(fd, headers + used, HTTP_HEADER_LIMIT - used, 0);
+            if (got < 0) {
+                if (errno == EINTR)
+                    continue;
+                break;
+            }
+            if (got == 0)
+                break;
+            used += (size_t)got;
+            headers[used] = '\0';
+            body_start = strstr(headers, "\r\n\r\n");
+            if (body_start) {
+                complete = true;
+                break;
+            }
+        }
+        if (!complete)
+            break;
+
+        /* Active request window: extend socket timeout and inform power manager. */
+        set_timeouts_sec(fd, HTTP_TIMEOUT_SEC, HTTP_TIMEOUT_SEC);
+        power_manager_transfer_begin();
+        note_request(server, req_count > 0);
+
+        *body_start = '\0';
+        char *request_headers = strstr(headers, "\r\n");
+        request_headers = request_headers ? request_headers + 2 : headers;
+        const char *buffered_body = body_start + 4;
+        size_t header_end = (size_t)(body_start - headers) + 4;
+        size_t buffered_body_length = used - header_end;
+        size_t consumed_body = 0;
+
+        bool keep_alive = handle_request(server, fd, root, headers, request_headers,
+                                         buffered_body, buffered_body_length,
+                                         &consumed_body, req_count);
+        power_manager_transfer_end();
+
+        if (!keep_alive)
+            break;
+
+        /* Preserve any pipelined next-request bytes that arrived early. */
+        size_t consumed_total = header_end + consumed_body;
+        if (consumed_total < used) {
+            size_t leftover = used - consumed_total;
+            memmove(headers, headers + consumed_total, leftover);
+            used = leftover;
+            headers[used] = '\0';
+        } else {
+            used = 0;
+            headers[0] = '\0';
+        }
+    }
+
     free(headers);
 }
 
@@ -1829,7 +2272,7 @@ static void *worker_thread(void *argument)
 {
     worker_arg *arg = (worker_arg *)argument;
     struct http_server *server = arg->server;
-    handle_connection(arg->fd, server->root);
+    handle_connection(server, arg->fd, server->root);
     close(arg->fd);
     free(arg);
     pthread_mutex_lock(&server->lock);
@@ -1842,9 +2285,31 @@ static void *accept_thread(void *argument)
 {
     struct http_server *server = (struct http_server *)argument;
     while (!server->stopping) {
-        struct pollfd poll_fd = {.fd = server->listen_fd, .events = POLLIN, .revents = 0};
-        int ready = poll(&poll_fd, 1, HTTP_ACCEPT_POLL_MS);
-        if (ready <= 0)
+        /* Block indefinitely on listen_fd and wake_pipe[0]: zero periodic timer
+         * wakeups while idle, instant wakeup on shutdown. */
+        struct pollfd fds[2];
+        nfds_t nfds = 0;
+        fds[nfds].fd = server->listen_fd;
+        fds[nfds].events = POLLIN;
+        fds[nfds].revents = 0;
+        ++nfds;
+        int wake_idx = -1;
+        if (server->wake_pipe[0] >= 0) {
+            wake_idx = (int)nfds;
+            fds[nfds].fd = server->wake_pipe[0];
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            ++nfds;
+        }
+        int ready = poll(fds, nfds, -1);
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (server->stopping || (wake_idx >= 0 && (fds[wake_idx].revents & POLLIN)))
+            break;
+        if (!(fds[0].revents & POLLIN))
             continue;
         int fd = accept(server->listen_fd, NULL, NULL);
         if (fd < 0) {
@@ -1904,6 +2369,8 @@ http_server *http_server_start(const char *root, int port, char *error, size_t e
         return NULL;
     }
 
+    manifest_cache_init();
+
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         if (error && error_size)
@@ -1923,7 +2390,7 @@ http_server *http_server_start(const char *root, int port, char *error, size_t e
         close(fd);
         return NULL;
     }
-    if (listen(fd, 8) != 0) {
+    if (listen(fd, 16) != 0) {
         if (error && error_size)
             snprintf(error, error_size, "listen: %s", strerror(errno));
         close(fd);
@@ -1938,6 +2405,12 @@ http_server *http_server_start(const char *root, int port, char *error, size_t e
         return NULL;
     }
     server->listen_fd = fd;
+    server->wake_pipe[0] = -1;
+    server->wake_pipe[1] = -1;
+    if (pipe2(server->wake_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+        server->wake_pipe[0] = -1;
+        server->wake_pipe[1] = -1;
+    }
     snprintf(server->root, sizeof(server->root), "%s", root_real);
     pthread_mutex_init(&server->lock, NULL);
 
@@ -1945,6 +2418,10 @@ http_server *http_server_start(const char *root, int port, char *error, size_t e
         if (error && error_size)
             snprintf(error, error_size, "thread: %s", strerror(errno));
         pthread_mutex_destroy(&server->lock);
+        if (server->wake_pipe[0] >= 0)
+            close(server->wake_pipe[0]);
+        if (server->wake_pipe[1] >= 0)
+            close(server->wake_pipe[1]);
         free(server);
         close(fd);
         return NULL;
@@ -1957,9 +2434,18 @@ void http_server_stop(http_server *server)
     if (!server)
         return;
     server->stopping = true;
+    if (server->wake_pipe[1] >= 0) {
+        char byte = 1;
+        ssize_t ignored = write(server->wake_pipe[1], &byte, 1);
+        (void)ignored;
+    }
     shutdown(server->listen_fd, SHUT_RDWR);
     pthread_join(server->accept_thread, NULL);
     close(server->listen_fd);
+    if (server->wake_pipe[0] >= 0)
+        close(server->wake_pipe[0]);
+    if (server->wake_pipe[1] >= 0)
+        close(server->wake_pipe[1]);
     pthread_mutex_destroy(&server->lock);
     free(server);
 }

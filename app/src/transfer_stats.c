@@ -1,5 +1,7 @@
 #include "transfer_stats.h"
 
+#include "power_manager.h"
+
 #include <pthread.h>
 
 /* Byte counters shared between the server threads and the UI thread.
@@ -21,6 +23,7 @@ void transfer_stats_add_download(uint64_t bytes)
     pthread_mutex_lock(&lock);
     download_bytes += bytes;
     pthread_mutex_unlock(&lock);
+    power_manager_notify_transfer();
 }
 
 void transfer_stats_add_upload(uint64_t bytes)
@@ -28,6 +31,7 @@ void transfer_stats_add_upload(uint64_t bytes)
     pthread_mutex_lock(&lock);
     upload_bytes += bytes;
     pthread_mutex_unlock(&lock);
+    power_manager_notify_transfer();
 }
 
 uint64_t transfer_stats_download_total(void)

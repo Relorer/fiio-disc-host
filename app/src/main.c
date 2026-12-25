@@ -3,6 +3,7 @@
 #include "link_settings.h"
 #include "mdns.h"
 #include "net_info.h"
+#include "power_manager.h"
 #include "radio_ui.h"
 #include "screen_control.h"
 #include "servers.h"
@@ -21,6 +22,7 @@
 #include <limits.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +77,8 @@ static uint32_t monotonic_ms(void)
 static void read_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 {
     data->continue_reading = evdev_read(driver, data);
+    if (data->state == LV_INDEV_STATE_PRESSED)
+        power_manager_notify_input();
     ui_handle_touch(driver, data);
 }
 
@@ -159,29 +163,81 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
     ui_configure_pointer(lcd, &touch);
     ui_create();
     lv_refr_now(NULL);
+    power_manager_init();
     key_input_open();
     screen_control_init();
 
+    bool was_screen_off = screen_control_is_off();
     uint32_t previous = monotonic_ms();
     while (!app_exiting() && fbdev_is_ready()) {
         uint32_t now = monotonic_ms();
         uint32_t elapsed = now - previous;
         previous = now;
-        lv_tick_inc(elapsed);
+        power_manager_note_loop_iteration();
+
         key_input_poll();
-        status_bar_update();
         radio_ui_poll();
-        ui_poll(elapsed);
-        /* Keep LVGL idle while the panel is off; transfers continue. */
-        uint32_t delay = 5;
-        if (!screen_control_is_off()) {
-            uint32_t next = lv_timer_handler();
-            delay = LV_MIN(delay, next);
+
+        bool off = screen_control_is_off();
+        if (was_screen_off && !off) {
+            /* Just woke up: refresh all visible widgets once immediately. */
+            lv_tick_inc(elapsed);
+            power_manager_notify_input();
+            status_bar_force_update();
+            ui_on_wake();
+            lv_refr_now(NULL);
         }
+        was_screen_off = off;
+
+        uint32_t delay;
+        if (off) {
+            /* Panel is off: skip LVGL timers, status bar, speed and QR redraws. */
+            delay = power_manager_next_timeout(false);
+        } else {
+            lv_tick_inc(elapsed);
+            status_bar_update();
+            ui_poll(elapsed);
+            uint32_t lv_next = lv_timer_handler();
+            bool active_anim = ui_has_active_work();
+            uint32_t pm_next = power_manager_next_timeout(active_anim);
+            delay = active_anim ? LV_MIN(pm_next, lv_next) : pm_next;
+            if (delay < 5)
+                delay = 5;
+        }
+
+        /* Never sleep past an active Wi-Fi helper timeout. */
+        uint32_t radio_timeout = radio_ui_next_timeout_ms();
+        if (radio_timeout < delay)
+            delay = radio_timeout;
+
         // fbdev_flush already waits for vsync. Include that time in the budget.
         uint32_t spent = monotonic_ms() - now;
-        if (spent < delay)
-            usleep((delay - spent) * 1000);
+        if (spent < delay) {
+            int wait_ms = (int)(delay - spent);
+            struct pollfd fds[2];
+            nfds_t nfds = 0;
+            int kfd = key_input_fd();
+            if (kfd >= 0) {
+                fds[nfds].fd = kfd;
+                fds[nfds].events = POLLIN;
+                fds[nfds].revents = 0;
+                ++nfds;
+            }
+            int rfd = radio_ui_fd();
+            if (rfd >= 0) {
+                fds[nfds].fd = rfd;
+                fds[nfds].events = POLLIN;
+                fds[nfds].revents = 0;
+                ++nfds;
+            }
+            if (nfds > 0) {
+                int ready = poll(fds, nfds, wait_ms);
+                if (ready > 0)
+                    power_manager_note_wakeup();
+            } else {
+                usleep((useconds_t)wait_ms * 1000u);
+            }
+        }
     }
     result = fbdev_is_ready() ? 0 : -1;
 

@@ -68,7 +68,7 @@ TARGET := build/$(APP)
 PACKAGE_DIR := build/tfcard/apps/$(APP)
 OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_stats.o \
            build/localization.o build/updates_backend.o build/mdns.o \
-           build/link_settings.o \
+           build/link_settings.o build/power_manager.o build/manifest_cache.o \
            build/servers.o build/http_server.o build/ws_server.o \
            build/pathutil.o build/web_bundle.o \
            build/qr.o build/key_input.o build/screen_control.o build/status_bar.o \
@@ -107,6 +107,15 @@ package: verify app.json icon.png src/disc-demo.sh
 	rm -rf $(PACKAGE_DIR)/web
 	mkdir -p $(PACKAGE_DIR)/web
 	cp -r $(WEBAPP_DIST)/. $(PACKAGE_DIR)/web/
+	@if command -v gzip >/dev/null 2>&1; then \
+	    find $(PACKAGE_DIR)/web -type f \( -name '*.html' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.svg' \) -print | \
+	    while IFS= read -r f; do \
+	        gzip -9 -c "$$f" > "$$f.gz" || { rm -f "$$f.gz"; continue; }; \
+	        orig=$$(wc -c < "$$f"); \
+	        comp=$$(wc -c < "$$f.gz"); \
+	        if [ "$$comp" -ge "$$orig" ]; then rm -f "$$f.gz"; fi; \
+	    done; \
+	fi
 	install -m 0644 $(LVGL)/LICENSE $(PACKAGE_DIR)/licenses/LVGL.txt
 	install -m 0644 $(FREETYPE)/FTL.TXT $(PACKAGE_DIR)/licenses/FreeType.txt
 	install -m 0644 $(LV_DRIVERS)/LICENSE $(PACKAGE_DIR)/licenses/LVGL-drivers.txt

@@ -10,6 +10,7 @@
 #include "localization.h"
 #include "mdns.h"
 #include "net_info.h"
+#include "power_manager.h"
 #include "qr.h"
 #include "radio_ui.h"
 #include "servers.h"
@@ -150,6 +151,7 @@ static lv_obj_t *new_screen(void)
 static void wifi_row_clicked(lv_event_t *event)
 {
     (void)event;
+    power_manager_notify_input();
     /* The Wi-Fi settings page is gone on purpose: while nothing is linked
      * the row retries the helper; once linked it switches the shown address
      * between the mDNS name and the raw IP. */
@@ -1951,6 +1953,8 @@ static int smooth_drag_y(int previous, int raw, uint32_t elapsed)
 /* One-to-one port of the podcasts app gesture handler: top-zone drawer
  * drags, list drag smoothing, the left-edge exit swipe with the pull-out
  * chevron tab and the wait_release consumption rules. */
+static bool touch_active;
+
 void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 {
     enum {
@@ -2088,6 +2092,7 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
         from_top = false;
         drawer_drag = DRAWER_DRAG_NONE;
     }
+    touch_active = pressed || drawer_drag != DRAWER_DRAG_NONE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2158,17 +2163,33 @@ void ui_destroy(void)
     }
 }
 
+static uint32_t ui_connection_at;
+static uint32_t ui_speed_at;
+
+void ui_on_wake(void)
+{
+    ui_connection_at = 0;
+    ui_speed_at = 0;
+    update_connection();
+    update_speed();
+    if (on_updates_screen)
+        render_updates();
+}
+
+bool ui_has_active_work(void)
+{
+    return lv_anim_count_running() > 0 || on_updates_screen || touch_active;
+}
+
 void ui_poll(uint32_t dt_ms)
 {
     (void)dt_ms;
-    static uint32_t connection_at;
-    static uint32_t speed_at;
-    if (lv_tick_elaps(connection_at) >= 1000 || connection_at == 0) {
-        connection_at = lv_tick_get();
+    if (lv_tick_elaps(ui_connection_at) >= 1000 || ui_connection_at == 0) {
+        ui_connection_at = lv_tick_get();
         update_connection();
     }
-    if (lv_tick_elaps(speed_at) >= 250 || speed_at == 0) {
-        speed_at = lv_tick_get();
+    if (lv_tick_elaps(ui_speed_at) >= 250 || ui_speed_at == 0) {
+        ui_speed_at = lv_tick_get();
         update_speed();
     }
     if (on_updates_screen)

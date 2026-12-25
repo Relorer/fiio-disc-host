@@ -1,0 +1,50 @@
+#ifndef FIO_DISC_HOST_POWER_MANAGER_H
+#define FIO_DISC_HOST_POWER_MANAGER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Power state machine for fiio-disc-host.
+ *
+ * ACTIVE:    user interacted recently while the screen is on.
+ * IDLE:      screen is on, no input for POWER_IDLE_AFTER_MS.
+ * STREAMING: screen is off, HTTP requests/transfers are active or recent.
+ * STANDBY:   screen is off, no active transfers; main loop blocks until event. */
+typedef enum {
+    POWER_ACTIVE = 0,
+    POWER_IDLE,
+    POWER_STREAMING,
+    POWER_STANDBY,
+} power_state_t;
+
+/* User-selectable Wi-Fi/power profile (default: POWER_MODE_BALANCED). */
+typedef enum {
+    POWER_MODE_PERFORMANCE = 0,
+    POWER_MODE_BALANCED,
+    POWER_MODE_ECO,
+} power_mode_t;
+
+void power_manager_init(void);
+void power_manager_set_mode(power_mode_t mode);
+power_mode_t power_manager_mode(void);
+
+void power_manager_notify_input(void);
+void power_manager_notify_transfer(void);
+void power_manager_set_screen(bool enabled);
+void power_manager_transfer_begin(void);
+void power_manager_transfer_end(void);
+int power_manager_active_transfers(void);
+
+power_state_t power_manager_state(void);
+const char *power_manager_state_name(power_state_t state);
+
+/* Recommended wait timeout (ms) for the main loop poll(). */
+uint32_t power_manager_next_timeout(bool has_animation);
+
+/* Diagnostics counters (in-memory only, no disk writes). */
+void power_manager_note_loop_iteration(void);
+void power_manager_note_wakeup(void);
+uint64_t power_manager_loop_iterations(void);
+uint64_t power_manager_wakeups(void);
+
+#endif

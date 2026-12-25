@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "disc_hw.h"
+#include "power_manager.h"
 
 #define SCREEN_DEFAULT_BRIGHTNESS 60
 
@@ -20,6 +21,7 @@ void screen_control_init(void)
         wake_brightness = percent;
     else
         screen_off = true;
+    power_manager_set_screen(!screen_off);
 }
 
 bool screen_control_is_off(void)
@@ -47,6 +49,7 @@ static void screen_sleep(void)
         return;
     }
     screen_off = true;
+    power_manager_set_screen(false);
 }
 
 void screen_control_wake(void)
@@ -61,6 +64,7 @@ void screen_control_wake(void)
         return;
     }
     screen_off = false;
+    power_manager_set_screen(true);
 
     int touch_result = disc_hw_touch_set_awake(1);
     if (touch_result != 0)
