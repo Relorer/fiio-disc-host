@@ -39,7 +39,9 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
     "$ROOT_DIR/app/src/transfer_stats.c" \
     "$ROOT_DIR/app/src/power_manager.c" \
     "$ROOT_DIR/app/src/manifest_cache.c" \
+    "$ROOT_DIR/app/src/stock_db.c" \
     "$ROOT_DIR/app/src/link_settings.c" \
+    -ldl \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
 echo "== fixtures =="
