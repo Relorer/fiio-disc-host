@@ -11,7 +11,7 @@ which apt-get >/dev/null && dpkg -s libcurl4-openssl-dev >/dev/null 2>&1 || \
 BIN=/tmp/fiio-updates-harness
 gcc -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra \
     -I "$ROOT_DIR/app/src" -DUPDATES_HAVE_CURL \
-    -x c - "$ROOT_DIR/app/src/updates_backend.c" -o "$BIN" -lcurl <<'CEOF'
+    -x c - "$ROOT_DIR/app/src/updates_backend.c" "$ROOT_DIR/app/src/web_bundle.c" -o "$BIN" -lcurl <<'CEOF'
 #include "updates_backend.h"
 #include <stdio.h>
 #include <unistd.h>

@@ -9,7 +9,7 @@ BIN=/tmp/fiio-json-tests
 
 gcc -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra \
     -DUPDATES_HAVE_CURL \
-    -I "$ROOT_DIR/app/src" -x c - -o "$BIN" -lcurl <<'CEOF'
+    -I "$ROOT_DIR/app/src" -x c - "$ROOT_DIR/app/src/web_bundle.c" -o "$BIN" -lcurl <<'CEOF'
 /* Expose the static parser internals for testing. */
 #include "updates_backend.c"
 #include <stdio.h>

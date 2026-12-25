@@ -99,7 +99,10 @@ licence texts. `make verify` checks the ELF (MIPS o32, NaN2008, interpreter
   files hidden), Range/416, PUT, DELETE, MKCOL, traversal blocking, the
   `/api/manifest` JSON (shape, dot-file skip, flags) and the WebSocket
   connect handshake (RFC6455 accept vector, the `0599/0501/0105/0202`
-  records, multiple concurrent pages). A second phase restarts the server
+  records, multiple concurrent pages). It also renames a new `web/` folder
+  over the running server - the swap an in-app update performs - and checks
+  the new build is served without a restart and the old build's extra file is
+  gone. A second phase restarts the server
   with the access PIN on and checks HTTP Basic (401 vs 200) on the listing
   and the manifest — the gateway socket stays upgradeable, it exposes no
   card data. The scripts pre-write `pin_on=0` to

@@ -24,7 +24,7 @@ bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 cleanup() {
     [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null
     wait "$SERVER_PID" 2>/dev/null
-    rm -rf "$SHARE" "$WEB" "$DATA"
+    rm -rf "$SHARE" "$WEB" "$DATA" "${WEB}.stale"
 }
 trap cleanup EXIT
 
@@ -48,6 +48,7 @@ printf 'http=1\nmdns=0\npin_on=0\n' > "$DATA/link_settings"
 printf '<!doctype html><html><head><title>Disc Player</title></head>' \
     > "$WEB/index.html"
 printf 'console.log("spa asset");\n' > "$WEB/assets/app.js"
+printf 'old build only\n'             > "$WEB/old-only.js"
 printf 'hello fiio disc\n'            > "$SHARE/hello.txt"
 head -c 1048576 /dev/urandom          > "$SHARE/big.bin"
 printf 'sub file\n'                   > "$SHARE/Music/Sub/track.txt"
@@ -77,6 +78,26 @@ curl -s "$H/assets/app.js" | grep -q "spa asset" && ok "static asset served"    
 curl -sI "$H/" | grep -qi "X-Fio-Disc-Host: 1"  && ok "SPA shell carries the host marker" || bad "SPA shell carries the host marker"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/no-such-asset.js")
 [ "$CODE" = "404" ] && ok "404 for missing asset" || bad "missing asset (got $CODE)"
+
+# An in-app update replaces the whole web/ folder while the server runs
+# (app/src/web_bundle.c renames it into place): the next request must serve the
+# new build without a restart, and what the new build does not have must be
+# gone rather than left over from the previous one.
+mkdir -p "$WEB.new/assets"
+printf '<!doctype html><html><head><title>Player v2</title></head>' \
+    > "$WEB.new/index.html"
+printf 'console.log("spa asset");\n' > "$WEB.new/assets/app.js"
+printf 'new build\n'                 > "$WEB.new/assets/v2.js"
+mv "$WEB" "${WEB}.stale" && mv "$WEB.new" "$WEB"
+curl -s "$H/" | grep -q "Player v2" && ok "a replaced web folder is served without a restart" \
+    || bad "a replaced web folder is served without a restart"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/assets/v2.js")
+[ "$CODE" = "200" ] && ok "the new build's asset is served" || bad "new asset (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/old-only.js")
+[ "$CODE" = "404" ] && ok "the old build's extra file is gone" || bad "old asset (got $CODE)"
+curl -sI "$H/" | grep -qi "X-Fio-Disc-Host: 1" \
+    && ok "the replaced shell still carries the host marker" \
+    || bad "the replaced shell still carries the host marker"
 
 echo "== http: /files listing =="
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/files")
