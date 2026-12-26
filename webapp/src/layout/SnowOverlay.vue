@@ -16,6 +16,8 @@ interface Flake {
   vy: number
   vx: number
   phase: number
+  angle: number
+  spin: number
   alpha: number
 }
 
@@ -37,13 +39,40 @@ function initFlakes(width: number, height: number): void {
     return {
       x,
       y: Math.random() * height,
-      r: 2.2 + Math.random() * 2.6,
-      vy: 0.4 + Math.random() * 0.6,
+      r: 5 + Math.random() * 5.5,
+      vy: 0.35 + Math.random() * 0.55,
       vx: (Math.random() - 0.5) * 0.25,
       phase: Math.random() * Math.PI * 2,
-      alpha: 0.55 + Math.random() * 0.35,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 0.018,
+      alpha: 0.5 + Math.random() * 0.38,
     }
   })
+}
+
+function drawSnowflake(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, angle: number): void {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(angle)
+  ctx.beginPath()
+  for (let i = 0; i < 6; ++i) {
+    const a = (i * Math.PI) / 3
+    const cos = Math.cos(a)
+    const sin = Math.sin(a)
+    // Main arm
+    ctx.moveTo(0, 0)
+    ctx.lineTo(cos * r, sin * r)
+    // Small side branches near the tip
+    const bx = cos * (r * 0.62)
+    const by = sin * (r * 0.62)
+    const bl = r * 0.3
+    ctx.moveTo(bx, by)
+    ctx.lineTo(bx + Math.cos(a + 0.65) * bl, by + Math.sin(a + 0.65) * bl)
+    ctx.moveTo(bx, by)
+    ctx.lineTo(bx + Math.cos(a - 0.65) * bl, by + Math.sin(a - 0.65) * bl)
+  }
+  ctx.stroke()
+  ctx.restore()
 }
 
 function draw(): void {
@@ -60,24 +89,25 @@ function draw(): void {
   ctx.clearRect(0, 0, width, height)
 
   const dark = darkActive.value
+  ctx.strokeStyle = dark ? '#e8f1ff' : '#3b82f6'
+  ctx.lineCap = 'round'
+  ctx.lineWidth = 1.25
   for (const f of flakes) {
     f.phase += 0.015
+    f.angle += f.spin
     f.y += f.vy
-    f.x += f.vx + Math.sin(f.phase) * 0.22
-    if (f.y > height + 8) {
-      f.y = -8
+    f.x += f.vx + Math.sin(f.phase) * 0.25
+    if (f.y > height + 14) {
+      f.y = -14
       f.x = Math.random() * width
     }
-    if (f.x < -8) f.x = width + 8
-    else if (f.x > width + 8) f.x = -8
+    if (f.x < -14) f.x = width + 14
+    else if (f.x > width + 14) f.x = -14
 
     // Gentle fade-out toward the bottom of the overlay.
     const fade = f.y > height * 0.7 ? Math.max(0, 1 - (f.y - height * 0.7) / (height * 0.3)) : 1
     ctx.globalAlpha = f.alpha * fade
-    ctx.fillStyle = dark ? '#ffffff' : '#3b82f6'
-    ctx.beginPath()
-    ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2)
-    ctx.fill()
+    drawSnowflake(ctx, f.x, f.y, f.r, f.angle)
   }
   ctx.globalAlpha = 1
   raf = requestAnimationFrame(draw)
