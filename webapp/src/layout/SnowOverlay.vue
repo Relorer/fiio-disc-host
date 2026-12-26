@@ -1,13 +1,18 @@
 <script setup lang="ts">
 /**
  * Subtle, non-intrusive ambient snowfall rendered on a lightweight canvas.
- * Completely isolated from theme CSS rules so it never interferes with light
- * or dark palettes. Stops when the tab is hidden or prefers-reduced-motion
- * is active.
+ * Each snowflake has its own randomized symmetric 6-fold crystal shape.
+ * Completely isolated from theme CSS rules.
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { darkActive } from '../stores/appearance'
 import { isPageVisible, onPageVisibilityChange } from '../lib/visibility'
+
+interface BranchSpec {
+  pos: number
+  len: number
+  spread: number
+}
 
 interface Flake {
   x: number
@@ -19,6 +24,9 @@ interface Flake {
   angle: number
   spin: number
   alpha: number
+  hexCore: number | null
+  forkTip: boolean
+  branches: BranchSpec[]
 }
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -26,10 +34,26 @@ let raf = 0
 let stopVis: (() => void) | null = null
 let flakes: Flake[] = []
 
+function makeShape(): Pick<Flake, 'hexCore' | 'forkTip' | 'branches'> {
+  const branchCount = 1 + Math.floor(Math.random() * 3)
+  const branches: BranchSpec[] = []
+  for (let i = 0; i < branchCount; ++i) {
+    branches.push({
+      pos: 0.34 + i * 0.2 + Math.random() * 0.08,
+      len: 0.2 + Math.random() * 0.2,
+      spread: 0.55 + Math.random() * 0.35,
+    })
+  }
+  return {
+    hexCore: Math.random() > 0.35 ? 0.22 + Math.random() * 0.14 : null,
+    forkTip: Math.random() > 0.45,
+    branches,
+  }
+}
+
 function initFlakes(width: number, height: number): void {
-  const count = 24
+  const count = 26
   flakes = Array.from({ length: count }, (_, i) => {
-    // Concentrate softly along the left/right edges and top band so the center stays quiet.
     const edge = i % 3 !== 0
     const x = edge
       ? i % 2 === 0
@@ -39,37 +63,65 @@ function initFlakes(width: number, height: number): void {
     return {
       x,
       y: Math.random() * height,
-      r: 5 + Math.random() * 5.5,
-      vy: 0.35 + Math.random() * 0.55,
-      vx: (Math.random() - 0.5) * 0.25,
+      r: 3.5 + Math.random() * 3.3,
+      vy: 0.3 + Math.random() * 0.45,
+      vx: (Math.random() - 0.5) * 0.2,
       phase: Math.random() * Math.PI * 2,
       angle: Math.random() * Math.PI * 2,
-      spin: (Math.random() - 0.5) * 0.018,
-      alpha: 0.5 + Math.random() * 0.38,
+      spin: (Math.random() - 0.5) * 0.014,
+      alpha: 0.22 + Math.random() * 0.26,
+      ...makeShape(),
     }
   })
 }
 
-function drawSnowflake(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, angle: number): void {
+function drawSnowflake(ctx: CanvasRenderingContext2D, f: Flake): void {
   ctx.save()
-  ctx.translate(x, y)
-  ctx.rotate(angle)
+  ctx.translate(f.x, f.y)
+  ctx.rotate(f.angle)
   ctx.beginPath()
+
+  // Optional inner hexagon plate
+  if (f.hexCore !== null) {
+    const hr = f.r * f.hexCore
+    for (let i = 0; i < 6; ++i) {
+      const a = (i * Math.PI) / 3
+      const px = Math.cos(a) * hr
+      const py = Math.sin(a) * hr
+      if (i === 0) ctx.moveTo(px, py)
+      else ctx.lineTo(px, py)
+    }
+    ctx.closePath()
+  }
+
   for (let i = 0; i < 6; ++i) {
     const a = (i * Math.PI) / 3
     const cos = Math.cos(a)
     const sin = Math.sin(a)
-    // Main arm
+    // Primary crystal arm
     ctx.moveTo(0, 0)
-    ctx.lineTo(cos * r, sin * r)
-    // Small side branches near the tip
-    const bx = cos * (r * 0.62)
-    const by = sin * (r * 0.62)
-    const bl = r * 0.3
-    ctx.moveTo(bx, by)
-    ctx.lineTo(bx + Math.cos(a + 0.65) * bl, by + Math.sin(a + 0.65) * bl)
-    ctx.moveTo(bx, by)
-    ctx.lineTo(bx + Math.cos(a - 0.65) * bl, by + Math.sin(a - 0.65) * bl)
+    ctx.lineTo(cos * f.r, sin * f.r)
+    // Randomized symmetric side dendrites
+    for (const b of f.branches) {
+      if (b.pos > 0.92) continue
+      const bx = cos * (f.r * b.pos)
+      const by = sin * (f.r * b.pos)
+      const bl = f.r * b.len
+      ctx.moveTo(bx, by)
+      ctx.lineTo(bx + Math.cos(a + b.spread) * bl, by + Math.sin(a + b.spread) * bl)
+      ctx.moveTo(bx, by)
+      ctx.lineTo(bx + Math.cos(a - b.spread) * bl, by + Math.sin(a - b.spread) * bl)
+    }
+    // Optional delicate forked tip
+    if (f.forkTip) {
+      const tx = cos * (f.r * 0.85)
+      const ty = sin * (f.r * 0.85)
+      const tl = f.r * 0.22
+      ctx.moveTo(tx, ty)
+      ctx.lineTo(tx + Math.cos(a + 0.5) * tl, ty + Math.sin(a + 0.5) * tl)
+      ctx.moveTo(tx, ty)
+      ctx.lineTo(tx + Math.cos(a - 0.5) * tl, ty + Math.sin(a - 0.5) * tl)
+    }
   }
   ctx.stroke()
   ctx.restore()
@@ -89,25 +141,25 @@ function draw(): void {
   ctx.clearRect(0, 0, width, height)
 
   const dark = darkActive.value
-  ctx.strokeStyle = dark ? '#e8f1ff' : '#3b82f6'
+  ctx.strokeStyle = dark ? '#dce8ff' : '#3b82f6'
   ctx.lineCap = 'round'
-  ctx.lineWidth = 1.25
+  ctx.lineJoin = 'round'
+  ctx.lineWidth = 0.85
   for (const f of flakes) {
-    f.phase += 0.015
+    f.phase += 0.014
     f.angle += f.spin
     f.y += f.vy
-    f.x += f.vx + Math.sin(f.phase) * 0.25
-    if (f.y > height + 14) {
-      f.y = -14
+    f.x += f.vx + Math.sin(f.phase) * 0.22
+    if (f.y > height + 10) {
+      f.y = -10
       f.x = Math.random() * width
     }
-    if (f.x < -14) f.x = width + 14
-    else if (f.x > width + 14) f.x = -14
+    if (f.x < -10) f.x = width + 10
+    else if (f.x > width + 10) f.x = -10
 
-    // Gentle fade-out toward the bottom of the overlay.
     const fade = f.y > height * 0.7 ? Math.max(0, 1 - (f.y - height * 0.7) / (height * 0.3)) : 1
     ctx.globalAlpha = f.alpha * fade
-    drawSnowflake(ctx, f.x, f.y, f.r, f.angle)
+    drawSnowflake(ctx, f)
   }
   ctx.globalAlpha = 1
   raf = requestAnimationFrame(draw)
@@ -129,7 +181,6 @@ function resize(): void {
 }
 
 onMounted(() => {
-  // User explicitly opted into snowfall via checkbox, so render regardless of OS motion setting.
   resize()
   window.addEventListener('resize', resize)
   stopVis = onPageVisibilityChange(() => {
