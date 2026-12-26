@@ -79,8 +79,11 @@ OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_s
 ifneq (,$(findstring -DDISC_USB,$(EXTRA_CPPFLAGS)))
 OBJECTS += build/secure_usb.o build/usb_receiver.o
 CPPFLAGS += -Ibuild
-build/secure_usb.o: build/usb_launch.inc
+build/secure_usb.o: build/usb_launch.inc build/usb_storage.inc
 build/usb_launch.inc: src/usb_launch.sh | build
+	sh -n $<
+	python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < $< > $@
+build/usb_storage.inc: src/usb_storage.sh | build
 	sh -n $<
 	python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < $< > $@
 endif

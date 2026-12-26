@@ -14,6 +14,7 @@
 import { isUsbConnected, uploadUSB, usbFallbackReason } from './usb'
 import { computed, reactive, readonly, ref } from 'vue'
 import { encodeCardPath, fileStem, type Manifest } from '../cardmode/scan'
+import { getManifest } from './manifestStore'
 import { applySyncedPreferences, collectLocalPreferences, onPreferenceWrite } from '../lib/storage'
 
 export interface HostMediaSettings {
@@ -835,11 +836,8 @@ export async function deleteCardFile(path: string): Promise<boolean> {
 export async function loadVideosFromFolders(folders: readonly string[], force = false): Promise<VideoItem[]> {
   if (!folders.length) return []
   try {
-    const response = await fetch(force ? '/api/manifest?refresh=1' : '/api/manifest', {
-      cache: force ? 'no-store' : 'no-cache',
-    })
-    if (!response.ok) return []
-    const manifest = (await response.json()) as Manifest
+    const manifest = await getManifest(force)
+    if (!manifest) return []
     const items: VideoItem[] = []
     for (const entry of manifest.entries) {
       if (entry.is_dir || !isVideoName(entry.name)) continue

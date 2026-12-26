@@ -86,7 +86,10 @@ static lv_obj_t *pin_label;
 static lv_obj_t *speed_label;
 #ifdef DISC_USB
 static lv_obj_t *wifi_resume_btn;
+static lv_obj_t *usb_storage_btn;
+static lv_obj_t *usb_storage_label;
 static void wifi_resume_clicked(lv_event_t *e);
+static void usb_storage_clicked(lv_event_t *e);
 #endif
 static lv_obj_t *version_label;
 static lv_obj_t *no_ip_group;
@@ -279,7 +282,7 @@ static void build_main_screen(void)
 #ifdef DISC_USB
     wifi_resume_btn = lv_btn_create(main_screen);
     lv_obj_set_size(wifi_resume_btn, 180, 38);
-    lv_obj_align(wifi_resume_btn, LV_ALIGN_BOTTOM_MID, 0, -28);
+    lv_obj_align(wifi_resume_btn, LV_ALIGN_BOTTOM_MID, 0, -72);
     lv_obj_set_style_radius(wifi_resume_btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(wifi_resume_btn, lv_color_hex(COL_OK), 0);
     lv_obj_set_style_shadow_width(wifi_resume_btn, 0, 0);
@@ -290,6 +293,19 @@ static void build_main_screen(void)
     lv_obj_set_style_text_color(wifi_resume_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(wifi_resume_label);
     lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+
+    usb_storage_btn = lv_btn_create(main_screen);
+    lv_obj_set_size(usb_storage_btn, 180, 34);
+    lv_obj_align(usb_storage_btn, LV_ALIGN_BOTTOM_MID, 0, -28);
+    lv_obj_set_style_radius(usb_storage_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(0x3A3D45), 0);
+    lv_obj_set_style_shadow_width(usb_storage_btn, 0, 0);
+    lv_obj_add_event_cb(usb_storage_btn, usb_storage_clicked, LV_EVENT_CLICKED, NULL);
+    usb_storage_label = lv_label_create(usb_storage_btn);
+    lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB Storage");
+    lv_obj_set_style_text_font(usb_storage_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(usb_storage_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(usb_storage_label);
 #endif
 
     /* "No Wi-Fi" group. */
@@ -688,6 +704,31 @@ static void wifi_resume_clicked(lv_event_t *e)
         lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void update_usb_storage_btn(void)
+{
+    if (!usb_storage_btn || !usb_storage_label)
+        return;
+    bool on = secure_usb_storage_active();
+    if (on) {
+        lv_label_set_text(usb_storage_label, LV_SYMBOL_EJECT "  Exit Storage");
+        lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(COL_WARN), 0);
+    } else {
+        lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB Storage");
+        lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(0x3A3D45), 0);
+    }
+}
+
+static void usb_storage_clicked(lv_event_t *e)
+{
+    (void)e;
+    bool next = !secure_usb_storage_active();
+    secure_usb_storage_set(next);
+    if (!next && link_settings_enabled(LINK_USB)) {
+        secure_usb_enable(true);
+    }
+    update_usb_storage_btn();
+}
+
 static void update_usb_wifi_auto_off(void)
 {
     static uint32_t last_check_ms;
@@ -697,6 +738,7 @@ static void update_usb_wifi_auto_off(void)
 
     bool paired = read_usb_paired_flag();
     bool auto_off = link_settings_enabled(LINK_USB_WIFI_OFF);
+    update_usb_storage_btn();
 
     if (!paired) {
         usb_paired_since_ms = 0;

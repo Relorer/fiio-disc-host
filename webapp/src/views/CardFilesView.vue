@@ -340,7 +340,7 @@ function addHere(): void {
 </script>
 
 <template>
-  <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="connection.mediaServer ? cardMeta : meta">
+  <ViewHeading :eyebrow="t('your_player')" :title="connection.mediaServer ? t('files_tab') : t('card_section')" :meta="connection.mediaServer ? cardMeta : meta">
     <CardTabs current="files" :trash="connection.trash" :management="!connection.mediaServer" />
   </ViewHeading>
 

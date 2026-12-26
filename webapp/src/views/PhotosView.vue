@@ -31,7 +31,43 @@ interface PhotoItem {
   aspect?: number
 }
 
+const META_STORAGE_KEY = 'fiio-disc-host.photoMeta.v1'
 const metaCache = new Map<string, PhotoMeta>()
+let metaSaveTimer: ReturnType<typeof setTimeout> | null = null
+
+function loadMetaCache(): void {
+  if (metaCache.size || typeof localStorage === 'undefined') return
+  try {
+    const raw = localStorage.getItem(META_STORAGE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as Record<string, PhotoMeta>
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === 'object') metaCache.set(k, v)
+    }
+  } catch {
+    // Ignore corrupt cache.
+  }
+}
+
+function scheduleSaveMetaCache(): void {
+  if (metaSaveTimer || typeof localStorage === 'undefined') return
+  metaSaveTimer = setTimeout(() => {
+    metaSaveTimer = null
+    try {
+      const obj: Record<string, PhotoMeta> = {}
+      let count = 0
+      for (const [k, v] of metaCache.entries()) {
+        if (count++ >= 5000) break
+        obj[k] = v
+      }
+      localStorage.setItem(META_STORAGE_KEY, JSON.stringify(obj))
+    } catch {
+      // Ignore quota errors.
+    }
+  }, 800)
+}
+
+loadMetaCache()
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm)$/i
 const SKIP_ALBUMS = new Set(['bin', 'trash', 'failed videos', 'locked folder'])
@@ -70,6 +106,7 @@ import { encodeCardPath, type Manifest } from '../cardmode/scan'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { locale, t } from '../i18n'
 import { deleteCardFile, hostState, manifestRevision, normalizeFolder } from '../stores/hostState'
+import { getManifest, manifestSnapshot } from '../stores/manifestStore'
 import UiIcon from '../ui/UiIcon.vue'
 import MediaImportButton from './MediaImportButton.vue'
 import {
@@ -192,6 +229,7 @@ async function fetchMeta(metaPath: string): Promise<PhotoMeta> {
       lng: geo?.longitude || 0,
     }
     metaCache.set(metaPath, parsed)
+    scheduleSaveMetaCache()
     return parsed
   } catch {
     return {}
@@ -200,8 +238,8 @@ async function fetchMeta(metaPath: string): Promise<PhotoMeta> {
 
 async function hydrateMetadataBatch(list: PhotoItem[]): Promise<void> {
   const queue = list.filter((it) => it.metaPath && !it.metaLoaded).slice(0, 120)
-  for (let i = 0; i < queue.length; i += 6) {
-    const slice = queue.slice(i, i + 6)
+  for (let i = 0; i < queue.length; i += 3) {
+    const slice = queue.slice(i, i + 3)
     await Promise.all(
       slice.map(async (it) => {
         if (!it.metaPath) return
@@ -220,71 +258,85 @@ async function hydrateMetadataBatch(list: PhotoItem[]): Promise<void> {
   }
 }
 
-async function load(force = false): Promise<void> {
-  loading.value = true
-  try {
-    const res = await fetch(force ? '/api/manifest?refresh=1' : '/api/manifest', {
-      cache: force ? 'no-store' : 'no-cache',
-    })
-    if (!res.ok) return
-    const manifest = (await res.json()) as Manifest
-    const pathSet = new Set(manifest.entries.map((e) => e.path.toLowerCase()))
-    const sidecarByLower = new Map<string, string>()
-    for (const e of manifest.entries) {
-      if (!e.is_dir && /\.json$/i.test(e.name)) {
-        sidecarByLower.set(e.path.toLowerCase(), e.path)
-      }
+function applyManifest(manifest: Manifest): void {
+  const prevByPath = new Map(items.value.map((it) => [it.path, it]))
+  const pathSet = new Set(manifest.entries.map((e) => e.path.toLowerCase()))
+  const sidecarByLower = new Map<string, string>()
+  for (const e of manifest.entries) {
+    if (!e.is_dir && /\.json$/i.test(e.name)) {
+      sidecarByLower.set(e.path.toLowerCase(), e.path)
     }
+  }
 
-    const found: PhotoItem[] = []
-    for (const entry of manifest.entries) {
-      if (entry.is_dir) continue
-      const isImg = IMAGE_EXT.test(entry.name)
-      const isVid = !isImg && VIDEO_EXT.test(entry.name)
-      if (!isImg && !isVid) continue
-      let rel: string | null = null
-      for (const f of folders.value) {
-        rel = underFolder(entry.path, f)
-        if (rel !== null) break
-      }
-      if (rel === null) continue
-      const album = rel.includes('/') ? (rel.split('/')[0] ?? 'Unsorted') : 'Photos'
-      const low = entry.path.toLowerCase()
-      const supKey = `${low}.supplemental-metadata.json`
-      const jsonKey = `${low}.json`
-      const metaPath = sidecarByLower.get(supKey) ?? sidecarByLower.get(jsonKey) ?? (pathSet.has(supKey) ? `${entry.path}.supplemental-metadata.json` : null)
-      const cached = metaPath ? metaCache.get(metaPath) : undefined
-      const albumLow = album.toLowerCase()
-      const key = makeThumbKey(entry.path, entry.size, entry.mtime)
-      const item: PhotoItem = {
-        path: entry.path,
-        name: entry.name,
-        album,
-        isVideo: isVid,
-        size: entry.size,
-        mtime: entry.mtime,
-        takenAt: cached?.takenAt ?? guessTakenAt(entry.name, album, entry.mtime),
-        metaPath,
-        metaLoaded: Boolean(cached),
-        description: cached?.description ?? '',
-        favorited: Boolean(cached?.favorited),
-        archived: Boolean(cached?.archived),
-        trashed: Boolean(cached?.trashed) || SKIP_ALBUMS.has(albumLow),
-        lat: cached?.lat ?? 0,
-        lng: cached?.lng ?? 0,
-        thumbKey: key,
-        thumbUrl: getCachedThumbUrl(key),
-        aspect: getCachedAspect(key),
-      }
-      found.push(item)
+  const found: PhotoItem[] = []
+  for (const entry of manifest.entries) {
+    if (entry.is_dir) continue
+    const isImg = IMAGE_EXT.test(entry.name)
+    const isVid = !isImg && VIDEO_EXT.test(entry.name)
+    if (!isImg && !isVid) continue
+    let rel: string | null = null
+    for (const f of folders.value) {
+      rel = underFolder(entry.path, f)
+      if (rel !== null) break
     }
-    found.sort((a, b) => b.takenAt - a.takenAt)
-    items.value = found
-    void hydrateMetadataBatch(found)
+    if (rel === null) continue
+    const prev = prevByPath.get(entry.path)
+    if (prev && prev.size === entry.size && prev.mtime === entry.mtime) {
+      found.push(prev)
+      continue
+    }
+    const album = rel.includes('/') ? (rel.split('/')[0] ?? 'Unsorted') : 'Photos'
+    const low = entry.path.toLowerCase()
+    const supKey = `${low}.supplemental-metadata.json`
+    const jsonKey = `${low}.json`
+    const metaPath = sidecarByLower.get(supKey) ?? sidecarByLower.get(jsonKey) ?? (pathSet.has(supKey) ? `${entry.path}.supplemental-metadata.json` : null)
+    const cached = metaPath ? metaCache.get(metaPath) : undefined
+    const albumLow = album.toLowerCase()
+    const key = makeThumbKey(entry.path, entry.size, entry.mtime)
+    found.push({
+      path: entry.path,
+      name: entry.name,
+      album,
+      isVideo: isVid,
+      size: entry.size,
+      mtime: entry.mtime,
+      takenAt: cached?.takenAt ?? guessTakenAt(entry.name, album, entry.mtime),
+      metaPath,
+      metaLoaded: Boolean(cached),
+      description: cached?.description ?? '',
+      favorited: Boolean(cached?.favorited),
+      archived: Boolean(cached?.archived),
+      trashed: Boolean(cached?.trashed) || SKIP_ALBUMS.has(albumLow),
+      lat: cached?.lat ?? 0,
+      lng: cached?.lng ?? 0,
+      thumbKey: key,
+      thumbUrl: getCachedThumbUrl(key),
+      aspect: getCachedAspect(key),
+    })
+  }
+  found.sort((a, b) => b.takenAt - a.takenAt)
+  items.value = found
+  // Defer JSON sidecar hydration slightly so visible thumbnails win the network first.
+  window.setTimeout(() => void hydrateMetadataBatch(found), 300)
+}
+
+async function load(force = false): Promise<void> {
+  if (!items.value.length && manifestSnapshot.value) {
+    applyManifest(manifestSnapshot.value)
+  }
+  loading.value = !items.value.length
+  try {
+    const manifest = await getManifest(force)
+    if (!manifest) return
+    applyManifest(manifest)
   } finally {
     loading.value = false
   }
 }
+
+watch(manifestSnapshot, (next) => {
+  if (next?.entries) applyManifest(next)
+})
 
 const visibleItems = computed(() => {
   void metaCount.value
@@ -373,17 +425,27 @@ const scrubberVisible = computed(() => scrubberHover.value || scrubberDragging.v
 const hoverRatio = ref(0)
 const hoverLabel = ref('')
 let scrollHideTimer: ReturnType<typeof setTimeout> | null = null
+let ignoreScrollUntil = 0
+
+function findMonthAtRatio(ratio: number) {
+  const list = timelineMonths.value
+  if (!list.length) return null
+  for (const m of list) {
+    if (ratio >= m.startRatio && ratio <= m.endRatio) return m
+  }
+  return ratio <= 0 ? list[0]! : list[list.length - 1]!
+}
 
 function onWindowScroll(): void {
   const list = timelineMonths.value
   if (list.length <= 1 || (tab.value === 'albums' && !selectedAlbum.value) || activeItem.value) return
+  if (scrubberDragging.value || scrubberHover.value || Date.now() < ignoreScrollUntil) return
   const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
   const rawRatio = Math.max(0, Math.min(1, window.scrollY / maxScroll))
   const loadedFrac = visibleItems.value.length > 0 ? Math.min(1, renderLimit.value / visibleItems.value.length) : 1
   const ratio = Math.max(0, Math.min(1, rawRatio * loadedFrac))
   hoverRatio.value = ratio
-  const idx = Math.min(list.length - 1, Math.round(ratio * (list.length - 1)))
-  hoverLabel.value = list[idx]?.label ?? ''
+  hoverLabel.value = findMonthAtRatio(ratio)?.label ?? ''
   scrubberScrolling.value = true
   if (scrollHideTimer) clearTimeout(scrollHideTimer)
   scrollHideTimer = setTimeout(() => {
@@ -391,14 +453,28 @@ function onWindowScroll(): void {
   }, 1200)
 }
 
-/** Unique (year, month) entries for the timeline rail — one dot per month, year pill on year boundaries. */
+/**
+ * Unique (year, month) entries for the timeline rail, positioned proportionally
+ * to the number of photos in each month so the rail matches actual scroll position.
+ */
 const timelineMonths = computed(() => {
   const shortFmt = new Intl.DateTimeFormat(locale.value, { month: 'short', year: 'numeric' })
   const months = new Map<
     string,
-    { key: string; year: number; month: number; label: string; targetGroupKey: string; endIndex: number }
+    {
+      key: string
+      year: number
+      month: number
+      label: string
+      targetGroupKey: string
+      startIndex: number
+      endIndex: number
+      startRatio: number
+      endRatio: number
+    }
   >()
   const sorted = [...visibleItems.value].sort((a, b) => b.takenAt - a.takenAt)
+  const total = Math.max(1, sorted.length)
   for (let i = 0; i < sorted.length; i++) {
     const item = sorted[i]!
     const d = new Date(item.takenAt)
@@ -414,32 +490,43 @@ const timelineMonths = computed(() => {
         month,
         label: shortFmt.format(d),
         targetGroupKey: dayKey,
+        startIndex: i,
         endIndex: i + 1,
+        startRatio: i / total,
+        endRatio: (i + 1) / total,
       }
       months.set(mKey, m)
     }
     m.endIndex = Math.max(m.endIndex, i + 1)
+    m.endRatio = m.endIndex / total
   }
   return Array.from(months.values()).sort((a, b) => b.key.localeCompare(a.key))
 })
 
 const timelineTicks = computed(() => {
   const list = timelineMonths.value
-  const total = list.length
-  if (total <= 1) return []
+  if (list.length <= 1) return []
   const seenYears = new Set<number>()
-  return list.map((m, idx) => {
-    const ratio = total > 1 ? idx / (total - 1) : 0
+  let lastDotPct = -10
+  let lastYearPct = -10
+  const ticks: Array<{ key: string; year: number; label: string; showYear: boolean; topPct: number }> = []
+  for (const m of list) {
+    const topPct = Math.max(0, Math.min(100, m.startRatio * 100))
     const showYear = !seenYears.has(m.year)
-    if (showYear) seenYears.add(m.year)
-    return {
-      key: m.key,
-      year: m.year,
-      label: m.label,
-      showYear,
-      topPct: ratio * 100,
+    if (showYear) {
+      seenYears.add(m.year)
+      // Keep year pills readable without piling directly on top of each other.
+      if (topPct - lastYearPct < 2.6) continue
+      lastYearPct = topPct
+      lastDotPct = topPct
+      ticks.push({ key: m.key, year: m.year, label: m.label, showYear: true, topPct })
+    } else {
+      if (topPct - lastDotPct < 1.2 || topPct - lastYearPct < 2.0) continue
+      lastDotPct = topPct
+      ticks.push({ key: m.key, year: m.year, label: m.label, showYear: false, topPct })
     }
-  })
+  }
+  return ticks
 })
 
 function scrubToClientY(clientY: number, scroll: boolean): void {
@@ -451,11 +538,11 @@ function scrubToClientY(clientY: number, scroll: boolean): void {
   const trackHeight = Math.max(1, rect.height - 48)
   const ratio = Math.max(0, Math.min(1, (clientY - trackTop) / trackHeight))
   hoverRatio.value = ratio
-  const idx = Math.min(list.length - 1, Math.round(ratio * (list.length - 1)))
-  const target = list[idx]
+  const target = findMonthAtRatio(ratio)
   if (!target) return
   hoverLabel.value = target.label
   if (scroll) {
+    ignoreScrollUntil = Date.now() + 250
     if (target.endIndex > renderLimit.value) {
       renderLimit.value = Math.min(visibleItems.value.length, target.endIndex + PAGE_STEP)
       void nextTick(() => {
@@ -993,7 +1080,7 @@ onBeforeUnmount(() => {
                   {{ new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric' }).format(activeItem.takenAt) }}
                 </div>
                 <div class="text-[14px] leading-[20px] text-[#c4c7c5]">
-                  {{ new Intl.DateTimeFormat(locale, { weekday: 'short', timeStyle: 'short' }).format(activeItem.takenAt) }}
+                  {{ new Intl.DateTimeFormat(locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(activeItem.takenAt) }}
                 </div>
               </div>
             </div>

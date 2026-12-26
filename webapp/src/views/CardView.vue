@@ -356,34 +356,6 @@ watch(
       </p>
     </section>
 
-    <template v-if="connection.mediaServer && categoryRows.some((c) => c.key !== 'other' && c.bytes > 0)">
-      <SectionHeading title="By category" />
-      <ul class="m-0 grid list-none gap-2 p-0" data-testid="space-categories">
-        <li
-          v-for="cat in categoryRows.filter((c) => c.bytes > 0)"
-          :key="cat.key"
-          class="grid grid-cols-[minmax(8rem,12rem)_1fr_auto] items-center gap-14 phone:grid-cols-[1fr_auto]"
-          :class="[CARD_ROW, 'py-6']"
-        >
-          <span class="flex items-center gap-8 text-body font-semibold">
-            <span class="size-8 shrink-0 rounded-full" :style="{ backgroundColor: cat.color }" aria-hidden="true" />
-            <span>{{ cat.label }}</span>
-            <small v-if="cat.files" class="font-normal text-muted">{{ t('file_count', { count: cat.files }) }}</small>
-          </span>
-          <span class="h-6 overflow-hidden rounded-full bg-progress-bg phone:hidden" aria-hidden="true">
-            <span
-              class="block h-full rounded-full"
-              :style="{
-                width: percent(cat.bytes, usage ? Math.max(1, usage.total - usage.free) : Math.max(1, breakdownTotal)),
-                backgroundColor: cat.color,
-              }"
-            />
-          </span>
-          <span class="text-right text-body font-semibold tabular-nums">{{ bytes(cat.bytes) }}</span>
-        </li>
-      </ul>
-    </template>
-
     <template v-if="formats.length">
       <SectionHeading :title="t('space_by_format')" />
       <ul class="m-0 grid list-none gap-2 p-0" data-testid="space-formats">

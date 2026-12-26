@@ -27,8 +27,12 @@ static int der_size;
 static char fingerprint[180], token[65], serial_id[17];
 static pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
 static pid_t launcher;
+static pid_t storage_pid;
 static const char launch_script[] =
 #include "usb_launch.inc"
+;
+static const char storage_script[] =
+#include "usb_storage.inc"
 ;
 
 static bool extension(X509 *cert, int nid, const char *value)
@@ -216,5 +220,45 @@ void secure_usb_enable(bool on)
         }
     }
     pthread_mutex_unlock(&guard);
+}
+
+bool secure_usb_storage_active(void)
+{
+    pthread_mutex_lock(&guard);
+    if (storage_pid > 0 && waitpid(storage_pid, NULL, WNOHANG) == storage_pid)
+        storage_pid = 0;
+    bool active = storage_pid > 0;
+    pthread_mutex_unlock(&guard);
+    return active;
+}
+
+void secure_usb_storage_set(bool on)
+{
+    if (on) {
+        secure_usb_enable(false);
+        pthread_mutex_lock(&guard);
+        if (storage_pid > 0 && waitpid(storage_pid, NULL, WNOHANG) == storage_pid)
+            storage_pid = 0;
+        if (storage_pid <= 0) {
+            storage_pid = fork();
+            if (storage_pid == 0) {
+                if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1) _exit(127);
+                execl("/bin/sh", "sh", "-c", storage_script, "disc-usb-storage", (char *)NULL);
+                _exit(127);
+            }
+        }
+        pthread_mutex_unlock(&guard);
+        return;
+    }
+
+    pid_t pid;
+    pthread_mutex_lock(&guard);
+    pid = storage_pid;
+    storage_pid = 0;
+    pthread_mutex_unlock(&guard);
+    if (pid > 0) {
+        kill(pid, SIGTERM);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    }
 }
 #endif

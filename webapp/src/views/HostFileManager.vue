@@ -6,7 +6,8 @@
  * persistent background upload queue, and inline previews for images & video.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { encodeCardPath, type Manifest, type ManifestEntry } from '../cardmode/scan'
+import { encodeCardPath, type ManifestEntry } from '../cardmode/scan'
+import { getManifest, manifestSnapshot } from '../stores/manifestStore'
 import { manifestRevision } from '../stores/hostState'
 import { startUpload, type UploadItemWithHandle } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
@@ -53,25 +54,33 @@ const isVideo = (name: string) => VID_EXT.test(name)
 const isAudio = (name: string) => AUD_EXT.test(name)
 const fileUrl = (path: string) => `/files${encodeCardPath(path)}`
 
+function applyManifestEntries(raw: readonly ManifestEntry[]): void {
+  entries.value = raw.map((e) => ({ ...e, path: norm(e.path) }))
+}
+
 async function load(force = false): Promise<void> {
-  loading.value = true
+  if (!entries.value.length && manifestSnapshot.value) {
+    applyManifestEntries(manifestSnapshot.value.entries)
+  }
+  loading.value = !entries.value.length
   error.value = ''
   try {
-    const res = await fetch(force ? '/api/manifest?refresh=1' : '/api/manifest', {
-      cache: force ? 'no-store' : 'no-cache',
-    })
-    if (!res.ok) {
-      error.value = 'Could not load SD card contents.'
+    const manifest = await getManifest(force)
+    if (!manifest) {
+      if (!entries.value.length) error.value = 'Could not load SD card contents.'
       return
     }
-    const manifest = (await res.json()) as Manifest
-    entries.value = manifest.entries.map((e) => ({ ...e, path: norm(e.path) }))
+    applyManifestEntries(manifest.entries)
   } catch {
-    error.value = 'Network error.'
+    if (!entries.value.length) error.value = 'Network error.'
   } finally {
     loading.value = false
   }
 }
+
+watch(manifestSnapshot, (next) => {
+  if (next?.entries) applyManifestEntries(next.entries)
+})
 
 const breadcrumbs = computed(() => {
   const parts = currentPath.value.split('/').filter(Boolean)
@@ -297,9 +306,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="rounded-14 border border-line bg-raised p-16">
+  <section class="flex min-w-0 flex-col gap-12">
     <!-- Toolbar -->
-    <div class="mb-12 flex flex-wrap items-center gap-8">
+    <div class="flex flex-wrap items-center gap-8 border-b border-line pb-12">
       <nav class="flex min-w-0 flex-1 flex-wrap items-center gap-4 text-footnote">
         <template v-for="(c, idx) in breadcrumbs" :key="c.path">
           <span v-if="idx > 0" class="text-muted">/</span>
@@ -356,7 +365,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- New folder & bulk selection bar -->
-    <div class="mb-12 flex flex-wrap items-center gap-8">
+    <div class="flex flex-wrap items-center gap-8">
       <form class="flex min-w-220 flex-1 gap-6" @submit.prevent="createDir">
         <input
           v-model="newFolder"
@@ -401,13 +410,13 @@ onBeforeUnmount(() => {
     <p v-else-if="!itemsHere.length" class="m-0 py-20 text-center text-footnote text-muted">
       Empty folder. Drag &amp; drop files or folders here to upload.
     </p>
-    <div v-else class="grid grid-cols-6 gap-8 compact:grid-cols-4 phone:grid-cols-2">
+    <div v-else class="grid grid-cols-6 gap-12 wide:grid-cols-8 compact:grid-cols-4 phone:grid-cols-2">
       <div
         v-for="entry in itemsHere"
         :key="entry.path"
         role="button"
         tabindex="0"
-        class="group relative flex cursor-pointer select-none flex-col overflow-hidden rounded-9 border bg-surface transition-colors"
+        class="group relative flex cursor-pointer select-none flex-col overflow-hidden rounded-12 border bg-raised transition-colors"
         :class="selected.has(entry.path) ? 'border-accent bg-accent/10 ring-1 ring-accent/40' : 'border-line hover:bg-soft'"
         @click="handleItemClick(entry, $event)"
         @dblclick="handleItemDblClick(entry)"
