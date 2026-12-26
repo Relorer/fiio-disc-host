@@ -2202,6 +2202,16 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         send_all(fd, cert, n);
         return false;
     }
+    if (!tls_active() && link_settings_enabled(LINK_USB) &&
+        (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) &&
+        (strcmp(vpath, "/") == 0 || strcmp(vpath, "/index.html") == 0)) {
+        char st[160];
+        if (secure_usb_status(st, sizeof(st), false)) {
+            char extra[] = "Location: https://fiio-host.local/\r\nCache-Control: no-store\r\n";
+            send_status_conn(fd, 302, "Found", NULL, 0, extra, keep_alive);
+            return keep_alive;
+        }
+    }
 #endif
     /* With an access password set, every request needs HTTP Basic auth. */
     if (access_required()) {

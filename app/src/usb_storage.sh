@@ -1,6 +1,8 @@
 #!/bin/sh
 umask 077
 STORAGE_FLAG="/tmp/disc-usb-storage"
+STORAGE_LOG="/tmp/disc-usb-storage.log"
+exec > "$STORAGE_LOG" 2>&1
 
 find_sd_mount() {
     while read -r dev mnt fstype opts rest; do
@@ -8,6 +10,19 @@ find_sd_mount() {
             /tmp/sdcard|/mnt/sdcard|/mnt/sd*)
                 case "$dev" in
                     /dev/*)
+                        printf '%s %s %s\n' "$dev" "$mnt" "$fstype"
+                        return 0
+                        ;;
+                esac
+                ;;
+        esac
+    done < /proc/mounts
+    while read -r dev mnt fstype opts rest; do
+        case "$dev" in
+            /dev/mmcblk*p*|/dev/mmcblk*)
+                case "$mnt" in
+                    /|/usr*|/system*|/data*) ;;
+                    *)
                         printf '%s %s %s\n' "$dev" "$mnt" "$fstype"
                         return 0
                         ;;
@@ -35,9 +50,9 @@ usb_storage_cleanup() {
     [ -z "$work" ] || rmdir "$work/cfg" "$work" 2>/dev/null
     rm -f "$STORAGE_FLAG"
     if [ "$unmounted" = yes ] && [ -n "$sd_dev" ] && [ -n "$sd_mnt" ]; then
-        mount -t "$sd_fs" "$sd_dev" "$sd_mnt" 2>/dev/null || mount "$sd_dev" "$sd_mnt" 2>/dev/null || true
+        mount -t "$sd_fs" "$sd_dev" "$sd_mnt" || mount "$sd_dev" "$sd_mnt" || true
     fi
-    echo stopped
+    echo "stopped"
 }
 
 usb_storage_start() {
@@ -46,41 +61,51 @@ usb_storage_start() {
     udc=13500000.otg_new
     role=/sys/class/usb_role/13500000.otg_new-role-switch/role
 
-    old=$(cat "$role") || return 1
-    case "$old" in device|none) ;; *) echo "USB busy"; return 1;; esac
+    old=$(cat "$role") || { echo "role unreadable"; return 1; }
+    case "$old" in device|none) ;; *) echo "USB busy ($old)"; return 1;; esac
 
-    line=$(find_sd_mount) || { echo "SD card not mounted"; return 1; }
-    sd_dev=$(printf '%s' "$line" | awk '{print $1}')
-    sd_mnt=$(printf '%s' "$line" | awk '{print $2}')
-    sd_fs=$(printf '%s' "$line" | awk '{print $3}')
-    echo "storage target: dev=$sd_dev mnt=$sd_mnt fs=$sd_fs"
+    line=$(find_sd_mount) || { echo "SD card not found in /proc/mounts"; return 1; }
+    set -- $line
+    sd_dev=$1
+    sd_mnt=$2
+    sd_fs=$3
+    echo "target dev=$sd_dev mnt=$sd_mnt fs=$sd_fs"
 
-    work=$(mktemp -d /tmp/host-storage.XXXXXX) || return 1
+    work=$(mktemp -d /tmp/host-storage.XXXXXX) || { echo "mktemp failed"; return 1; }
     trap 'exit 0' HUP TERM INT
     trap 'usb_storage_cleanup' EXIT
-    mkdir "$work/cfg" || return 1
+    cd /tmp || true
 
     # Safely flush and unmount the SD card before exposing raw block device.
     sync
     tries=0
-    while ! umount "$sd_mnt" 2>/dev/null; do
+    while ! umount "$sd_mnt"; do
         tries=$((tries + 1))
-        if [ "$tries" -ge 3 ]; then
-            echo "SD card busy, cannot unmount $sd_mnt"
+        if [ "$tries" -ge 4 ]; then
+            echo "SD busy: cannot unmount $sd_mnt"
             return 1
         fi
         sleep 1
     done
     unmounted=yes
 
-    mount -t configfs none "$work/cfg" || return 1
-    cfg=yes
-    for other in "$work"/cfg/usb_gadget/*/UDC; do
+    if [ -d /sys/kernel/config/usb_gadget ]; then
+        cfg_root=/sys/kernel/config
+    else
+        mkdir "$work/cfg" || { echo "mkdir cfg failed"; return 1; }
+        mount -t configfs none "$work/cfg" || { echo "configfs mount failed"; return 1; }
+        cfg=yes
+        cfg_root="$work/cfg"
+    fi
+
+    for other in "$cfg_root"/usb_gadget/*/UDC; do
         if [ -f "$other" ] && [ -n "$(cat "$other")" ]; then echo "UDC busy"; return 1; fi
     done
 
-    g="$work/cfg/usb_gadget/${work##*/}"
-    mkdir "$g" || return 1
+    modprobe usb_f_mass_storage 2>/dev/null || true
+
+    g="$cfg_root/usb_gadget/${work##*/}"
+    mkdir "$g" || { echo "mkdir gadget failed"; return 1; }
     owned=yes
     fun=mass_storage.0
     echo 0x1d6b > "$g/idVendor" &&
@@ -92,24 +117,23 @@ usb_storage_start() {
     echo 'Disc Host Storage' > "$g/strings/0x409/product" &&
     echo '0001' > "$g/strings/0x409/serialnumber" &&
     echo 500 > "$g/configs/c.1/MaxPower" &&
-    mkdir "$g/functions/$fun" || return 1
+    mkdir "$g/functions/$fun" || { echo "mass_storage unavailable"; return 1; }
     echo 1 > "$g/functions/$fun/lun.0/removable" &&
     echo 0 > "$g/functions/$fun/lun.0/ro" &&
-    echo "$sd_dev" > "$g/functions/$fun/lun.0/file" || return 1
+    echo "$sd_dev" > "$g/functions/$fun/lun.0/file" || { echo "lun.0/file failed"; return 1; }
     lun_set=yes
-    ln -s "$g/functions/$fun" "$g/configs/c.1/$fun" || return 1
+    ln -s "$g/functions/$fun" "$g/configs/c.1/$fun" || { echo "symlink failed"; return 1; }
 
     if [ "$old" = none ]; then
-        echo device > "$role" || return 1
+        echo device > "$role" || { echo "role switch failed"; return 1; }
         changed=yes
         sleep 1
     fi
-    echo "$udc" > "$g/UDC" || return 1
+    echo "$udc" > "$g/UDC" || { echo "UDC bind failed"; return 1; }
     bound=yes
     printf '1\n' > "$STORAGE_FLAG"
     echo "STORAGE READY"
 
-    # Wait until signaled to exit storage mode and remount the card.
     while true; do
         sleep 3600 &
         wait $!
