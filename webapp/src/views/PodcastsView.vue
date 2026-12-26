@@ -56,6 +56,7 @@ const searchError = ref('')
 const results = ref<PodcastSearchResult[]>([])
 const activeFeed = ref<PodcastFeed | null>(null)
 const loadingFeed = ref(false)
+const loadingFeedUrl = ref('')
 const dlNote = ref('')
 const downloads = ref<PodcastDownloadJob[]>([])
 let dlTimer: ReturnType<typeof setInterval> | null = null
@@ -149,15 +150,18 @@ async function runSearch(): Promise<void> {
 
 async function openFeed(feedUrl: string): Promise<void> {
   loadingFeed.value = true
+  loadingFeedUrl.value = feedUrl
   searchError.value = ''
   dlNote.value = ''
+  activeFeed.value = null
   try {
+    // Stay on the current tab (Subscriptions stays in Subscriptions, Search stays in Search).
     activeFeed.value = await fetchPodcastFeed(feedUrl)
-    tab.value = 'search'
   } catch {
     searchError.value = 'Could not load RSS feed.'
   } finally {
     loadingFeed.value = false
+    loadingFeedUrl.value = ''
   }
 }
 
@@ -364,18 +368,70 @@ onBeforeUnmount(() => {
 
   <!-- TAB: SUBSCRIPTIONS -->
   <template v-else-if="tab === 'subscriptions'">
-    <div v-if="appStatus?.hasLibrary" class="mb-14 flex items-center gap-10">
-      <button
-        type="button"
-        class="inline-flex items-center gap-6 rounded-full border border-line bg-raised px-14 py-6 text-footnote hover:bg-hover"
-        @click="syncFromPodcastsApp"
-      >
-        <UiIcon name="refresh" class="size-14" />
-        <span>Sync from fiio-disc-podcasts</span>
-      </button>
+    <p v-if="searchError" class="mb-14 text-footnote text-accent">{{ searchError }}</p>
+    <p v-if="dlNote" role="status" class="mb-14 text-footnote text-muted">{{ dlNote }}</p>
+
+    <div v-if="loadingFeed" class="mb-14 flex items-center gap-10 rounded-12 border border-line bg-raised p-16 text-body text-muted">
+      <UiIcon name="refresh" class="size-16 animate-spin text-accent" />
+      <span>Loading episodes…</span>
     </div>
+
+    <section v-else-if="activeFeed" class="max-w-820">
+      <button type="button" class="mb-12 text-footnote text-muted hover:text-ink" @click="activeFeed = null">
+        ← Back to subscriptions
+      </button>
+      <div class="mb-16 flex flex-wrap items-center gap-16 rounded-14 border border-line bg-raised p-16">
+        <img
+          v-if="activeFeed.imageUrl"
+          :src="activeFeed.imageUrl"
+          alt=""
+          class="size-72 shrink-0 rounded-10 bg-soft object-cover"
+        />
+        <div class="min-w-0 flex-1">
+          <h2 class="m-0 truncate text-title3 font-bold">{{ activeFeed.title }}</h2>
+          <p v-if="activeFeed.author" class="m-0 mt-2 truncate text-footnote text-muted">{{ activeFeed.author }}</p>
+        </div>
+        <button
+          type="button"
+          class="rounded-full border border-line bg-surface px-14 py-7 text-footnote text-accent hover:bg-hover"
+          @click="unsubscribePodcast(activeFeed.feedUrl); activeFeed = null"
+        >
+          Unsubscribe
+        </button>
+      </div>
+      <div class="divide-y divide-line overflow-hidden rounded-12 border border-line bg-raised">
+        <div
+          v-for="ep in activeFeed.episodes"
+          :key="ep.audioUrl"
+          class="flex items-center gap-12 px-14 py-10 hover:bg-soft"
+        >
+          <div class="min-w-0 flex-1">
+            <p class="m-0 truncate text-body font-medium">{{ ep.title }}</p>
+            <p class="m-0 truncate text-caption text-muted">
+              {{ [ep.pubDate, ep.durationText].filter(Boolean).join(' · ') }}
+            </p>
+          </div>
+          <span
+            v-if="isEpisodeDownloaded(allTracks, activeFeed.title, ep.title)"
+            class="shrink-0 rounded-full bg-soft px-10 py-4 text-caption font-medium text-secondary"
+          >
+            On card
+          </span>
+          <button
+            v-else
+            type="button"
+            class="inline-flex shrink-0 items-center gap-6 rounded-full border border-line bg-surface px-12 py-6 text-footnote hover:bg-accent hover:text-white"
+            @click="downloadEpisode(activeFeed, ep)"
+          >
+            <UiIcon name="download" class="size-14" />
+            <span>Download</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
     <div
-      v-if="!hostState.podcastSubscriptions.length"
+      v-else-if="!hostState.podcastSubscriptions.length"
       class="max-w-640 rounded-14 border border-line bg-raised p-24 text-body text-muted"
     >
       No subscriptions yet. Open <strong>Search &amp; RSS</strong> to subscribe to podcasts.
@@ -401,10 +457,12 @@ onBeforeUnmount(() => {
         </div>
         <button
           type="button"
-          class="rounded-full border border-line bg-surface px-14 py-6 text-footnote hover:bg-hover"
+          :disabled="loadingFeed && loadingFeedUrl === sub.feedUrl"
+          class="inline-flex items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote hover:bg-hover disabled:opacity-60"
           @click="openFeed(sub.feedUrl)"
         >
-          Episodes
+          <UiIcon v-if="loadingFeed && loadingFeedUrl === sub.feedUrl" name="refresh" class="size-13 animate-spin" />
+          <span>Episodes</span>
         </button>
         <button
           type="button"

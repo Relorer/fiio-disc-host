@@ -41,6 +41,9 @@ import UiTextButton from '../ui/UiTextButton.vue'
 import { albumCardRoute, albumLines, artistRoute, leadArtist } from './captions'
 import { CARD_ROW } from './cardRows'
 import CollectionGate from './CollectionGate.vue'
+import HostFileManager from './HostFileManager.vue'
+
+const showFileManager = ref(false)
 
 const ALBUM_ROWS = 12
 const ARTIST_ROWS = 10
@@ -206,6 +209,19 @@ watch(
             @click="addMusic"
             >{{ t('import_music') }}</UiPillButton
           >
+          <button
+            v-if="connection.mediaServer"
+            type="button"
+            class="rounded-full border px-14 py-6 text-footnote"
+            :class="
+              showFileManager
+                ? 'border-accent bg-accent text-white'
+                : 'border-line bg-raised text-ink hover:bg-hover'
+            "
+            @click="showFileManager = !showFileManager"
+          >
+            {{ showFileManager ? 'Hide file manager' : 'File manager' }}
+          </button>
           <CardTabs current="space" :trash="connection.trash" :management="!connection.mediaServer" />
         </div>
       </ViewHeading>
@@ -213,6 +229,8 @@ watch(
     <template #skeleton>
       <UiSkeleton class="h-120 rounded-14" />
     </template>
+
+    <HostFileManager v-if="showFileManager && connection.mediaServer" class="mb-20" />
 
     <section class="rounded-14 bg-soft px-20 py-18 phone:px-16" data-testid="card-usage">
       <div class="flex flex-wrap items-baseline justify-between gap-x-16 gap-y-4">

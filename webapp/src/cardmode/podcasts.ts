@@ -116,21 +116,41 @@ function parseRssXml(xml: string, feedUrl: string): PodcastFeed {
   return { feedUrl, title, author, imageUrl, episodes }
 }
 
-export async function fetchPodcastFeed(feedUrl: string): Promise<PodcastFeed> {
-  // Try direct browser fetch first (zero load on FiiO); fall back to player proxy if CORS blocks it.
+const feedCache = new Map<string, { feed: PodcastFeed; at: number }>()
+const FEED_CACHE_MS = 5 * 60 * 1000
+
+export function getCachedPodcastFeed(feedUrl: string): PodcastFeed | null {
+  const hit = feedCache.get(feedUrl)
+  return hit && Date.now() - hit.at < FEED_CACHE_MS ? hit.feed : null
+}
+
+export async function fetchPodcastFeed(feedUrl: string, force = false): Promise<PodcastFeed> {
+  if (!force) {
+    const cached = getCachedPodcastFeed(feedUrl)
+    if (cached) return cached
+  }
+  // Try direct browser fetch with a short timeout so slow CORS failures fail fast.
   let xml = ''
   try {
-    const res = await fetch(feedUrl)
-    if (res.ok) xml = await res.text()
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 3500)
+    try {
+      const res = await fetch(feedUrl, { signal: ctrl.signal })
+      if (res.ok) xml = await res.text()
+    } finally {
+      clearTimeout(timer)
+    }
   } catch {
-    // Fall back to player RSS proxy.
+    // Fall back immediately to player RSS proxy.
   }
   if (!xml) {
     const proxyRes = await fetch(`/api/podcasts/proxy?url=${encodeURIComponent(feedUrl)}`, { cache: 'no-store' })
     if (!proxyRes.ok) throw new Error('Unable to load RSS feed')
     xml = await proxyRes.text()
   }
-  return parseRssXml(xml, feedUrl)
+  const feed = parseRssXml(xml, feedUrl)
+  feedCache.set(feedUrl, { feed, at: Date.now() })
+  return feed
 }
 
 export function safeFilePart(name: string): string {

@@ -1,0 +1,457 @@
+<script setup lang="ts">
+/**
+ * Full SD-card file manager shown as an optional subtab on the Card page.
+ * Features: folder navigation, create folder (MKCOL), multi-select, delete
+ * (with confirmation), drag-and-drop upload of whole files and folders via the
+ * persistent background upload queue, and inline previews for images & video.
+ */
+import { computed, onMounted, ref } from 'vue'
+import { encodeCardPath, type Manifest, type ManifestEntry } from '../cardmode/scan'
+import { startUpload } from '../stores/uploads'
+import UiIcon from '../ui/UiIcon.vue'
+
+const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp)$/i
+const VID_EXT = /\.(mp4|m4v|mkv|webm|avi|mov)$/i
+const AUD_EXT = /\.(mp3|flac|m4a|aac|ogg|oga|opus|wav)$/i
+
+const entries = ref<ManifestEntry[]>([])
+const currentPath = ref('/')
+const selected = ref<Set<string>>(new Set())
+const loading = ref(false)
+const error = ref('')
+const note = ref('')
+const newFolder = ref('')
+const dragOver = ref(false)
+const previewItem = ref<ManifestEntry | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const dirInput = ref<HTMLInputElement | null>(null)
+
+function norm(p: string): string {
+  let clean = (p || '/').trim().replace(/\\/g, '/')
+  if (!clean.startsWith('/')) clean = `/${clean}`
+  clean = clean.replace(/\/+/g, '/')
+  if (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1)
+  return clean
+}
+
+function parentDirOf(p: string): string {
+  const n = norm(p)
+  const slash = n.lastIndexOf('/')
+  return slash <= 0 ? '/' : n.slice(0, slash)
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+const isImage = (name: string) => IMG_EXT.test(name)
+const isVideo = (name: string) => VID_EXT.test(name)
+const isAudio = (name: string) => AUD_EXT.test(name)
+const fileUrl = (path: string) => `/files${encodeCardPath(path)}`
+
+async function load(force = false): Promise<void> {
+  loading.value = true
+  error.value = ''
+  try {
+    const res = await fetch(force ? '/api/manifest?refresh=1' : '/api/manifest', {
+      cache: force ? 'no-store' : 'no-cache',
+    })
+    if (!res.ok) {
+      error.value = 'Could not load SD card contents.'
+      return
+    }
+    const manifest = (await res.json()) as Manifest
+    entries.value = manifest.entries.map((e) => ({ ...e, path: norm(e.path) }))
+  } catch {
+    error.value = 'Network error.'
+  } finally {
+    loading.value = false
+  }
+}
+
+const breadcrumbs = computed(() => {
+  const parts = currentPath.value.split('/').filter(Boolean)
+  const out = [{ name: 'SD Card', path: '/' }]
+  let acc = ''
+  for (const p of parts) {
+    acc += `/${p}`
+    out.push({ name: p, path: acc })
+  }
+  return out
+})
+
+const itemsHere = computed(() => {
+  const cur = currentPath.value
+  return entries.value
+    .filter((e) => e.path !== cur && !e.name.startsWith('.') && parentDirOf(e.path) === cur)
+    .sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return b.is_dir - a.is_dir
+      return a.name.localeCompare(b.name)
+    })
+})
+
+const allSelected = computed(
+  () => itemsHere.value.length > 0 && itemsHere.value.every((e) => selected.value.has(e.path)),
+)
+
+function goTo(path: string): void {
+  currentPath.value = norm(path)
+  selected.value = new Set()
+}
+
+function toggleSelect(path: string): void {
+  const next = new Set(selected.value)
+  if (next.has(path)) next.delete(path)
+  else next.add(path)
+  selected.value = next
+}
+
+function toggleSelectAll(): void {
+  if (allSelected.value) {
+    selected.value = new Set()
+  } else {
+    selected.value = new Set(itemsHere.value.map((e) => e.path))
+  }
+}
+
+async function createDir(): Promise<void> {
+  const name = newFolder.value.trim().replace(/[\\/:*?"<>|]+/g, ' ').trim()
+  if (!name) return
+  const target = currentPath.value === '/' ? `/${name}` : `${currentPath.value}/${name}`
+  try {
+    const res = await fetch(fileUrl(target), { method: 'MKCOL' })
+    if (!res.ok && res.status !== 405 && res.status !== 409) {
+      error.value = `Could not create folder (HTTP ${res.status})`
+      return
+    }
+    newFolder.value = ''
+    note.value = `Created ${name}`
+    await load(true)
+  } catch {
+    error.value = 'Network error.'
+  }
+}
+
+async function deleteSelected(): Promise<void> {
+  const targets = [...selected.value]
+  if (!targets.length) return
+  const msg = targets.length === 1 ? `Delete "${targets[0]}"?` : `Delete ${targets.length} selected items?`
+  if (!window.confirm(msg)) return
+  let ok = 0
+  let fail = 0
+  for (const path of targets) {
+    try {
+      const res = await fetch(fileUrl(path), { method: 'DELETE' })
+      if (res.ok) ok++
+      else fail++
+    } catch {
+      fail++
+    }
+  }
+  selected.value = new Set()
+  note.value = fail ? `Deleted ${ok}, failed ${fail}` : `Deleted ${ok}`
+  await load(true)
+}
+
+async function deleteSingle(entry: ManifestEntry): Promise<void> {
+  if (!window.confirm(`Delete "${entry.name}"?`)) return
+  try {
+    const res = await fetch(fileUrl(entry.path), { method: 'DELETE' })
+    if (res.ok) {
+      note.value = `Deleted ${entry.name}`
+      await load(true)
+    } else {
+      error.value = `Delete failed (HTTP ${res.status})`
+    }
+  } catch {
+    error.value = 'Network error.'
+  }
+}
+
+async function collectDroppedEntry(entry: FileSystemEntry, prefix = ''): Promise<{ relPath: string; file: File }[]> {
+  if (entry.isFile) {
+    const file = await new Promise<File>((resolve, reject) =>
+      (entry as FileSystemFileEntry).file(resolve, reject),
+    )
+    return [{ relPath: prefix ? `${prefix}/${file.name}` : file.name, file }]
+  }
+  if (entry.isDirectory) {
+    const reader = (entry as FileSystemDirectoryEntry).createReader()
+    const sub: { relPath: string; file: File }[] = []
+    const dirPrefix = prefix ? `${prefix}/${entry.name}` : entry.name
+    for (;;) {
+      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+        reader.readEntries(resolve, reject),
+      )
+      if (!batch.length) break
+      for (const child of batch) {
+        sub.push(...(await collectDroppedEntry(child, dirPrefix)))
+      }
+    }
+    return sub
+  }
+  return []
+}
+
+async function onDrop(event: DragEvent): Promise<void> {
+  dragOver.value = false
+  const dt = event.dataTransfer
+  if (!dt) return
+  const uploadItems: { relPath: string; file: File }[] = []
+  if (dt.items?.length) {
+    for (const item of Array.from(dt.items)) {
+      const fsEntry = item.webkitGetAsEntry?.()
+      if (fsEntry) {
+        uploadItems.push(...(await collectDroppedEntry(fsEntry)))
+      } else {
+        const f = item.getAsFile()
+        if (f) uploadItems.push({ relPath: f.name, file: f })
+      }
+    }
+  } else if (dt.files?.length) {
+    for (const f of Array.from(dt.files)) {
+      uploadItems.push({ relPath: f.name, file: f })
+    }
+  }
+  if (!uploadItems.length) return
+  note.value = `Queued ${uploadItems.length} file(s) for upload (see Uploads tab)`
+  void startUpload(currentPath.value, uploadItems).then(() => load(true))
+}
+
+function onPickedFiles(files: FileList | null): void {
+  if (!files?.length) return
+  const items = Array.from(files).map((file) => ({
+    relPath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+    file,
+  }))
+  if (fileInput.value) fileInput.value.value = ''
+  if (dirInput.value) dirInput.value.value = ''
+  note.value = `Queued ${items.length} file(s) for upload (see Uploads tab)`
+  void startUpload(currentPath.value, items).then(() => load(true))
+}
+
+onMounted(() => void load(false))
+</script>
+
+<template>
+  <section
+    class="rounded-14 border bg-raised p-16 transition-colors"
+    :class="dragOver ? 'border-accent bg-accent/5' : 'border-line'"
+    @dragover.prevent="dragOver = true"
+    @dragleave.prevent="dragOver = false"
+    @drop.prevent="onDrop"
+  >
+    <!-- Toolbar -->
+    <div class="mb-12 flex flex-wrap items-center gap-8">
+      <nav class="flex min-w-0 flex-1 flex-wrap items-center gap-4 text-footnote">
+        <template v-for="(c, idx) in breadcrumbs" :key="c.path">
+          <span v-if="idx > 0" class="text-muted">/</span>
+          <button
+            type="button"
+            class="rounded-6 px-6 py-2 hover:bg-hover"
+            :class="c.path === currentPath ? 'font-semibold text-accent' : 'text-ink'"
+            @click="goTo(c.path)"
+          >
+            {{ c.name }}
+          </button>
+        </template>
+      </nav>
+
+      <input
+        ref="fileInput"
+        type="file"
+        multiple
+        class="hidden"
+        @change="onPickedFiles(($event.target as HTMLInputElement).files)"
+      />
+      <input
+        ref="dirInput"
+        type="file"
+        webkitdirectory
+        multiple
+        class="hidden"
+        @change="onPickedFiles(($event.target as HTMLInputElement).files)"
+      />
+      <button
+        type="button"
+        class="inline-flex items-center gap-6 rounded-full border border-line bg-surface px-12 py-6 text-footnote hover:bg-hover"
+        @click="fileInput?.click()"
+      >
+        <UiIcon name="upload" class="size-14" />
+        <span>Upload files</span>
+      </button>
+      <button
+        type="button"
+        class="inline-flex items-center gap-6 rounded-full border border-line bg-surface px-12 py-6 text-footnote hover:bg-hover"
+        @click="dirInput?.click()"
+      >
+        <UiIcon name="folder" class="size-14" />
+        <span>Upload folder</span>
+      </button>
+      <button
+        type="button"
+        class="grid size-30 place-items-center rounded-full border border-line bg-surface text-muted hover:bg-hover hover:text-ink"
+        title="Refresh"
+        @click="load(true)"
+      >
+        <UiIcon name="refresh" class="size-14" />
+      </button>
+    </div>
+
+    <!-- New folder & bulk selection bar -->
+    <div class="mb-12 flex flex-wrap items-center gap-8">
+      <form class="flex min-w-220 flex-1 gap-6" @submit.prevent="createDir">
+        <input
+          v-model="newFolder"
+          type="text"
+          placeholder="New folder name…"
+          class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-10 py-6 text-footnote text-ink"
+        />
+        <button
+          type="submit"
+          :disabled="!newFolder.trim()"
+          class="shrink-0 rounded-8 border border-line bg-surface px-12 py-6 text-footnote hover:bg-hover disabled:opacity-40"
+        >
+          + Folder
+        </button>
+      </form>
+
+      <label v-if="itemsHere.length" class="flex cursor-pointer items-center gap-6 text-caption text-muted">
+        <input type="checkbox" :checked="allSelected" class="accent-accent" @change="toggleSelectAll" />
+        <span>Select all</span>
+      </label>
+
+      <button
+        v-if="selected.size"
+        type="button"
+        class="inline-flex items-center gap-6 rounded-full border border-accent/40 bg-accent/10 px-12 py-5 text-caption font-medium text-accent hover:bg-accent/20"
+        @click="deleteSelected"
+      >
+        <UiIcon name="trash" class="size-13" />
+        <span>Delete ({{ selected.size }})</span>
+      </button>
+    </div>
+
+    <p v-if="error" class="m-0 mb-10 text-footnote text-accent">{{ error }}</p>
+    <p v-if="note" class="m-0 mb-10 text-footnote text-muted">{{ note }}</p>
+
+    <div v-if="dragOver" class="mb-12 rounded-10 border-2 border-dashed border-accent p-16 text-center text-body text-accent">
+      Drop files or folders here to upload into <code>{{ currentPath }}</code>
+    </div>
+
+    <p v-if="loading" class="m-0 text-footnote text-muted">Loading…</p>
+    <p v-else-if="!itemsHere.length" class="m-0 py-20 text-center text-footnote text-muted">
+      Empty folder. Drag &amp; drop files or folders here to upload.
+    </p>
+    <div v-else class="grid grid-cols-4 gap-10 compact:grid-cols-3 phone:grid-cols-2">
+      <div
+        v-for="entry in itemsHere"
+        :key="entry.path"
+        class="group relative flex flex-col overflow-hidden rounded-10 border bg-surface transition-colors"
+        :class="selected.has(entry.path) ? 'border-accent bg-accent/5' : 'border-line hover:bg-soft'"
+      >
+        <label class="absolute top-6 left-6 z-10 cursor-pointer rounded-4 bg-black/35 p-3 backdrop-blur-xs">
+          <input
+            type="checkbox"
+            :checked="selected.has(entry.path)"
+            class="block size-13 accent-accent"
+            @change="toggleSelect(entry.path)"
+          />
+        </label>
+        <button
+          type="button"
+          class="absolute top-6 right-6 z-10 grid size-22 place-items-center rounded-full bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-accent"
+          aria-label="Delete"
+          @click="deleteSingle(entry)"
+        >
+          <UiIcon name="trash" class="size-12" />
+        </button>
+
+        <button
+          type="button"
+          class="grid aspect-4/3 w-full place-items-center overflow-hidden bg-soft"
+          @click="entry.is_dir ? goTo(entry.path) : (previewItem = entry)"
+        >
+          <img
+            v-if="!entry.is_dir && isImage(entry.name)"
+            :src="fileUrl(entry.path)"
+            alt=""
+            loading="lazy"
+            class="size-full object-cover"
+          />
+          <video
+            v-else-if="!entry.is_dir && isVideo(entry.name)"
+            :src="`${fileUrl(entry.path)}#t=1`"
+            preload="metadata"
+            muted
+            playsinline
+            class="size-full object-cover"
+          />
+          <UiIcon
+            v-else
+            :name="entry.is_dir ? 'folder' : isAudio(entry.name) ? 'music' : 'album'"
+            class="size-28"
+            :class="entry.is_dir ? 'text-accent' : 'text-muted'"
+          />
+        </button>
+        <div class="flex flex-col gap-2 p-8">
+          <span class="truncate text-caption font-medium text-ink" :title="entry.name">{{ entry.name }}</span>
+          <span class="text-[11px] text-muted tabular-nums">{{ entry.is_dir ? 'Folder' : formatBytes(entry.size) }}</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Lightweight preview dialog -->
+    <Teleport to="body">
+      <div
+        v-if="previewItem"
+        role="dialog"
+        aria-modal="true"
+        class="fixed inset-0 z-100 grid place-items-center bg-black/75 p-20 backdrop-blur-xs"
+        @click.self="previewItem = null"
+      >
+        <div class="max-h-[90vh] w-full max-w-820 overflow-hidden rounded-14 border border-line bg-paper p-14 text-ink">
+          <div class="mb-10 flex items-center justify-between gap-10">
+            <strong class="truncate text-body">{{ previewItem.name }}</strong>
+            <div class="flex items-center gap-8">
+              <a
+                :href="fileUrl(previewItem.path)"
+                :download="previewItem.name"
+                class="rounded-full border border-line bg-surface px-12 py-5 text-caption hover:bg-hover"
+              >
+                Download
+              </a>
+              <button
+                type="button"
+                class="grid size-28 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
+                @click="previewItem = null"
+              >
+                <UiIcon name="close" class="size-16" />
+              </button>
+            </div>
+          </div>
+          <img
+            v-if="isImage(previewItem.name)"
+            :src="fileUrl(previewItem.path)"
+            alt=""
+            class="mx-auto max-h-[72vh] rounded-8 object-contain"
+          />
+          <video
+            v-else-if="isVideo(previewItem.name)"
+            :src="fileUrl(previewItem.path)"
+            controls
+            autoplay
+            class="max-h-[72vh] w-full rounded-8 bg-black"
+          />
+          <audio v-else-if="isAudio(previewItem.name)" :src="fileUrl(previewItem.path)" controls class="w-full" />
+          <p v-else class="m-0 py-16 text-center text-footnote text-muted">
+            {{ formatBytes(previewItem.size) }} — no inline preview available.
+          </p>
+        </div>
+      </div>
+    </Teleport>
+  </section>
+</template>

@@ -23,10 +23,11 @@ import './stores/disliked'
 import './stores/pins'
 import { onCardScanState, type CardScanState } from './cardmode/client'
 import { lookupTrackMedia } from './cardmode/mediaSync'
+import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/podcasts'
 import { browserTrack, restoreBrowserSession } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
-import { loadHostState } from './stores/hostState'
+import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
 import { loadArtistPictures } from './stores/artistPictures'
 import { loadCollection, loadLibraryFacts, loadSavedCollection } from './stores/library'
 import { output, setSide } from './stores/output'
@@ -118,6 +119,15 @@ onMounted(async () => {
       // tracks play in this browser straight away.
       setSide('browser')
       restoreBrowserSession()
+      // Auto-sync subscriptions from fiio-disc-podcasts on startup (best-effort, non-blocking).
+      void detectPodcastsApp().then(async (st) => {
+        if (st.installed && st.hasLibrary) {
+          const subs = await importPodcastsAppSubscriptions()
+          for (const s of subs) {
+            if (!isPodcastSubscribed(s.feedUrl)) await subscribePodcast(s)
+          }
+        }
+      })
     } else {
       // A tab that was connected before its reload takes control back (reads only).
       void resumeAfterReload()

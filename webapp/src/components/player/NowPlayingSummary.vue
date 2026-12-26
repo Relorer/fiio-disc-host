@@ -22,13 +22,15 @@ withDefaults(
     disliked?: boolean
     /** Optional three-dots actions menu button for the currently playing track. */
     showMenu?: boolean
+    /** Optional compact format & quality badge (e.g. "FLAC · 96 kHz / 24-bit"). */
+    quality?: string | null
     titleTo?: RouteLocationRaw | null
     /** The subtitle as links (each artist of a joint credit), instead of plain text. */
     subtitleLinks?: { text: string; to: RouteLocationRaw }[] | null
     /** Where playback comes from; shown after the artist on wide screens. */
     context?: { text: string; to: RouteLocationRaw | null } | null
   }>(),
-  { showDislike: false, disliked: false, showMenu: false, titleTo: null, subtitleLinks: null, context: null },
+  { showDislike: false, disliked: false, showMenu: false, quality: null, titleTo: null, subtitleLinks: null, context: null },
 )
 const emit = defineEmits<{ open: [opener: HTMLElement]; favorite: []; dislike: []; menu: [opener: HTMLElement] }>()
 </script>
@@ -86,6 +88,12 @@ const emit = defineEmits<{ open: [opener: HTMLElement]; favorite: []; dislike: [
           >
           <span v-else class="min-w-0 truncate compact:hidden">{{ context.text }}</span>
         </template>
+        <span
+          v-if="quality"
+          class="shrink-0 rounded-5 border border-line bg-soft px-5 py-1 text-[10px] leading-tight font-semibold tracking-wide text-secondary uppercase compact:hidden"
+        >
+          {{ quality }}
+        </span>
       </span>
     </div>
     <div class="ml-auto flex shrink-0 items-center gap-4 rail:hidden">

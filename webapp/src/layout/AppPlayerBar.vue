@@ -13,7 +13,7 @@ import PlayerTools from '../components/player/PlayerTools.vue'
 import PlayerTransport from '../components/player/PlayerTransport.vue'
 import { t } from '../i18n'
 import { connection } from '../stores/connection'
-import { coverFor } from '../stores/enrichment'
+import { coverFor, enrichment } from '../stores/enrichment'
 import { switchSide } from '../stores/handoff'
 import { isDisliked, toggleDislike } from '../stores/hostState'
 import { imports } from '../stores/imports'
@@ -60,6 +60,26 @@ const titleTo = computed(() => {
   return current?.artist ? artistRoute(current.artist) : null
 })
 const context = usePlaybackContext()
+const qualityLabelText = computed(() => {
+  const path = track.value?.path
+  if (!path) return null
+  const facts = enrichment.files[path]
+  const q = enrichment.qualities[path]
+  const ext = path.slice(path.lastIndexOf('.') + 1).toUpperCase()
+  const fmt = facts?.format ? facts.format.toUpperCase() : ext.length <= 5 ? ext : ''
+  const parts: string[] = []
+  if (fmt) parts.push(fmt)
+  const sr = q?.sampleRate ?? facts?.sampleRate
+  const bd = q?.bitDepth ?? facts?.bitDepth
+  const br = q?.bitRate ?? facts?.bitRate
+  if (sr && sr > 0) {
+    const khz = sr % 1000 === 0 ? `${sr / 1000}` : `${(sr / 1000).toFixed(1)}`
+    parts.push(bd && bd > 0 ? `${khz} kHz / ${bd}-bit` : `${khz} kHz`)
+  } else if (br && br > 0) {
+    parts.push(`${Math.round(br / 1000)} kbps`)
+  }
+  return parts.length ? parts.join(' · ') : null
+})
 const artistLinks = computed(() =>
   track.value?.artist ? creditArtists(track.value.artist).map((name) => ({ text: name, to: artistRoute(name) })) : null,
 )
@@ -100,6 +120,7 @@ const labels = computed(() => ({
       :show-dislike="Boolean(connection.mediaServer && track?.path)"
       :disliked="Boolean(track?.path && isDisliked(track.path))"
       :show-menu="Boolean(track?.path)"
+      :quality="qualityLabelText"
       :title-to="titleTo"
       :subtitle-links="artistLinks"
       :context="context"

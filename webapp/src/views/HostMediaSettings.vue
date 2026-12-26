@@ -2,7 +2,7 @@
 /**
  * Host media settings: podcast genre/folder rules, movie & series folders,
  * default import folders, and automatic saving of found online lyrics/covers.
- * Includes a visual SD-card folder picker with new-folder creation.
+ * Multi-folder rules use separate rows with Browse + Remove + Add buttons.
  */
 import { ref, watch } from 'vue'
 import FolderPickerDialog from './FolderPickerDialog.vue'
@@ -11,9 +11,9 @@ import UiIcon from '../ui/UiIcon.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 
 const podcastGenres = ref(hostState.settings.podcastGenres.join(', '))
-const podcastFolders = ref(hostState.settings.podcastFolders.join(', '))
-const movieFolders = ref(hostState.settings.movieFolders.join(', '))
-const seriesFolders = ref(hostState.settings.seriesFolders.join(', '))
+const podcastFolders = ref([...hostState.settings.podcastFolders])
+const movieFolders = ref([...hostState.settings.movieFolders])
+const seriesFolders = ref([...hostState.settings.seriesFolders])
 const musicImportFolder = ref(hostState.settings.musicImportFolder)
 const podcastImportFolder = ref(hostState.settings.podcastImportFolder)
 const movieImportFolder = ref(hostState.settings.movieImportFolder)
@@ -21,45 +21,68 @@ const seriesImportFolder = ref(hostState.settings.seriesImportFolder)
 const autoSaveOnlineMedia = ref(hostState.settings.autoSaveOnlineMedia)
 const savedNote = ref('')
 
-type PickerField =
-  | 'podcastFolders'
-  | 'movieFolders'
-  | 'seriesFolders'
-  | 'musicImportFolder'
-  | 'podcastImportFolder'
-  | 'movieImportFolder'
-  | 'seriesImportFolder'
+type SingleField = 'musicImportFolder' | 'podcastImportFolder' | 'movieImportFolder' | 'seriesImportFolder'
+type ListField = 'podcastFolders' | 'movieFolders' | 'seriesFolders'
 
 const pickerOpen = ref(false)
-const pickerField = ref<PickerField>('podcastImportFolder')
-const pickerInitial = ref('/')
 const pickerTitle = ref('Choose folder')
+const pickerInitial = ref('/')
+let onPickerApply: ((path: string) => void) | null = null
 
-function openPicker(field: PickerField, title: string, initial: string): void {
-  pickerField.value = field
+function openSinglePicker(field: SingleField, title: string, initial: string): void {
   pickerTitle.value = title
-  pickerInitial.value = initial.split(',')[0]?.trim() || '/'
+  pickerInitial.value = initial || '/'
+  onPickerApply = (path: string) => {
+    if (field === 'musicImportFolder') musicImportFolder.value = path
+    else if (field === 'podcastImportFolder') podcastImportFolder.value = path
+    else if (field === 'movieImportFolder') movieImportFolder.value = path
+    else if (field === 'seriesImportFolder') seriesImportFolder.value = path
+  }
   pickerOpen.value = true
 }
 
+function listRef(field: ListField) {
+  if (field === 'podcastFolders') return podcastFolders
+  if (field === 'movieFolders') return movieFolders
+  return seriesFolders
+}
+
+function openListPicker(field: ListField, idx: number, title: string): void {
+  const arr = listRef(field)
+  pickerTitle.value = title
+  pickerInitial.value = arr.value[idx] || '/'
+  onPickerApply = (path: string) => {
+    arr.value[idx] = path
+  }
+  pickerOpen.value = true
+}
+
+function addFolderRow(field: ListField, title: string): void {
+  const arr = listRef(field)
+  pickerTitle.value = title
+  pickerInitial.value = '/'
+  onPickerApply = (path: string) => {
+    if (!arr.value.includes(path)) arr.value.push(path)
+  }
+  pickerOpen.value = true
+}
+
+function removeFolderRow(field: ListField, idx: number): void {
+  listRef(field).value.splice(idx, 1)
+}
+
 function onPicked(path: string): void {
-  const f = pickerField.value
-  if (f === 'podcastFolders') podcastFolders.value = path
-  else if (f === 'movieFolders') movieFolders.value = path
-  else if (f === 'seriesFolders') seriesFolders.value = path
-  else if (f === 'musicImportFolder') musicImportFolder.value = path
-  else if (f === 'podcastImportFolder') podcastImportFolder.value = path
-  else if (f === 'movieImportFolder') movieImportFolder.value = path
-  else if (f === 'seriesImportFolder') seriesImportFolder.value = path
+  onPickerApply?.(path)
+  onPickerApply = null
 }
 
 watch(
   () => hostState.loaded,
   () => {
     podcastGenres.value = hostState.settings.podcastGenres.join(', ')
-    podcastFolders.value = hostState.settings.podcastFolders.join(', ')
-    movieFolders.value = hostState.settings.movieFolders.join(', ')
-    seriesFolders.value = hostState.settings.seriesFolders.join(', ')
+    podcastFolders.value = [...hostState.settings.podcastFolders]
+    movieFolders.value = [...hostState.settings.movieFolders]
+    seriesFolders.value = [...hostState.settings.seriesFolders]
     musicImportFolder.value = hostState.settings.musicImportFolder
     podcastImportFolder.value = hostState.settings.podcastImportFolder
     movieImportFolder.value = hostState.settings.movieImportFolder
@@ -77,9 +100,9 @@ const splitCsv = (raw: string) =>
 async function save(): Promise<void> {
   await updateHostSettings({
     podcastGenres: splitCsv(podcastGenres.value),
-    podcastFolders: splitCsv(podcastFolders.value),
-    movieFolders: splitCsv(movieFolders.value),
-    seriesFolders: splitCsv(seriesFolders.value),
+    podcastFolders: podcastFolders.value.map((s) => s.trim()).filter(Boolean),
+    movieFolders: movieFolders.value.map((s) => s.trim()).filter(Boolean),
+    seriesFolders: seriesFolders.value.map((s) => s.trim()).filter(Boolean),
     musicImportFolder: musicImportFolder.value,
     podcastImportFolder: podcastImportFolder.value,
     movieImportFolder: movieImportFolder.value,
@@ -108,67 +131,115 @@ async function save(): Promise<void> {
           placeholder="podcast, podcasts, подкаст"
         />
       </label>
-      <label class="grid gap-6 text-footnote text-muted">
-        Podcast folders (comma separated)
-        <div class="flex gap-8">
+
+      <div class="grid gap-8">
+        <span class="text-footnote text-muted">Podcast folders</span>
+        <div v-for="(_, idx) in podcastFolders" :key="idx" class="flex gap-8">
           <input
-            v-model="podcastFolders"
+            v-model="podcastFolders[idx]"
             type="text"
-            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-8 text-body text-ink"
             placeholder="/Podcasts"
           />
           <button
             type="button"
             class="inline-flex shrink-0 items-center gap-6 rounded-8 border border-line bg-surface px-12 text-footnote text-ink hover:bg-hover"
-            @click="openPicker('podcastFolders', 'Podcast folders', podcastFolders)"
+            @click="openListPicker('podcastFolders', idx, 'Choose podcast folder')"
           >
             <UiIcon name="folder" class="size-15" />
             <span>Browse</span>
           </button>
+          <button
+            type="button"
+            class="grid w-36 shrink-0 place-items-center rounded-8 border border-line bg-surface text-muted hover:bg-hover hover:text-accent"
+            aria-label="Remove folder"
+            @click="removeFolderRow('podcastFolders', idx)"
+          >
+            <UiIcon name="close" class="size-14" />
+          </button>
         </div>
-      </label>
+        <button
+          type="button"
+          class="inline-flex w-fit items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote text-ink hover:bg-hover"
+          @click="addFolderRow('podcastFolders', 'Add podcast folder')"
+        >
+          <span>+ Add folder</span>
+        </button>
+      </div>
     </div>
 
     <div class="grid gap-14 rounded-12 border border-line bg-raised p-18">
       <h3 class="m-0 text-callout font-semibold">Video libraries</h3>
-      <label class="grid gap-6 text-footnote text-muted">
-        Movies folders (comma separated)
-        <div class="flex gap-8">
+
+      <div class="grid gap-8">
+        <span class="text-footnote text-muted">Movies folders</span>
+        <div v-for="(_, idx) in movieFolders" :key="idx" class="flex gap-8">
           <input
-            v-model="movieFolders"
+            v-model="movieFolders[idx]"
             type="text"
-            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-8 text-body text-ink"
             placeholder="/Movies"
           />
           <button
             type="button"
             class="inline-flex shrink-0 items-center gap-6 rounded-8 border border-line bg-surface px-12 text-footnote text-ink hover:bg-hover"
-            @click="openPicker('movieFolders', 'Movies folder', movieFolders)"
+            @click="openListPicker('movieFolders', idx, 'Choose movies folder')"
           >
             <UiIcon name="folder" class="size-15" />
             <span>Browse</span>
           </button>
+          <button
+            type="button"
+            class="grid w-36 shrink-0 place-items-center rounded-8 border border-line bg-surface text-muted hover:bg-hover hover:text-accent"
+            aria-label="Remove folder"
+            @click="removeFolderRow('movieFolders', idx)"
+          >
+            <UiIcon name="close" class="size-14" />
+          </button>
         </div>
-      </label>
-      <label class="grid gap-6 text-footnote text-muted">
-        Series folders (comma separated)
-        <div class="flex gap-8">
+        <button
+          type="button"
+          class="inline-flex w-fit items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote text-ink hover:bg-hover"
+          @click="addFolderRow('movieFolders', 'Add movies folder')"
+        >
+          <span>+ Add folder</span>
+        </button>
+      </div>
+
+      <div class="grid gap-8">
+        <span class="text-footnote text-muted">Series folders</span>
+        <div v-for="(_, idx) in seriesFolders" :key="idx" class="flex gap-8">
           <input
-            v-model="seriesFolders"
+            v-model="seriesFolders[idx]"
             type="text"
-            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-8 text-body text-ink"
             placeholder="/Series"
           />
           <button
             type="button"
             class="inline-flex shrink-0 items-center gap-6 rounded-8 border border-line bg-surface px-12 text-footnote text-ink hover:bg-hover"
-            @click="openPicker('seriesFolders', 'Series folder', seriesFolders)"
+            @click="openListPicker('seriesFolders', idx, 'Choose series folder')"
           >
             <UiIcon name="folder" class="size-15" />
             <span>Browse</span>
           </button>
+          <button
+            type="button"
+            class="grid w-36 shrink-0 place-items-center rounded-8 border border-line bg-surface text-muted hover:bg-hover hover:text-accent"
+            aria-label="Remove folder"
+            @click="removeFolderRow('seriesFolders', idx)"
+          >
+            <UiIcon name="close" class="size-14" />
+          </button>
         </div>
-      </label>
+        <button
+          type="button"
+          class="inline-flex w-fit items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote text-ink hover:bg-hover"
+          @click="addFolderRow('seriesFolders', 'Add series folder')"
+        >
+          <span>+ Add folder</span>
+        </button>
+      </div>
     </div>
 
     <div class="grid gap-14 rounded-12 border border-line bg-raised p-18">
@@ -186,7 +257,7 @@ async function save(): Promise<void> {
               type="button"
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
               aria-label="Browse Music folder"
-              @click="openPicker('musicImportFolder', 'Music import folder', musicImportFolder)"
+              @click="openSinglePicker('musicImportFolder', 'Music import folder', musicImportFolder)"
             >
               <UiIcon name="folder" class="size-15" />
             </button>
@@ -204,7 +275,7 @@ async function save(): Promise<void> {
               type="button"
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
               aria-label="Browse Podcasts folder"
-              @click="openPicker('podcastImportFolder', 'Podcasts download folder', podcastImportFolder)"
+              @click="openSinglePicker('podcastImportFolder', 'Podcasts download folder', podcastImportFolder)"
             >
               <UiIcon name="folder" class="size-15" />
             </button>
@@ -222,7 +293,7 @@ async function save(): Promise<void> {
               type="button"
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
               aria-label="Browse Movies folder"
-              @click="openPicker('movieImportFolder', 'Movies import folder', movieImportFolder)"
+              @click="openSinglePicker('movieImportFolder', 'Movies import folder', movieImportFolder)"
             >
               <UiIcon name="folder" class="size-15" />
             </button>
@@ -240,7 +311,7 @@ async function save(): Promise<void> {
               type="button"
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
               aria-label="Browse Series folder"
-              @click="openPicker('seriesImportFolder', 'Series import folder', seriesImportFolder)"
+              @click="openSinglePicker('seriesImportFolder', 'Series import folder', seriesImportFolder)"
             >
               <UiIcon name="folder" class="size-15" />
             </button>
