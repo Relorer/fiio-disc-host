@@ -26,6 +26,9 @@ interface PhotoItem {
   trashed: boolean
   lat: number
   lng: number
+  thumbKey: string
+  thumbUrl?: string
+  aspect?: number
 }
 
 const metaCache = new Map<string, PhotoMeta>()
@@ -69,6 +72,58 @@ import { locale, t } from '../i18n'
 import { deleteCardFile, hostState, normalizeFolder } from '../stores/hostState'
 import UiIcon from '../ui/UiIcon.vue'
 import MediaImportButton from './MediaImportButton.vue'
+import {
+  getCachedAspect,
+  getCachedThumbUrl,
+  resolvePhotoThumb,
+  setCachedAspect,
+  thumbKey as makeThumbKey,
+} from './photoThumbs'
+
+const PAGE_STEP = 60
+const renderLimit = ref(PAGE_STEP)
+const sentinel = ref<HTMLElement | null>(null)
+let sentinelObserver: IntersectionObserver | null = null
+let thumbObserver: IntersectionObserver | null = null
+const itemByKey = new Map<string, PhotoItem>()
+
+function ensureThumbObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') return null
+  thumbObserver ??= new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const el = entry.target as HTMLElement
+        const key = el.dataset.thumbKey
+        if (!key) continue
+        thumbObserver?.unobserve(el)
+        const item = itemByKey.get(key)
+        if (!item || item.isVideo || item.thumbUrl) continue
+        void resolvePhotoThumb(item.thumbKey, fileUrl(item.path), (aspect) => {
+          item.aspect = aspect
+        }).then((url) => {
+          item.thumbUrl = url
+        })
+      }
+    },
+    { rootMargin: '500px 0px' },
+  )
+  return thumbObserver
+}
+
+function observeThumb(el: Element | null, item: PhotoItem): void {
+  if (!el || item.isVideo || item.thumbUrl) return
+  itemByKey.set(item.thumbKey, item)
+  const obs = ensureThumbObserver()
+  if (obs) obs.observe(el)
+  else {
+    void resolvePhotoThumb(item.thumbKey, fileUrl(item.path), (aspect) => {
+      item.aspect = aspect
+    }).then((url) => {
+      item.thumbUrl = url
+    })
+  }
+}
 
 type Tab = 'timeline' | 'albums' | 'favorites' | 'trash'
 
@@ -197,6 +252,7 @@ async function load(force = false): Promise<void> {
       const metaPath = sidecarByLower.get(supKey) ?? sidecarByLower.get(jsonKey) ?? (pathSet.has(supKey) ? `${entry.path}.supplemental-metadata.json` : null)
       const cached = metaPath ? metaCache.get(metaPath) : undefined
       const albumLow = album.toLowerCase()
+      const key = makeThumbKey(entry.path, entry.size, entry.mtime)
       const item: PhotoItem = {
         path: entry.path,
         name: entry.name,
@@ -213,6 +269,9 @@ async function load(force = false): Promise<void> {
         trashed: Boolean(cached?.trashed) || SKIP_ALBUMS.has(albumLow),
         lat: cached?.lat ?? 0,
         lng: cached?.lng ?? 0,
+        thumbKey: key,
+        thumbUrl: getCachedThumbUrl(key),
+        aspect: getCachedAspect(key),
       }
       found.push(item)
     }
@@ -232,23 +291,80 @@ const visibleItems = computed(() => {
   return items.value.filter((i) => !i.trashed && !i.archived)
 })
 
+const pagedVisibleItems = computed(() => visibleItems.value.slice(0, renderLimit.value))
+
 const groupedTimeline = computed(() => {
   const fmt = new Intl.DateTimeFormat(locale.value, { month: 'long', year: 'numeric' })
-  const groups = new Map<string, { label: string; items: PhotoItem[] }>()
-  for (const item of [...visibleItems.value].sort((a, b) => b.takenAt - a.takenAt)) {
+  const shortFmt = new Intl.DateTimeFormat(locale.value, { month: 'short', year: 'numeric' })
+  const groups = new Map<string, { key: string; year: number; label: string; shortLabel: string; items: PhotoItem[] }>()
+  for (const item of [...pagedVisibleItems.value].sort((a, b) => b.takenAt - a.takenAt)) {
     const d = new Date(item.takenAt)
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    const year = d.getFullYear()
+    const key = `${year}-${String(d.getMonth() + 1).padStart(2, '0')}`
     let g = groups.get(key)
     if (!g) {
-      g = { label: fmt.format(d), items: [] }
+      g = { key, year, label: fmt.format(d), shortLabel: shortFmt.format(d), items: [] }
       groups.set(key, g)
     }
     g.items.push(item)
   }
-  return Array.from(groups.entries())
-    .sort((a, b) => b[0].localeCompare(a[0]))
-    .map(([, v]) => v)
+  return Array.from(groups.values()).sort((a, b) => b.key.localeCompare(a.key))
 })
+
+const scrubberRail = ref<HTMLElement | null>(null)
+const scrubberHover = ref(false)
+const scrubberDragging = ref(false)
+const hoverRatio = ref(0)
+const hoverLabel = ref('')
+
+const timelineTicks = computed(() => {
+  const list = groupedTimeline.value
+  const total = list.length
+  if (total <= 1) return []
+  const seenYears = new Set<number>()
+  return list.map((g, idx) => {
+    const ratio = total > 1 ? idx / (total - 1) : 0
+    const showYear = !seenYears.has(g.year)
+    if (showYear) seenYears.add(g.year)
+    return {
+      key: g.key,
+      year: g.year,
+      label: g.shortLabel,
+      showYear,
+      topPct: ratio * 100,
+    }
+  })
+})
+
+function scrubToClientY(clientY: number, scroll: boolean): void {
+  const rail = scrubberRail.value
+  const list = groupedTimeline.value
+  if (!rail || !list.length) return
+  const rect = rail.getBoundingClientRect()
+  const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)))
+  hoverRatio.value = ratio
+  const idx = Math.min(list.length - 1, Math.round(ratio * (list.length - 1)))
+  const target = list[idx]
+  if (!target) return
+  hoverLabel.value = target.shortLabel
+  if (scroll) {
+    document.getElementById(`photo-month-${target.key}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
+  }
+}
+
+function onScrubPointerDown(event: PointerEvent): void {
+  scrubberDragging.value = true
+  ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+  scrubToClientY(event.clientY, true)
+}
+function onScrubPointerMove(event: PointerEvent): void {
+  scrubToClientY(event.clientY, scrubberDragging.value)
+}
+function onScrubPointerUp(event: PointerEvent): void {
+  if (!scrubberDragging.value) return
+  scrubberDragging.value = false
+  ;(event.currentTarget as HTMLElement)?.releasePointerCapture?.(event.pointerId)
+}
 
 const albums = computed(() => {
   const map = new Map<string, PhotoItem[]>()
@@ -273,6 +389,15 @@ const activeList = computed(() =>
 const activeItem = computed(() =>
   activeIndex.value !== null ? (activeList.value[activeIndex.value] ?? null) : null,
 )
+
+function onImgLoad(item: PhotoItem, event: Event): void {
+  const img = event.target as HTMLImageElement | null
+  if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+    const aspect = img.naturalWidth / img.naturalHeight
+    item.aspect = aspect
+    setCachedAspect(item.thumbKey, aspect)
+  }
+}
 
 function openPhoto(item: PhotoItem): void {
   const idx = activeList.value.findIndex((i) => i.path === item.path)
@@ -312,11 +437,31 @@ async function removeActive(): Promise<void> {
 }
 
 watch(folders, () => void load(false))
+watch([tab, selectedAlbum], () => {
+  renderLimit.value = PAGE_STEP
+})
+watch(sentinel, (el) => {
+  sentinelObserver?.disconnect()
+  if (!el || typeof IntersectionObserver === 'undefined') return
+  sentinelObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting) && renderLimit.value < visibleItems.value.length) {
+        renderLimit.value += PAGE_STEP
+      }
+    },
+    { rootMargin: '600px 0px' },
+  )
+  sentinelObserver.observe(el)
+})
 onMounted(() => {
   void load(false)
   window.addEventListener('keydown', onKeydown)
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  sentinelObserver?.disconnect()
+  thumbObserver?.disconnect()
+})
 </script>
 
 <template>
@@ -388,9 +533,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       <div class="relative aspect-square w-full overflow-hidden rounded-12 bg-soft">
         <img
           v-if="!album.cover.isVideo"
-          :src="fileUrl(album.cover.path)"
+          :ref="(el) => observeThumb(el as Element | null, album.cover)"
+          :data-thumb-key="album.cover.thumbKey"
+          :src="album.cover.thumbUrl || undefined"
           :alt="album.name"
           loading="lazy"
+          decoding="async"
           class="size-full object-cover transition-transform duration-200 group-hover:scale-105"
         />
         <div v-else class="grid size-full place-items-center text-muted">
@@ -403,27 +551,35 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   </div>
 
   <!-- Timeline / Filtered dense grid -->
-  <div v-else class="grid gap-26">
-    <section v-for="group in groupedTimeline" :key="group.label">
+  <div v-else class="grid gap-26 pr-20 phone:pr-0">
+    <section v-for="group in groupedTimeline" :id="`photo-month-${group.key}`" :key="group.key">
       <h2 class="sticky top-0 z-10 m-0 mb-10 bg-paper/90 py-6 text-callout font-semibold capitalize text-ink backdrop-blur-sm">
         {{ group.label }}
       </h2>
-      <div class="grid grid-cols-6 gap-4 wide:grid-cols-8 compact:grid-cols-4 phone:grid-cols-3">
+      <div class="flex flex-wrap gap-4 after:grow-[999999999] after:content-['']">
         <button
           v-for="item in group.items"
           :key="item.path"
+          :ref="(el) => observeThumb(el as Element | null, item)"
+          :data-thumb-key="item.thumbKey"
           type="button"
-          class="group relative aspect-square overflow-hidden rounded-4 bg-soft"
+          class="group relative h-210 min-w-90 grow overflow-hidden rounded-2 bg-soft compact:h-160 phone:h-120"
+          :style="
+            item.aspect
+              ? { flexGrow: item.aspect, flexBasis: `${Math.round(item.aspect * 190)}px` }
+              : { flexGrow: 1.33, flexBasis: '240px' }
+          "
           @click="openPhoto(item)"
         >
           <img
-            v-if="!item.isVideo"
-            :src="fileUrl(item.path)"
+            v-if="!item.isVideo && item.thumbUrl"
+            :src="item.thumbUrl"
             :alt="item.name"
-            loading="lazy"
-            class="size-full object-cover transition-transform duration-150 group-hover:scale-[1.03]"
+            decoding="async"
+            class="h-full w-full object-cover transition-transform duration-150 group-hover:scale-[1.02]"
+            @load="onImgLoad(item, $event)"
           />
-          <div v-else class="grid size-full place-items-center bg-black/80 text-white/80">
+          <div v-else-if="item.isVideo" class="grid h-full w-full place-items-center bg-black/80 text-white/80">
             <UiIcon name="play" class="size-24" />
           </div>
           <span
@@ -434,7 +590,52 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         </button>
       </div>
     </section>
+    <div v-if="renderLimit < visibleItems.length" ref="sentinel" class="h-40" aria-hidden="true" />
     <p v-if="!groupedTimeline.length" class="text-body text-muted">Nothing here yet.</p>
+  </div>
+
+  <!-- Google Photos-style right hover timeline scrubber -->
+  <div
+    v-if="timelineTicks.length > 1 && (tab !== 'albums' || selectedAlbum) && !activeItem"
+    ref="scrubberRail"
+    class="fixed top-100 right-4 bottom-(--player) z-30 w-56 select-none touch-none transition-opacity duration-150 phone:hidden"
+    :class="scrubberHover || scrubberDragging ? 'opacity-100' : 'opacity-45 hover:opacity-100'"
+    aria-label="Timeline scrubber"
+    @pointerenter="scrubberHover = true"
+    @pointerleave="scrubberHover = false"
+    @pointerdown="onScrubPointerDown"
+    @pointermove="onScrubPointerMove"
+    @pointerup="onScrubPointerUp"
+    @pointercancel="onScrubPointerUp"
+  >
+    <div
+      v-for="tick in timelineTicks"
+      :key="tick.key"
+      class="pointer-events-none absolute right-6 -translate-y-1/2"
+      :style="{ top: `${tick.topPct}%` }"
+    >
+      <span
+        v-if="tick.showYear"
+        class="inline-block rounded-full bg-black/70 px-6 py-1 text-[10px] leading-tight font-semibold text-white transition-opacity"
+        :class="scrubberHover || scrubberDragging ? 'opacity-100' : 'opacity-0'"
+      >
+        {{ tick.year }}
+      </span>
+      <span
+        v-else
+        class="block size-4 rounded-full bg-muted/70"
+      />
+    </div>
+    <div
+      v-if="(scrubberHover || scrubberDragging) && hoverLabel"
+      class="pointer-events-none absolute right-0 flex -translate-y-1/2 flex-col items-end"
+      :style="{ top: `${hoverRatio * 100}%` }"
+    >
+      <span class="rounded-4 bg-black/90 px-8 py-2 text-caption font-semibold whitespace-nowrap text-white shadow">
+        {{ hoverLabel }}
+      </span>
+      <span class="mt-2 h-2 w-64 bg-accent" />
+    </div>
   </div>
 
   <!-- Fullscreen Lightbox -->

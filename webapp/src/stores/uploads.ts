@@ -157,6 +157,18 @@ export function formatUploadBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
+export function formatUploadEta(remainingBytes: number, speedBps: number): string {
+  if (remainingBytes <= 0 || speedBps <= 0 || !Number.isFinite(speedBps)) return ''
+  const sec = Math.max(1, Math.round(remainingBytes / speedBps))
+  if (sec < 60) return `~${sec}s left`
+  const min = Math.floor(sec / 60)
+  const remSec = sec % 60
+  if (min < 60) return remSec > 0 ? `~${min}m ${remSec}s left` : `~${min}m left`
+  const hrs = Math.floor(min / 60)
+  const remMin = min % 60
+  return remMin > 0 ? `~${hrs}h ${remMin}m left` : `~${hrs}h left`
+}
+
 let seq = 0
 
 /** Cancel an active or interrupted upload job immediately. */

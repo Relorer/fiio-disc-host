@@ -55,7 +55,7 @@ async function connectFromCard(): Promise<void> {
 <template>
   <aside
     :aria-label="t('main_navigation')"
-    class="fixed top-0 bottom-(--player) left-0 z-15 flex w-(--sidebar) flex-col overflow-y-auto border-r border-line bg-surface px-20 pt-36 pb-18 compact:px-12 compact:pt-30 compact:pb-15 slim:px-10 slim:pt-26 phone:inset-x-0 phone:top-auto phone:bottom-0 phone:z-35 phone:block phone:h-58 phone:w-full phone:overflow-visible phone:border-t phone:border-r-0 phone:p-0"
+    class="fixed top-0 bottom-(--player) left-0 z-15 flex w-(--sidebar) flex-col overflow-y-auto border-r border-line bg-surface px-20 pt-36 pb-18 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden compact:px-12 compact:pt-30 compact:pb-15 slim:px-10 slim:pt-26 phone:inset-x-0 phone:top-auto phone:bottom-0 phone:z-35 phone:block phone:h-58 phone:w-full phone:overflow-visible phone:border-t phone:border-r-0 phone:p-0"
   >
     <BrandLogo :label="t('disc_home')" />
     <span

@@ -10,6 +10,7 @@ import {
   cancelUpload,
   clearFinishedUploads,
   formatUploadBytes,
+  formatUploadEta,
   resumeUpload,
   uploadJobs,
   type UploadJob,
@@ -157,7 +158,12 @@ function filePercent(job: Pick<UploadJob, 'fileTotalBytes' | 'fileLoadedBytes'>)
       </div>
 
       <div class="mt-8 flex items-center justify-between text-caption text-muted tabular-nums">
-        <span v-if="job.status === 'uploading' && job.speedBps > 0">{{ formatUploadBytes(job.speedBps) }}/s</span>
+        <span v-if="job.status === 'uploading' && job.speedBps > 0">
+          {{ formatUploadBytes(job.speedBps) }}/s
+          <template v-if="formatUploadEta(job.totalBytes - job.loadedBytes, job.speedBps)">
+            · {{ formatUploadEta(job.totalBytes - job.loadedBytes, job.speedBps) }}
+          </template>
+        </span>
         <span v-else-if="job.status === 'uploading'">Preparing…</span>
         <span v-else-if="job.status === 'cancelled'">Cancelled</span>
         <span v-else-if="job.status === 'interrupted'">Interrupted</span>

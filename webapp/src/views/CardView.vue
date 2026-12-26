@@ -31,6 +31,8 @@ import {
 import { artistImage } from '../stores/artistPictures'
 import { history, loadHistory } from '../stores/history'
 import { loadTrash, trash } from '../stores/trash'
+import { hostState, normalizeFolder } from '../stores/hostState'
+import type { Manifest } from '../cardmode/scan'
 import { setImportDestination } from '../stores/imports'
 import { albums, library, tracks } from '../stores/library'
 import { openDialog } from '../stores/ui'
@@ -75,6 +77,13 @@ const complete = computed(() => measuredFiles.value.length + unreadable.value >=
 const measuring = computed(() => enrichment.pending > 0 && !complete.value)
 
 const hostCardSpace = ref<{ totalBytes: number; freeBytes: number } | null>(null)
+const mediaBreakdown = ref({
+  podcasts: { bytes: 0, files: 0 },
+  photos: { bytes: 0, files: 0 },
+  movies: { bytes: 0, files: 0 },
+  series: { bytes: 0, files: 0 },
+  music: { bytes: 0, files: 0 },
+})
 const cardInfo = computed(() => {
   const fromDevice = device.facts?.card ?? null
   if (fromDevice) return fromDevice
@@ -85,6 +94,28 @@ const cardInfo = computed(() => {
   }
 })
 const usage = computed(() => cardUsage(cardInfo.value, music.value))
+const breakdownTotal = computed(() => {
+  const b = mediaBreakdown.value
+  return b.music.bytes + b.podcasts.bytes + b.photos.bytes + b.movies.bytes + b.series.bytes
+})
+const displayMusicBytes = computed(() =>
+  mediaBreakdown.value.music.bytes > 0 ? mediaBreakdown.value.music.bytes : music.value,
+)
+const categoryRows = computed(() => {
+  const b = mediaBreakdown.value
+  const total = usage.value?.total ?? Math.max(1, breakdownTotal.value)
+  const usedMedia =
+    displayMusicBytes.value + b.podcasts.bytes + b.photos.bytes + b.movies.bytes + b.series.bytes
+  const otherBytes = usage.value ? Math.max(0, usage.value.total - usage.value.free - usedMedia) : 0
+  return [
+    { key: 'music', label: t('space_music'), color: 'var(--progress-fill)', bytes: displayMusicBytes.value, files: b.music.files || measuredFiles.value.length },
+    { key: 'podcasts', label: t('podcasts'), color: '#7c8cf8', bytes: b.podcasts.bytes, files: b.podcasts.files },
+    { key: 'photos', label: t('photos'), color: '#34d399', bytes: b.photos.bytes, files: b.photos.files },
+    { key: 'movies', label: t('movies'), color: '#f59e0b', bytes: b.movies.bytes, files: b.movies.files },
+    { key: 'series', label: t('series'), color: '#ec4899', bytes: b.series.bytes, files: b.series.files },
+    { key: 'other', label: t('space_other'), color: 'rgba(128,128,128,0.45)', bytes: otherBytes, files: 0, total },
+  ]
+})
 const level = computed(() => (cardInfo.value ? (cardSpace(cardInfo.value)?.level ?? 'ok') : 'ok'))
 const formats = computed(() => byFormat(measuredFiles.value))
 
@@ -175,9 +206,58 @@ async function refreshHostDiskSpace(): Promise<void> {
   }
 }
 
+function pathInFolders(path: string, list: readonly string[]): boolean {
+  const lower = path.toLowerCase()
+  return list.some((f) => {
+    const base = normalizeFolder(f).toLowerCase()
+    return base === '/' ? true : lower === base || lower.startsWith(`${base}/`)
+  })
+}
+
+async function refreshMediaBreakdown(): Promise<void> {
+  if (!connection.mediaServer) return
+  try {
+    const res = await fetch('/api/manifest', { cache: 'no-cache' })
+    if (!res.ok) return
+    const manifest = (await res.json()) as Manifest
+    const s = hostState.settings
+    const next = {
+      podcasts: { bytes: 0, files: 0 },
+      photos: { bytes: 0, files: 0 },
+      movies: { bytes: 0, files: 0 },
+      series: { bytes: 0, files: 0 },
+      music: { bytes: 0, files: 0 },
+    }
+    const audioRe = /\.(mp3|flac|m4a|aac|ogg|oga|opus|wav|dsf|dff|ape|wv)$/i
+    for (const e of manifest.entries) {
+      if (e.is_dir || e.size <= 0) continue
+      if (pathInFolders(e.path, s.podcastFolders)) {
+        next.podcasts.bytes += e.size
+        next.podcasts.files++
+      } else if (pathInFolders(e.path, s.photoFolders)) {
+        next.photos.bytes += e.size
+        next.photos.files++
+      } else if (pathInFolders(e.path, s.movieFolders)) {
+        next.movies.bytes += e.size
+        next.movies.files++
+      } else if (pathInFolders(e.path, s.seriesFolders)) {
+        next.series.bytes += e.size
+        next.series.files++
+      } else if (audioRe.test(e.name)) {
+        next.music.bytes += e.size
+        next.music.files++
+      }
+    }
+    mediaBreakdown.value = next
+  } catch {
+    // Ignore when unavailable.
+  }
+}
+
 onMounted(() => {
   void refreshDevice()
   void refreshHostDiskSpace()
+  void refreshMediaBreakdown()
   if (!history.loaded) void loadHistory()
   if (connection.trash) void loadTrash()
 })
@@ -228,18 +308,25 @@ watch(
         </span>
       </div>
       <div v-if="usage" class="mt-12 flex h-10 overflow-hidden rounded-full bg-progress-bg" aria-hidden="true">
-        <span class="h-full bg-progress-fill" :style="{ width: percent(usage.music, usage.total) }" />
-        <span class="h-full bg-muted/45" :style="{ width: percent(usage.other, usage.total) }" />
+        <span
+          v-for="cat in categoryRows.filter((c) => c.bytes > 0)"
+          :key="cat.key"
+          class="h-full"
+          :style="{ width: percent(cat.bytes, usage.total), backgroundColor: cat.color }"
+        />
       </div>
       <ul class="m-0 mt-12 flex list-none flex-wrap gap-x-18 gap-y-6 p-0 text-footnote text-muted">
-        <li class="flex items-center gap-6">
-          <span class="size-8 rounded-full bg-progress-fill" aria-hidden="true" />
-          {{ t('space_music') }} ·
-          <strong class="font-semibold text-ink" data-testid="music-bytes">{{ bytes(music) }}</strong>
-        </li>
-        <li v-if="usage" class="flex items-center gap-6" :title="t('space_other_note')">
-          <span class="size-8 rounded-full bg-muted/45" aria-hidden="true" />
-          {{ t('space_other') }} · <strong class="font-semibold text-ink">{{ bytes(usage.other) }}</strong>
+        <li
+          v-for="cat in categoryRows.filter((c) => c.key === 'music' || c.key === 'other' || c.bytes > 0)"
+          :key="cat.key"
+          class="flex items-center gap-6"
+          :title="cat.key === 'other' ? t('space_other_note') : undefined"
+        >
+          <span class="size-8 rounded-full" :style="{ backgroundColor: cat.color }" aria-hidden="true" />
+          {{ cat.label }} ·
+          <strong class="font-semibold text-ink" :data-testid="cat.key === 'music' ? 'music-bytes' : undefined">{{
+            bytes(cat.bytes)
+          }}</strong>
         </li>
         <li v-if="usage" class="flex items-center gap-6">
           <span class="size-8 rounded-full border border-line bg-progress-bg" aria-hidden="true" />
@@ -263,6 +350,34 @@ watch(
         }}</UiTextButton>
       </p>
     </section>
+
+    <template v-if="connection.mediaServer && categoryRows.some((c) => c.key !== 'other' && c.bytes > 0)">
+      <SectionHeading title="By category" />
+      <ul class="m-0 grid list-none gap-2 p-0" data-testid="space-categories">
+        <li
+          v-for="cat in categoryRows.filter((c) => c.bytes > 0)"
+          :key="cat.key"
+          class="grid grid-cols-[minmax(8rem,12rem)_1fr_auto] items-center gap-14 phone:grid-cols-[1fr_auto]"
+          :class="[CARD_ROW, 'py-6']"
+        >
+          <span class="flex items-center gap-8 text-body font-semibold">
+            <span class="size-8 shrink-0 rounded-full" :style="{ backgroundColor: cat.color }" aria-hidden="true" />
+            <span>{{ cat.label }}</span>
+            <small v-if="cat.files" class="font-normal text-muted">{{ t('file_count', { count: cat.files }) }}</small>
+          </span>
+          <span class="h-6 overflow-hidden rounded-full bg-progress-bg phone:hidden" aria-hidden="true">
+            <span
+              class="block h-full rounded-full"
+              :style="{
+                width: percent(cat.bytes, usage ? Math.max(1, usage.total - usage.free) : Math.max(1, breakdownTotal)),
+                backgroundColor: cat.color,
+              }"
+            />
+          </span>
+          <span class="text-right text-body font-semibold tabular-nums">{{ bytes(cat.bytes) }}</span>
+        </li>
+      </ul>
+    </template>
 
     <template v-if="formats.length">
       <SectionHeading :title="t('space_by_format')" />

@@ -149,11 +149,18 @@ function onUsbClick(): void {
         "
         @click="onUsbClick"
       >
-        <UiIcon
-          name="usb"
-          class="size-18 stroke-[2.2]"
+        <svg
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          focusable="false"
+          class="size-18 shrink-0"
           :class="{ 'animate-pulse': usbState === 'pairing' || usbState === 'sending' }"
-        />
+        >
+          <rect x="7" y="4" width="10" height="7.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="2" />
+          <rect x="9.2" y="6.6" width="2" height="2.2" rx="0.3" fill="currentColor" />
+          <rect x="12.8" y="6.6" width="2" height="2.2" rx="0.3" fill="currentColor" />
+          <rect x="5.5" y="10.5" width="13" height="9.5" rx="2" fill="currentColor" />
+        </svg>
       </button>
       <UiIconButton icon="settings" :label="t('settings')" class="phone:w-28" @click="$router.push('/settings')" />
     </div>

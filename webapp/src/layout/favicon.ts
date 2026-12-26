@@ -7,6 +7,7 @@
  * no track is known or its album has no cover.
  */
 import { watchEffect } from 'vue'
+import { cardTransport } from '../gateway/address'
 import { coverUrl } from '../gateway/media'
 import { coverFor } from '../stores/enrichment'
 import { nowPlaying } from '../stores/output'
@@ -17,7 +18,15 @@ export function faviconFor(
   cover: { type: string } | null,
   own: { href: string; type: string },
 ): { href: string; type: string } {
-  return track?.path && cover ? { href: coverUrl(track.path), type: cover.type } : own
+  if (!track?.path || !cover) return own
+  const card = cardTransport()
+  if (card) {
+    const url = card.coverUrl(track.path)
+    // Browser fetches <link rel="icon"> directly (bypassing cardTransport);
+    // only use real same-origin file URLs, otherwise keep the default favicon.
+    return url && !url.startsWith('blob:') ? { href: url, type: cover.type } : own
+  }
+  return { href: coverUrl(track.path), type: cover.type }
 }
 
 if (typeof document !== 'undefined') {

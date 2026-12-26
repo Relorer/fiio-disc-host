@@ -47,7 +47,6 @@ export function fullscreenOverlay(isOpen: () => boolean, setOpen: (open: boolean
       if (isOpen()) return
       setOpen(true)
       document.addEventListener('fullscreenchange', onFullscreenChange)
-      void requestFullscreen()
     },
     close() {
       if (!isOpen()) return

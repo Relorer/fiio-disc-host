@@ -12,7 +12,7 @@ keepEarlyAddress()
 // views stay out of its navigation and redirect when opened by hash.
 router.beforeEach((to) => {
   if (!cardTransport()) return true
-  if (to.name === 'cardFiles' || to.name === 'cardTrash' || to.name === 'cardState') return '/card'
+  if (to.name === 'cardTrash' || to.name === 'cardState') return '/card'
   if (typeof to.name === 'string' && MEDIA_SERVER_ROUTES.includes(to.name)) return '/'
   return true
 })
