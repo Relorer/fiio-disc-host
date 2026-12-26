@@ -10,6 +10,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Artwork from '../components/artwork/Artwork.vue'
 import { lookupTrackMedia } from '../cardmode/mediaSync'
+import { encodeCardPath } from '../cardmode/scan'
 import { coverFor, setCustomCover } from '../stores/enrichment'
 import { t } from '../i18n'
 import { connection } from '../stores/connection'
@@ -89,6 +90,12 @@ const items = computed<{ id: string; icon: IconName; label: string; enabled: boo
           id: 'upload-lyrics',
           icon: 'lyrics' as const,
           label: 'Upload lyrics',
+          enabled: true,
+        },
+        {
+          id: 'download-file',
+          icon: 'download' as const,
+          label: 'Download',
           enabled: true,
         },
         {
@@ -223,6 +230,15 @@ async function choose(id: string): Promise<void> {
       album: current.track.album,
     }
     lyricsInput.value?.click()
+  }
+  if (id === 'download-file' && current.track.path) {
+    const path = current.track.path
+    const a = document.createElement('a')
+    a.href = `/files${encodeCardPath(path)}`
+    a.download = path.slice(path.lastIndexOf('/') + 1)
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
   }
   if (id === 'delete-file' && current.track.path) {
     const ok = window.confirm(`Delete "${current.track.title}" from the card?`)

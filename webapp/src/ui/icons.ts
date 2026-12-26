@@ -10,6 +10,7 @@ export const ICON_PATHS = {
   queue: 'M3 5h18M3 10h18M3 15h10M17 15l4 3-4 3Z',
   search: 'M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0ZM15 15l6 6',
   upload: 'M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6',
+  download: 'M12 3v13m-5-5 5 5 5-5M4 14v6h16v-6',
   refresh: 'M20 7a9 9 0 1 0 1 8M20 3v5h-5',
   device: 'M5 2h14v20H5Z M8 5h8v8H8Z M14 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
   play: 'm8 5 11 7-11 7Z',

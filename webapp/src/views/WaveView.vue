@@ -175,55 +175,61 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
 <template>
   <ViewHeading eyebrow="INFINITE STREAM" title="My Wave" :meta="`${playableMusic.length} tracks`" />
 
-  <!-- Colorful animated-feel gradient hero banner -->
+  <!-- Sleek shadowless editorial aurora hero -->
   <section
-    class="relative overflow-hidden rounded-22 border border-white/12 p-28 text-white shadow-[0_20px_50px_rgba(0,0,0,0.28)] phone:p-18"
+    class="relative overflow-hidden rounded-24 border border-white/15 p-32 text-white phone:p-20"
     style="
       background:
-        radial-gradient(circle at 15% 20%, rgba(255, 92, 122, 0.72), transparent 52%),
-        radial-gradient(circle at 82% 18%, rgba(114, 92, 255, 0.65), transparent 50%),
-        radial-gradient(circle at 60% 90%, rgba(0, 198, 255, 0.45), transparent 55%),
-        linear-gradient(135deg, #1b1332 0%, #2a1738 45%, #12233d 100%);
+        radial-gradient(ellipse 65% 85% at 12% 15%, rgba(99, 102, 241, 0.55), transparent 62%),
+        radial-gradient(ellipse 55% 75% at 88% 20%, rgba(244, 63, 94, 0.42), transparent 58%),
+        radial-gradient(ellipse 60% 70% at 58% 95%, rgba(14, 165, 233, 0.36), transparent 60%),
+        linear-gradient(145deg, #0f172a 0%, #17142b 52%, #0c1f35 100%);
     "
   >
-    <!-- Soft cover wash behind hero content -->
+    <!-- Soft ambient cover wash -->
     <div
       v-if="currentCover"
       aria-hidden="true"
-      class="pointer-events-none absolute -inset-24 scale-115 opacity-30 blur-3xl saturate-150"
+      class="pointer-events-none absolute -inset-24 scale-115 opacity-28 blur-3xl saturate-150"
     >
       <Artwork :title="current?.title ?? ''" :cover="currentCover" class="size-full" />
     </div>
+    <!-- Subtle concentric sound rings on the right -->
+    <div aria-hidden="true" class="pointer-events-none absolute -top-60 -right-60 size-320 rounded-full border border-white/10" />
+    <div aria-hidden="true" class="pointer-events-none absolute -top-110 -right-110 size-420 rounded-full border border-white/6" />
 
-    <div class="relative z-10 flex flex-wrap items-center gap-22">
-      <div class="relative size-112 shrink-0 overflow-hidden rounded-16 bg-white/10 shadow-[0_14px_34px_rgba(0,0,0,0.45)] phone:size-84">
+    <div class="relative z-10 flex flex-wrap items-center gap-26">
+      <div class="relative size-118 shrink-0 overflow-hidden rounded-18 border border-white/15 bg-white/10 phone:size-84">
         <Artwork v-if="current" :title="current.title" :cover="currentCover" class="size-full" />
         <div
           v-else
-          class="grid size-full place-items-center bg-linear-to-br from-[#ff5c7a] via-[#9c5bff] to-[#2bc5ff]"
+          class="grid size-full place-items-center bg-linear-to-br from-[#6366f1] via-[#ec4899] to-[#38bdf8]"
         >
-          <UiIcon name="shuffle" class="size-42 text-white drop-shadow" />
+          <UiIcon name="visualizer" class="size-44 text-white" />
         </div>
       </div>
 
       <div class="min-w-0 flex-1">
-        <p class="m-0 text-caption font-semibold tracking-wider text-white/70 uppercase">Endless Radio · My Wave</p>
-        <p class="mt-6 mb-0 truncate text-[clamp(24px,3vw,34px)] leading-[1.15] font-bold tracking-heading">
+        <div class="inline-flex items-center gap-7 rounded-full border border-white/18 bg-white/10 px-10 py-3 text-[11px] font-semibold tracking-wider text-white/85 uppercase backdrop-blur-md">
+          <span class="size-6 rounded-full bg-[#38bdf8]" aria-hidden="true" />
+          <span>My Wave · Infinite</span>
+        </div>
+        <p class="mt-10 mb-0 truncate text-[clamp(26px,3.2vw,38px)] leading-[1.12] font-bold tracking-heading">
           {{ current ? current.title : 'Catch your vibe' }}
         </p>
-        <p class="mt-6 mb-0 truncate text-body text-white/78">
+        <p class="mt-6 mb-0 truncate text-body text-white/72">
           {{
             current
               ? [current.artist, current.album].filter(Boolean).join(' · ') || 'Unknown artist'
-              : 'Endless smart stream that avoids repeats, boosts your likes, and flows smoothly by genre.'
+              : 'Endless smart radio that avoids repeats, boosts your likes, and flows smoothly by genre.'
           }}
         </p>
 
-        <div class="mt-18 flex flex-wrap items-center gap-10">
+        <div class="mt-20 flex flex-wrap items-center gap-10">
           <button
             type="button"
             :disabled="!playableMusic.length"
-            class="inline-flex items-center gap-8 rounded-full bg-white px-20 py-10 text-body font-semibold text-[#18122b] shadow-lg transition-transform hover:scale-105 disabled:opacity-40"
+            class="inline-flex items-center gap-8 rounded-full bg-white px-22 py-10 text-body font-semibold text-[#0f172a] transition-transform hover:scale-[1.03] disabled:opacity-40"
             @click="startWave"
           >
             <UiIcon name="play" filled class="size-16" />
@@ -232,7 +238,7 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
           <button
             type="button"
             :disabled="!playableMusic.length"
-            class="inline-flex items-center gap-8 rounded-full border border-white/25 bg-white/12 px-16 py-9 text-body text-white backdrop-blur-md hover:bg-white/22 disabled:opacity-40"
+            class="inline-flex items-center gap-8 rounded-full border border-white/20 bg-white/10 px-16 py-9 text-body text-white backdrop-blur-md hover:bg-white/20 disabled:opacity-40"
             @click="skipNext"
           >
             <UiIcon name="next" class="size-16" />
@@ -241,16 +247,16 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
           <button
             type="button"
             :disabled="!playableMusic.length"
-            class="inline-flex items-center gap-8 rounded-full border border-white/25 bg-white/12 px-16 py-9 text-body text-white backdrop-blur-md hover:bg-white/22 disabled:opacity-40"
+            class="inline-flex items-center gap-8 rounded-full border border-white/20 bg-white/10 px-16 py-9 text-body text-white backdrop-blur-md hover:bg-white/20 disabled:opacity-40"
             @click="refreshPreview"
           >
             <UiIcon name="shuffle" class="size-16" />
-            <span>Refresh picks</span>
+            <span>Refresh</span>
           </button>
           <button
             v-if="current?.path"
             type="button"
-            class="inline-flex items-center gap-8 rounded-full border border-white/25 bg-white/12 px-14 py-9 text-body backdrop-blur-md hover:bg-white/22"
+            class="inline-flex items-center gap-8 rounded-full border border-white/20 bg-white/10 px-14 py-9 text-body backdrop-blur-md hover:bg-white/20"
             :class="isLiked(current.path) ? 'text-[#ff758f]' : 'text-white'"
             @click="toggleLike(current.path)"
           >
@@ -260,7 +266,7 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
           <button
             v-if="current?.path"
             type="button"
-            class="inline-flex items-center gap-8 rounded-full border border-line/0 bg-white/12 px-14 py-9 text-body text-white/85 backdrop-blur-md hover:bg-white/22"
+            class="inline-flex items-center gap-8 rounded-full border border-white/20 bg-white/10 px-14 py-9 text-body text-white/85 backdrop-blur-md hover:bg-white/20"
             @click="dislikeTrack(current.path, true)"
           >
             <UiIcon name="ban" class="size-16" />
