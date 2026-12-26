@@ -1,82 +1,124 @@
 <script setup lang="ts">
 /**
- * Subtle, non-intrusive ambient snowfall overlay.
- * Soft flakes drift gently along the top and side margins so the center
- * content stays calm and readable. Uses data-theme selectors so flakes stay
- * clearly visible on both light Snow and dark Frost palettes.
+ * Subtle, non-intrusive ambient snowfall rendered on a lightweight canvas.
+ * Completely isolated from theme CSS rules so it never interferes with light
+ * or dark palettes. Stops when the tab is hidden or prefers-reduced-motion
+ * is active.
  */
-const FLAKES = [
-  { left: '2%', size: 6, dur: 11, delay: -2, opacity: 0.72 },
-  { left: '6%', size: 4, dur: 14, delay: -7, opacity: 0.55 },
-  { left: '11%', size: 7, dur: 16, delay: -4, opacity: 0.65 },
-  { left: '17%', size: 4, dur: 12, delay: -9, opacity: 0.48 },
-  { left: '24%', size: 5, dur: 15, delay: -3, opacity: 0.42 },
-  { left: '36%', size: 4, dur: 13, delay: -8, opacity: 0.32 },
-  { left: '52%', size: 4, dur: 17, delay: -5, opacity: 0.3 },
-  { left: '68%', size: 4, dur: 12, delay: -1, opacity: 0.36 },
-  { left: '78%', size: 5, dur: 15, delay: -6, opacity: 0.48 },
-  { left: '84%', size: 6, dur: 11, delay: -10, opacity: 0.6 },
-  { left: '90%', size: 5, dur: 14, delay: -3, opacity: 0.68 },
-  { left: '94%', size: 7, dur: 16, delay: -8, opacity: 0.75 },
-  { left: '97%', size: 4, dur: 13, delay: -4, opacity: 0.56 },
-  { left: '44%', size: 3.5, dur: 18, delay: -11, opacity: 0.28 },
-  { left: '14%', size: 5, dur: 13, delay: -1, opacity: 0.52 },
-  { left: '87%', size: 4, dur: 12, delay: -5, opacity: 0.54 },
-]
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { darkActive } from '../stores/appearance'
+import { isPageVisible, onPageVisibilityChange } from '../lib/visibility'
+
+interface Flake {
+  x: number
+  y: number
+  r: number
+  vy: number
+  vx: number
+  phase: number
+  alpha: number
+}
+
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+let raf = 0
+let stopVis: (() => void) | null = null
+let flakes: Flake[] = []
+
+function initFlakes(width: number, height: number): void {
+  const count = 24
+  flakes = Array.from({ length: count }, (_, i) => {
+    // Concentrate softly along the left/right edges and top band so the center stays quiet.
+    const edge = i % 3 !== 0
+    const x = edge
+      ? i % 2 === 0
+        ? Math.random() * width * 0.24
+        : width - Math.random() * width * 0.24
+      : Math.random() * width
+    return {
+      x,
+      y: Math.random() * height,
+      r: 1.6 + Math.random() * 2.4,
+      vy: 0.35 + Math.random() * 0.55,
+      vx: (Math.random() - 0.5) * 0.25,
+      phase: Math.random() * Math.PI * 2,
+      alpha: 0.35 + Math.random() * 0.4,
+    }
+  })
+}
+
+function draw(): void {
+  const canvas = canvasRef.value
+  if (!canvas || !isPageVisible()) {
+    raf = 0
+    return
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+
+  const width = canvas.clientWidth || window.innerWidth
+  const height = canvas.clientHeight || Math.round(window.innerHeight * 0.55)
+  ctx.clearRect(0, 0, width, height)
+
+  const dark = darkActive.value
+  for (const f of flakes) {
+    f.phase += 0.015
+    f.y += f.vy
+    f.x += f.vx + Math.sin(f.phase) * 0.22
+    if (f.y > height + 8) {
+      f.y = -8
+      f.x = Math.random() * width
+    }
+    if (f.x < -8) f.x = width + 8
+    else if (f.x > width + 8) f.x = -8
+
+    // Gentle fade-out toward the bottom of the overlay.
+    const fade = f.y > height * 0.72 ? Math.max(0, 1 - (f.y - height * 0.72) / (height * 0.28)) : 1
+    ctx.globalAlpha = f.alpha * fade
+    ctx.fillStyle = dark ? '#e8f1ff' : '#60a5fa'
+    ctx.beginPath()
+    ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.globalAlpha = 1
+  raf = requestAnimationFrame(draw)
+}
+
+function resize(): void {
+  const canvas = canvasRef.value
+  if (!canvas) return
+  const dpr = Math.min(2, window.devicePixelRatio || 1)
+  const w = window.innerWidth
+  const h = Math.round(window.innerHeight * 0.55)
+  canvas.width = Math.max(1, Math.round(w * dpr))
+  canvas.height = Math.max(1, Math.round(h * dpr))
+  canvas.style.width = `${w}px`
+  canvas.style.height = `${h}px`
+  const ctx = canvas.getContext('2d')
+  if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  initFlakes(w, h)
+}
+
+onMounted(() => {
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+  resize()
+  window.addEventListener('resize', resize)
+  stopVis = onPageVisibilityChange(() => {
+    if (isPageVisible() && !raf) raf = requestAnimationFrame(draw)
+    else if (!isPageVisible() && raf) {
+      cancelAnimationFrame(raf)
+      raf = 0
+    }
+  })
+  raf = requestAnimationFrame(draw)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resize)
+  stopVis?.()
+  if (raf) cancelAnimationFrame(raf)
+})
 </script>
 
 <template>
-  <div
-    aria-hidden="true"
-    class="pointer-events-none fixed inset-x-0 top-0 z-40 h-[55vh] overflow-hidden motion-reduce:hidden"
-  >
-    <span
-      v-for="(flake, idx) in FLAKES"
-      :key="idx"
-      class="snow-flake absolute -top-12 rounded-full"
-      :style="{
-        left: flake.left,
-        width: `${flake.size}px`,
-        height: `${flake.size}px`,
-        '--flake-opa': String(flake.opacity),
-        animationDuration: `${flake.dur}s`,
-        animationDelay: `${flake.delay}s`,
-      }"
-    />
-  </div>
+  <canvas ref="canvasRef" aria-hidden="true" class="pointer-events-none fixed top-0 left-0 z-40" />
 </template>
-
-<style scoped>
-.snow-flake {
-  background: radial-gradient(circle, #60a5fa 0%, #93c5fd 60%, rgba(147, 197, 253, 0) 100%);
-  box-shadow: 0 0 8px rgba(96, 165, 250, 0.35);
-  opacity: var(--flake-opa, 0.6);
-  animation-name: gentle-snow;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
-}
-:global(html[data-theme='dark']) .snow-flake {
-  background: radial-gradient(circle, #ffffff 0%, #dbeafe 60%, rgba(219, 234, 254, 0) 100%);
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.55);
-}
-@keyframes gentle-snow {
-  0% {
-    transform: translate3d(0, -12px, 0);
-    opacity: 0;
-  }
-  12% {
-    opacity: var(--flake-opa, 0.6);
-  }
-  50% {
-    transform: translate3d(18px, 28vh, 0);
-    opacity: var(--flake-opa, 0.6);
-  }
-  88% {
-    opacity: calc(var(--flake-opa, 0.6) * 0.45);
-  }
-  100% {
-    transform: translate3d(-12px, 56vh, 0);
-    opacity: 0;
-  }
-}
-</style>
