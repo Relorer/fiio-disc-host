@@ -658,9 +658,9 @@ static void set_wlan0_up(bool up)
     (void)up;
 #else
     if (up)
-        (void)system("ip link set wlan0 up >/dev/null 2>&1 || ifconfig wlan0 up >/dev/null 2>&1");
+        (void)system("(ip link set wlan0 up || ifconfig wlan0 up) >/dev/null 2>&1; wpa_cli -i wlan0 reconnect >/dev/null 2>&1 &");
     else
-        (void)system("ip link set wlan0 down >/dev/null 2>&1 || ifconfig wlan0 down >/dev/null 2>&1");
+        (void)system("(ip link set wlan0 down || ifconfig wlan0 down) >/dev/null 2>&1");
 #endif
 }
 
@@ -681,6 +681,8 @@ static void wifi_resume_clicked(lv_event_t *e)
     if (wifi_suspended_by_usb) {
         set_wlan0_up(true);
         wifi_suspended_by_usb = false;
+        current_ip[0] = '\0';
+        update_connection();
     }
     if (wifi_resume_btn)
         lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
@@ -702,6 +704,8 @@ static void update_usb_wifi_auto_off(void)
         if (wifi_suspended_by_usb) {
             set_wlan0_up(true);
             wifi_suspended_by_usb = false;
+            current_ip[0] = '\0';
+            update_connection();
         }
         if (wifi_resume_btn)
             lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
@@ -713,6 +717,8 @@ static void update_usb_wifi_auto_off(void)
         if (wifi_suspended_by_usb) {
             set_wlan0_up(true);
             wifi_suspended_by_usb = false;
+            current_ip[0] = '\0';
+            update_connection();
         }
         if (wifi_resume_btn)
             lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
