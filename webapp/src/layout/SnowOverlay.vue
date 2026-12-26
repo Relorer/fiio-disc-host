@@ -37,11 +37,11 @@ function initFlakes(width: number, height: number): void {
     return {
       x,
       y: Math.random() * height,
-      r: 1.6 + Math.random() * 2.4,
-      vy: 0.35 + Math.random() * 0.55,
+      r: 2.2 + Math.random() * 2.6,
+      vy: 0.4 + Math.random() * 0.6,
       vx: (Math.random() - 0.5) * 0.25,
       phase: Math.random() * Math.PI * 2,
-      alpha: 0.35 + Math.random() * 0.4,
+      alpha: 0.55 + Math.random() * 0.35,
     }
   })
 }
@@ -56,7 +56,7 @@ function draw(): void {
   if (!ctx) return
 
   const width = canvas.clientWidth || window.innerWidth
-  const height = canvas.clientHeight || Math.round(window.innerHeight * 0.55)
+  const height = canvas.clientHeight || Math.round(window.innerHeight * 0.65)
   ctx.clearRect(0, 0, width, height)
 
   const dark = darkActive.value
@@ -72,9 +72,9 @@ function draw(): void {
     else if (f.x > width + 8) f.x = -8
 
     // Gentle fade-out toward the bottom of the overlay.
-    const fade = f.y > height * 0.72 ? Math.max(0, 1 - (f.y - height * 0.72) / (height * 0.28)) : 1
+    const fade = f.y > height * 0.7 ? Math.max(0, 1 - (f.y - height * 0.7) / (height * 0.3)) : 1
     ctx.globalAlpha = f.alpha * fade
-    ctx.fillStyle = dark ? '#e8f1ff' : '#60a5fa'
+    ctx.fillStyle = dark ? '#ffffff' : '#3b82f6'
     ctx.beginPath()
     ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2)
     ctx.fill()
@@ -88,7 +88,7 @@ function resize(): void {
   if (!canvas) return
   const dpr = Math.min(2, window.devicePixelRatio || 1)
   const w = window.innerWidth
-  const h = Math.round(window.innerHeight * 0.55)
+  const h = Math.round(window.innerHeight * 0.65)
   canvas.width = Math.max(1, Math.round(w * dpr))
   canvas.height = Math.max(1, Math.round(h * dpr))
   canvas.style.width = `${w}px`
@@ -99,7 +99,7 @@ function resize(): void {
 }
 
 onMounted(() => {
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+  // User explicitly opted into snowfall via checkbox, so render regardless of OS motion setting.
   resize()
   window.addEventListener('resize', resize)
   stopVis = onPageVisibilityChange(() => {
@@ -120,5 +120,5 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <canvas ref="canvasRef" aria-hidden="true" class="pointer-events-none fixed top-0 left-0 z-40" />
+  <canvas ref="canvasRef" aria-hidden="true" class="pointer-events-none fixed top-0 left-0 z-60" />
 </template>
