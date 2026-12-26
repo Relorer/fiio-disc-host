@@ -84,6 +84,10 @@ static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
 static lv_obj_t *pin_label;
 static lv_obj_t *speed_label;
+#ifdef DISC_USB
+static lv_obj_t *wifi_resume_btn;
+static void wifi_resume_clicked(lv_event_t *e);
+#endif
 static lv_obj_t *version_label;
 static lv_obj_t *no_ip_group;
 static lv_obj_t *no_ip_glyph;
@@ -640,7 +644,6 @@ static void update_connection(void)
 #ifdef DISC_USB
 #define USB_PAIRED_FLAG "/tmp/disc-usb-paired"
 #define USB_WIFI_OFF_DELAY_MS 180000u
-static lv_obj_t *wifi_resume_btn;
 static bool wifi_suspended_by_usb;
 static bool wifi_manual_override;
 static uint32_t usb_paired_since_ms;
