@@ -84,7 +84,7 @@ const progressPercent = computed(() => {
   return Math.max(0, Math.min(100, (position.value / durationMs.value) * 100))
 })
 const remainingLabel = computed(() => {
-  if (!durationMs.value) return '—:—'
+  if (!durationMs.value) return '--:--'
   const left = Math.max(0, durationMs.value - position.value)
   return `-${timeLabel(left)}`
 })

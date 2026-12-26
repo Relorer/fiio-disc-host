@@ -82,6 +82,46 @@
   --toast: #2a2d30;
   --focus-ring: #6b7177;
 }
+/* Snow (dark): quiet midnight slate with soft frosted ice accents. */
+:root[data-theme='dark'][data-dark-palette='frost'] {
+  --paper: #0f1520;
+  --surface: #0b1018;
+  --raised: #151e2c;
+  --soft: #1a2435;
+  --hover: #223045;
+  --selected: #253650;
+  --line: #243247;
+  --ink: #e8eef6;
+  --muted: #93a6be;
+  --secondary: #bccbe0;
+  --accent: #60a5fa;
+  --banner: #142030;
+  --banner-ink: #a8c0dd;
+  --progress-bg: #26354a;
+  --progress-fill: #7cb4f5;
+  --player-bg: #0f1622f5;
+  --strong: #dce8f8;
+  --strong-hover: #edf4fc;
+  --strong-ink: #0f1724;
+  --chip-on: #93b8e6;
+  --chip-on-ink: #0d1522;
+  --art-a: #1d2a3d;
+  --art-b: #2a3c56;
+  --art-edge: #354b69;
+  --art-edge-2: #445f85;
+  --ring-edge: #243449;
+  --ring-a: #172233;
+  --ring-b: #243449;
+  --ring-c: #131c2b;
+  --ring-d: #243449;
+  --online-ring: #1d2c42;
+  --hero: #162233;
+  --hero-from: #111b29;
+  --hero-mid: #1a293d;
+  --toast: #1d2a3d;
+  --focus-ring: #60a5fa;
+}
+
 :root[data-theme='dark'][data-dark-palette='espresso'] {
   --paper: #17130f;
   --surface: #110e0b;

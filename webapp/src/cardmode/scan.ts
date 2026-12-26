@@ -558,6 +558,11 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
     file.track = tags.trackNumber
     file.year = tags.year
     file.durationMs = tags.durationMs
+    if (file.durationMs === null && tags.bitRate && tags.bitRate > 0 && entry.size > 0) {
+      const headerOffset = format === 'mp3' ? Math.min(entry.size, probeId3v2Size(head)) : 0
+      const audioBytes = Math.max(0, entry.size - headerOffset)
+      if (audioBytes > 0) file.durationMs = Math.round((audioBytes * 8 * 1000) / tags.bitRate)
+    }
     file.sampleRate = tags.sampleRate
     file.bitDepth = tags.bitDepth
     file.channels = tags.channels

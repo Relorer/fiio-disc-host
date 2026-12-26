@@ -700,6 +700,8 @@ export const ru: Messages = {
   palette_paper: 'Бумага',
   palette_mist: 'Туман',
   palette_snow: 'Снежная',
+  snowfall_label: 'Лёгкий снегопад',
+  snowfall_hint: 'Ненавязчивые снежинки сверху и по краям экрана',
   palette_white: 'Белый',
   palette_charcoal: 'Тёплый графит',
   palette_olive: 'Олива',

@@ -80,7 +80,7 @@ export function formatDuration(ms: number | null): string | null {
 
 /** m:ss for player times; unknown is shown as —:— like the reference. */
 export function timeLabel(ms: number | null): string {
-  return formatDuration(ms) ?? '—:—'
+  return formatDuration(ms) ?? '--:--'
 }
 
 /** File extension as a format badge (FLAC, WAV…), only from an observed path. */

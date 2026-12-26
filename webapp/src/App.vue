@@ -17,6 +17,7 @@ import './layout/mediaSession'
 import './layout/documentTitle'
 import './layout/favicon'
 import './stores/appearance'
+import { snowfall } from './stores/appearance'
 // combined-008: disliked tracks (and their skip rule) and pins follow the store once health reports it.
 import './stores/disliked'
 import './stores/pins'
@@ -42,6 +43,7 @@ const PlaylistDialog = defineAsyncComponent(() => import('./layout/PlaylistDialo
 const SearchPalette = defineAsyncComponent(() => import('./layout/SearchPalette.vue'))
 const SoundDialog = defineAsyncComponent(() => import('./layout/SoundDialog.vue'))
 const TrackMenuDialog = defineAsyncComponent(() => import('./layout/TrackMenuDialog.vue'))
+const SnowOverlay = defineAsyncComponent(() => import('./layout/SnowOverlay.vue'))
 
 const cardScan = ref<CardScanState>({ phase: 'idle', done: 0, total: 0, deviceId: '', cardId: '', revision: '' })
 let stopScanWatch: (() => void) | null = null
@@ -115,6 +117,7 @@ watchEffect(() => {
 </script>
 
 <template>
+  <SnowOverlay v-if="snowfall" />
   <a
     href="#main"
     class="fixed -top-100 left-10 z-100 bg-white p-10 text-[#242521] focus:top-10"

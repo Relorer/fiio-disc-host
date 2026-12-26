@@ -78,8 +78,8 @@ const columns = computed(() => ({
         >
           <UiIcon name="heart" filled class="size-16" />
         </button>
-        <span class="shrink-0 text-footnote text-muted tabular-nums">
-          {{ formatDuration(track.durationMs) ?? '—:—' }}
+        <span class="w-44 shrink-0 text-right text-footnote text-muted tabular-nums">
+          {{ formatDuration(track.durationMs) ?? '--:--' }}
         </span>
       </div>
     </div>

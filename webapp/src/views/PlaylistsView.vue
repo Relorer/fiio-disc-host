@@ -101,8 +101,8 @@ async function handleDelete(pl: { readonly id: string }): Promise<void> {
       <UiPillButton type="submit" :disabled="!newName.trim()">Create</UiPillButton>
     </form>
 
-    <div class="grid grid-cols-[240px_minmax(0,1fr)] gap-20 compact:grid-cols-1">
-      <aside class="grid content-start gap-8">
+    <div class="grid min-w-0 grid-cols-[240px_minmax(0,1fr)] gap-20 compact:grid-cols-1">
+      <aside class="grid min-w-0 content-start gap-8">
         <p v-if="!hostState.playlists.length" class="m-0 text-footnote text-muted">No playlists yet.</p>
         <button
           v-for="pl in hostState.playlists"
@@ -121,12 +121,15 @@ async function handleDelete(pl: { readonly id: string }): Promise<void> {
         </button>
       </aside>
 
-      <section v-if="selectedPlaylist" class="grid content-start gap-16 rounded-14 border border-line bg-raised p-18">
-        <div class="flex flex-wrap items-center gap-10">
+      <section
+        v-if="selectedPlaylist"
+        class="grid min-w-0 content-start gap-16 overflow-hidden rounded-14 border border-line bg-raised p-18"
+      >
+        <div class="flex min-w-0 flex-wrap items-center gap-10">
           <input
             v-model="renameDraft"
             type="text"
-            class="min-w-180 flex-1 rounded-8 border border-line bg-surface px-12 py-7 text-body text-ink"
+            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-7 text-body text-ink"
             @keyup.enter="handleRename"
           />
           <button
@@ -169,7 +172,9 @@ async function handleDelete(pl: { readonly id: string }): Promise<void> {
               <p class="m-0 truncate text-body font-medium">{{ track.title }}</p>
               <p class="m-0 truncate text-caption text-muted">{{ track.artist || '—' }}</p>
             </div>
-            <span class="text-caption text-muted tabular-nums">{{ formatDuration(track.durationMs) ?? '—:—' }}</span>
+            <span class="w-44 shrink-0 text-right text-caption text-muted tabular-nums">{{
+              formatDuration(track.durationMs) ?? '--:--'
+            }}</span>
             <button
               type="button"
               class="px-4 text-footnote text-muted hover:text-ink"
@@ -199,23 +204,25 @@ async function handleDelete(pl: { readonly id: string }): Promise<void> {
         </div>
         <p v-else class="m-0 text-footnote text-muted">No tracks in this playlist yet.</p>
 
-        <div class="border-t border-line pt-14">
+        <div class="min-w-0 border-t border-line pt-14">
           <p class="mt-0 mb-8 text-footnote font-semibold">Add tracks</p>
           <input
             v-model="addFilter"
             type="text"
             placeholder="Filter tracks by title, artist, album…"
-            class="mb-10 w-full rounded-8 border border-line bg-surface px-12 py-7 text-footnote text-ink"
+            class="mb-10 w-full min-w-0 rounded-8 border border-line bg-surface px-12 py-7 text-footnote text-ink"
           />
-          <div class="grid max-h-240 gap-4 overflow-y-auto">
+          <div class="grid max-h-240 min-w-0 gap-4 overflow-x-hidden overflow-y-auto">
             <button
               v-for="cand in addCandidates"
               :key="cand.path ?? cand.id"
               type="button"
-              class="flex items-center justify-between gap-10 rounded-8 px-10 py-6 text-left text-footnote hover:bg-soft"
+              class="flex min-w-0 items-center justify-between gap-10 overflow-hidden rounded-8 px-10 py-6 text-left text-footnote hover:bg-soft"
               @click="cand.path && addTrackToHostPlaylist(selectedPlaylist.id, cand.path)"
             >
-              <span class="truncate">{{ cand.title }} <span class="text-muted">— {{ cand.artist || '—' }}</span></span>
+              <span class="min-w-0 flex-1 truncate"
+                >{{ cand.title }} <span class="text-muted">— {{ cand.artist || '—' }}</span></span
+              >
               <span class="shrink-0 text-accent">+ Add</span>
             </button>
           </div>

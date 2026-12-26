@@ -65,13 +65,19 @@ const state = reactive<LibraryModel>({
 })
 export const library = readonly(state)
 
-/** Durations the database lacks, filled from listening observations (not for a CUE track: its file is the whole sheet). */
+/** Durations the database lacks, filled from listening observations or bitrate/size (not for CUE tracks). */
 function enriched(tracks: readonly LibraryTrack[]): LibraryTrack[] {
-  return tracks.map((track) =>
-    track.durationMs === null && track.path && !track.cue && enrichment.durations[track.path]
-      ? { ...track, durationMs: enrichment.durations[track.path] ?? null }
-      : track,
-  )
+  return tracks.map((track) => {
+    if (track.durationMs !== null || !track.path || track.cue) return track
+    const observed = enrichment.durations[track.path]
+    if (observed) return { ...track, durationMs: observed }
+    const facts = enrichment.files[track.path]
+    const bitRate = facts?.bitRate ?? enrichment.qualities[track.path]?.bitRate
+    if (facts && facts.bytes > 0 && bitRate && bitRate > 0) {
+      return { ...track, durationMs: Math.round((facts.bytes * 8 * 1000) / bitRate) }
+    }
+    return track
+  })
 }
 export const allTracks = computed(() => enriched(state.tracks))
 const VIDEO_EXT_RE = /\.(mp4|m4v|mkv|webm|avi|mov)$/i

@@ -16,10 +16,12 @@ import {
   chooseAppearance,
   chooseDarkPalette,
   chooseLightPalette,
+  chooseSnowfall,
   chooseTextSize,
   darkActive,
   darkPalette,
   lightPalette,
+  snowfall,
   textSize,
 } from '../stores/appearance'
 
@@ -48,6 +50,7 @@ const darkNames = computed(() => ({
   charcoal: t('palette_charcoal'),
   olive: t('palette_olive'),
   graphite: t('palette_graphite'),
+  frost: t('palette_snow'),
   espresso: t('palette_espresso'),
 }))
 </script>
@@ -84,6 +87,18 @@ const darkNames = computed(() => ({
     </template>
     <h3 class="mt-22 mb-10 text-body font-semibold">{{ t('text_size') }}</h3>
     <TextSizeOptions :label="t('text_size')" :value="textSize" :names="sizeNames" @choose="chooseTextSize" />
+    <label class="mt-20 flex cursor-pointer items-center gap-10 rounded-10 border border-line bg-surface px-14 py-10">
+      <input
+        type="checkbox"
+        :checked="snowfall"
+        class="size-16 accent-accent"
+        @change="chooseSnowfall(($event.target as HTMLInputElement).checked)"
+      />
+      <span class="min-w-0">
+        <span class="block text-body font-medium text-ink">{{ t('snowfall_label') }}</span>
+        <span class="block text-caption text-muted">{{ t('snowfall_hint') }}</span>
+      </span>
+    </label>
     <h3 class="mt-22 mb-10 text-body font-semibold">{{ t('language') }}</h3>
     <LanguageOptions :label="t('language')" :value="locale" :options="LANGUAGES" @choose="chooseLanguage" />
   </div>

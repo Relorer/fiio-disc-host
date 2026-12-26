@@ -1,14 +1,23 @@
+<script lang="ts">
+import type { VideoItem } from '../stores/hostState'
+
+/** Module-level caches so switching between Movies & Series never reloads lists or frames. */
+const listCache = new Map<string, VideoItem[]>()
+const thumbCache = new Map<string, string>()
+const thumbPending = new Set<string>()
+</script>
+
 <script setup lang="ts">
 /**
  * Shared video library view for Movies and Series. Reads video files from
- * the configured TF-card folders and plays them in a built-in HTML5 player
- * using the Host's Range-capable /files/ route.
+ * the configured TF-card folders, caches thumbnails across route switches,
+ * and plays videos in a built-in HTML5 player using /files/.
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import MediaImportButton from './MediaImportButton.vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { encodeCardPath } from '../cardmode/scan'
-import { loadVideosFromFolders, type VideoItem } from '../stores/hostState'
+import { loadVideosFromFolders, type VideoItem as VideoEntry } from '../stores/hostState'
 import UiIcon from '../ui/UiIcon.vue'
 
 const props = defineProps<{
@@ -19,10 +28,13 @@ const props = defineProps<{
   groupByFolder?: boolean
 }>()
 
-const videos = ref<VideoItem[]>([])
+const videos = ref<VideoEntry[]>([])
 const loading = ref(false)
-const active = ref<VideoItem | null>(null)
+const active = ref<VideoEntry | null>(null)
 const selectedGroup = ref<string | null>(null)
+const thumbs = reactive<Record<string, string>>({})
+
+const cacheKey = computed(() => props.folders.join('|'))
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
@@ -30,17 +42,119 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
-async function refresh(): Promise<void> {
+const videoSrc = (item: VideoEntry) => `/files${encodeCardPath(item.path)}`
+
+function ensureThumb(item: VideoEntry): void {
+  const existing = thumbCache.get(item.path)
+  if (existing) {
+    thumbs[item.path] = existing
+    return
+  }
+  if (thumbPending.has(item.path) || typeof document === 'undefined') return
+  thumbPending.add(item.path)
+  const video = document.createElement('video')
+  video.muted = true
+  video.playsInline = true
+  video.preload = 'metadata'
+  video.crossOrigin = 'anonymous'
+
+  let done = false
+  const cleanup = () => {
+    done = true
+    thumbPending.delete(item.path)
+    video.removeAttribute('src')
+    video.load()
+  }
+
+  const timer = window.setTimeout(cleanup, 12000)
+
+  video.addEventListener(
+    'loadedmetadata',
+    () => {
+      if (done) return
+      const target = Number.isFinite(video.duration) && video.duration > 3 ? Math.min(2, video.duration * 0.1) : 0.2
+      try {
+        video.currentTime = target
+      } catch {
+        window.clearTimeout(timer)
+        cleanup()
+      }
+    },
+    { once: true },
+  )
+
+  video.addEventListener(
+    'seeked',
+    () => {
+      if (done) return
+      window.clearTimeout(timer)
+      try {
+        const w = video.videoWidth
+        const h = video.videoHeight
+        if (w > 0 && h > 0) {
+          const maxW = 360
+          const scale = Math.min(1, maxW / w)
+          const canvas = document.createElement('canvas')
+          canvas.width = Math.max(1, Math.round(w * scale))
+          canvas.height = Math.max(1, Math.round(h * scale))
+          const ctx = canvas.getContext('2d')
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.72)
+            thumbCache.set(item.path, dataUrl)
+            thumbs[item.path] = dataUrl
+          }
+        }
+      } catch {
+        // Ignore frame capture errors on unsupported codecs.
+      } finally {
+        cleanup()
+      }
+    },
+    { once: true },
+  )
+
+  video.addEventListener(
+    'error',
+    () => {
+      window.clearTimeout(timer)
+      cleanup()
+    },
+    { once: true },
+  )
+
+  video.src = videoSrc(item)
+}
+
+function hydrateThumbs(items: readonly VideoEntry[]): void {
+  for (const item of items) {
+    const cached = thumbCache.get(item.path)
+    if (cached) thumbs[item.path] = cached
+    else ensureThumb(item)
+  }
+}
+
+async function refresh(force = false): Promise<void> {
+  const key = cacheKey.value
+  const cached = !force ? listCache.get(key) : undefined
+  if (cached) {
+    videos.value = cached
+    hydrateThumbs(cached)
+    return
+  }
   loading.value = true
   try {
-    videos.value = await loadVideosFromFolders(props.folders)
+    const items = await loadVideosFromFolders(props.folders)
+    listCache.set(key, items)
+    videos.value = items
+    hydrateThumbs(items)
   } finally {
     loading.value = false
   }
 }
 
 const groups = computed(() => {
-  const map = new Map<string, VideoItem[]>()
+  const map = new Map<string, VideoEntry[]>()
   for (const item of videos.value) {
     const key = props.groupByFolder ? item.group : props.title
     const list = map.get(key)
@@ -54,10 +168,8 @@ const shownGroups = computed(() =>
   selectedGroup.value ? groups.value.filter((g) => g.name === selectedGroup.value) : groups.value,
 )
 
-const videoSrc = (item: VideoItem) => `/files${encodeCardPath(item.path)}`
-
-onMounted(() => void refresh())
-watch(() => props.folders.join('|'), () => void refresh())
+onMounted(() => void refresh(false))
+watch(cacheKey, () => void refresh(false))
 </script>
 
 <template>
@@ -67,7 +179,7 @@ watch(() => props.folders.join('|'), () => void refresh())
         :target-folder="importFolder"
         accept="video/*,.mkv,.avi,.mov,.webm,.mp4,.m4v"
         :label="`Import ${title.toLowerCase()}`"
-        @done="refresh"
+        @done="refresh(true)"
       />
     </div>
   </ViewHeading>
@@ -128,11 +240,10 @@ watch(() => props.folders.join('|'), () => void refresh())
             @click="active = item"
           >
             <div class="relative aspect-video w-full overflow-hidden bg-black/80">
-              <video
-                :src="`${videoSrc(item)}#t=2`"
-                preload="metadata"
-                muted
-                playsinline
+              <img
+                v-if="thumbs[item.path]"
+                :src="thumbs[item.path]"
+                alt=""
                 class="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
               />
               <span

@@ -362,8 +362,8 @@ async function fetchMissingMedia(): Promise<void> {
         >
           <UiIcon name="ban" class="size-15" />
         </button>
-        <span class="shrink-0 text-footnote text-muted tabular-nums">
-          {{ formatDuration(item.durationMs) ?? '—:—' }}
+        <span class="w-44 shrink-0 text-right text-footnote text-muted tabular-nums">
+          {{ formatDuration(item.durationMs) ?? '--:--' }}
         </span>
       </div>
     </div>

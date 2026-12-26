@@ -5,7 +5,7 @@
  * sidebar surface, page paper and the primary button.
  */
 export const LIGHT_PALETTES = ['sage', 'paper', 'mist', 'snow', 'white'] as const
-export const DARK_PALETTES = ['charcoal', 'olive', 'graphite', 'espresso'] as const
+export const DARK_PALETTES = ['charcoal', 'olive', 'graphite', 'frost', 'espresso'] as const
 export type LightPalette = (typeof LIGHT_PALETTES)[number]
 export type DarkPalette = (typeof DARK_PALETTES)[number]
 export const DEFAULT_LIGHT: LightPalette = 'sage'
@@ -26,6 +26,7 @@ export const SWATCHES: Record<LightPalette | DarkPalette, Swatch> = {
   charcoal: { surface: '#121110', paper: '#262320', strong: '#e9e2d9' },
   olive: { surface: '#101410', paper: '#22291f', strong: '#d8e1cc' },
   graphite: { surface: '#111213', paper: '#232527', strong: '#e2e5e8' },
+  frost: { surface: '#0b1017', paper: '#111824', strong: '#dbeafe' },
   espresso: { surface: '#110e0b', paper: '#251f19', strong: '#ead9c5' },
 }
 

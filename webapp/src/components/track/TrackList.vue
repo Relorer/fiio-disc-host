@@ -448,7 +448,7 @@ function contextMenu(event: MouseEvent, index: number): void {
           role="cell"
           class="text-right text-footnote text-muted tabular-nums"
           :class="dim(track)"
-          >{{ formatDuration(track.durationMs) ?? '—:—' }}</span
+          >{{ formatDuration(track.durationMs) ?? '--:--' }}</span
         >
         <span v-if="menuLabel !== null" role="cell" class="flex justify-end">
           <button

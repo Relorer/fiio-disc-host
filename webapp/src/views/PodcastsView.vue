@@ -181,8 +181,8 @@ function playEpisode(episodes: LibraryTrack[], index: number): void {
             >
               <UiIcon name="heart" :filled="isLiked(ep.path)" class="size-16" />
             </button>
-            <span class="shrink-0 text-footnote text-muted tabular-nums">
-              {{ formatDuration(ep.durationMs) ?? '—:—' }}
+            <span class="w-44 shrink-0 text-right text-footnote text-muted tabular-nums">
+              {{ formatDuration(ep.durationMs) ?? '--:--' }}
             </span>
           </div>
         </div>

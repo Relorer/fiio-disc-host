@@ -33,6 +33,8 @@ export const darkPalette = ref<DarkPalette>(isDarkPalette(savedDark) ? savedDark
 export const TEXT_SIZE_KEY = 'disc-player.text-size'
 const savedSize = readPreference(TEXT_SIZE_KEY)
 export const textSize = ref<TextSize>(isTextSize(savedSize) ? savedSize : DEFAULT_TEXT_SIZE)
+export const SNOWFALL_KEY = 'disc-player.snowfall'
+export const snowfall = ref<boolean>(readPreference(SNOWFALL_KEY) === '1')
 const media = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null
 const systemDark = ref(media?.matches ?? false)
 media?.addEventListener('change', (event) => (systemDark.value = event.matches))
@@ -81,4 +83,9 @@ export function chooseDarkPalette(value: DarkPalette): void {
 export function chooseTextSize(value: TextSize): void {
   textSize.value = value
   writePreference(TEXT_SIZE_KEY, value === DEFAULT_TEXT_SIZE ? null : value)
+}
+
+export function chooseSnowfall(enabled: boolean): void {
+  snowfall.value = enabled
+  writePreference(SNOWFALL_KEY, enabled ? '1' : null)
 }
