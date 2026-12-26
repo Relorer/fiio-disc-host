@@ -34,11 +34,11 @@ describe('palette commands', () => {
     // The player's sound chain and the side that plays need a player to answer.
     expect(ids).not.toContain('sound')
     expect(ids).not.toContain('side')
-    // The sections the Host keeps nothing of are not offered either.
-    expect(ids).not.toContain('go:favorites')
-    expect(ids).not.toContain('go:playlists')
-    // Everything else stays: the browser is still a player.
-    expect(ids).toContain('connection')
+    // Host syncs favorites and playlists (song.db / state.json), so both stay offered.
+    expect(ids).toContain('go:favorites')
+    expect(ids).toContain('go:playlists')
+    // No pairing/connection dialog is needed on the Host media server.
+    expect(ids).not.toContain('connection')
     expect(ids).toContain('go:albums')
   })
 })

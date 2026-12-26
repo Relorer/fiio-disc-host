@@ -219,18 +219,27 @@ async function syncFromPodcastsApp(): Promise<number> {
   return added
 }
 
+function onVisibilityChange(): void {
+  if (!document.hidden && (tab.value === 'downloads' || activeDlCount.value > 0)) {
+    void refreshDownloads()
+  }
+}
+
 onMounted(async () => {
   appStatus.value = await detectPodcastsApp()
   if (appStatus.value.installed && appStatus.value.hasLibrary) {
     await syncFromPodcastsApp()
   }
   await refreshDownloads()
+  document.addEventListener('visibilitychange', onVisibilityChange)
   dlTimer = setInterval(() => {
+    if (document.hidden) return
     if (tab.value === 'downloads' || activeDlCount.value > 0) void refreshDownloads()
   }, 2000)
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   if (dlTimer) clearInterval(dlTimer)
 })
 </script>

@@ -1,20 +1,35 @@
 /** Interface strings only: device metadata is never translated. The locale is
  * a browser preference; without one the player's own language is adopted, and
  * English is the default (owner, round 10: not the browser's language). */
-import { ref, watchEffect } from 'vue'
+import { ref, shallowRef, watchEffect } from 'vue'
 import { en, type MessageKey, type PluralForms } from './en'
-import { ru } from './ru'
 import { isolateName } from '../domain/scripts'
 import { readPreference, writePreference } from '../lib/storage'
 
 export type { MessageKey } from './en'
-export const LOCALES = { en, ru } as const
+export type LocaleMessages = Record<MessageKey, string | PluralForms>
+export const LOCALES = { en: true, ru: true } as const
 export type Locale = keyof typeof LOCALES
 
 const STORAGE_KEY = 'disc-player.language'
+const loadedLocales: Partial<Record<Locale, LocaleMessages>> = { en }
+const activeMessages = shallowRef<LocaleMessages>(en)
 
 function isLocale(value: unknown): value is Locale {
   return value === 'en' || value === 'ru'
+}
+
+async function ensureLocaleLoaded(value: Locale): Promise<void> {
+  const cached = loadedLocales[value]
+  if (cached) {
+    if (locale.value === value) activeMessages.value = cached
+    return
+  }
+  if (value === 'ru') {
+    const mod = await import('./ru')
+    loadedLocales.ru = mod.ru
+    if (locale.value === 'ru') activeMessages.value = mod.ru
+  }
 }
 
 const saved = readPreference(STORAGE_KEY)
@@ -23,6 +38,13 @@ let explicit = isLocale(saved)
 
 watchEffect(() => {
   if (typeof document !== 'undefined') document.documentElement.lang = locale.value
+  const current = locale.value
+  const cached = loadedLocales[current]
+  if (cached) {
+    activeMessages.value = cached
+  } else {
+    void ensureLocaleLoaded(current)
+  }
 })
 
 /** Adopts the player's language unless the user already chose one. */
@@ -34,6 +56,7 @@ export function chooseLocale(value: Locale): void {
   explicit = true
   locale.value = value
   writePreference(STORAGE_KEY, value)
+  void ensureLocaleLoaded(value)
 }
 
 function pick(value: string | PluralForms, count: unknown): string {
@@ -43,7 +66,7 @@ function pick(value: string | PluralForms, count: unknown): string {
 }
 
 export function t(key: MessageKey, params: Record<string, string | number> = {}): string {
-  const template = pick(LOCALES[locale.value][key], params.count)
+  const template = pick(activeMessages.value[key] ?? en[key], params.count)
   // Names from the collection keep their order next to the message's own text (src/domain/scripts.ts).
   return template.replace(/\{(\w+)\}/g, (match, name: string) => {
     if (!(name in params)) return match

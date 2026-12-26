@@ -343,15 +343,18 @@ watch(cacheKey, () => void refresh(false))
                 alt=""
                 class="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
               />
-              <span
-                class="pointer-events-none absolute inset-0 grid place-items-center bg-black/20 transition-colors group-hover:bg-black/35"
+              <button
+                type="button"
+                class="absolute inset-0 grid cursor-pointer place-items-center bg-black/20 transition-colors group-hover:bg-black/35"
+                aria-label="Play video"
+                @click.stop="active = item"
               >
                 <span
-                  class="grid size-44 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-transform group-hover:scale-105"
+                  class="grid size-44 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-transform hover:scale-110"
                 >
                   <UiIcon name="play" filled class="size-18" />
                 </span>
-              </span>
+              </button>
               <span
                 class="pointer-events-none absolute right-8 bottom-8 rounded-6 bg-black/65 px-7 py-2 text-[11px] font-medium text-white tabular-nums backdrop-blur-sm"
               >

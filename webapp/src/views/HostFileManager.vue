@@ -424,9 +424,16 @@ onMounted(() => void load(false))
             :class="entry.is_dir ? 'text-accent' : 'text-muted'"
           />
         </div>
-        <div class="flex flex-col gap-1 px-7 py-6">
-          <span class="truncate text-[12px] font-medium text-ink" :title="entry.name">{{ entry.name }}</span>
-          <span class="text-[10px] text-muted tabular-nums">{{ entry.is_dir ? 'Folder' : formatBytes(entry.size) }}</span>
+        <div class="flex items-center justify-between gap-4 px-7 py-6">
+          <button
+            type="button"
+            class="min-w-0 flex-1 cursor-pointer text-left hover:underline"
+            :title="`Open ${entry.name}`"
+            @click.stop="handleItemDblClick(entry)"
+          >
+            <span class="block truncate text-[12px] font-medium text-ink">{{ entry.name }}</span>
+            <span class="block text-[10px] text-muted tabular-nums">{{ entry.is_dir ? 'Folder' : formatBytes(entry.size) }}</span>
+          </button>
         </div>
       </div>
     </div>
@@ -440,7 +447,7 @@ onMounted(() => void load(false))
         class="fixed inset-0 z-100 grid place-items-center bg-black/75 p-20 backdrop-blur-xs"
         @click.self="previewItem = null"
       >
-        <div class="max-h-[90vh] w-full max-w-820 overflow-hidden rounded-14 border border-line bg-paper p-14 text-ink">
+        <div class="max-h-[90dvh] w-full max-w-820 overflow-hidden rounded-14 border border-line bg-paper p-14 text-ink">
           <div class="mb-10 flex items-center justify-between gap-10">
             <strong class="truncate text-body">{{ previewItem.name }}</strong>
             <div class="flex items-center gap-8">

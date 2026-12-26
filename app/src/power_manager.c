@@ -28,8 +28,11 @@ static uint64_t last_input_ms;
 static uint64_t last_transfer_ms;
 static uint64_t loop_iterations;
 static uint64_t wakeups;
+static bool wifi_ps_supported = true;
 static bool wifi_ps_applied;
 static bool wifi_ps_enabled;
+static bool wifi_ps_desired;
+static bool wifi_ps_applying;
 
 static uint64_t monotonic_ms64(void)
 {
@@ -38,24 +41,70 @@ static uint64_t monotonic_ms64(void)
     return (uint64_t)now.tv_sec * 1000u + (uint64_t)(now.tv_nsec / 1000000L);
 }
 
-static void apply_wifi_power_save(bool enable)
+static bool desired_wifi_ps_locked(uint64_t now)
+{
+    if (current_mode == POWER_MODE_PERFORMANCE)
+        return false;
+    if (current_mode == POWER_MODE_ECO)
+        return true;
+    /* Balanced: keep Wi-Fi awake while screen is on, during active transfers,
+     * and during the short idle grace window after the last transfer so short
+     * polling/metadata requests never thrash `iw` off/on twice per request. */
+    if (screen_enabled)
+        return false;
+    if (active_transfers > 0)
+        return false;
+    if (last_transfer_ms > 0 && now - last_transfer_ms < POWER_STREAM_TAIL_MS)
+        return false;
+    return true;
+}
+
+/* Single-executor sync: callers update state under `lock`, then call this.
+ * Only one thread invokes `iw` at a time and loops if `wifi_ps_desired`
+ * changed while the command was running. */
+static void sync_wifi_power_save(uint64_t now)
 {
 #ifdef _WIN32
-    (void)enable;
+    (void)now;
 #else
-    if (wifi_ps_applied && wifi_ps_enabled == enable)
+    pthread_mutex_lock(&lock);
+    wifi_ps_desired = desired_wifi_ps_locked(now);
+    if (!wifi_ps_supported || wifi_ps_applying) {
+        pthread_mutex_unlock(&lock);
         return;
-    /* Best-effort toggle using iw if firmware ships it; silently ignored when
-     * unsupported so nothing ever blocks or prints errors on stock firmware. */
-    if (access("/usr/sbin/iw", X_OK) == 0 || access("/sbin/iw", X_OK) == 0) {
-        const char *cmd = enable
+    }
+    wifi_ps_applying = true;
+    for (;;) {
+        bool target = wifi_ps_desired;
+        if (!wifi_ps_supported || (wifi_ps_applied && wifi_ps_enabled == target))
+            break;
+        pthread_mutex_unlock(&lock);
+
+        if (access("/usr/sbin/iw", X_OK) != 0 && access("/sbin/iw", X_OK) != 0) {
+            pthread_mutex_lock(&lock);
+            wifi_ps_supported = false;
+            break;
+        }
+        const char *cmd = target
             ? "iw dev wlan0 set power_save on >/dev/null 2>&1"
             : "iw dev wlan0 set power_save off >/dev/null 2>&1";
         int rc = system(cmd);
-        (void)rc;
+
+        pthread_mutex_lock(&lock);
+        if (rc == 0) {
+            wifi_ps_applied = true;
+            wifi_ps_enabled = target;
+        } else {
+            /* Command failed: stop retrying until next explicit state change. */
+            wifi_ps_applied = false;
+            break;
+        }
+        /* Loop only if another caller flipped desired state during `system()`. */
+        if (wifi_ps_desired == target)
+            break;
     }
-    wifi_ps_applied = true;
-    wifi_ps_enabled = enable;
+    wifi_ps_applying = false;
+    pthread_mutex_unlock(&lock);
 #endif
 }
 
@@ -82,28 +131,26 @@ void power_manager_init(void)
     last_transfer_ms = 0;
     loop_iterations = 0;
     wakeups = 0;
+    wifi_ps_supported = true;
     wifi_ps_applied = false;
+    wifi_ps_enabled = false;
+    wifi_ps_desired = false;
+    wifi_ps_applying = false;
     pthread_mutex_unlock(&lock);
 }
 
 void power_manager_set_mode(power_mode_t mode)
 {
-    bool ps = false;
-    bool change = false;
+    uint64_t now = monotonic_ms64();
+    bool changed = false;
     pthread_mutex_lock(&lock);
     if (current_mode != mode) {
         current_mode = mode;
-        change = true;
-        if (mode == POWER_MODE_PERFORMANCE)
-            ps = false;
-        else if (mode == POWER_MODE_ECO)
-            ps = true;
-        else
-            ps = !screen_enabled && active_transfers == 0;
+        changed = true;
     }
     pthread_mutex_unlock(&lock);
-    if (change)
-        apply_wifi_power_save(ps);
+    if (changed)
+        sync_wifi_power_save(now);
 }
 
 power_mode_t power_manager_mode(void)
@@ -133,51 +180,38 @@ void power_manager_notify_transfer(void)
 void power_manager_set_screen(bool enabled)
 {
     uint64_t now = monotonic_ms64();
-    bool update_ps = false;
-    bool ps = false;
     pthread_mutex_lock(&lock);
     screen_enabled = enabled;
     if (enabled)
         last_input_ms = now;
-    if (current_mode == POWER_MODE_BALANCED) {
-        update_ps = true;
-        ps = !enabled && active_transfers == 0;
-    }
     pthread_mutex_unlock(&lock);
-    if (update_ps)
-        apply_wifi_power_save(ps);
+    sync_wifi_power_save(now);
 }
 
 void power_manager_transfer_begin(void)
 {
     uint64_t now = monotonic_ms64();
-    bool update_ps = false;
+    bool need_wake = false;
     pthread_mutex_lock(&lock);
     ++active_transfers;
     last_transfer_ms = now;
-    if (current_mode == POWER_MODE_BALANCED && active_transfers == 1)
-        update_ps = true;
+    if (current_mode == POWER_MODE_BALANCED && active_transfers == 1 && !screen_enabled)
+        need_wake = true;
     pthread_mutex_unlock(&lock);
-    if (update_ps)
-        apply_wifi_power_save(false);
+    if (need_wake)
+        sync_wifi_power_save(now);
 }
 
 void power_manager_transfer_end(void)
 {
     uint64_t now = monotonic_ms64();
-    bool update_ps = false;
-    bool ps = false;
     pthread_mutex_lock(&lock);
     if (active_transfers > 0)
         --active_transfers;
     last_transfer_ms = now;
-    if (current_mode == POWER_MODE_BALANCED && active_transfers == 0 && !screen_enabled) {
-        update_ps = true;
-        ps = true;
-    }
     pthread_mutex_unlock(&lock);
-    if (update_ps)
-        apply_wifi_power_save(ps);
+    /* Re-enabling power save is deferred until POWER_STREAM_TAIL_MS elapses
+     * (checked by power_manager_next_timeout) to avoid thrashing `iw`. */
 }
 
 int power_manager_active_transfers(void)
@@ -211,15 +245,19 @@ const char *power_manager_state_name(power_state_t state)
 uint32_t power_manager_idle_ms(void)
 {
     uint64_t now = monotonic_ms64();
-    if (last_input_ms == 0 || now <= last_input_ms)
+    pthread_mutex_lock(&lock);
+    uint64_t last = last_input_ms;
+    pthread_mutex_unlock(&lock);
+    if (last == 0 || now <= last)
         return 0;
-    uint64_t diff = now - last_input_ms;
+    uint64_t diff = now - last;
     return diff > UINT32_MAX ? UINT32_MAX : (uint32_t)diff;
 }
 
 uint32_t power_manager_next_timeout(bool has_animation)
 {
     uint64_t now = monotonic_ms64();
+    sync_wifi_power_save(now);
     pthread_mutex_lock(&lock);
     power_state_t state = compute_state_locked(now);
     power_mode_t mode = current_mode;

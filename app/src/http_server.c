@@ -1558,25 +1558,65 @@ static bool serve_file_ex(struct http_server *server, int fd, const char *full_p
 
     long long total = (long long)serve_info.st_size;
     long long start = 0;
-    long long end = total - 1;
+    long long end = total > 0 ? total - 1 : -1;
     bool partial = false;
     bool unsatisfiable = false;
     if (!using_gzip && opts->range && strncasecmp(opts->range, "bytes=", 6) == 0) {
         const char *spec = opts->range + 6;
-        const char *dash = strchr(spec, '-');
-        if (dash) {
-            long long from = dash == spec ? 0 : strtoll(spec, NULL, 10);
-            long long to = dash[1] ? strtoll(dash + 1, NULL, 10) : total - 1;
-            if (from < 0)
-                from = 0;
-            if (to >= total)
-                to = total - 1;
-            if (from > to) {
-                unsatisfiable = true;
-            } else if (from > 0 || to < total - 1) {
-                start = from;
-                end = to;
-                partial = true;
+        while (*spec == ' ' || *spec == '\t')
+            ++spec;
+        /* Single byte-range only; ignore multi-range lists per RFC 9110. */
+        if (strchr(spec, ',') == NULL) {
+            const char *dash = strchr(spec, '-');
+            if (dash) {
+                if (dash == spec) {
+                    /* Suffix range: bytes=-N (last N bytes of the file). */
+                    char *endp = NULL;
+                    long long suffix = strtoll(dash + 1, &endp, 10);
+                    while (endp && (*endp == ' ' || *endp == '\t'))
+                        ++endp;
+                    if (endp != dash + 1 && endp && *endp == '\0' && suffix >= 0) {
+                        if (suffix == 0 || total == 0) {
+                            unsatisfiable = true;
+                        } else {
+                            start = suffix >= total ? 0 : total - suffix;
+                            end = total - 1;
+                            partial = true;
+                        }
+                    }
+                } else {
+                    /* Closed (bytes=A-B) or open (bytes=A-) range. */
+                    char *from_end = NULL;
+                    long long from = strtoll(spec, &from_end, 10);
+                    if (from_end == dash && from >= 0) {
+                        const char *rhs = dash + 1;
+                        while (*rhs == ' ' || *rhs == '\t')
+                            ++rhs;
+                        if (*rhs == '\0') {
+                            if (total == 0 || from >= total) {
+                                unsatisfiable = true;
+                            } else {
+                                start = from;
+                                end = total - 1;
+                                partial = true;
+                            }
+                        } else {
+                            char *to_end = NULL;
+                            long long to = strtoll(rhs, &to_end, 10);
+                            while (to_end && (*to_end == ' ' || *to_end == '\t'))
+                                ++to_end;
+                            if (to_end != rhs && to_end && *to_end == '\0' && to >= 0) {
+                                if (total == 0 || from > to || from >= total) {
+                                    unsatisfiable = true;
+                                } else {
+                                    start = from;
+                                    end = to >= total ? total - 1 : to;
+                                    partial = true;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

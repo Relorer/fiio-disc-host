@@ -71,8 +71,8 @@ describe('artists and playlists', () => {
     ])
   })
 
-  it('labels unknown times like the reference', () => {
-    expect(timeLabel(null)).toBe('—:—')
+  it('labels unknown times with fixed-width placeholder', () => {
+    expect(timeLabel(null)).toBe('--:--')
     expect(timeLabel(185_000)).toBe('3:05')
   })
 })
