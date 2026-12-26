@@ -44,6 +44,47 @@ const activeAudioTrack = ref<number | null>(null)
 const wasmAudioActive = ref(false)
 const wasmAudioMuted = ref(false)
 const wasmAudioError = ref<string | null>(null)
+const copiedUrl = ref(false)
+
+function absoluteVideoUrl(item: VideoEntry): string {
+  return new URL(videoSrc(item), window.location.origin).href
+}
+
+function openExternalM3u(item: VideoEntry): void {
+  playerVideo.value?.pause()
+  const url = absoluteVideoUrl(item)
+  const content = `#EXTM3U\n#EXTINF:-1,${item.title}\n${url}\n`
+  const blob = new Blob([content], { type: 'audio/x-mpegurl;charset=utf-8' })
+  const href = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = href
+  const safeName = item.title.replace(/[\\/:*?"<>|]+/g, '_')
+  a.download = `${safeName}.m3u`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(href), 2000)
+}
+
+async function copyStreamUrl(item: VideoEntry): Promise<void> {
+  const url = absoluteVideoUrl(item)
+  try {
+    await navigator.clipboard.writeText(url)
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = url
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    ta.remove()
+  }
+  copiedUrl.value = true
+  window.setTimeout(() => {
+    copiedUrl.value = false
+  }, 1800)
+}
 
 function disposeMkvAudio(): void {
   mkvAudio?.dispose()
@@ -327,15 +368,33 @@ watch(manifestRevision, () => {
 
   <div v-if="active" class="mb-24 overflow-hidden rounded-14 border border-line bg-black">
     <div class="flex items-center justify-between gap-12 bg-raised px-14 py-10">
-      <strong class="truncate text-body">{{ active.title }}</strong>
-      <button
-        type="button"
-        class="grid size-30 place-items-center rounded-full text-secondary hover:bg-hover hover:text-ink"
-        aria-label="Close video"
-        @click="active = null"
-      >
-        <UiIcon name="close" class="size-16" />
-      </button>
+      <strong class="min-w-0 truncate text-body">{{ active.title }}</strong>
+      <div class="flex shrink-0 items-center gap-6">
+        <button
+          type="button"
+          class="inline-flex items-center gap-6 rounded-full border border-line bg-soft px-10 py-4 text-caption font-medium text-ink transition-colors hover:bg-hover"
+          title="Download .m3u playlist to open in VLC / MPC / PotPlayer / IINA"
+          @click="openExternalM3u(active)"
+        >
+          <span>Open in player</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-6 rounded-full border border-line bg-soft px-10 py-4 text-caption font-medium text-ink transition-colors hover:bg-hover"
+          title="Copy direct HTTP stream URL"
+          @click="copyStreamUrl(active)"
+        >
+          <span>{{ copiedUrl ? 'Copied' : 'Copy URL' }}</span>
+        </button>
+        <button
+          type="button"
+          class="grid size-30 place-items-center rounded-full text-secondary hover:bg-hover hover:text-ink"
+          aria-label="Close video"
+          @click="active = null"
+        >
+          <UiIcon name="close" class="size-16" />
+        </button>
+      </div>
     </div>
     <video ref="playerVideo" :src="videoSrc(active)" controls autoplay playsinline class="max-h-[70vh] w-full bg-black" />
     <div

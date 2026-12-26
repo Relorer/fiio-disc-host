@@ -178,6 +178,7 @@ export class MkvAudioController {
   private anchorMediaTime = 0
   private nextCtxTime = 0
   private driftTimer = 0
+  private streamGen = 0
   private lastError: string | null = null
 
   constructor(
@@ -296,11 +297,12 @@ export class MkvAudioController {
       this.decoder = await createDecoder(track.codecId)
       if (this.disposed || this.activeTrack?.number !== track.number) return
       this.ensureAudioContext()
-      if (!this.video.paused) {
-        await this.ctx?.resume().catch(() => {})
-      }
-      this.startStream(this.video.currentTime || 0)
       this.startDriftCheck()
+      // Only start decoding & scheduling once the video is actually playing.
+      if (!this.video.paused && this.video.readyState >= 2) {
+        await this.ctx?.resume().catch(() => {})
+        this.startStream(this.video.currentTime || 0)
+      }
       this.emit(true)
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err)
@@ -321,6 +323,7 @@ export class MkvAudioController {
   }
 
   private stopStream(): void {
+    this.streamGen++
     this.streamAbort?.abort()
     this.streamAbort = null
     this.stopSources()
@@ -342,11 +345,15 @@ export class MkvAudioController {
   private startDriftCheck(): void {
     if (this.driftTimer) window.clearInterval(this.driftTimer)
     this.driftTimer = window.setInterval(() => {
-      if (this.disposed || !this.activeTrack?.needsWasm || this.video.paused || !this.ctx) return
+      if (this.disposed || !this.activeTrack?.needsWasm || this.video.paused || this.video.seeking || !this.ctx) return
+      if (!this.streamAbort) {
+        this.startStream(this.video.currentTime || 0)
+        return
+      }
       const audioMediaTime =
-        this.anchorMediaTime + (this.ctx.currentTime - this.anchorCtxTime) * this.video.playbackRate
+        this.anchorMediaTime + (this.ctx.currentTime - this.anchorCtxTime) * (this.video.playbackRate || 1)
       const drift = Math.abs(audioMediaTime - this.video.currentTime)
-      if (drift > 0.45 && this.nextCtxTime > this.ctx.currentTime) {
+      if (drift > 0.35 && this.nextCtxTime > this.ctx.currentTime) {
         this.startStream(this.video.currentTime)
       }
     }, 1000)
@@ -354,6 +361,8 @@ export class MkvAudioController {
 
   private startStream(startTimeSec: number): void {
     if (!this.info || !this.activeTrack?.needsWasm || !this.decoder || this.disposed) return
+    if (this.video.paused || this.video.seeking) return
+    const gen = ++this.streamGen
     this.streamAbort?.abort()
     this.stopSources()
     const abort = new AbortController()
@@ -367,64 +376,109 @@ export class MkvAudioController {
     this.anchorCtxTime = ctx.currentTime + 0.08
     this.nextCtxTime = this.anchorCtxTime
 
-    const startOffset = findCueOffset(this.info, Math.max(0, startTimeSec * 1000 - 1000))
+    const startOffset = findCueOffset(this.info, Math.max(0, startTimeSec * 1000 - 1500))
     const info = this.info
-    let startedScheduling = false
+    const BATCH_SAMPLES = 6144 // ~128 ms @ 48 kHz — avoids node-per-frame glitches
+    let batchL: Float32Array[] = []
+    let batchR: Float32Array[] = []
+    let batchLen = 0
+    let batchRate = 48000
+    let batchStartMediaSec = -1
+    let anchored = false
+
+    const flushBatch = () => {
+      if (!batchLen || abort.signal.aborted || gen !== this.streamGen || this.disposed) {
+        batchL = []
+        batchR = []
+        batchLen = 0
+        return
+      }
+      const left = new Float32Array(batchLen)
+      const right = new Float32Array(batchLen)
+      let offset = 0
+      for (let i = 0; i < batchL.length; i++) {
+        left.set(batchL[i]!, offset)
+        right.set(batchR[i]!, offset)
+        offset += batchL[i]!.length
+      }
+      batchL = []
+      batchR = []
+      batchLen = 0
+
+      const rate = this.video.playbackRate || 1
+      if (!anchored) {
+        anchored = true
+        this.anchorMediaTime = this.video.currentTime
+        this.anchorCtxTime = ctx.currentTime + 0.06
+        this.nextCtxTime = this.anchorCtxTime
+      }
+
+      const buf = ctx.createBuffer(2, left.length, batchRate)
+      buf.copyToChannel(left, 0)
+      buf.copyToChannel(right, 1)
+
+      // Schedule relative to the video anchor using the batch's media timestamp.
+      const mediaDelta = batchStartMediaSec >= 0 ? batchStartMediaSec - this.anchorMediaTime : 0
+      let startAt = this.anchorCtxTime + mediaDelta / rate
+      if (!Number.isFinite(startAt) || Math.abs(startAt - this.nextCtxTime) > 0.15) {
+        startAt = this.nextCtxTime
+      }
+      const now = ctx.currentTime
+      if (startAt < now - MAX_BACKLOG_S) {
+        // Drop overly late audio to resync cleanly with video.
+        this.anchorMediaTime = this.video.currentTime
+        this.anchorCtxTime = now + 0.04
+        this.nextCtxTime = this.anchorCtxTime
+        return
+      }
+
+      const src = ctx.createBufferSource()
+      src.buffer = buf
+      src.playbackRate.value = rate
+      src.connect(gain)
+      src.onended = () => {
+        this.sources.delete(src)
+        src.disconnect()
+      }
+      this.sources.add(src)
+      src.start(Math.max(now, startAt))
+      this.nextCtxTime = Math.max(now, startAt) + buf.duration / rate
+      batchStartMediaSec = -1
+    }
 
     void (async () => {
       try {
         await streamMkvAudio(info, startOffset, trackNumber, abort.signal, async (pkt) => {
-          if (abort.signal.aborted || this.disposed) return
+          if (abort.signal.aborted || gen !== this.streamGen || this.disposed) return
           const pktSec = pkt.timeMs / 1000
           const decoded = decoder.decode(pkt.data)
           if (!decoded.channelData.length || !decoded.channelData[0]!.length) return
-          if (pktSec < startTimeSec - 0.15) return
+          if (pktSec < startTimeSec - 0.12) return
 
-          // Backpressure: pause reading ahead if we already buffered enough audio.
+          // Backpressure while paused or buffered well ahead.
           while (
             !abort.signal.aborted &&
+            gen === this.streamGen &&
             !this.disposed &&
-            this.nextCtxTime - ctx.currentTime > BUFFER_AHEAD_S
+            (this.video.paused || this.nextCtxTime - ctx.currentTime > BUFFER_AHEAD_S)
           ) {
             await sleep(80, abort.signal)
           }
-          if (abort.signal.aborted || this.disposed) return
+          if (abort.signal.aborted || gen !== this.streamGen || this.disposed) return
 
-          // Re-anchor smoothly on the very first scheduled chunk after seek/start.
-          if (!startedScheduling) {
-            startedScheduling = true
-            this.anchorMediaTime = this.video.currentTime || pktSec
-            this.anchorCtxTime = ctx.currentTime + 0.06
-            this.nextCtxTime = this.anchorCtxTime
+          const [l, r] = downmixToStereo(decoded.channelData)
+          if (batchStartMediaSec < 0) batchStartMediaSec = pktSec
+          batchRate = decoded.sampleRate || 48000
+          batchL.push(l)
+          batchR.push(r)
+          batchLen += l.length
+          if (batchLen >= BATCH_SAMPLES) {
+            flushBatch()
           }
-
-          const [left, right] = downmixToStereo(decoded.channelData)
-          const buf = ctx.createBuffer(2, left.length, decoded.sampleRate || 48000)
-          buf.copyToChannel(left as Float32Array<ArrayBuffer>, 0)
-          buf.copyToChannel(right as Float32Array<ArrayBuffer>, 1)
-
-          const now = ctx.currentTime
-          let startAt = this.nextCtxTime
-          if (startAt < now - MAX_BACKLOG_S) {
-            startAt = now + 0.03
-            this.anchorMediaTime = this.video.currentTime
-            this.anchorCtxTime = startAt
-          }
-
-          const src = ctx.createBufferSource()
-          src.buffer = buf
-          src.playbackRate.value = this.video.playbackRate || 1
-          src.connect(gain)
-          src.onended = () => {
-            this.sources.delete(src)
-            src.disconnect()
-          }
-          this.sources.add(src)
-          src.start(startAt)
-          this.nextCtxTime = startAt + buf.duration / (this.video.playbackRate || 1)
         })
+        flushBatch()
       } catch (err) {
-        if (abort.signal.aborted || this.disposed) return
+        if (abort.signal.aborted || gen !== this.streamGen || this.disposed) return
         this.lastError = err instanceof Error ? err.message : String(err)
         this.emit(false)
       }
@@ -440,10 +494,15 @@ export class MkvAudioController {
   }
 
   private handlePlaying = (): void => {
-    if (!this.activeTrack?.needsWasm || !this.ctx) return
-    void this.ctx.resume().catch(() => {})
-    this.anchorMediaTime = this.video.currentTime
-    this.anchorCtxTime = this.ctx.currentTime
+    if (!this.activeTrack?.needsWasm) return
+    const ctx = this.ensureAudioContext()
+    void ctx.resume().catch(() => {})
+    if (!this.streamAbort) {
+      this.startStream(this.video.currentTime || 0)
+    } else {
+      this.anchorMediaTime = this.video.currentTime
+      this.anchorCtxTime = ctx.currentTime
+    }
   }
 
   private handlePause = (): void => {
@@ -453,6 +512,7 @@ export class MkvAudioController {
 
   private handleSeeking = (): void => {
     if (!this.activeTrack?.needsWasm) return
+    this.streamGen++
     this.stopSources()
     this.streamAbort?.abort()
     this.streamAbort = null
@@ -460,9 +520,9 @@ export class MkvAudioController {
 
   private handleSeeked = (): void => {
     if (!this.activeTrack?.needsWasm) return
-    this.startStream(this.video.currentTime || 0)
     if (!this.video.paused) {
       void this.ctx?.resume().catch(() => {})
+      this.startStream(this.video.currentTime || 0)
     }
   }
 

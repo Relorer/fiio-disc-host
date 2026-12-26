@@ -375,13 +375,15 @@ const hoverLabel = ref('')
 let scrollHideTimer: ReturnType<typeof setTimeout> | null = null
 
 function onWindowScroll(): void {
-  const list = allTimelineGroups.value
+  const list = timelineMonths.value
   if (list.length <= 1 || (tab.value === 'albums' && !selectedAlbum.value) || activeItem.value) return
   const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
-  const ratio = Math.max(0, Math.min(1, window.scrollY / maxScroll))
+  const rawRatio = Math.max(0, Math.min(1, window.scrollY / maxScroll))
+  const loadedFrac = visibleItems.value.length > 0 ? Math.min(1, renderLimit.value / visibleItems.value.length) : 1
+  const ratio = Math.max(0, Math.min(1, rawRatio * loadedFrac))
   hoverRatio.value = ratio
   const idx = Math.min(list.length - 1, Math.round(ratio * (list.length - 1)))
-  hoverLabel.value = list[idx]?.shortLabel ?? ''
+  hoverLabel.value = list[idx]?.label ?? ''
   scrubberScrolling.value = true
   if (scrollHideTimer) clearTimeout(scrollHideTimer)
   scrollHideTimer = setTimeout(() => {
@@ -389,19 +391,51 @@ function onWindowScroll(): void {
   }, 1200)
 }
 
+/** Unique (year, month) entries for the timeline rail — one dot per month, year pill on year boundaries. */
+const timelineMonths = computed(() => {
+  const shortFmt = new Intl.DateTimeFormat(locale.value, { month: 'short', year: 'numeric' })
+  const months = new Map<
+    string,
+    { key: string; year: number; month: number; label: string; targetGroupKey: string; endIndex: number }
+  >()
+  const sorted = [...visibleItems.value].sort((a, b) => b.takenAt - a.takenAt)
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i]!
+    const d = new Date(item.takenAt)
+    const year = d.getFullYear()
+    const month = d.getMonth() + 1
+    const mKey = `${year}-${String(month).padStart(2, '0')}`
+    const dayKey = `${mKey}-${String(d.getDate()).padStart(2, '0')}`
+    let m = months.get(mKey)
+    if (!m) {
+      m = {
+        key: mKey,
+        year,
+        month,
+        label: shortFmt.format(d),
+        targetGroupKey: dayKey,
+        endIndex: i + 1,
+      }
+      months.set(mKey, m)
+    }
+    m.endIndex = Math.max(m.endIndex, i + 1)
+  }
+  return Array.from(months.values()).sort((a, b) => b.key.localeCompare(a.key))
+})
+
 const timelineTicks = computed(() => {
-  const list = allTimelineGroups.value
+  const list = timelineMonths.value
   const total = list.length
   if (total <= 1) return []
   const seenYears = new Set<number>()
-  return list.map((g, idx) => {
+  return list.map((m, idx) => {
     const ratio = total > 1 ? idx / (total - 1) : 0
-    const showYear = !seenYears.has(g.year)
-    if (showYear) seenYears.add(g.year)
+    const showYear = !seenYears.has(m.year)
+    if (showYear) seenYears.add(m.year)
     return {
-      key: g.key,
-      year: g.year,
-      label: g.shortLabel,
+      key: m.key,
+      year: m.year,
+      label: m.label,
       showYear,
       topPct: ratio * 100,
     }
@@ -410,23 +444,25 @@ const timelineTicks = computed(() => {
 
 function scrubToClientY(clientY: number, scroll: boolean): void {
   const rail = scrubberRail.value
-  const list = allTimelineGroups.value
+  const list = timelineMonths.value
   if (!rail || !list.length) return
   const rect = rail.getBoundingClientRect()
-  const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)))
+  const trackTop = rect.top + 24
+  const trackHeight = Math.max(1, rect.height - 48)
+  const ratio = Math.max(0, Math.min(1, (clientY - trackTop) / trackHeight))
   hoverRatio.value = ratio
   const idx = Math.min(list.length - 1, Math.round(ratio * (list.length - 1)))
   const target = list[idx]
   if (!target) return
-  hoverLabel.value = target.shortLabel
+  hoverLabel.value = target.label
   if (scroll) {
     if (target.endIndex > renderLimit.value) {
       renderLimit.value = Math.min(visibleItems.value.length, target.endIndex + PAGE_STEP)
       void nextTick(() => {
-        document.getElementById(`photo-month-${target.key}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
+        document.getElementById(`photo-month-${target.targetGroupKey}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
       })
     } else {
-      document.getElementById(`photo-month-${target.key}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
+      document.getElementById(`photo-month-${target.targetGroupKey}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
     }
   }
 }
@@ -587,11 +623,13 @@ watch(sentinel, (el) => {
   sentinelObserver.observe(el)
 })
 onMounted(() => {
+  document.documentElement.classList.add('photos-hide-scrollbar')
   void load(false)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('scroll', onWindowScroll, { passive: true })
 })
 onBeforeUnmount(() => {
+  document.documentElement.classList.remove('photos-hide-scrollbar')
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('scroll', onWindowScroll)
   if (scrollHideTimer) clearTimeout(scrollHideTimer)
@@ -732,12 +770,12 @@ onBeforeUnmount(() => {
     <p v-if="!groupedTimeline.length" class="text-body text-muted">Nothing here yet.</p>
   </div>
 
-  <!-- Google Photos-style right hover timeline scrubber (exact GM3 metrics) -->
+  <!-- Google Photos-style right hover timeline scrubber (fixed, smooth fade, theme-aware) -->
   <div
     v-if="timelineTicks.length > 1 && (tab !== 'albums' || selectedAlbum) && !activeItem"
     ref="scrubberRail"
-    class="fixed top-96 right-8 bottom-[calc(var(--player)+8px)] z-30 w-56 cursor-row-resize select-none touch-none transition-opacity duration-150 ease-linear phone:hidden"
-    :class="scrubberVisible ? 'opacity-100' : 'opacity-0 hover:opacity-100'"
+    class="fixed top-96 right-8 bottom-[calc(var(--player)+8px)] z-30 w-56 cursor-row-resize select-none touch-none transition-opacity duration-300 ease-in-out phone:hidden"
+    :class="scrubberVisible ? 'opacity-100' : 'opacity-0'"
     aria-label="Timeline scrubber"
     @pointerenter="scrubberHover = true"
     @pointerleave="scrubberHover = false"
@@ -756,22 +794,22 @@ onBeforeUnmount(() => {
         >
           <span
             v-if="tick.showYear"
-            class="block translate-x-8 rounded-[10px] bg-[#131314]/60 px-8 text-[12px] leading-[16px] font-medium whitespace-nowrap tracking-[0.008em] text-[#e3e3e3]"
+            class="block translate-x-8 rounded-[10px] border border-neutral-200/90 bg-white/85 px-8 text-[12px] leading-[16px] font-medium whitespace-nowrap tracking-[0.008em] text-neutral-800 shadow-xs dark:border-white/10 dark:bg-[#131314]/70 dark:text-[#e3e3e3]"
           >
             {{ tick.year }}
           </span>
           <span
             v-else
-            class="block translate-x-2 rounded-[3px] bg-[#131314]/40 p-[1px]"
+            class="block translate-x-2 rounded-[3px] bg-white/60 p-[1px] dark:bg-[#131314]/45"
           >
-            <span class="block size-4 rounded-full bg-neutral-400" />
+            <span class="block size-4 rounded-full bg-neutral-400/90 dark:bg-neutral-400/80" />
           </span>
         </div>
         <Transition
-          enter-active-class="transition-opacity duration-150 ease-linear"
+          enter-active-class="transition-opacity duration-200 ease-out"
           enter-from-class="opacity-0"
           enter-to-class="opacity-100"
-          leave-active-class="transition-opacity duration-150 ease-linear"
+          leave-active-class="transition-opacity duration-200 ease-in"
           leave-from-class="opacity-100"
           leave-to-class="opacity-0"
         >
@@ -781,196 +819,221 @@ onBeforeUnmount(() => {
             :style="{ top: `${hoverRatio * 100}%` }"
           >
             <div
-              class="box-border h-26 min-w-72 rounded-tl-[4px] border-b-2 border-[#a8c7fa] bg-[#131314]/90 px-8 py-2 text-center text-[14px] leading-[20px] font-medium whitespace-nowrap text-[#e3e3e3] shadow-[0_1px_2px_rgba(0,0,0,0.3),0_2px_6px_2px_rgba(0,0,0,0.15)]"
+              class="box-border h-26 min-w-72 rounded-tl-[4px] border-b-2 border-[#1a73e8] bg-white/95 px-8 py-2 text-center text-[14px] leading-[20px] font-medium whitespace-nowrap text-neutral-900 ring-1 ring-neutral-200/90 shadow-[0_1px_2px_rgba(0,0,0,0.12),0_2px_6px_2px_rgba(0,0,0,0.08)] dark:border-[#a8c7fa] dark:bg-[#131314]/90 dark:text-[#e3e3e3] dark:ring-white/10 dark:shadow-[0_1px_2px_rgba(0,0,0,0.3),0_2px_6px_2px_rgba(0,0,0,0.15)]"
             >
               {{ hoverLabel }}
             </div>
-            <span class="pointer-events-none absolute top-24 right-0 h-[1px] w-40 bg-[#a8c7fa]" />
+            <span class="pointer-events-none absolute top-24 right-0 h-[1px] w-40 bg-[#1a73e8] dark:bg-[#a8c7fa]" />
           </div>
         </Transition>
       </div>
     </div>
   </div>
 
-  <!-- Fullscreen Lightbox (exact Google Photos GM3 layout) -->
-  <div
-    v-if="activeItem"
-    class="fixed inset-0 z-100 flex overflow-hidden bg-black text-white"
-    role="dialog"
-    aria-modal="true"
-  >
+  <!-- Fullscreen Lightbox teleported to body so sidebar/transforms never clip arrows or panel -->
+  <Teleport to="body">
     <div
-      class="relative flex min-w-0 flex-1 items-center justify-center overflow-hidden bg-black"
-      :class="zoom > 1 ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : ''"
-      @wheel="onViewerWheel"
-      @pointerdown="onViewerPointerDown"
-      @pointermove="onViewerPointerMove"
-      @pointerup="onViewerPointerUp"
-      @pointercancel="onViewerPointerUp"
+      v-if="activeItem"
+      class="fixed inset-0 z-[999] flex overflow-hidden bg-black text-white"
+      role="dialog"
+      aria-modal="true"
     >
-      <!-- Top scrim toolbar (64px) -->
       <div
-        class="pointer-events-none absolute inset-x-0 top-0 z-30 flex h-64 items-center justify-between px-8"
-        style="background: linear-gradient(to bottom, rgba(0, 0, 0, 0.6), 60%, transparent)"
+        class="relative flex min-w-0 flex-1 items-center justify-center overflow-hidden bg-black"
+        :class="zoom > 1 ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : ''"
+        @wheel="onViewerWheel"
+        @pointerdown="onViewerPointerDown"
+        @pointermove="onViewerPointerMove"
+        @pointerup="onViewerPointerUp"
+        @pointercancel="onViewerPointerUp"
       >
-        <button
-          type="button"
-          class="pointer-events-auto grid size-48 place-items-center rounded-full text-white transition-colors duration-75 hover:bg-white/10"
-          aria-label="Back"
-          title="Back (Esc)"
-          @click="closeViewer"
+        <!-- Top scrim toolbar (64px) -->
+        <div
+          class="pointer-events-none absolute inset-x-0 top-0 z-30 flex h-64 items-center justify-between px-8"
+          style="background: linear-gradient(to bottom, rgba(0, 0, 0, 0.65), 60%, transparent)"
         >
-          <UiIcon name="back" class="size-24" />
-        </button>
-        <div class="pointer-events-auto flex items-center gap-4">
-          <button
-            v-if="!activeItem.isVideo"
-            type="button"
-            class="grid size-40 place-items-center rounded-full text-white transition-colors duration-75 hover:bg-white/10"
-            aria-label="Zoom"
-            title="Zoom (scroll / double-click)"
-            @click="toggleZoom"
-          >
-            <UiIcon name="search" class="size-20" />
-          </button>
           <button
             type="button"
-            class="grid size-40 place-items-center rounded-full text-white transition-colors duration-75 hover:bg-white/10"
-            :class="{ 'bg-white/15': showInfo }"
-            aria-label="Info"
-            title="Info (I)"
-            @click="showInfo = !showInfo"
+            class="pointer-events-auto grid size-48 place-items-center rounded-full text-white transition-colors duration-100 hover:bg-white/15"
+            aria-label="Back"
+            title="Back (Esc)"
+            @click="closeViewer"
           >
-            <UiIcon name="info" class="size-20" />
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-24">
+              <path d="M19 12H5" />
+              <path d="m12 19-7-7 7-7" />
+            </svg>
           </button>
-          <button
-            type="button"
-            class="grid size-40 place-items-center rounded-full text-white transition-colors duration-75 hover:bg-white/10"
-            aria-label="Delete"
-            title="Delete"
-            @click="removeActive"
-          >
-            <UiIcon name="trash" class="size-20" />
-          </button>
+          <div class="pointer-events-auto flex items-center gap-4">
+            <button
+              v-if="!activeItem.isVideo"
+              type="button"
+              class="grid size-40 place-items-center rounded-full text-white transition-colors duration-100 hover:bg-white/15"
+              aria-label="Zoom"
+              title="Zoom (scroll / double-click)"
+              @click="toggleZoom"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-20">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m21 21-4.3-4.3" />
+                <path d="M8 11h6" />
+                <path v-if="zoom <= 1" d="M11 8v6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="grid size-40 place-items-center rounded-full text-white transition-colors duration-100 hover:bg-white/15"
+              :class="{ 'bg-white/20': showInfo }"
+              aria-label="Info"
+              title="Info (I)"
+              @click.stop="showInfo = !showInfo"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-20">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 16v-4" />
+                <path d="M12 8h.01" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="grid size-40 place-items-center rounded-full text-white transition-colors duration-100 hover:bg-white/15"
+              aria-label="Delete"
+              title="Delete"
+              @click="removeActive"
+            >
+              <UiIcon name="trash" class="size-20" />
+            </button>
+          </div>
         </div>
-      </div>
 
-      <!-- Hover navigation zone: Previous (56x56 at left:28px) -->
-      <div
-        v-if="activeList.length > 1 && zoom <= 1"
-        class="group/nav absolute inset-y-0 left-0 z-20 flex w-[18%] items-center justify-start pl-28"
-        @click.stop="stepViewer(-1)"
-      >
-        <button
-          type="button"
-          class="grid size-56 place-items-center rounded-full bg-black/54 text-white opacity-0 transition-opacity duration-200 group-hover/nav:opacity-100 hover:bg-black/72"
-          aria-label="Previous"
-          title="Previous (←)"
+        <!-- Hover navigation zone: Previous (56x56 at left:28px) -->
+        <div
+          v-if="activeList.length > 1 && zoom <= 1"
+          class="group/nav absolute inset-y-0 left-0 z-20 flex w-[18%] items-center justify-start pl-28"
           @click.stop="stepViewer(-1)"
         >
-          <UiIcon name="chevron" class="size-32 rotate-90" />
-        </button>
-      </div>
-
-      <video
-        v-if="activeItem.isVideo"
-        :key="activeItem.path"
-        :src="fileUrl(activeItem.path)"
-        controls
-        autoplay
-        class="h-full w-full object-contain"
-      />
-      <img
-        v-else
-        :key="activeItem.path"
-        :src="fileUrl(activeItem.path)"
-        :alt="activeItem.name"
-        draggable="false"
-        class="h-full w-full select-none object-contain transition-transform duration-75"
-        :style="{ transform: `translate(${panX}px, ${panY}px) scale(${zoom})` }"
-        @dblclick="toggleZoom"
-      />
-
-      <!-- Hover navigation zone: Next (56x56 at right:28px) -->
-      <div
-        v-if="activeList.length > 1 && zoom <= 1"
-        class="group/nav absolute inset-y-0 right-0 z-20 flex w-[18%] items-center justify-end pr-28"
-        @click.stop="stepViewer(1)"
-      >
-        <button
-          type="button"
-          class="grid size-56 place-items-center rounded-full bg-black/54 text-white opacity-0 transition-opacity duration-200 group-hover/nav:opacity-100 hover:bg-black/72"
-          aria-label="Next"
-          title="Next (→)"
-          @click.stop="stepViewer(1)"
-        >
-          <UiIcon name="chevron" class="size-32 -rotate-90" />
-        </button>
-      </div>
-    </div>
-
-    <!-- Google Photos GM3 Info panel (360px, #131314) -->
-    <Transition
-      enter-active-class="transition-transform duration-200 ease-out"
-      enter-from-class="translate-x-full"
-      enter-to-class="translate-x-0"
-      leave-active-class="transition-transform duration-150 ease-in"
-      leave-from-class="translate-x-0"
-      leave-to-class="translate-x-full"
-    >
-      <aside
-        v-if="showInfo"
-        class="w-360 shrink-0 overflow-y-auto bg-[#131314] text-[#e3e3e3] phone:w-full"
-      >
-        <div class="flex items-center gap-8 p-8">
           <button
             type="button"
-            class="grid size-40 place-items-center rounded-full text-[#e3e3e3] hover:bg-white/10"
-            aria-label="Close info"
-            @click="showInfo = false"
+            class="grid size-56 place-items-center rounded-full bg-black/55 text-white opacity-0 transition-opacity duration-200 group-hover/nav:opacity-100 hover:bg-black/75"
+            aria-label="Previous"
+            title="Previous (←)"
+            @click.stop="stepViewer(-1)"
           >
-            <UiIcon name="close" class="size-20" />
+            <UiIcon name="chevron" class="size-32 rotate-90" />
           </button>
-          <h3 class="m-0 pl-4 text-[22px] leading-[28px] font-normal">Info</h3>
         </div>
-        <div class="px-24 py-14 text-[12px] leading-[16px] font-medium text-[#c4c7c5]">Details</div>
-        <div class="grid">
-          <div class="flex gap-16 px-24 py-14">
-            <UiIcon name="clock" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
-            <div class="min-w-0">
-              <div class="text-[16px] leading-[24px] text-[#e3e3e3]">
-                {{ new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric' }).format(activeItem.takenAt) }}
+
+        <video
+          v-if="activeItem.isVideo"
+          :key="activeItem.path"
+          :src="fileUrl(activeItem.path)"
+          controls
+          autoplay
+          class="h-full w-full object-contain"
+        />
+        <img
+          v-else
+          :key="activeItem.path"
+          :src="fileUrl(activeItem.path)"
+          :alt="activeItem.name"
+          draggable="false"
+          class="h-full w-full select-none object-contain transition-transform duration-75"
+          :style="{ transform: `translate(${panX}px, ${panY}px) scale(${zoom})` }"
+          @dblclick="toggleZoom"
+        />
+
+        <!-- Hover navigation zone: Next (56x56 at right:28px) -->
+        <div
+          v-if="activeList.length > 1 && zoom <= 1"
+          class="group/nav absolute inset-y-0 right-0 z-20 flex w-[18%] items-center justify-end pr-28"
+          @click.stop="stepViewer(1)"
+        >
+          <button
+            type="button"
+            class="grid size-56 place-items-center rounded-full bg-black/55 text-white opacity-0 transition-opacity duration-200 group-hover/nav:opacity-100 hover:bg-black/75"
+            aria-label="Next"
+            title="Next (→)"
+            @click.stop="stepViewer(1)"
+          >
+            <UiIcon name="chevron" class="size-32 -rotate-90" />
+          </button>
+        </div>
+      </div>
+
+      <!-- Google Photos GM3 Info panel (360px, #131314) -->
+      <Transition
+        enter-active-class="transition-transform duration-200 ease-out"
+        enter-from-class="translate-x-full"
+        enter-to-class="translate-x-0"
+        leave-active-class="transition-transform duration-150 ease-in"
+        leave-from-class="translate-x-0"
+        leave-to-class="translate-x-full"
+      >
+        <aside
+          v-if="showInfo"
+          class="z-40 w-360 shrink-0 overflow-y-auto border-l border-white/10 bg-[#131314] text-[#e3e3e3] phone:fixed phone:inset-0 phone:w-full"
+        >
+          <div class="flex items-center gap-8 p-8">
+            <button
+              type="button"
+              class="grid size-40 place-items-center rounded-full text-[#e3e3e3] hover:bg-white/10"
+              aria-label="Close info"
+              @click="showInfo = false"
+            >
+              <UiIcon name="close" class="size-20" />
+            </button>
+            <h3 class="m-0 pl-4 text-[22px] leading-[28px] font-normal">Info</h3>
+          </div>
+          <div class="px-24 py-14 text-[12px] leading-[16px] font-medium text-[#c4c7c5]">Details</div>
+          <div class="grid">
+            <div class="flex gap-16 px-24 py-14">
+              <UiIcon name="clock" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
+              <div class="min-w-0">
+                <div class="text-[16px] leading-[24px] text-[#e3e3e3]">
+                  {{ new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric' }).format(activeItem.takenAt) }}
+                </div>
+                <div class="text-[14px] leading-[20px] text-[#c4c7c5]">
+                  {{ new Intl.DateTimeFormat(locale, { weekday: 'short', timeStyle: 'short' }).format(activeItem.takenAt) }}
+                </div>
               </div>
+            </div>
+            <div class="flex gap-16 px-24 py-14">
+              <UiIcon name="image" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
+              <div class="min-w-0">
+                <div class="break-all text-[16px] leading-[24px] text-[#e3e3e3]">{{ activeItem.name }}</div>
+                <div class="text-[14px] leading-[20px] text-[#c4c7c5]">{{ formatBytes(activeItem.size) }}</div>
+              </div>
+            </div>
+            <div class="flex gap-16 px-24 py-14">
+              <UiIcon name="folder" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
+              <div class="min-w-0">
+                <div class="text-[16px] leading-[24px] text-[#e3e3e3]">{{ activeItem.album }}</div>
+                <div v-if="activeItem.metaPath" class="text-[14px] leading-[20px] text-[#c4c7c5]">Google Photos JSON</div>
+              </div>
+            </div>
+            <div v-if="activeItem.description" class="px-24 py-14 text-[14px] leading-[20px] whitespace-pre-wrap text-[#e3e3e3]">
+              {{ activeItem.description }}
+            </div>
+            <div v-if="activeItem.lat || activeItem.lng" class="flex gap-16 px-24 py-14">
+              <UiIcon name="pin" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
               <div class="text-[14px] leading-[20px] text-[#c4c7c5]">
-                {{ new Intl.DateTimeFormat(locale, { weekday: 'short', timeStyle: 'short' }).format(activeItem.takenAt) }}
+                {{ activeItem.lat.toFixed(5) }}, {{ activeItem.lng.toFixed(5) }}
               </div>
             </div>
           </div>
-          <div class="flex gap-16 px-24 py-14">
-            <UiIcon name="image" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
-            <div class="min-w-0">
-              <div class="break-all text-[16px] leading-[24px] text-[#e3e3e3]">{{ activeItem.name }}</div>
-              <div class="text-[14px] leading-[20px] text-[#c4c7c5]">{{ formatBytes(activeItem.size) }}</div>
-            </div>
-          </div>
-          <div class="flex gap-16 px-24 py-14">
-            <UiIcon name="folder" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
-            <div class="min-w-0">
-              <div class="text-[16px] leading-[24px] text-[#e3e3e3]">{{ activeItem.album }}</div>
-              <div v-if="activeItem.metaPath" class="text-[14px] leading-[20px] text-[#c4c7c5]">Google Photos JSON</div>
-            </div>
-          </div>
-          <div v-if="activeItem.description" class="px-24 py-14 text-[14px] leading-[20px] whitespace-pre-wrap text-[#e3e3e3]">
-            {{ activeItem.description }}
-          </div>
-          <div v-if="activeItem.lat || activeItem.lng" class="flex gap-16 px-24 py-14">
-            <UiIcon name="pin" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
-            <div class="text-[14px] leading-[20px] text-[#c4c7c5]">
-              {{ activeItem.lat.toFixed(5) }}, {{ activeItem.lng.toFixed(5) }}
-            </div>
-          </div>
-        </div>
-      </aside>
-    </Transition>
-  </div>
+        </aside>
+      </Transition>
+    </div>
+  </Teleport>
 </template>
+
+<style>
+html.photos-hide-scrollbar,
+html.photos-hide-scrollbar body {
+  scrollbar-width: none;
+}
+html.photos-hide-scrollbar::-webkit-scrollbar,
+html.photos-hide-scrollbar body::-webkit-scrollbar {
+  display: none;
+}
+</style>
