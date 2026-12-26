@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -270,6 +271,92 @@ cleanup:
     return result;
 }
 
+#ifdef DISC_USB
+#ifndef _WIN32
+static bool copy_file_simple(const char *src, const char *dst, mode_t mode)
+{
+    int in = open(src, O_RDONLY);
+    if (in < 0)
+        return false;
+    int out = open(dst, O_CREAT | O_TRUNC | O_WRONLY, mode);
+    if (out < 0) {
+        close(in);
+        return false;
+    }
+    char buf[16384];
+    ssize_t n;
+    bool ok = true;
+    while ((n = read(in, buf, sizeof(buf))) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(out, buf + off, (size_t)(n - off));
+            if (w <= 0) {
+                ok = false;
+                break;
+            }
+            off += w;
+        }
+        if (!ok)
+            break;
+    }
+    if (n < 0)
+        ok = false;
+    close(in);
+    if (close(out) != 0)
+        ok = false;
+    return ok;
+}
+
+static void maybe_reexec_from_tmp(char **argv)
+{
+    if (getenv("DISC_HOST_IN_TMP"))
+        return;
+    char exe[PATH_MAX];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (len <= 0)
+        return;
+    exe[len] = '\0';
+    if (strncmp(exe, "/tmp/sdcard/", 12) != 0)
+        return;
+
+    char *slash = strrchr(exe, '/');
+    if (!slash)
+        return;
+    *slash = '\0';
+
+    const char *run_dir = "/tmp/fiio-disc-host-run";
+    (void)mkdir(run_dir, 0755);
+
+    const char *files[] = {
+        "fiio-disc-host",
+        "disc-demo.sh",
+        "libdisc_hw.so.1",
+        "libtinyalsa.so.1",
+    };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        char src[PATH_MAX + 64], dst[128];
+        snprintf(src, sizeof(src), "%s/%s", exe, files[i]);
+        snprintf(dst, sizeof(dst), "%s/%s", run_dir, files[i]);
+        mode_t mode = (i < 2) ? 0755 : 0644;
+        if (access(src, R_OK) == 0) {
+            if (!copy_file_simple(src, dst, mode) && i == 0)
+                return;
+        }
+    }
+
+    char new_exe[128];
+    snprintf(new_exe, sizeof(new_exe), "%s/fiio-disc-host", run_dir);
+    setenv("DISC_HOST_IN_TMP", "1", 1);
+    if (chdir("/tmp") != 0) {
+        unsetenv("DISC_HOST_IN_TMP");
+        return;
+    }
+    execv(new_exe, argv);
+    unsetenv("DISC_HOST_IN_TMP");
+}
+#endif
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef DISC_USB
@@ -278,6 +365,9 @@ int main(int argc, char **argv)
         if (read(STDIN_FILENO, token, 64) != 64) return 1;
         return usb_receiver(token);
     }
+#ifndef _WIN32
+    maybe_reexec_from_tmp(argv);
+#endif
 #endif
     static const struct option options[] = {
         {"touch", required_argument, NULL, 't'},
