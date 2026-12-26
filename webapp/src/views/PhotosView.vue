@@ -484,12 +484,65 @@ function openPhoto(item: PhotoItem): void {
 }
 
 function closeViewer(): void {
+  resetZoom()
   activeIndex.value = null
   showInfo.value = false
 }
 
+const zoom = ref(1)
+const panX = ref(0)
+const panY = ref(0)
+const isPanning = ref(false)
+let panStartX = 0
+let panStartY = 0
+let panOrigX = 0
+let panOrigY = 0
+
+function resetZoom(): void {
+  zoom.value = 1
+  panX.value = 0
+  panY.value = 0
+  isPanning.value = false
+}
+
+function toggleZoom(): void {
+  if (zoom.value > 1) resetZoom()
+  else zoom.value = 2.2
+}
+
+function onViewerWheel(event: WheelEvent): void {
+  if (activeItem.value?.isVideo) return
+  event.preventDefault()
+  const next = Math.max(1, Math.min(5, zoom.value * (event.deltaY < 0 ? 1.18 : 0.85)))
+  zoom.value = Number(next.toFixed(2))
+  if (zoom.value <= 1.01) resetZoom()
+}
+
+function onViewerPointerDown(event: PointerEvent): void {
+  if (zoom.value <= 1 || activeItem.value?.isVideo) return
+  isPanning.value = true
+  panStartX = event.clientX
+  panStartY = event.clientY
+  panOrigX = panX.value
+  panOrigY = panY.value
+  ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+}
+
+function onViewerPointerMove(event: PointerEvent): void {
+  if (!isPanning.value) return
+  panX.value = panOrigX + (event.clientX - panStartX)
+  panY.value = panOrigY + (event.clientY - panStartY)
+}
+
+function onViewerPointerUp(event: PointerEvent): void {
+  if (!isPanning.value) return
+  isPanning.value = false
+  ;(event.currentTarget as HTMLElement)?.releasePointerCapture?.(event.pointerId)
+}
+
 function stepViewer(delta: number): void {
   if (activeIndex.value === null || !activeList.value.length) return
+  resetZoom()
   const len = activeList.value.length
   activeIndex.value = (activeIndex.value + delta + len) % len
 }
@@ -683,7 +736,7 @@ onBeforeUnmount(() => {
   <div
     v-if="timelineTicks.length > 1 && (tab !== 'albums' || selectedAlbum) && !activeItem"
     ref="scrubberRail"
-    class="fixed top-100 right-0 bottom-(--player) z-30 w-68 select-none touch-none transition-opacity duration-200 ease-out phone:hidden"
+    class="fixed top-96 right-0 bottom-[calc(var(--player)+12px)] z-30 w-72 select-none touch-none py-18 transition-opacity duration-200 ease-out phone:hidden"
     :class="scrubberVisible ? 'opacity-100' : 'opacity-0 hover:opacity-100'"
     aria-label="Timeline scrubber"
     @pointerenter="scrubberHover = true"
@@ -693,94 +746,123 @@ onBeforeUnmount(() => {
     @pointerup="onScrubPointerUp"
     @pointercancel="onScrubPointerUp"
   >
-    <div
-      v-for="tick in timelineTicks"
-      :key="tick.key"
-      class="pointer-events-none absolute right-10 -translate-y-1/2"
-      :style="{ top: `${tick.topPct}%` }"
-    >
-      <span
-        v-if="tick.showYear"
-        class="block text-right text-[11px] leading-none font-medium tracking-tight text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] transition-opacity duration-200"
-      >
-        {{ tick.year }}
-      </span>
-      <span
-        v-else
-        class="ml-auto block size-4 rounded-full bg-white/40 transition-opacity duration-200"
-      />
-    </div>
-    <Transition
-      enter-active-class="transition-all duration-150 ease-out"
-      enter-from-class="opacity-0 translate-x-6"
-      enter-to-class="opacity-100 translate-x-0"
-      leave-active-class="transition-all duration-120 ease-in"
-      leave-from-class="opacity-100 translate-x-0"
-      leave-to-class="opacity-0 translate-x-6"
-    >
+    <div class="relative h-full w-full">
       <div
-        v-if="scrubberVisible && hoverLabel"
-        class="pointer-events-none absolute right-0 -translate-y-1/2"
-        :style="{ top: `${hoverRatio * 100}%` }"
+        v-for="tick in timelineTicks"
+        :key="tick.key"
+        class="pointer-events-none absolute right-10 -translate-y-1/2"
+        :style="{ top: `${tick.topPct}%` }"
+      >
+        <span
+          v-if="tick.showYear"
+          class="inline-block rounded-full bg-neutral-700/75 px-7 py-2 text-[11px] leading-none font-medium tracking-tight text-white shadow-sm"
+        >
+          {{ tick.year }}
+        </span>
+        <span
+          v-else
+          class="ml-auto block size-4 rounded-full bg-neutral-500/80"
+        />
+      </div>
+      <Transition
+        enter-active-class="transition-all duration-150 ease-out"
+        enter-from-class="opacity-0 translate-x-6"
+        enter-to-class="opacity-100 translate-x-0"
+        leave-active-class="transition-all duration-120 ease-in"
+        leave-from-class="opacity-100 translate-x-0"
+        leave-to-class="opacity-0 translate-x-6"
       >
         <div
-          class="rounded-l-4 border-b-2 border-[#a8c7fa] bg-[#1f1f1f]/95 px-12 py-4 text-[13px] leading-tight font-semibold whitespace-nowrap text-white shadow-lg"
+          v-if="scrubberVisible && hoverLabel"
+          class="pointer-events-none absolute right-0 -translate-y-1/2"
+          :style="{ top: `${hoverRatio * 100}%` }"
         >
-          {{ hoverLabel }}
+          <div
+            class="rounded-l-6 border-b-2 border-[#a8c7fa] bg-neutral-900/92 px-14 py-5 text-[14px] leading-tight font-semibold whitespace-nowrap text-white shadow-lg"
+          >
+            {{ hoverLabel }}
+          </div>
         </div>
-      </div>
-    </Transition>
+      </Transition>
+    </div>
   </div>
 
-  <!-- Fullscreen Lightbox -->
+  <!-- Fullscreen Lightbox (Google Photos style) -->
   <div
     v-if="activeItem"
-    class="fixed inset-0 z-100 flex bg-black/95 text-white"
+    class="fixed inset-0 z-100 flex bg-black text-white"
     role="dialog"
     aria-modal="true"
   >
-    <div class="relative flex min-w-0 flex-1 items-center justify-center p-24">
-      <button
-        type="button"
-        class="absolute top-16 left-16 z-20 grid size-42 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-black/85"
-        aria-label="Close"
-        title="Close (Esc)"
-        @click="closeViewer"
-      >
-        <UiIcon name="close" class="size-20" />
-      </button>
-      <div class="absolute top-16 right-16 z-20 flex items-center gap-8">
+    <div
+      class="relative flex min-w-0 flex-1 items-center justify-center overflow-hidden bg-black"
+      :class="zoom > 1 ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : ''"
+      @wheel="onViewerWheel"
+      @pointerdown="onViewerPointerDown"
+      @pointermove="onViewerPointerMove"
+      @pointerup="onViewerPointerUp"
+      @pointercancel="onViewerPointerUp"
+    >
+      <!-- Top action bar -->
+      <div class="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between bg-gradient-to-b from-black/70 to-transparent px-16 py-14">
         <button
           type="button"
-          class="grid size-42 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-black/85"
-          :class="{ 'bg-white/25': showInfo }"
-          aria-label="Info"
-          title="Info (I)"
-          @click="showInfo = !showInfo"
+          class="pointer-events-auto grid size-40 place-items-center rounded-full text-white transition-colors hover:bg-white/15"
+          aria-label="Back"
+          title="Back (Esc)"
+          @click="closeViewer"
         >
-          <UiIcon name="info" class="size-18" />
+          <UiIcon name="back" class="size-22" />
         </button>
-        <button
-          type="button"
-          class="grid size-42 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-red-500/80"
-          aria-label="Delete"
-          title="Delete"
-          @click="removeActive"
-        >
-          <UiIcon name="trash" class="size-18" />
-        </button>
+        <div class="pointer-events-auto flex items-center gap-6">
+          <button
+            v-if="!activeItem.isVideo"
+            type="button"
+            class="grid size-40 place-items-center rounded-full text-white transition-colors hover:bg-white/15"
+            aria-label="Zoom"
+            title="Zoom (scroll / double-click)"
+            @click="toggleZoom"
+          >
+            <UiIcon name="search" class="size-19" />
+          </button>
+          <button
+            type="button"
+            class="grid size-40 place-items-center rounded-full text-white transition-colors hover:bg-white/15"
+            :class="{ 'bg-white/20': showInfo }"
+            aria-label="Info"
+            title="Info (I)"
+            @click="showInfo = !showInfo"
+          >
+            <UiIcon name="info" class="size-19" />
+          </button>
+          <button
+            type="button"
+            class="grid size-40 place-items-center rounded-full text-white transition-colors hover:bg-red-500/70"
+            aria-label="Delete"
+            title="Delete"
+            @click="removeActive"
+          >
+            <UiIcon name="trash" class="size-19" />
+          </button>
+        </div>
       </div>
 
-      <button
-        v-if="activeList.length > 1"
-        type="button"
-        class="absolute top-1/2 left-16 z-20 grid size-46 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-black/85"
-        aria-label="Previous"
-        title="Previous (←)"
-        @click="stepViewer(-1)"
+      <!-- Hover navigation zone: Previous -->
+      <div
+        v-if="activeList.length > 1 && zoom <= 1"
+        class="group/nav absolute inset-y-0 left-0 z-20 flex w-[18%] items-center justify-start pl-16"
+        @click.stop="stepViewer(-1)"
       >
-        <UiIcon name="back" class="size-22" />
-      </button>
+        <button
+          type="button"
+          class="grid size-48 place-items-center rounded-full bg-neutral-700/70 text-white opacity-0 shadow-md transition-opacity duration-150 group-hover/nav:opacity-100 hover:bg-neutral-600/90"
+          aria-label="Previous"
+          title="Previous (←)"
+          @click.stop="stepViewer(-1)"
+        >
+          <UiIcon name="chevron" class="size-24 rotate-90" />
+        </button>
+      </div>
 
       <video
         v-if="activeItem.isVideo"
@@ -788,26 +870,35 @@ onBeforeUnmount(() => {
         :src="fileUrl(activeItem.path)"
         controls
         autoplay
-        class="max-h-full max-w-full rounded-6"
+        class="h-full w-full object-contain"
       />
       <img
         v-else
         :key="activeItem.path"
         :src="fileUrl(activeItem.path)"
         :alt="activeItem.name"
-        class="max-h-full max-w-full select-none object-contain"
+        draggable="false"
+        class="h-full w-full select-none object-contain transition-transform duration-75"
+        :style="{ transform: `translate(${panX}px, ${panY}px) scale(${zoom})` }"
+        @dblclick="toggleZoom"
       />
 
-      <button
-        v-if="activeList.length > 1"
-        type="button"
-        class="absolute top-1/2 right-16 z-20 grid size-46 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-black/85"
-        aria-label="Next"
-        title="Next (→)"
-        @click="stepViewer(1)"
+      <!-- Hover navigation zone: Next -->
+      <div
+        v-if="activeList.length > 1 && zoom <= 1"
+        class="group/nav absolute inset-y-0 right-0 z-20 flex w-[18%] items-center justify-end pr-16"
+        @click.stop="stepViewer(1)"
       >
-        <UiIcon name="arrow" class="size-22" />
-      </button>
+        <button
+          type="button"
+          class="grid size-48 place-items-center rounded-full bg-neutral-700/70 text-white opacity-0 shadow-md transition-opacity duration-150 group-hover/nav:opacity-100 hover:bg-neutral-600/90"
+          aria-label="Next"
+          title="Next (→)"
+          @click.stop="stepViewer(1)"
+        >
+          <UiIcon name="chevron" class="size-24 -rotate-90" />
+        </button>
+      </div>
     </div>
 
     <aside v-if="showInfo" class="w-300 shrink-0 overflow-y-auto border-l border-white/10 bg-[#141517] p-20 text-footnote">

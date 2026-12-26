@@ -5,6 +5,7 @@ import type { VideoItem } from '../stores/hostState'
 const listCache = new Map<string, VideoItem[]>()
 const thumbCache = new Map<string, string>()
 const thumbPending = new Set<string>()
+let lastSeenManifestRev = -1
 </script>
 
 <script setup lang="ts">
@@ -138,7 +139,13 @@ function hydrateThumbs(items: readonly VideoEntry[]): void {
 
 async function refresh(force = false): Promise<void> {
   const key = cacheKey.value
-  const cached = !force ? listCache.get(key) : undefined
+  const stale = lastSeenManifestRev !== manifestRevision.value
+  if (stale) {
+    listCache.clear()
+    lastSeenManifestRev = manifestRevision.value
+  }
+  const mustFetch = force || stale
+  const cached = !mustFetch ? listCache.get(key) : undefined
   if (cached) {
     videos.value = cached
     hydrateThumbs(cached)
@@ -146,7 +153,7 @@ async function refresh(force = false): Promise<void> {
   }
   loading.value = true
   try {
-    const items = await loadVideosFromFolders(props.folders, force)
+    const items = await loadVideosFromFolders(props.folders, mustFetch)
     listCache.set(key, items)
     videos.value = items
     hydrateThumbs(items)

@@ -31,7 +31,7 @@ import {
 import { artistImage } from '../stores/artistPictures'
 import { history, loadHistory } from '../stores/history'
 import { loadTrash, trash } from '../stores/trash'
-import { hostState, normalizeFolder } from '../stores/hostState'
+import { hostState, manifestRevision, normalizeFolder } from '../stores/hostState'
 import type { Manifest } from '../cardmode/scan'
 import { setImportDestination } from '../stores/imports'
 import { albums, library, tracks } from '../stores/library'
@@ -253,6 +253,11 @@ async function refreshMediaBreakdown(): Promise<void> {
     // Ignore when unavailable.
   }
 }
+
+watch(manifestRevision, () => {
+  void refreshHostDiskSpace()
+  void refreshMediaBreakdown()
+})
 
 onMounted(() => {
   void refreshDevice()

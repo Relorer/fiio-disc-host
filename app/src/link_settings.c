@@ -23,7 +23,7 @@ static const char *keys[LINK_COUNT] = {"http", "mdns"
 };
 static bool enabled[LINK_COUNT] = {true, true
 #ifdef DISC_USB
-    , true, true
+    , true, false
 #endif
 };
 static char secret[PIN_MAX + 1] = "0000";

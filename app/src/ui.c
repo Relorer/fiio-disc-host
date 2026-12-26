@@ -516,7 +516,11 @@ static void update_link_label(void)
         return;
     }
     if (servers.http_running) {
+#ifdef DISC_USB
+        lv_label_set_text(wifi_text, link_settings_enabled(LINK_USB) ? "https://fiio-host.local" : http_url);
+#else
         lv_label_set_text(wifi_text, http_url);
+#endif
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_TEXT), 0);
     } else {
         lv_label_set_text(wifi_text, T(HTTP_START_FAILED));
