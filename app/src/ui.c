@@ -527,7 +527,7 @@ static void update_link_label(void)
     servers_status servers;
     servers_get_status(&servers);
     if (servers.mode == SERVER_MODE_DLNA) {
-        char line[96];
+        char line[256];
         if (servers.dlna_running)
             snprintf(line, sizeof(line), "DLNA :%d", servers.dlna_port);
         else
@@ -537,7 +537,7 @@ static void update_link_label(void)
         return;
     }
     if (servers.mode == SERVER_MODE_SMB) {
-        char line[96];
+        char line[256];
         if (servers.smb_running)
             snprintf(line, sizeof(line), "\\\\%s\\", current_ip[0] ? current_ip : "fiio-host.local");
         else
@@ -547,7 +547,7 @@ static void update_link_label(void)
         return;
     }
     if (servers.mode == SERVER_MODE_SFTP) {
-        char line[96];
+        char line[256];
         if (servers.sftp_running)
             snprintf(line, sizeof(line), "sftp://%s:%d", current_ip[0] ? current_ip : "fiio-host.local", servers.sftp_port);
         else
