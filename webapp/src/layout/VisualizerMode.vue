@@ -110,7 +110,8 @@ async function scrollToActive(smooth = true): Promise<void> {
     if (!durationMs.value || !lines.value.length) return
     const ratio = Math.max(0, Math.min(1, position.value / durationMs.value))
     const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight)
-    box.scrollTo({ top: Math.round(maxScroll * ratio), behavior: smooth ? 'smooth' : 'auto' })
+    // Continuous linear scroll updated directly every frame (no restart stutter).
+    box.scrollTop = maxScroll * ratio
     return
   }
   if (active.value < 0) return
@@ -120,13 +121,15 @@ async function scrollToActive(smooth = true): Promise<void> {
   box.scrollTo({ top: Math.max(0, target), behavior: smooth ? 'smooth' : 'auto' })
 }
 watch(active, () => void scrollToActive(true))
-// For unsynced lyrics, approximate scroll position smoothly proportional to track progress.
-watch(
-  () => (!synced.value && playing.value ? Math.floor(position.value / 400) : -1),
-  (bucket) => {
-    if (bucket >= 0) void scrollToActive(true)
-  },
-)
+// Continuous per-frame scroll for unsynced lyrics (butter smooth, zero stepping).
+watch(position, () => {
+  if (!synced.value && playing.value && lyricsBox.value && durationMs.value > 0 && lines.value.length) {
+    const box = lyricsBox.value
+    const ratio = Math.max(0, Math.min(1, position.value / durationMs.value))
+    const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight)
+    box.scrollTop = maxScroll * ratio
+  }
+})
 watch([lines, showLyrics], () => void scrollToActive(false))
 
 function onSeekBar(event: MouseEvent): void {
