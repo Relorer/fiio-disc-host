@@ -4,7 +4,7 @@
 import { ref, shallowRef, watchEffect } from 'vue'
 import { en, type MessageKey, type PluralForms } from './en'
 import { isolateName } from '../domain/scripts'
-import { readPreference, writePreference } from '../lib/storage'
+import { onPreferencesSynced, readPreference, writePreference } from '../lib/storage'
 
 export type { MessageKey } from './en'
 export type LocaleMessages = Record<MessageKey, string | PluralForms>
@@ -58,6 +58,15 @@ export function chooseLocale(value: Locale): void {
   writePreference(STORAGE_KEY, value)
   void ensureLocaleLoaded(value)
 }
+
+onPreferencesSynced(() => {
+  const next = readPreference(STORAGE_KEY)
+  if (isLocale(next)) {
+    explicit = true
+    locale.value = next
+    void ensureLocaleLoaded(next)
+  }
+})
 
 function pick(value: string | PluralForms, count: unknown): string {
   if (typeof value === 'string') return value

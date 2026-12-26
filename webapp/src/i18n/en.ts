@@ -2,7 +2,7 @@
  * locales where the same screen exists. Plurals use Intl.PluralRules categories. */
 export const en = {
   usb_setup: 'USB transfers',
-  usb_help: 'Install the certificate on Windows',
+  usb_help: 'Install the certificate',
   usb_verify:
     'Open Disc-Host.cer and compare Details → Thumbprint with SHA-1 under Connections on the player. Stop if they differ.',
   usb_install:

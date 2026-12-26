@@ -11,9 +11,10 @@
  *  - Playlists synced across browsers via the player card and exported as
  *    standard UTF-8 .m3u8 files under /Playlists/
  */
-import { uploadUSB } from './usb'
+import { isUsbConnected, uploadUSB } from './usb'
 import { computed, reactive, readonly } from 'vue'
 import { encodeCardPath, fileStem, type Manifest } from '../cardmode/scan'
+import { applySyncedPreferences, collectLocalPreferences, onPreferenceWrite } from '../lib/storage'
 
 export interface HostMediaSettings {
   podcastGenres: string[]
@@ -55,6 +56,7 @@ interface HostStatePayload {
   playlists: HostPlaylist[]
   trackOverrides?: Record<string, TrackMetaOverride>
   podcastSubscriptions?: PodcastSubscription[]
+  browserPrefs?: Record<string, string>
   updatedAt: number
 }
 
@@ -108,6 +110,7 @@ const state = reactive({
   playlists: [] as HostPlaylist[],
   trackOverrides: initialOverrides,
   podcastSubscriptions: [] as PodcastSubscription[],
+  browserPrefs: {} as Record<string, string>,
   updatedAt: 0,
 })
 
@@ -145,6 +148,7 @@ function payload(): HostStatePayload {
     playlists: state.playlists.map((p) => ({ ...p, paths: [...p.paths] })),
     trackOverrides: { ...state.trackOverrides },
     podcastSubscriptions: state.podcastSubscriptions.map((s) => ({ ...s })),
+    browserPrefs: { ...state.browserPrefs },
     updatedAt: state.updatedAt,
   }
 }
@@ -214,6 +218,13 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
         imageUrl: typeof s.imageUrl === 'string' ? s.imageUrl : '',
         addedAt: typeof s.addedAt === 'number' ? s.addedAt : Date.now(),
       }))
+  }
+  if (raw.browserPrefs && typeof raw.browserPrefs === 'object') {
+    const clean: Record<string, string> = {}
+    for (const [k, v] of Object.entries(raw.browserPrefs)) {
+      if (typeof v === 'string') clean[k] = v
+    }
+    state.browserPrefs = clean
   }
   if (typeof raw.updatedAt === 'number') state.updatedAt = raw.updatedAt
 }
@@ -292,6 +303,39 @@ async function syncFromStockDb(): Promise<void> {
   }
 }
 
+let prefSaveTimer: ReturnType<typeof setTimeout> | null = null
+
+onPreferenceWrite((key, value) => {
+  if (value === null) delete state.browserPrefs[key]
+  else state.browserPrefs[key] = value
+  if (prefSaveTimer) clearTimeout(prefSaveTimer)
+  prefSaveTimer = setTimeout(() => {
+    prefSaveTimer = null
+    void saveHostState()
+  }, 300)
+})
+
+/** Flush current local preferences to /api/host/state before redirecting HTTP → HTTPS. */
+export async function syncPrefsBeforeRedirect(): Promise<void> {
+  if (prefSaveTimer) {
+    clearTimeout(prefSaveTimer)
+    prefSaveTimer = null
+  }
+  try {
+    const localPrefs = collectLocalPreferences()
+    if (!Object.keys(localPrefs).length) return
+    const response = await fetch('/api/host/state', { cache: 'no-store' })
+    if (response.ok) {
+      const remote = (await response.json()) as Partial<HostStatePayload>
+      applyPayload(remote)
+    }
+    state.browserPrefs = { ...state.browserPrefs, ...localPrefs }
+    await saveHostState()
+  } catch {
+    // Non-fatal: proceed with redirect even if player didn't respond.
+  }
+}
+
 export function loadHostState(): Promise<void> {
   loadingPromise ??= (async () => {
     loadLocal()
@@ -301,12 +345,18 @@ export function loadHostState(): Promise<void> {
         const remote = (await response.json()) as Partial<HostStatePayload>
         if (!remote.updatedAt || remote.updatedAt >= state.updatedAt) {
           applyPayload(remote)
+          if (remote.browserPrefs && Object.keys(remote.browserPrefs).length > 0) {
+            applySyncedPreferences(state.browserPrefs)
+          }
           saveLocal()
         }
       }
     } catch {
       // Offline or older backend: keep local state.
     } finally {
+      if (!Object.keys(state.browserPrefs).length) {
+        state.browserPrefs = collectLocalPreferences()
+      }
       await syncFromStockDb()
       state.loaded = true
     }
@@ -619,20 +669,25 @@ export async function uploadFilesToCard(
     })
   }
 
-  await ensureDir(base)
+  if (!isUsbConnected()) await ensureDir(base)
   for (let i = 0; i < items.length; ++i) {
     const item = items[i]
     if (!item) continue
     const rel = item.relPath.replace(/\\/g, '/').replace(/^\/+/, '')
     const fullPath = base === '/' ? `/${rel}` : `${base}/${rel}`
     const dir = fullPath.slice(0, fullPath.lastIndexOf('/'))
-    if (dir && dir !== base) await ensureDir(dir)
+    if (!isUsbConnected() && dir && dir !== base) await ensureDir(dir)
 
     emit(i, 0, item.file.size, item.file.name)
     const report = (loaded: number) => emit(i, loaded, item.file.size, item.file.name)
-    const ok =
-      (await uploadUSB(fullPath, item.file, report)) ??
-      (await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, report))
+    const usbResult = await uploadUSB(fullPath, item.file, report)
+    let ok: boolean
+    if (usbResult === null) {
+      if (dir) await ensureDir(dir)
+      ok = await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, report)
+    } else {
+      ok = usbResult
+    }
     if (ok) uploaded++
     else failed++
     doneBytes += item.file.size

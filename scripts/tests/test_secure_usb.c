@@ -48,5 +48,10 @@ int main(void)
     assert(process()==5 && access(CARD "/song.flac",F_OK)!=0);
     pkt.n = 0xcbf43926u;
     assert(!process() && !access(CARD "/song.flac",F_OK));
+    pkt.op = 5;
+    strcpy((char *)pkt.data,"/song.flac");
+    pkt.n = strlen((char *)pkt.data);
+    assert(!process() && read_size == 9 && read_fd >= 0);
+    close_read();
     return 0;
 }

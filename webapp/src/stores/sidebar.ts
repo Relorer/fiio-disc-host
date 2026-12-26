@@ -6,7 +6,7 @@
  * paints, so a reload does not jump.
  */
 import { computed, ref, watchEffect } from 'vue'
-import { readPreference, writePreference } from '../lib/storage'
+import { onPreferencesSynced, readPreference, writePreference } from '../lib/storage'
 
 export const SIDEBAR_KEY = 'disc-player.sidebar'
 
@@ -29,3 +29,7 @@ export function toggleSidebar(): void {
   sidebarRail.value = !sidebarRail.value
   writePreference(SIDEBAR_KEY, sidebarRail.value ? 'rail' : null)
 }
+
+onPreferencesSynced(() => {
+  sidebarRail.value = readPreference(SIDEBAR_KEY) === 'rail'
+})

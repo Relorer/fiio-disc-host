@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { ALBUM_SORTS, type AlbumSort } from '../domain/album'
 import { TRACK_SORTS, type TrackSort } from '../domain/history'
-import { readPreference, writePreference } from '../lib/storage'
+import { onPreferencesSynced, readPreference, writePreference } from '../lib/storage'
 
 const KEY = 'disc-player.album-sort'
 const saved = readPreference(KEY)
@@ -15,3 +15,10 @@ export const trackSort = ref<TrackSort>(
   TRACK_SORTS.includes(savedTrackSort as TrackSort) ? (savedTrackSort as TrackSort) : 'library',
 )
 watch(trackSort, (value) => writePreference(TRACK_KEY, value))
+
+onPreferencesSynced(() => {
+  const nextAlbum = readPreference(KEY)
+  albumSort.value = ALBUM_SORTS.includes(nextAlbum as AlbumSort) ? (nextAlbum as AlbumSort) : 'recent'
+  const nextTrack = readPreference(TRACK_KEY)
+  trackSort.value = TRACK_SORTS.includes(nextTrack as TrackSort) ? (nextTrack as TrackSort) : 'library'
+})

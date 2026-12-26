@@ -14,7 +14,8 @@ import { useRoute } from 'vue-router'
 import BrandLogo from '../components/brand/BrandLogo.vue'
 import { t } from '../i18n'
 import { connection } from '../stores/connection'
-import { openDialog, openPalette, pageCrumbs, type Crumb } from '../stores/ui'
+import { openDialog, openPalette, pageCrumbs, toast, type Crumb } from '../stores/ui'
+import { connectUSB, usbState } from '../stores/usb'
 import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
 
@@ -23,6 +24,52 @@ const crumbs = computed<Crumb[]>(() => pageCrumbs(route.path) ?? [])
 const parent = computed(() => crumbs.value.at(-2) ?? null)
 /** ⌘ on Apple keyboards, Ctrl elsewhere. */
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
+
+const usbVisible = computed(() => usbState.value !== 'off' && usbState.value !== 'setup')
+const usbLabel = computed(() => {
+  switch (usbState.value) {
+    case 'ready':
+    case 'error':
+      return t('usb_pair')
+    case 'pairing':
+      return t('usb_pairing')
+    case 'sending':
+      return t('usb_sending')
+    case 'connected':
+      return t('usb_connected')
+    default:
+      return t('usb_unsupported')
+  }
+})
+const usbTitle = computed(() => {
+  switch (usbState.value) {
+    case 'ready':
+      return t('usb_ready')
+    case 'error':
+      return t('usb_error')
+    case 'pairing':
+      return t('usb_pairing')
+    case 'sending':
+      return t('usb_sending')
+    case 'connected':
+      return t('usb_connected')
+    default:
+      return t('usb_unsupported')
+  }
+})
+function onUsbClick(): void {
+  if (usbState.value === 'ready' || usbState.value === 'error') {
+    void connectUSB()
+  } else if (usbState.value === 'connected') {
+    toast('usb_connected')
+  } else if (usbState.value === 'sending') {
+    toast('usb_sending')
+  } else if (usbState.value === 'pairing') {
+    toast('usb_pairing')
+  } else if (usbState.value === 'unsupported') {
+    toast('usb_unsupported')
+  }
+}
 </script>
 
 <template>
@@ -86,6 +133,29 @@ const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
           @click="openDialog('connection')"
         />
       </span>
+      <button
+        v-if="usbVisible"
+        type="button"
+        data-testid="usb-status"
+        :aria-label="usbLabel"
+        :title="usbTitle"
+        class="relative flex size-36 shrink-0 items-center justify-center rounded-full transition-colors duration-150 hover:bg-hover phone:size-28"
+        :class="
+          usbState === 'connected' || usbState === 'sending'
+            ? 'text-accent'
+            : usbState === 'error'
+              ? 'text-danger'
+              : 'text-muted hover:text-ink'
+        "
+        @click="onUsbClick"
+      >
+        <UiIcon name="usb" class="size-18" :class="{ 'animate-pulse': usbState === 'pairing' || usbState === 'sending' }" />
+        <span
+          v-if="usbState === 'connected' || usbState === 'sending'"
+          aria-hidden="true"
+          class="absolute right-6 bottom-6 size-6 rounded-full bg-accent ring-2 ring-paper phone:right-3 phone:bottom-3"
+        />
+      </button>
       <UiIconButton icon="settings" :label="t('settings')" class="phone:w-28" @click="$router.push('/settings')" />
     </div>
   </header>

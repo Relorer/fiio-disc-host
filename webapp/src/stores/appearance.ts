@@ -5,7 +5,7 @@
  * public/theme.js applies the saved choice before the stylesheet paints.
  */
 import { computed, ref, watchEffect } from 'vue'
-import { readPreference, writePreference } from '../lib/storage'
+import { onPreferencesSynced, readPreference, writePreference } from '../lib/storage'
 import {
   DEFAULT_DARK,
   DEFAULT_LIGHT,
@@ -89,3 +89,15 @@ export function chooseSnowfall(enabled: boolean): void {
   snowfall.value = enabled
   writePreference(SNOWFALL_KEY, enabled ? '1' : null)
 }
+
+onPreferencesSynced(() => {
+  const nextApp = readPreference(APPEARANCE_KEY)
+  appearance.value = nextApp === 'light' || nextApp === 'dark' ? nextApp : 'system'
+  const nextLight = readPreference(LIGHT_PALETTE_KEY)
+  lightPalette.value = isLightPalette(nextLight) ? nextLight : DEFAULT_LIGHT
+  const nextDark = readPreference(DARK_PALETTE_KEY)
+  darkPalette.value = isDarkPalette(nextDark) ? nextDark : DEFAULT_DARK
+  const nextSize = readPreference(TEXT_SIZE_KEY)
+  textSize.value = isTextSize(nextSize) ? nextSize : DEFAULT_TEXT_SIZE
+  snowfall.value = readPreference(SNOWFALL_KEY) === '1'
+})

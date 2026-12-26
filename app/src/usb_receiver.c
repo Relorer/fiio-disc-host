@@ -27,15 +27,39 @@ static struct {
 } pkt;
 static uint32_t table[256], crc, total, done;
 static int file = -1;
+static int read_fd = -1;
+static uint32_t read_size;
+static char read_path[PATH_MAX];
 static char tmp[PATH_MAX], target[PATH_MAX];
 static const char *secret;
 static int paired;
 static volatile sig_atomic_t stop;
 static void quit(int sig) { (void)sig; stop = 1; }
 
+static void close_read(void) {
+    if (read_fd >= 0) { close(read_fd); read_fd = -1; }
+    read_size = 0;
+    read_path[0] = 0;
+}
 static void cancel(void) {
     if (file >= 0) { close(file); file = -1; unlink(tmp); }
     done = total = 0;
+}
+static int ensure_parent_dirs(char *full) {
+    char *slash = strrchr(full, '/');
+    if (!slash) return 0;
+    *slash = 0;
+    size_t root_len = strlen(CARD);
+    for (char *p = full + root_len; *p; ++p) {
+        if (*p == '/' && p > full + root_len) {
+            *p = 0;
+            if (mkdir(full, 0755) && errno != EEXIST) { *p = '/'; *slash = '/'; return -1; }
+            *p = '/';
+        }
+    }
+    int err = (mkdir(full, 0755) && errno != EEXIST) ? -1 : 0;
+    *slash = '/';
+    return err;
 }
 static int all(int fd, void *p, size_t n, int send) {
     while (n && !stop) {
@@ -59,6 +83,7 @@ static int start(void) {
     if (path[0]!='/' || strstr(path,"/.") || strstr(path,"//") ||
         !strncasecmp(path,"/apps/",6) || !pathutil_resolve(CARD,path,target,sizeof(target)))
         return 2;
+    if (ensure_parent_dirs(target)) return 4;
     if (snprintf(tmp,sizeof(tmp),"%s.XXXXXX.part",target) >= (int)sizeof(tmp)) return 2;
     file = mkstemps(tmp,5);
     if (file < 0) return 4;
@@ -67,14 +92,39 @@ static int start(void) {
     printf("receiving %u bytes\n",total);
     return 0;
 }
+static int open_read(void) {
+    close_read();
+    if (!pkt.n || pkt.n >= PATH_MAX) return 2;
+    for (unsigned i=0; i<pkt.n; i++)
+        if (pkt.data[i] < 32 || strchr("\\:*?\"<>|", pkt.data[i])) return 2;
+    pkt.data[pkt.n] = 0;
+    const char *path = (const char *)pkt.data;
+    if (path[0]!='/' || strstr(path,"/.") || strstr(path,"//") ||
+        !strncasecmp(path,"/apps/",6) || !pathutil_resolve(CARD,path,target,sizeof(target)))
+        return 2;
+    int fd = open(target, O_RDONLY);
+    if (fd < 0) return 4;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 2147483647LL) {
+        close(fd);
+        return 2;
+    }
+    read_fd = fd;
+    read_size = (uint32_t)st.st_size;
+    strncpy(read_path, path, sizeof(read_path) - 1);
+    read_path[sizeof(read_path) - 1] = 0;
+    return 0;
+}
 static int process(void) {
     if (pkt.magic != MAGIC) return 1;
     if (pkt.op == 1) {
         cancel();
+        close_read();
         paired = pkt.n == 64 && !memcmp(pkt.data,secret,64);
         return paired ? 0 : 6;
     }
     if (!paired) return 6;
+    if (pkt.op == 5) return open_read();
     if (pkt.op == 2) return start();
     if (file < 0 || pkt.offset != done) return 1;
     if (pkt.op == 3) {
@@ -101,14 +151,41 @@ static void session(int in, int out) {
         if (pkt.op == 3) {
             if (pkt.n > sizeof(pkt.data)) break;
             for (size_t i=BLOCK; i<pkt.n+16; i+=BLOCK)
-                if (all(in,(unsigned char *)&pkt+i,BLOCK,0)) { cancel(); return; }
+                if (all(in,(unsigned char *)&pkt+i,BLOCK,0)) { cancel(); close_read(); return; }
+        }
+        if (pkt.op == 6) {
+            uint32_t got = 0;
+            int status = 0;
+            if (pkt.magic != MAGIC) status = 1;
+            else if (!paired) status = 6;
+            else if (read_fd < 0 || !pkt.n || pkt.n > sizeof(pkt.data)) status = 1;
+            else if (pkt.offset >= read_size) got = 0;
+            else {
+                uint32_t want = pkt.n;
+                if (want > read_size - pkt.offset) want = read_size - pkt.offset;
+                if (lseek(read_fd, (off_t)pkt.offset, SEEK_SET) < 0) status = 4;
+                else {
+                    while (got < want && !stop) {
+                        ssize_t r = read(read_fd, pkt.data + got, want - got);
+                        if (r < 0) { if (errno == EINTR) continue; status = 4; break; }
+                        if (r == 0) break;
+                        got += (uint32_t)r;
+                    }
+                }
+            }
+            uint32_t ack[] = {MAGIC, status, got, 6};
+            if (all(out, ack, sizeof(ack), 1)) break;
+            if (!status && got > 0 && all(out, pkt.data, got, 1)) break;
+            continue;
         }
         int status = process();
-        uint32_t ack[] = {MAGIC,status,done,pkt.op};
-        if (status) { printf("error %d\n",status); cancel(); }
+        uint32_t ack_val = pkt.op == 5 ? read_size : done;
+        uint32_t ack[] = {MAGIC,status,ack_val,pkt.op};
+        if (status) { printf("error %d\n",status); if (pkt.op == 5) close_read(); else cancel(); }
         if (all(out,ack,sizeof(ack),1)) break;
     }
     cancel();
+    close_read();
 }
 
 // Linux 4.4 FunctionFS expects version 1 and zero Reserved1 for OS descriptors.

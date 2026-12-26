@@ -117,7 +117,7 @@ static bool init_tls(void)
     der_size = i2d_X509(cert,NULL);
     if (der_size<=0 || der_size>(int)sizeof(der) || i2d_X509(cert,&p)!=der_size) goto done;
     snprintf(fingerprint,sizeof(fingerprint),
-             "Windows / SHA-1\n%.20s\n%s\nSHA-256\n%.16s\n%.16s\n%.16s\n%s",
+             "SHA-1\n%.20s\n%s\nSHA-256\n%.16s\n%.16s\n%.16s\n%s",
              sha1,sha1+20,sha256,sha256+16,sha256+32,sha256+48);
     ok = true;
 done:

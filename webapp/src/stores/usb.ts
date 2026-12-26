@@ -49,7 +49,20 @@ let serial = ''
 let epOut = 0,
   epIn = 0
 let listening = false
-async function command(d: DiscDevice, op: number, pos: number, n: number, data?: Uint8Array) {
+let openReadPath = ''
+let openReadSize = 0
+let usbQueue: Promise<void> = Promise.resolve()
+
+function withUsbLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = usbQueue.then(fn, fn)
+  usbQueue = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return next
+}
+
+async function commandRaw(d: DiscDevice, op: number, pos: number, n: number, data?: Uint8Array): Promise<number> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const exchange = async () => {
     const bytes = usbFrame(op, pos, n, data)
@@ -57,19 +70,12 @@ async function command(d: DiscDevice, op: number, pos: number, n: number, data?:
     if (w.status !== 'ok' || w.bytesWritten !== bytes.length) throw Error('USB OUT')
     const r = await d.transferIn(epIn, 16)
     const u = (i: number) => r.data.getUint32(i * 4, true)
-    const expected = op === 3 ? pos + n : op === 4 ? pos : 0
-    if (
-      r.status !== 'ok' ||
-      r.data.byteLength !== 16 ||
-      u(0) !== magic ||
-      u(1) !== 0 ||
-      u(2) !== expected ||
-      u(3) !== op
-    )
+    if (r.status !== 'ok' || r.data.byteLength !== 16 || u(0) !== magic || u(1) !== 0 || u(3) !== op)
       throw Error('USB ACK')
+    return u(2)
   }
   try {
-    await Promise.race([
+    return await Promise.race([
       exchange(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(Error('USB timeout')), 30000)
@@ -78,6 +84,44 @@ async function command(d: DiscDevice, op: number, pos: number, n: number, data?:
   } finally {
     clearTimeout(timer)
   }
+}
+
+async function command(d: DiscDevice, op: number, pos: number, n: number, data?: Uint8Array) {
+  const got = await commandRaw(d, op, pos, n, data)
+  const expected = op === 3 ? pos + n : op === 4 ? pos : 0
+  if (got !== expected) throw Error('USB ACK')
+}
+
+async function readChunk(d: DiscDevice, offset: number, want: number): Promise<Uint8Array> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const exchange = async () => {
+    const got = await commandRaw(d, 6, offset, want)
+    if (got > want) throw Error('USB READ length')
+    if (got === 0) return new Uint8Array(0)
+    const out = new Uint8Array(got)
+    let pos = 0
+    while (pos < got) {
+      const r = await d.transferIn(epIn, got - pos)
+      if (r.status !== 'ok' || r.data.byteLength === 0) throw Error('USB IN')
+      out.set(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength), pos)
+      pos += r.data.byteLength
+    }
+    return out
+  }
+  try {
+    return await Promise.race([
+      exchange(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(Error('USB timeout')), 30000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export function isUsbConnected(): boolean {
+  return Boolean(device && (usbState.value === 'connected' || usbState.value === 'sending'))
 }
 async function status() {
   const response = await fetch('/api/usb', { cache: 'no-store' })
@@ -103,11 +147,15 @@ async function pair(d: DiscDevice) {
     }
     epIn = endpoint('in')
     epOut = endpoint('out')
+    openReadPath = ''
+    openReadSize = 0
     await command(d, 1, 0, 64, new TextEncoder().encode(info.token))
     if (device === d) usbState.value = 'connected'
   } catch {
     if (device === d) {
       device = undefined
+      openReadPath = ''
+      openReadSize = 0
       usbState.value = 'error'
     }
     await d.close().catch(() => {})
@@ -132,6 +180,12 @@ export async function initUSB() {
         usbState.value = 'setup'
         return
       }
+      try {
+        const { syncPrefsBeforeRedirect } = await import('./hostState')
+        await syncPrefsBeforeRedirect()
+      } catch {
+        // Proceed with redirect even if flushing preferences fails.
+      }
       const target = new URL('https://fiio-host.local/')
       target.pathname = location.pathname
       target.search = location.search
@@ -150,6 +204,8 @@ export async function initUSB() {
     bus.addEventListener('disconnect', (e) => {
       if (e.device === device) {
         device = undefined
+        openReadPath = ''
+        openReadSize = 0
         usbState.value = 'ready'
       }
     })
@@ -158,12 +214,92 @@ export async function initUSB() {
     usbState.value = 'off'
   }
 }
+function guessContentType(path: string): string {
+  const lower = path.toLowerCase()
+  if (lower.endsWith('.flac')) return 'audio/flac'
+  if (lower.endsWith('.mp3')) return 'audio/mpeg'
+  if (lower.endsWith('.m4a') || lower.endsWith('.mp4')) return 'audio/mp4'
+  if (lower.endsWith('.aac')) return 'audio/aac'
+  if (lower.endsWith('.ogg') || lower.endsWith('.oga')) return 'audio/ogg'
+  if (lower.endsWith('.opus')) return 'audio/opus'
+  if (lower.endsWith('.wav')) return 'audio/wav'
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
+  if (lower.endsWith('.png')) return 'image/png'
+  if (lower.endsWith('.webp')) return 'image/webp'
+  if (lower.endsWith('.lrc') || lower.endsWith('.txt')) return 'text/plain; charset=utf-8'
+  return 'application/octet-stream'
+}
+
+function parseRange(range: string | null, total: number): { start: number; end: number } | null {
+  if (!range || !range.startsWith('bytes=')) return null
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
+  if (!match) return null
+  const [, rawStart, rawEnd] = match
+  if (rawStart === '' && rawEnd === '') return null
+  if (rawStart === '') {
+    const suffix = Number(rawEnd)
+    if (!Number.isFinite(suffix) || suffix <= 0) return null
+    const start = Math.max(0, total - suffix)
+    return { start, end: total - 1 }
+  }
+  const start = Number(rawStart)
+  const end = rawEnd === '' ? total - 1 : Math.min(total - 1, Number(rawEnd))
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) return null
+  return { start, end }
+}
+
+// Read a file or byte range over USB when paired; returns null to allow HTTP fallback.
+export async function readUSB(path: string, range: string | null = null): Promise<Response | null> {
+  if (!isUsbConnected() || /^\/apps\//i.test(path) || path.includes('/.') || path.includes('//')) return null
+  const name = new TextEncoder().encode(path)
+  if (!name.length || name.length >= 4096) return null
+  return withUsbLock(async () => {
+    const d = device
+    if (!d || (usbState.value !== 'connected' && usbState.value !== 'sending')) return null
+    try {
+      if (openReadPath !== path) {
+        openReadSize = await commandRaw(d, 5, 0, name.length, name)
+        openReadPath = path
+      }
+      const total = openReadSize
+      const parsed = parseRange(range, total)
+      const start = parsed ? parsed.start : 0
+      const end = parsed ? parsed.end : Math.max(0, total - 1)
+      const length = total === 0 ? 0 : end - start + 1
+      const out = new Uint8Array(length)
+      let pos = 0
+      while (pos < length) {
+        const want = Math.min(usbPayload, length - pos)
+        const chunk = await readChunk(d, start + pos, want)
+        if (!chunk.length) break
+        out.set(chunk, pos)
+        pos += chunk.length
+      }
+      const body = pos === out.length ? out : out.subarray(0, pos)
+      const headers: Record<string, string> = {
+        'Content-Type': guessContentType(path),
+        'Content-Length': String(body.byteLength),
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-cache',
+      }
+      if (parsed) {
+        headers['Content-Range'] = `bytes ${start}-${start + body.byteLength - 1}/${total}`
+        return new Response(body, { status: 206, headers })
+      }
+      return new Response(body, { status: 200, headers })
+    } catch {
+      openReadPath = ''
+      openReadSize = 0
+      return null
+    }
+  })
+}
+
 // null allows HTTP only before any USB mutation. Never replay a lost ACK.
 export async function uploadUSB(path: string, file: File, progress: (n: number) => void): Promise<boolean | null> {
-  const d = device
   if (
-    !d ||
-    usbState.value !== 'connected' ||
+    !device ||
+    (usbState.value !== 'connected' && usbState.value !== 'sending') ||
     !file.size ||
     file.size > 0x7fffffff ||
     /^\/apps\//i.test(path) ||
@@ -172,28 +308,34 @@ export async function uploadUSB(path: string, file: File, progress: (n: number) 
     return null
   const name = new TextEncoder().encode(path)
   if (name.length >= 4096) return null
-  usbState.value = 'sending'
-  try {
-    await command(d, 2, file.size, name.length, name)
-    let crc = -1,
-      pos = 0
-    while (pos < file.size) {
-      const chunk = new Uint8Array(await file.slice(pos, pos + usbPayload).arrayBuffer())
-      if (!chunk.length) throw Error('Empty read')
-      crc = usbCRC(crc, chunk)
-      await command(d, 3, pos, chunk.length, chunk)
-      pos += chunk.length
-      progress(pos)
+  return withUsbLock(async () => {
+    const d = device
+    if (!d || (usbState.value !== 'connected' && usbState.value !== 'sending')) return null
+    usbState.value = 'sending'
+    try {
+      await command(d, 2, file.size, name.length, name)
+      let crc = -1,
+        pos = 0
+      while (pos < file.size) {
+        const chunk = new Uint8Array(await file.slice(pos, pos + usbPayload).arrayBuffer())
+        if (!chunk.length) throw Error('Empty read')
+        crc = usbCRC(crc, chunk)
+        await command(d, 3, pos, chunk.length, chunk)
+        pos += chunk.length
+        progress(pos)
+      }
+      await command(d, 4, pos, ~crc)
+      if (device === d) usbState.value = 'connected'
+      return true
+    } catch {
+      if (device === d) {
+        device = undefined
+        openReadPath = ''
+        openReadSize = 0
+        usbState.value = 'error'
+      }
+      await d.close().catch(() => {})
+      return false
     }
-    await command(d, 4, pos, ~crc)
-    if (device === d) usbState.value = 'connected'
-    return true
-  } catch {
-    if (device === d) {
-      device = undefined
-      usbState.value = 'error'
-    }
-    await d.close().catch(() => {})
-    return false
-  }
+  })
 }

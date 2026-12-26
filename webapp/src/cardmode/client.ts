@@ -6,6 +6,7 @@
  * caching.
  */
 import { cacheGet } from '../lib/idb'
+import { readUSB } from '../stores/usb'
 import { CARD_HEALTH, CardLibrary } from './library'
 import { loadLibrarySnapshot } from './snapshot'
 import {
@@ -201,8 +202,14 @@ function noContent(): Response {
   return new Response(null, { status: 204 })
 }
 
-/** The file bytes from the Host's file browser, Range header kept. */
+/** The file bytes from USB when connected, else from the Host's file browser, Range header kept. */
 async function fileFetch(path: string, range: string | null, fetchImpl: typeof fetch): Promise<Response> {
+  try {
+    const viaUsb = await readUSB(path, range)
+    if (viaUsb) return viaUsb
+  } catch {
+    // Fall back to HTTP/HTTPS if USB read fails.
+  }
   const headers: Record<string, string> = {}
   if (range !== null) headers.Range = range
   try {

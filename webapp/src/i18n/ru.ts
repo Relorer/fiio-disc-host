@@ -2,7 +2,7 @@ import type { Messages } from './en'
 
 export const ru: Messages = {
   usb_setup: 'Передача по USB',
-  usb_help: 'Установка сертификата в Windows',
+  usb_help: 'Установка сертификата',
   usb_verify:
     'Откройте Disc-Host.cer. Сверьте «Состав → Отпечаток» с SHA-1 в разделе «Соединения» на плеере. Если они отличаются, отмените установку.',
   usb_install:
