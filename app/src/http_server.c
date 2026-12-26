@@ -2301,7 +2301,7 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             struct dirent *de;
             while ((de = readdir(proc)) != NULL) {
                 if (!isdigit((unsigned char)de->d_name[0])) continue;
-                char path[256], link[PATH_MAX], comm[64] = "?";
+                char path[512], link[PATH_MAX], comm[64] = "?";
                 snprintf(path, sizeof(path), "/proc/%s/comm", de->d_name);
                 FILE *cf = fopen(path, "r");
                 if (cf) {
@@ -2327,7 +2327,7 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                     struct dirent *fe;
                     while ((fe = readdir(fdd)) != NULL) {
                         if (fe->d_name[0] == '.') continue;
-                        char fdp[512];
+                        char fdp[784];
                         snprintf(fdp, sizeof(fdp), "%s/%s", path, fe->d_name);
                         ssize_t n = readlink(fdp, link, sizeof(link) - 1);
                         if (n > 0) {
