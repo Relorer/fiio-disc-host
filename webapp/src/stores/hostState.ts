@@ -12,7 +12,7 @@
  *    standard UTF-8 .m3u8 files under /Playlists/
  */
 import { isUsbConnected, uploadUSB, usbFallbackReason } from './usb'
-import { computed, reactive, readonly } from 'vue'
+import { computed, reactive, readonly, ref } from 'vue'
 import { encodeCardPath, fileStem, type Manifest } from '../cardmode/scan'
 import { applySyncedPreferences, collectLocalPreferences, onPreferenceWrite } from '../lib/storage'
 
@@ -126,6 +126,8 @@ const state = reactive({
   listeningStats: null as ListeningStatsPayload | null,
   updatedAt: 0,
 })
+
+export const manifestRevision = ref(0)
 
 export const hostState = readonly(state)
 export const likedSet = computed(() => new Set(state.likes))
@@ -798,6 +800,7 @@ export async function uploadFilesToCard(
     } catch {
       // Ignore refresh error.
     }
+    manifestRevision.value++
   }
 
   return { uploaded, failed, cancelled }
@@ -829,10 +832,12 @@ export async function deleteCardFile(path: string): Promise<boolean> {
   }
 }
 
-export async function loadVideosFromFolders(folders: readonly string[]): Promise<VideoItem[]> {
+export async function loadVideosFromFolders(folders: readonly string[], force = false): Promise<VideoItem[]> {
   if (!folders.length) return []
   try {
-    const response = await fetch('/api/manifest', { cache: 'no-cache' })
+    const response = await fetch(force ? '/api/manifest?refresh=1' : '/api/manifest', {
+      cache: force ? 'no-store' : 'no-cache',
+    })
     if (!response.ok) return []
     const manifest = (await response.json()) as Manifest
     const items: VideoItem[] = []

@@ -123,6 +123,161 @@ async function readChunk(d: DiscDevice, offset: number, want: number): Promise<U
 export function isUsbConnected(): boolean {
   return Boolean(device && (usbState.value === 'connected' || usbState.value === 'sending'))
 }
+
+let nativeFetch: typeof fetch | null = null
+let fetchPatched = false
+
+function decodeChunkedBody(bytes: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = []
+  let total = 0
+  let pos = 0
+  const dec = new TextDecoder()
+  while (pos < bytes.length) {
+    let end = -1
+    for (let i = pos; i + 1 < bytes.length; i++) {
+      if (bytes[i] === 13 && bytes[i + 1] === 10) {
+        end = i
+        break
+      }
+    }
+    if (end < 0) break
+    const sizeLine = dec.decode(bytes.subarray(pos, end)).split(';')[0]?.trim() ?? ''
+    const size = parseInt(sizeLine, 16)
+    if (!Number.isFinite(size) || size <= 0) break
+    const start = end + 2
+    if (start + size > bytes.length) break
+    const chunk = bytes.subarray(start, start + size)
+    parts.push(chunk)
+    total += chunk.byteLength
+    pos = start + size + 2
+  }
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const p of parts) {
+    out.set(p, off)
+    off += p.byteLength
+  }
+  return out
+}
+
+function parseHttpResponse(raw: Uint8Array): Response | null {
+  let headerEnd = -1
+  for (let i = 0; i + 3 < raw.length; i++) {
+    if (raw[i] === 13 && raw[i + 1] === 10 && raw[i + 2] === 13 && raw[i + 3] === 10) {
+      headerEnd = i
+      break
+    }
+  }
+  if (headerEnd < 0) return null
+  const headerText = new TextDecoder().decode(raw.subarray(0, headerEnd))
+  const lines = headerText.split('\r\n')
+  const statusMatch = /^HTTP\/\d\.\d\s+(\d{3})/.exec(lines[0] ?? '')
+  if (!statusMatch) return null
+  const status = Number(statusMatch[1])
+  const headers = new Headers()
+  let isChunked = false
+  for (let i = 1; i < lines.length; i++) {
+    const colon = lines[i]?.indexOf(':') ?? -1
+    if (colon <= 0) continue
+    const k = lines[i]!.slice(0, colon).trim()
+    const v = lines[i]!.slice(colon + 1).trim()
+    if (k.toLowerCase() === 'transfer-encoding' && v.toLowerCase().includes('chunked')) isChunked = true
+    else if (k.toLowerCase() !== 'content-length') headers.append(k, v)
+  }
+  if (status === 204 || status === 304) return new Response(null, { status, headers })
+  const rawBody = raw.subarray(headerEnd + 4)
+  const body = isChunked ? decodeChunkedBody(rawBody) : rawBody
+  return new Response(body as unknown as BodyInit, { status, headers })
+}
+
+export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Promise<Response | null> {
+  if (!isUsbConnected()) return null
+  const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input)
+  const baseOrigin = typeof location !== 'undefined' ? location.origin : 'https://fiio-host.local'
+  let url: URL
+  try {
+    url = new URL(rawUrl, baseOrigin)
+  } catch {
+    return null
+  }
+  if (url.origin !== baseOrigin) return null
+  if (!url.pathname.startsWith('/api/') && !url.pathname.startsWith('/files/')) return null
+  if (url.pathname.startsWith('/api/usb')) return null
+
+  const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+  const headers = new Headers(input instanceof Request ? input.headers : undefined)
+  if (init?.headers) new Headers(init.headers).forEach((v, k) => headers.set(k, v))
+
+  let bodyBytes: Uint8Array = new Uint8Array(0)
+  if (init?.body !== undefined && init.body !== null) {
+    if (typeof init.body === 'string') bodyBytes = new TextEncoder().encode(init.body)
+    else if (init.body instanceof Uint8Array) bodyBytes = new Uint8Array(init.body)
+    else if (init.body instanceof ArrayBuffer) bodyBytes = new Uint8Array(init.body)
+    else if (init.body instanceof Blob) bodyBytes = new Uint8Array(await init.body.arrayBuffer())
+    else return null
+  }
+  if (bodyBytes.byteLength > 200000) return null
+
+  const path = url.pathname + url.search
+  let reqHead = `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n`
+  headers.forEach((v, k) => {
+    const lk = k.toLowerCase()
+    if (lk === 'host' || lk === 'connection' || lk === 'content-length') return
+    reqHead += `${k}: ${v}\r\n`
+  })
+  if (bodyBytes.byteLength > 0) reqHead += `Content-Length: ${bodyBytes.byteLength}\r\n`
+  reqHead += '\r\n'
+  const headBytes = new TextEncoder().encode(reqHead)
+  if (headBytes.byteLength + bodyBytes.byteLength > usbPayload) return null
+
+  const reqBytes = new Uint8Array(headBytes.byteLength + bodyBytes.byteLength)
+  reqBytes.set(headBytes, 0)
+  if (bodyBytes.byteLength > 0) reqBytes.set(bodyBytes, headBytes.byteLength)
+
+  return withUsbLock(async () => {
+    const d = device
+    if (!d || (usbState.value !== 'connected' && usbState.value !== 'sending')) return null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const exchange = async () => {
+        const respLen = await commandRaw(d, 8, reqBytes.byteLength, reqBytes.byteLength, reqBytes)
+        if (respLen === 0) return null
+        const out = new Uint8Array(respLen)
+        let pos = 0
+        while (pos < respLen) {
+          const r = await d.transferIn(epIn, respLen - pos)
+          if (r.status !== 'ok' || r.data.byteLength === 0) throw Error('USB PROXY IN')
+          out.set(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength), pos)
+          pos += r.data.byteLength
+        }
+        return parseHttpResponse(out)
+      }
+      return await Promise.race([
+        exchange(),
+        new Promise<null>((_, reject) => {
+          timer = setTimeout(() => reject(Error('USB proxy timeout')), 20000)
+        }),
+      ])
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
+  })
+}
+
+function installFetchInterceptor(): void {
+  if (fetchPatched || typeof window === 'undefined' || typeof window.fetch !== 'function') return
+  fetchPatched = true
+  nativeFetch = window.fetch.bind(window)
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (isUsbConnected()) {
+      const viaUsb = await fetchUSB(input, init)
+      if (viaUsb) return viaUsb
+    }
+    return nativeFetch!(input, init)
+  }
+}
 async function status() {
   const response = await fetch('/api/usb', { cache: 'no-store' })
   if (!response.ok) throw Error('USB unavailable')
@@ -150,7 +305,10 @@ async function pair(d: DiscDevice) {
     openReadPath = ''
     openReadSize = 0
     await command(d, 1, 0, 64, new TextEncoder().encode(info.token))
-    if (device === d) usbState.value = 'connected'
+    if (device === d) {
+      usbState.value = 'connected'
+      installFetchInterceptor()
+    }
   } catch {
     if (device === d) {
       device = undefined

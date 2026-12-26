@@ -69,7 +69,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { encodeCardPath, type Manifest } from '../cardmode/scan'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { locale, t } from '../i18n'
-import { deleteCardFile, hostState, normalizeFolder } from '../stores/hostState'
+import { deleteCardFile, hostState, manifestRevision, normalizeFolder } from '../stores/hostState'
 import UiIcon from '../ui/UiIcon.vue'
 import MediaImportButton from './MediaImportButton.vue'
 import {
@@ -294,16 +294,29 @@ const visibleItems = computed(() => {
 const pagedVisibleItems = computed(() => visibleItems.value.slice(0, renderLimit.value))
 
 const groupedTimeline = computed(() => {
-  const fmt = new Intl.DateTimeFormat(locale.value, { month: 'long', year: 'numeric' })
+  const curYear = new Date().getFullYear()
+  const dayFmtThisYear = new Intl.DateTimeFormat(locale.value, { weekday: 'short', day: 'numeric', month: 'short' })
+  const dayFmtOtherYear = new Intl.DateTimeFormat(locale.value, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
   const shortFmt = new Intl.DateTimeFormat(locale.value, { month: 'short', year: 'numeric' })
   const groups = new Map<string, { key: string; year: number; label: string; shortLabel: string; items: PhotoItem[] }>()
   for (const item of [...pagedVisibleItems.value].sort((a, b) => b.takenAt - a.takenAt)) {
     const d = new Date(item.takenAt)
     const year = d.getFullYear()
-    const key = `${year}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    const key = `${year}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     let g = groups.get(key)
     if (!g) {
-      g = { key, year, label: fmt.format(d), shortLabel: shortFmt.format(d), items: [] }
+      g = {
+        key,
+        year,
+        label: (year === curYear ? dayFmtThisYear : dayFmtOtherYear).format(d),
+        shortLabel: shortFmt.format(d),
+        items: [],
+      }
       groups.set(key, g)
     }
     g.items.push(item)
@@ -314,8 +327,26 @@ const groupedTimeline = computed(() => {
 const scrubberRail = ref<HTMLElement | null>(null)
 const scrubberHover = ref(false)
 const scrubberDragging = ref(false)
+const scrubberScrolling = ref(false)
+const scrubberVisible = computed(() => scrubberHover.value || scrubberDragging.value || scrubberScrolling.value)
 const hoverRatio = ref(0)
 const hoverLabel = ref('')
+let scrollHideTimer: ReturnType<typeof setTimeout> | null = null
+
+function onWindowScroll(): void {
+  const list = groupedTimeline.value
+  if (list.length <= 1 || (tab.value === 'albums' && !selectedAlbum.value) || activeItem.value) return
+  const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
+  const ratio = Math.max(0, Math.min(1, window.scrollY / maxScroll))
+  hoverRatio.value = ratio
+  const idx = Math.min(list.length - 1, Math.round(ratio * (list.length - 1)))
+  hoverLabel.value = list[idx]?.shortLabel ?? ''
+  scrubberScrolling.value = true
+  if (scrollHideTimer) clearTimeout(scrollHideTimer)
+  scrollHideTimer = setTimeout(() => {
+    scrubberScrolling.value = false
+  }, 1200)
+}
 
 const timelineTicks = computed(() => {
   const list = groupedTimeline.value
@@ -437,6 +468,7 @@ async function removeActive(): Promise<void> {
 }
 
 watch(folders, () => void load(false))
+watch(manifestRevision, () => void load(true))
 watch([tab, selectedAlbum], () => {
   renderLimit.value = PAGE_STEP
 })
@@ -456,9 +488,12 @@ watch(sentinel, (el) => {
 onMounted(() => {
   void load(false)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('scroll', onWindowScroll, { passive: true })
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('scroll', onWindowScroll)
+  if (scrollHideTimer) clearTimeout(scrollHideTimer)
   sentinelObserver?.disconnect()
   thumbObserver?.disconnect()
 })
@@ -598,8 +633,8 @@ onBeforeUnmount(() => {
   <div
     v-if="timelineTicks.length > 1 && (tab !== 'albums' || selectedAlbum) && !activeItem"
     ref="scrubberRail"
-    class="fixed top-100 right-4 bottom-(--player) z-30 w-56 select-none touch-none transition-opacity duration-150 phone:hidden"
-    :class="scrubberHover || scrubberDragging ? 'opacity-100' : 'opacity-45 hover:opacity-100'"
+    class="fixed top-100 right-0 bottom-(--player) z-30 w-68 select-none touch-none transition-all duration-200 ease-out phone:hidden"
+    :class="scrubberVisible ? 'bg-black/25 opacity-100 backdrop-blur-[2px]' : 'bg-transparent opacity-0 hover:opacity-100'"
     aria-label="Timeline scrubber"
     @pointerenter="scrubberHover = true"
     @pointerleave="scrubberHover = false"
@@ -611,31 +646,40 @@ onBeforeUnmount(() => {
     <div
       v-for="tick in timelineTicks"
       :key="tick.key"
-      class="pointer-events-none absolute right-6 -translate-y-1/2"
+      class="pointer-events-none absolute right-10 -translate-y-1/2"
       :style="{ top: `${tick.topPct}%` }"
     >
       <span
         v-if="tick.showYear"
-        class="inline-block rounded-full bg-black/70 px-6 py-1 text-[10px] leading-tight font-semibold text-white transition-opacity"
-        :class="scrubberHover || scrubberDragging ? 'opacity-100' : 'opacity-0'"
+        class="block text-right text-[11px] leading-none font-medium tracking-tight text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] transition-opacity duration-200"
       >
         {{ tick.year }}
       </span>
       <span
         v-else
-        class="block size-4 rounded-full bg-muted/70"
+        class="ml-auto block size-4 rounded-full bg-white/40 transition-opacity duration-200"
       />
     </div>
-    <div
-      v-if="(scrubberHover || scrubberDragging) && hoverLabel"
-      class="pointer-events-none absolute right-0 flex -translate-y-1/2 flex-col items-end"
-      :style="{ top: `${hoverRatio * 100}%` }"
+    <Transition
+      enter-active-class="transition-all duration-150 ease-out"
+      enter-from-class="opacity-0 translate-x-6"
+      enter-to-class="opacity-100 translate-x-0"
+      leave-active-class="transition-all duration-120 ease-in"
+      leave-from-class="opacity-100 translate-x-0"
+      leave-to-class="opacity-0 translate-x-6"
     >
-      <span class="rounded-4 bg-black/90 px-8 py-2 text-caption font-semibold whitespace-nowrap text-white shadow">
-        {{ hoverLabel }}
-      </span>
-      <span class="mt-2 h-2 w-64 bg-accent" />
-    </div>
+      <div
+        v-if="scrubberVisible && hoverLabel"
+        class="pointer-events-none absolute right-0 -translate-y-1/2"
+        :style="{ top: `${hoverRatio * 100}%` }"
+      >
+        <div
+          class="rounded-l-4 border-b-2 border-[#a8c7fa] bg-[#1f1f1f]/95 px-12 py-4 text-[13px] leading-tight font-semibold whitespace-nowrap text-white shadow-lg"
+        >
+          {{ hoverLabel }}
+        </div>
+      </div>
+    </Transition>
   </div>
 
   <!-- Fullscreen Lightbox -->

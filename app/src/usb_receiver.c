@@ -12,12 +12,17 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 #include <unistd.h>
 #include <linux/usb/functionfs.h>
 
 #define MAGIC 0x324f4946u
 #define BLOCK 16384
+#define USB_PAIRED_FLAG "/tmp/disc-usb-paired"
+#define HTTP_PROXY_MAX_RESP (8 * 1024 * 1024)
 #ifndef CARD
 #define CARD "/tmp/sdcard"
 #endif
@@ -37,6 +42,61 @@ static int paired;
 static volatile sig_atomic_t stop;
 static void quit(int sig) { (void)sig; stop = 1; }
 
+static void write_paired_state(int on) {
+    int fd = open(USB_PAIRED_FLAG, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    if (fd >= 0) {
+        ssize_t n = write(fd, on ? "1\n" : "0\n", 2);
+        (void)n;
+        close(fd);
+    }
+}
+static int proxy_http(const unsigned char *req, uint32_t req_len, int out) {
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) return 4;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(80);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    struct timeval tv = { .tv_sec = 15, .tv_usec = 0 };
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(sock);
+        return 4;
+    }
+    if (all(sock, (void *)req, req_len, 1)) {
+        close(sock);
+        return 4;
+    }
+    size_t cap = 65536, len = 0;
+    unsigned char *resp = malloc(cap);
+    if (!resp) { close(sock); return 4; }
+    for (;;) {
+        if (len + 16384 > cap) {
+            if (cap >= HTTP_PROXY_MAX_RESP) break;
+            size_t next_cap = cap * 2;
+            if (next_cap > HTTP_PROXY_MAX_RESP) next_cap = HTTP_PROXY_MAX_RESP;
+            unsigned char *grown = realloc(resp, next_cap);
+            if (!grown) { free(resp); close(sock); return 4; }
+            resp = grown;
+            cap = next_cap;
+        }
+        ssize_t r = read(sock, resp + len, cap - len);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        len += (size_t)r;
+    }
+    close(sock);
+    uint32_t ack[] = {MAGIC, 0, (uint32_t)len, 8};
+    int bad = all(out, ack, sizeof(ack), 1);
+    if (!bad && len > 0) bad = all(out, resp, len, 1);
+    free(resp);
+    return bad ? -1 : 0;
+}
 static void close_read(void) {
     if (read_fd >= 0) { close(read_fd); read_fd = -1; }
     read_size = 0;
@@ -135,6 +195,7 @@ static int process(void) {
         cancel();
         close_read();
         paired = pkt.n == 64 && !memcmp(pkt.data,secret,64);
+        write_paired_state(paired);
         return paired ? 0 : 6;
     }
     if (!paired) return 6;
@@ -163,10 +224,25 @@ static void session(int in, int out) {
     while (!stop && !all(in,&pkt,BLOCK,0)) {
         // Keep individual FunctionFS reads small for the 4.4 UDC. One browser
         // transfer carries up to 16 aligned blocks, with a single acknowledgement.
-        if (pkt.op == 3) {
+        if (pkt.op == 3 || pkt.op == 8) {
             if (pkt.n > sizeof(pkt.data)) break;
             for (size_t i=BLOCK; i<pkt.n+16; i+=BLOCK)
-                if (all(in,(unsigned char *)&pkt+i,BLOCK,0)) { cancel(); close_read(); return; }
+                if (all(in,(unsigned char *)&pkt+i,BLOCK,0)) { cancel(); close_read(); write_paired_state(0); return; }
+        }
+        if (pkt.op == 8) {
+            int pstatus = 0;
+            if (pkt.magic != MAGIC) pstatus = 1;
+            else if (!paired) pstatus = 6;
+            else if (!pkt.n || pkt.n > sizeof(pkt.data)) pstatus = 1;
+            else {
+                int prc = proxy_http(pkt.data, pkt.n, out);
+                if (prc < 0) break;
+                if (prc == 0) continue;
+                pstatus = prc;
+            }
+            uint32_t ack[] = {MAGIC, (uint32_t)pstatus, 0, 8};
+            if (all(out, ack, sizeof(ack), 1)) break;
+            continue;
         }
         if (pkt.op == 6) {
             uint32_t got = 0;
@@ -201,6 +277,7 @@ static void session(int in, int out) {
     }
     cancel();
     close_read();
+    write_paired_state(0);
 }
 
 // Linux 4.4 FunctionFS expects version 1 and zero Reserved1 for OS descriptors.

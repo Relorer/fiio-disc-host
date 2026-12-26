@@ -12,6 +12,7 @@
 enum { LINK_HTTP = 0, LINK_MDNS,
 #ifdef DISC_USB
        LINK_USB,
+       LINK_USB_WIFI_OFF,
 #endif
        LINK_COUNT };
 

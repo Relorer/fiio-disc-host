@@ -17,7 +17,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import MediaImportButton from './MediaImportButton.vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { encodeCardPath } from '../cardmode/scan'
-import { loadVideosFromFolders, type VideoItem as VideoEntry } from '../stores/hostState'
+import { loadVideosFromFolders, manifestRevision, type VideoItem as VideoEntry } from '../stores/hostState'
 import UiIcon from '../ui/UiIcon.vue'
 
 const props = defineProps<{
@@ -146,7 +146,7 @@ async function refresh(force = false): Promise<void> {
   }
   loading.value = true
   try {
-    const items = await loadVideosFromFolders(props.folders)
+    const items = await loadVideosFromFolders(props.folders, force)
     listCache.set(key, items)
     videos.value = items
     hydrateThumbs(items)
@@ -238,6 +238,10 @@ async function deleteOne(item: VideoEntry): Promise<void> {
 
 onMounted(() => void refresh(false))
 watch(cacheKey, () => void refresh(false))
+watch(manifestRevision, () => {
+  listCache.clear()
+  void refresh(true)
+})
 </script>
 
 <template>

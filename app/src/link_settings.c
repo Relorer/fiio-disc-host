@@ -18,10 +18,14 @@
 
 static const char *keys[LINK_COUNT] = {"http", "mdns"
 #ifdef DISC_USB
-    , "usb_https"
+    , "usb_https", "usb_wifi_off"
 #endif
 };
-static bool enabled[LINK_COUNT] = {true, true};
+static bool enabled[LINK_COUNT] = {true, true
+#ifdef DISC_USB
+    , true, true
+#endif
+};
 static char secret[PIN_MAX + 1] = "0000";
 static bool secret_required = true;
 static bool loaded;

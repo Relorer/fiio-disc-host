@@ -5,8 +5,9 @@
  * (with confirmation), drag-and-drop upload of whole files and folders via the
  * persistent background upload queue, and inline previews for images & video.
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { encodeCardPath, type Manifest, type ManifestEntry } from '../cardmode/scan'
+import { manifestRevision } from '../stores/hostState'
 import { startUpload, type UploadItemWithHandle } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
 
@@ -281,6 +282,8 @@ function onPickedFiles(files: FileList | null): void {
 function onWindowDragOver(event: DragEvent): void {
   if (event.dataTransfer?.types?.includes('Files')) event.preventDefault()
 }
+
+watch(manifestRevision, () => void load(true))
 
 onMounted(() => {
   void load(false)

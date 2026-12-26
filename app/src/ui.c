@@ -272,6 +272,22 @@ static void build_main_screen(void)
     lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 309);
     lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
 
+#ifdef DISC_USB
+    wifi_resume_btn = lv_btn_create(main_screen);
+    lv_obj_set_size(wifi_resume_btn, 180, 38);
+    lv_obj_align(wifi_resume_btn, LV_ALIGN_BOTTOM_MID, 0, -28);
+    lv_obj_set_style_radius(wifi_resume_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(wifi_resume_btn, lv_color_hex(COL_OK), 0);
+    lv_obj_set_style_shadow_width(wifi_resume_btn, 0, 0);
+    lv_obj_add_event_cb(wifi_resume_btn, wifi_resume_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *wifi_resume_label = lv_label_create(wifi_resume_btn);
+    lv_label_set_text(wifi_resume_label, LV_SYMBOL_WIFI "  Enable Wi-Fi");
+    lv_obj_set_style_text_font(wifi_resume_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(wifi_resume_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(wifi_resume_label);
+    lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+#endif
+
     /* "No Wi-Fi" group. */
     no_ip_group = lv_obj_create(main_screen);
     lv_obj_remove_style_all(no_ip_group);
@@ -621,8 +637,110 @@ static void update_connection(void)
     }
 }
 
+#ifdef DISC_USB
+#define USB_PAIRED_FLAG "/tmp/disc-usb-paired"
+#define USB_WIFI_OFF_DELAY_MS 180000u
+static lv_obj_t *wifi_resume_btn;
+static bool wifi_suspended_by_usb;
+static bool wifi_manual_override;
+static uint32_t usb_paired_since_ms;
+
+static void set_wlan0_up(bool up)
+{
+#ifdef _WIN32
+    (void)up;
+#else
+    if (up)
+        (void)system("ip link set wlan0 up >/dev/null 2>&1 || ifconfig wlan0 up >/dev/null 2>&1");
+    else
+        (void)system("ip link set wlan0 down >/dev/null 2>&1 || ifconfig wlan0 down >/dev/null 2>&1");
+#endif
+}
+
+static bool read_usb_paired_flag(void)
+{
+    FILE *f = fopen(USB_PAIRED_FLAG, "r");
+    if (!f)
+        return false;
+    int ch = fgetc(f);
+    fclose(f);
+    return ch == '1';
+}
+
+static void wifi_resume_clicked(lv_event_t *e)
+{
+    (void)e;
+    wifi_manual_override = true;
+    if (wifi_suspended_by_usb) {
+        set_wlan0_up(true);
+        wifi_suspended_by_usb = false;
+    }
+    if (wifi_resume_btn)
+        lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void update_usb_wifi_auto_off(void)
+{
+    static uint32_t last_check_ms;
+    if (last_check_ms && lv_tick_elaps(last_check_ms) < 1000)
+        return;
+    last_check_ms = lv_tick_get();
+
+    bool paired = read_usb_paired_flag();
+    bool auto_off = link_settings_enabled(LINK_USB_WIFI_OFF);
+
+    if (!paired) {
+        usb_paired_since_ms = 0;
+        wifi_manual_override = false;
+        if (wifi_suspended_by_usb) {
+            set_wlan0_up(true);
+            wifi_suspended_by_usb = false;
+        }
+        if (wifi_resume_btn)
+            lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    if (!auto_off) {
+        usb_paired_since_ms = 0;
+        if (wifi_suspended_by_usb) {
+            set_wlan0_up(true);
+            wifi_suspended_by_usb = false;
+        }
+        if (wifi_resume_btn)
+            lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    if (wifi_manual_override || wifi_suspended_by_usb) {
+        if (wifi_resume_btn) {
+            if (wifi_suspended_by_usb)
+                lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+            else
+                lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+
+    if (!usb_paired_since_ms) {
+        usb_paired_since_ms = lv_tick_get();
+        return;
+    }
+
+    if (lv_tick_elaps(usb_paired_since_ms) >= USB_WIFI_OFF_DELAY_MS) {
+        set_wlan0_up(false);
+        wifi_suspended_by_usb = true;
+        if (wifi_resume_btn)
+            lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+#endif
+
 static void update_speed(void)
 {
+#ifdef DISC_USB
+    update_usb_wifi_auto_off();
+#endif
     static uint64_t previous_down;
     static uint64_t previous_up;
     static uint32_t previous_ms;
@@ -870,6 +988,8 @@ static const char *link_setting_text(int which)
 #ifdef DISC_USB
     case LINK_USB:
         return "USB + HTTPS";
+    case LINK_USB_WIFI_OFF:
+        return "USB Wi-Fi auto-off";
 #endif
     default:
         return T(LAN_DISCOVERY);
@@ -930,6 +1050,8 @@ static void update_drawer_links(void)
 #ifdef DISC_USB
             else if (i == LINK_USB)
                 snprintf(desc, sizeof(desc), "%s", on ? "https://fiio-host.local" : "OFF");
+            else if (i == LINK_USB_WIFI_OFF)
+                snprintf(desc, sizeof(desc), "%s", on ? "Off after 3m on USB" : "Keep Wi-Fi on");
 #endif
             else
                 snprintf(desc, sizeof(desc), "%s", T(LAN_DISCOVERY_DESC));
@@ -1193,6 +1315,14 @@ static void drawer_link_clicked(lv_event_t *e)
         break;
     case LINK_USB:
         secure_usb_enable(on && link_settings_enabled(LINK_HTTP));
+        break;
+    case LINK_USB_WIFI_OFF:
+        if (!on && wifi_suspended_by_usb) {
+            set_wlan0_up(true);
+            wifi_suspended_by_usb = false;
+            if (wifi_resume_btn)
+                lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+        }
 #endif
         break;
     default:
