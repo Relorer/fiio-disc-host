@@ -65,7 +65,7 @@ function guessTakenAt(name: string, album: string, mtime: number): number {
  * (album folders + `.supplemental-metadata.json` / `.json` sidecars) as well
  * as ordinary photo folders on the player's TF card.
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { encodeCardPath, type Manifest } from '../cardmode/scan'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { locale, t } from '../i18n'
@@ -76,6 +76,7 @@ import {
   getCachedAspect,
   getCachedThumbUrl,
   resolvePhotoThumb,
+  resolveVideoThumb,
   setCachedAspect,
   thumbKey as makeThumbKey,
 } from './photoThumbs'
@@ -98,11 +99,12 @@ function ensureThumbObserver(): IntersectionObserver | null {
         if (!key) continue
         thumbObserver?.unobserve(el)
         const item = itemByKey.get(key)
-        if (!item || item.isVideo || item.thumbUrl) continue
-        void resolvePhotoThumb(item.thumbKey, fileUrl(item.path), (aspect) => {
+        if (!item || item.thumbUrl) continue
+        const resolver = item.isVideo ? resolveVideoThumb : resolvePhotoThumb
+        void resolver(item.thumbKey, fileUrl(item.path), (aspect) => {
           item.aspect = aspect
         }).then((url) => {
-          item.thumbUrl = url
+          if (url) item.thumbUrl = url
         })
       }
     },
@@ -112,15 +114,16 @@ function ensureThumbObserver(): IntersectionObserver | null {
 }
 
 function observeThumb(el: Element | null, item: PhotoItem): void {
-  if (!el || item.isVideo || item.thumbUrl) return
+  if (!el || item.thumbUrl) return
   itemByKey.set(item.thumbKey, item)
   const obs = ensureThumbObserver()
   if (obs) obs.observe(el)
   else {
-    void resolvePhotoThumb(item.thumbKey, fileUrl(item.path), (aspect) => {
+    const resolver = item.isVideo ? resolveVideoThumb : resolvePhotoThumb
+    void resolver(item.thumbKey, fileUrl(item.path), (aspect) => {
       item.aspect = aspect
     }).then((url) => {
-      item.thumbUrl = url
+      if (url) item.thumbUrl = url
     })
   }
 }
@@ -293,6 +296,44 @@ const visibleItems = computed(() => {
 
 const pagedVisibleItems = computed(() => visibleItems.value.slice(0, renderLimit.value))
 
+const allTimelineGroups = computed(() => {
+  const curYear = new Date().getFullYear()
+  const dayFmtThisYear = new Intl.DateTimeFormat(locale.value, { weekday: 'short', day: 'numeric', month: 'short' })
+  const dayFmtOtherYear = new Intl.DateTimeFormat(locale.value, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
+  const shortFmt = new Intl.DateTimeFormat(locale.value, { month: 'short', year: 'numeric' })
+  const groups = new Map<
+    string,
+    { key: string; year: number; label: string; shortLabel: string; count: number; endIndex: number }
+  >()
+  const sorted = [...visibleItems.value].sort((a, b) => b.takenAt - a.takenAt)
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i]!
+    const d = new Date(item.takenAt)
+    const year = d.getFullYear()
+    const key = `${year}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    let g = groups.get(key)
+    if (!g) {
+      g = {
+        key,
+        year,
+        label: (year === curYear ? dayFmtThisYear : dayFmtOtherYear).format(d),
+        shortLabel: shortFmt.format(d),
+        count: 0,
+        endIndex: i + 1,
+      }
+      groups.set(key, g)
+    }
+    g.count++
+    g.endIndex = i + 1
+  }
+  return Array.from(groups.values()).sort((a, b) => b.key.localeCompare(a.key))
+})
+
 const groupedTimeline = computed(() => {
   const curYear = new Date().getFullYear()
   const dayFmtThisYear = new Intl.DateTimeFormat(locale.value, { weekday: 'short', day: 'numeric', month: 'short' })
@@ -334,7 +375,7 @@ const hoverLabel = ref('')
 let scrollHideTimer: ReturnType<typeof setTimeout> | null = null
 
 function onWindowScroll(): void {
-  const list = groupedTimeline.value
+  const list = allTimelineGroups.value
   if (list.length <= 1 || (tab.value === 'albums' && !selectedAlbum.value) || activeItem.value) return
   const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
   const ratio = Math.max(0, Math.min(1, window.scrollY / maxScroll))
@@ -349,7 +390,7 @@ function onWindowScroll(): void {
 }
 
 const timelineTicks = computed(() => {
-  const list = groupedTimeline.value
+  const list = allTimelineGroups.value
   const total = list.length
   if (total <= 1) return []
   const seenYears = new Set<number>()
@@ -369,7 +410,7 @@ const timelineTicks = computed(() => {
 
 function scrubToClientY(clientY: number, scroll: boolean): void {
   const rail = scrubberRail.value
-  const list = groupedTimeline.value
+  const list = allTimelineGroups.value
   if (!rail || !list.length) return
   const rect = rail.getBoundingClientRect()
   const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)))
@@ -379,7 +420,14 @@ function scrubToClientY(clientY: number, scroll: boolean): void {
   if (!target) return
   hoverLabel.value = target.shortLabel
   if (scroll) {
-    document.getElementById(`photo-month-${target.key}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
+    if (target.endIndex > renderLimit.value) {
+      renderLimit.value = Math.min(visibleItems.value.length, target.endIndex + PAGE_STEP)
+      void nextTick(() => {
+        document.getElementById(`photo-month-${target.key}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
+      })
+    } else {
+      document.getElementById(`photo-month-${target.key}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
+    }
   }
 }
 
@@ -607,7 +655,7 @@ onBeforeUnmount(() => {
           @click="openPhoto(item)"
         >
           <img
-            v-if="!item.isVideo && item.thumbUrl"
+            v-if="item.thumbUrl"
             :src="item.thumbUrl"
             :alt="item.name"
             decoding="async"
@@ -619,9 +667,11 @@ onBeforeUnmount(() => {
           </div>
           <span
             v-if="item.isVideo"
-            class="absolute top-6 right-6 rounded-full bg-black/60 px-6 py-2 text-[10px] font-semibold text-white"
-            >VIDEO</span
+            class="absolute top-6 right-6 inline-flex items-center gap-4 rounded-full bg-black/65 px-7 py-2 text-[10px] font-semibold text-white"
           >
+            <UiIcon name="play" filled class="size-9" />
+            <span>VIDEO</span>
+          </span>
         </button>
       </div>
     </section>
@@ -633,8 +683,8 @@ onBeforeUnmount(() => {
   <div
     v-if="timelineTicks.length > 1 && (tab !== 'albums' || selectedAlbum) && !activeItem"
     ref="scrubberRail"
-    class="fixed top-100 right-0 bottom-(--player) z-30 w-68 select-none touch-none transition-all duration-200 ease-out phone:hidden"
-    :class="scrubberVisible ? 'bg-black/25 opacity-100 backdrop-blur-[2px]' : 'bg-transparent opacity-0 hover:opacity-100'"
+    class="fixed top-100 right-0 bottom-(--player) z-30 w-68 select-none touch-none transition-opacity duration-200 ease-out phone:hidden"
+    :class="scrubberVisible ? 'opacity-100' : 'opacity-0 hover:opacity-100'"
     aria-label="Timeline scrubber"
     @pointerenter="scrubberHover = true"
     @pointerleave="scrubberHover = false"
@@ -692,26 +742,29 @@ onBeforeUnmount(() => {
     <div class="relative flex min-w-0 flex-1 items-center justify-center p-24">
       <button
         type="button"
-        class="absolute top-16 left-16 grid size-40 place-items-center rounded-full bg-white/10 hover:bg-white/20"
+        class="absolute top-16 left-16 z-20 grid size-42 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-black/85"
         aria-label="Close"
+        title="Close (Esc)"
         @click="closeViewer"
       >
         <UiIcon name="close" class="size-20" />
       </button>
-      <div class="absolute top-16 right-16 flex items-center gap-8">
+      <div class="absolute top-16 right-16 z-20 flex items-center gap-8">
         <button
           type="button"
-          class="grid size-40 place-items-center rounded-full bg-white/10 hover:bg-white/20"
+          class="grid size-42 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-black/85"
           :class="{ 'bg-white/25': showInfo }"
           aria-label="Info"
+          title="Info (I)"
           @click="showInfo = !showInfo"
         >
           <UiIcon name="info" class="size-18" />
         </button>
         <button
           type="button"
-          class="grid size-40 place-items-center rounded-full bg-white/10 hover:bg-red-500/70"
+          class="grid size-42 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-red-500/80"
           aria-label="Delete"
+          title="Delete"
           @click="removeActive"
         >
           <UiIcon name="trash" class="size-18" />
@@ -721,8 +774,9 @@ onBeforeUnmount(() => {
       <button
         v-if="activeList.length > 1"
         type="button"
-        class="absolute left-16 grid size-44 place-items-center rounded-full bg-white/10 hover:bg-white/20"
+        class="absolute top-1/2 left-16 z-20 grid size-46 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-black/85"
         aria-label="Previous"
+        title="Previous (←)"
         @click="stepViewer(-1)"
       >
         <UiIcon name="back" class="size-22" />
@@ -747,8 +801,9 @@ onBeforeUnmount(() => {
       <button
         v-if="activeList.length > 1"
         type="button"
-        class="absolute right-16 grid size-44 place-items-center rounded-full bg-white/10 hover:bg-white/20"
+        class="absolute top-1/2 right-16 z-20 grid size-46 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md hover:bg-black/85"
         aria-label="Next"
+        title="Next (→)"
         @click="stepViewer(1)"
       >
         <UiIcon name="arrow" class="size-22" />

@@ -240,3 +240,124 @@ export function resolvePhotoThumb(
   pending.set(key, task)
   return task
 }
+
+function captureVideoFrame(videoUrl: string): Promise<{ blob: Blob; aspect: number } | null> {
+  if (typeof document === 'undefined') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    const video = document.createElement('video')
+    video.muted = true
+    video.playsInline = true
+    video.preload = 'metadata'
+    let done = false
+    const finish = (result: { blob: Blob; aspect: number } | null) => {
+      if (done) return
+      done = true
+      window.clearTimeout(timer)
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+      resolve(result)
+    }
+    const timer = window.setTimeout(() => finish(null), 12000)
+    video.addEventListener(
+      'loadedmetadata',
+      () => {
+        const seekAt = Number.isFinite(video.duration) && video.duration > 1 ? Math.min(1, video.duration * 0.1) : 0
+        try {
+          video.currentTime = seekAt
+        } catch {
+          finish(null)
+        }
+      },
+      { once: true },
+    )
+    video.addEventListener(
+      'seeked',
+      () => {
+        try {
+          const vw = video.videoWidth
+          const vh = video.videoHeight
+          if (!vw || !vh) {
+            finish(null)
+            return
+          }
+          const scale = Math.min(1, MAX_EDGE / Math.max(vw, vh))
+          const canvas = document.createElement('canvas')
+          canvas.width = Math.max(1, Math.round(vw * scale))
+          canvas.height = Math.max(1, Math.round(vh * scale))
+          const ctx = canvas.getContext('2d')
+          if (!ctx) {
+            finish(null)
+            return
+          }
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+          const aspect = vw / vh
+          canvas.toBlob((blob) => finish(blob ? { blob, aspect } : null), 'image/jpeg', 0.78)
+        } catch {
+          finish(null)
+        }
+      },
+      { once: true },
+    )
+    video.addEventListener('error', () => finish(null), { once: true })
+    video.src = videoUrl
+  })
+}
+
+export function resolveVideoThumb(
+  key: string,
+  videoUrl: string,
+  onAspect?: (aspect: number) => void,
+): Promise<string> {
+  const mem = urlCache.get(key)
+  if (mem) return Promise.resolve(mem)
+  const inflight = pending.get(key)
+  if (inflight) return inflight
+
+  const task = (async () => {
+    const cachedBlob = await idbGet(key)
+    if (cachedBlob) return rememberUrl(key, cachedBlob)
+
+    const cardUrl = `/files${THUMB_DIR}/${key}.jpg`
+    try {
+      const cardRes = await fetch(cardUrl, { cache: 'force-cache' })
+      if (cardRes.ok) {
+        const blob = await cardRes.blob()
+        if (blob.size > 0) {
+          void idbPut(key, blob)
+          return rememberUrl(key, blob)
+        }
+      }
+    } catch {
+      // Fall through to frame capture.
+    }
+
+    await acquire()
+    try {
+      const captured = await captureVideoFrame(videoUrl)
+      if (!captured) return ''
+      onAspect?.(captured.aspect)
+      setCachedAspect(key, captured.aspect)
+      void idbPut(key, captured.blob)
+      void (async () => {
+        try {
+          await ensureThumbDir()
+          await fetch(cardUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'image/jpeg' },
+            body: captured.blob,
+          })
+        } catch {
+          // Non-fatal: IndexedDB copy is already saved.
+        }
+      })()
+      return rememberUrl(key, captured.blob)
+    } finally {
+      release()
+      pending.delete(key)
+    }
+  })()
+
+  pending.set(key, task)
+  return task
+}

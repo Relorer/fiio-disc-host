@@ -124,9 +124,6 @@ export function isUsbConnected(): boolean {
   return Boolean(device && (usbState.value === 'connected' || usbState.value === 'sending'))
 }
 
-let nativeFetch: typeof fetch | null = null
-let fetchPatched = false
-
 function decodeChunkedBody(bytes: Uint8Array): Uint8Array {
   const parts: Uint8Array[] = []
   let total = 0
@@ -259,24 +256,18 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
         }),
       ])
     } catch {
+      if (device === d) {
+        device = undefined
+        openReadPath = ''
+        openReadSize = 0
+        usbState.value = 'error'
+      }
+      await d.close().catch(() => {})
       return null
     } finally {
       clearTimeout(timer)
     }
   })
-}
-
-function installFetchInterceptor(): void {
-  if (fetchPatched || typeof window === 'undefined' || typeof window.fetch !== 'function') return
-  fetchPatched = true
-  nativeFetch = window.fetch.bind(window)
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    if (isUsbConnected()) {
-      const viaUsb = await fetchUSB(input, init)
-      if (viaUsb) return viaUsb
-    }
-    return nativeFetch!(input, init)
-  }
 }
 async function status() {
   const response = await fetch('/api/usb', { cache: 'no-store' })
@@ -307,7 +298,6 @@ async function pair(d: DiscDevice) {
     await command(d, 1, 0, 64, new TextEncoder().encode(info.token))
     if (device === d) {
       usbState.value = 'connected'
-      installFetchInterceptor()
     }
   } catch {
     if (device === d) {
@@ -448,6 +438,11 @@ export async function readUSB(path: string, range: string | null = null): Promis
     } catch {
       openReadPath = ''
       openReadSize = 0
+      if (device === d) {
+        device = undefined
+        usbState.value = 'error'
+      }
+      await d.close().catch(() => {})
       return null
     }
   })

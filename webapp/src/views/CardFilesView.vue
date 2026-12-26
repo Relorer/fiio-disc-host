@@ -249,6 +249,19 @@ function fileIcon(entry: Row['entry']): 'album' | 'lyrics' | 'playlist' | 'card'
   if (entry.kind === 'other') return 'card'
   return 'music'
 }
+const cardMeta = computed(() => {
+  const uniquePaths = [
+    ...new Set(tracks.value.flatMap((track) => (track.path ? [track.path] : []))),
+  ]
+  const total = uniquePaths.length
+  if (!total) return t('space_measured', { done: 0, total: 0 })
+  const done = uniquePaths.filter((p) => Boolean(enrichment.files[p])).length
+  return t(enrichment.pending > 0 && done < total ? 'space_measuring' : 'space_measured', {
+    done: Math.min(done, total),
+    total,
+  })
+})
+
 const meta = computed(() => {
   if (status.value !== 'ready') return null
   const parts = [t('folder_entries', { count: rows.value.length })]
@@ -327,7 +340,7 @@ function addHere(): void {
 </script>
 
 <template>
-  <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="connection.mediaServer ? undefined : meta">
+  <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="connection.mediaServer ? cardMeta : meta">
     <CardTabs current="files" :trash="connection.trash" :management="!connection.mediaServer" />
   </ViewHeading>
 

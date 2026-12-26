@@ -12,6 +12,7 @@ import {
   formatUploadBytes,
   formatUploadEta,
   resumeUpload,
+  resumeUploadFromHandles,
   uploadJobs,
   type UploadJob,
 } from '../stores/uploads'
@@ -24,7 +25,8 @@ const activeCount = computed(() => jobs.value.filter((j) => j.status === 'upload
 const resumeInput = ref<HTMLInputElement | null>(null)
 const resumeJobId = ref<string | null>(null)
 
-function triggerResume(jobId: string): void {
+async function triggerResume(jobId: string): Promise<void> {
+  if (await resumeUploadFromHandles(jobId)) return
   resumeJobId.value = jobId
   resumeInput.value?.click()
 }
@@ -130,22 +132,14 @@ function filePercent(job: Pick<UploadJob, 'fileTotalBytes' | 'fileLoadedBytes'>)
           >
             Cancel
           </button>
-          <template v-else-if="job.status === 'interrupted'">
-            <button
-              type="button"
-              class="rounded-full border border-accent/40 bg-accent/10 px-10 py-4 text-caption font-medium text-accent hover:bg-accent/20"
-              @click="triggerResume(job.id)"
-            >
-              Resume
-            </button>
-            <button
-              type="button"
-              class="rounded-full border border-line bg-surface px-10 py-4 text-caption font-medium text-secondary hover:bg-hover hover:text-ink"
-              @click="cancelUpload(job.id)"
-            >
-              Cancel
-            </button>
-          </template>
+          <button
+            v-else-if="job.status === 'interrupted'"
+            type="button"
+            class="rounded-full border border-accent/40 bg-accent/10 px-10 py-4 text-caption font-medium text-accent hover:bg-accent/20"
+            @click="triggerResume(job.id)"
+          >
+            Resume
+          </button>
         </div>
       </div>
 

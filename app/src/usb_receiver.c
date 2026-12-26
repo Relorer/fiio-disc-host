@@ -59,7 +59,7 @@ static int proxy_http(const unsigned char *req, uint32_t req_len, int out) {
     addr.sin_family = AF_INET;
     addr.sin_port = htons(80);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    struct timeval tv = { .tv_sec = 15, .tv_usec = 0 };
+    struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0) {

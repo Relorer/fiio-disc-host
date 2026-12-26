@@ -320,6 +320,44 @@ export async function autoResumeInterruptedUploads(): Promise<void> {
   }
 }
 
+/**
+ * Try resuming an interrupted job from saved FileSystemFileHandles first
+ * (using the Resume button click as the required browser user gesture).
+ * Returns true if handles were resumed, false if the caller should open a file picker.
+ */
+export async function resumeUploadFromHandles(jobId: string): Promise<boolean> {
+  const job = state.jobs.find((j) => j.id === jobId)
+  if (!job || job.status !== 'interrupted') return false
+  const remaining = (job.files ?? []).filter((f) => !f.done)
+  if (!remaining.length) return false
+  const items: UploadItemWithHandle[] = []
+  for (const entry of remaining) {
+    const handle = await loadHandle(job.id, entry.relPath)
+    if (!handle) continue
+    try {
+      const h = handle as FileSystemFileHandle & {
+        queryPermission?: (opts: { mode: string }) => Promise<string>
+        requestPermission?: (opts: { mode: string }) => Promise<string>
+      }
+      let perm = await h.queryPermission?.({ mode: 'read' })
+      if (perm !== undefined && perm !== 'granted' && h.requestPermission) {
+        perm = await h.requestPermission({ mode: 'read' })
+      }
+      if (perm !== undefined && perm !== 'granted') continue
+      const file = await handle.getFile()
+      if (file.size === entry.size) items.push({ relPath: entry.relPath, file, handle })
+    } catch {
+      // Handle invalid or file moved/deleted.
+    }
+  }
+  if (!items.length) return false
+  state.jobs = state.jobs.filter((j) => j.id !== job.id)
+  void deleteJobHandles(job.id)
+  persistJobs()
+  void startUpload(job.targetFolder, items)
+  return true
+}
+
 /** Resume an interrupted job using re-selected files, skipping files already marked done. */
 export async function resumeUpload(jobId: string, pickedFiles: FileList | File[]): Promise<void> {
   const job = state.jobs.find((j) => j.id === jobId)
