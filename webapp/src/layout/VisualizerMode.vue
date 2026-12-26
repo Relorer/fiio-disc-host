@@ -73,9 +73,9 @@ function syncClock(): void {
   cancelAnimationFrame(frame)
   frame = 0
   now.value = performance.now()
-  if (playing.value && synced.value && isPageVisible()) frame = requestAnimationFrame(tick)
+  if (playing.value && hasLyrics.value && isPageVisible()) frame = requestAnimationFrame(tick)
 }
-watch(() => playing.value && synced.value, syncClock, { immediate: true })
+watch(() => playing.value && hasLyrics.value, syncClock, { immediate: true })
 const stopVisibility = onPageVisibilityChange(syncClock)
 
 const position = computed(
@@ -105,13 +105,28 @@ function lineStyle(index: number): { opacity: number; filter?: string } {
 async function scrollToActive(smooth = true): Promise<void> {
   await nextTick()
   const box = lyricsBox.value
-  if (!box || !synced.value || active.value < 0) return
+  if (!box) return
+  if (!synced.value) {
+    if (!durationMs.value || !lines.value.length) return
+    const ratio = Math.max(0, Math.min(1, position.value / durationMs.value))
+    const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight)
+    box.scrollTo({ top: Math.round(maxScroll * ratio), behavior: smooth ? 'smooth' : 'auto' })
+    return
+  }
+  if (active.value < 0) return
   const el = box.querySelector<HTMLElement>(`[data-fs-line="${String(active.value)}"]`)
   if (!el) return
   const target = el.offsetTop - box.clientHeight * 0.32
   box.scrollTo({ top: Math.max(0, target), behavior: smooth ? 'smooth' : 'auto' })
 }
 watch(active, () => void scrollToActive(true))
+// For unsynced lyrics, approximate scroll position smoothly proportional to track progress.
+watch(
+  () => (!synced.value && playing.value ? Math.floor(position.value / 400) : -1),
+  (bucket) => {
+    if (bucket >= 0) void scrollToActive(true)
+  },
+)
 watch([lines, showLyrics], () => void scrollToActive(false))
 
 function onSeekBar(event: MouseEvent): void {
