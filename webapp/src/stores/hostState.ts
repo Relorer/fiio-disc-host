@@ -11,6 +11,7 @@
  *  - Playlists synced across browsers via the player card and exported as
  *    standard UTF-8 .m3u8 files under /Playlists/
  */
+import { uploadUSB } from './usb'
 import { computed, reactive, readonly } from 'vue'
 import { encodeCardPath, fileStem, type Manifest } from '../cardmode/scan'
 
@@ -98,13 +99,14 @@ export const DEFAULT_HOST_SETTINGS: HostMediaSettings = {
   autoSaveOnlineMedia: true,
 }
 
+const initialOverrides: Record<string, TrackMetaOverride> = {}
 const state = reactive({
   loaded: false,
   saving: false,
   settings: { ...DEFAULT_HOST_SETTINGS },
   likes: [] as string[],
   playlists: [] as HostPlaylist[],
-  trackOverrides: {} as Record<string, TrackMetaOverride>,
+  trackOverrides: initialOverrides,
   podcastSubscriptions: [] as PodcastSubscription[],
   updatedAt: 0,
 })
@@ -191,7 +193,7 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
   }
   if (raw.trackOverrides && typeof raw.trackOverrides === 'object') {
     const clean: Record<string, TrackMetaOverride> = {}
-    for (const [k, v] of Object.entries(raw.trackOverrides)) {
+    for (const [k, v] of Object.entries(raw.trackOverrides as Record<string, TrackMetaOverride | null>)) {
       if (v && typeof v === 'object') {
         const entry: TrackMetaOverride = {}
         if (typeof v.title === 'string' && v.title.trim()) entry.title = v.title.trim()
@@ -203,7 +205,7 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
     state.trackOverrides = clean
   }
   if (Array.isArray(raw.podcastSubscriptions)) {
-    state.podcastSubscriptions = raw.podcastSubscriptions
+    state.podcastSubscriptions = (raw.podcastSubscriptions as (PodcastSubscription | null)[])
       .filter((s): s is PodcastSubscription => typeof s?.feedUrl === 'string' && s.feedUrl.trim().length > 0)
       .map((s) => ({
         feedUrl: s.feedUrl.trim(),
@@ -627,9 +629,10 @@ export async function uploadFilesToCard(
     if (dir && dir !== base) await ensureDir(dir)
 
     emit(i, 0, item.file.size, item.file.name)
-    const ok = await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, (loaded) => {
-      emit(i, loaded, item.file.size, item.file.name)
-    })
+    const report = (loaded: number) => emit(i, loaded, item.file.size, item.file.name)
+    const ok =
+      (await uploadUSB(fullPath, item.file, report)) ??
+      (await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, report))
     if (ok) uploaded++
     else failed++
     doneBytes += item.file.size

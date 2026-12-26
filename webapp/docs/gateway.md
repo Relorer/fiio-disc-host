@@ -1,7 +1,7 @@
 # Gateway integration
 
 The app talks only to the DISC service gateway that served it (same origin,
-no CORS, no TLS). The authoritative contract lives in
+no CORS). Disc Host also serves the app over optional HTTPS. After detecting the Host marker, the page reads `GET /api/usb` for availability and device serial. Only the authenticated HTTPS origin receives the USB session token. The public DER certificate is available at `GET /api/usb/certificate.cer` while enabled. The authoritative contract lives in
 [snowsky-disc-server](https://github.com/eudj1n/snowsky-disc-server):
 `openapi.yaml`, `docs/contract/gateway-contract.md` and
 `docs/apps/sd-webroot.md`. This

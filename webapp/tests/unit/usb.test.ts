@@ -1,0 +1,79 @@
+import { expect, it, vi } from 'vitest'
+
+vi.mock('../../src/gateway/address', () => ({ cardTransport: () => ({}) }))
+
+it('uploads aligned USB batches, checks ACKs and does not replay a failed transfer', async () => {
+  const events = new Map<string, (e: unknown) => void>()
+  const blocks: Uint8Array[] = []
+  let fail = false
+  const device = {
+    serialNumber: '123',
+    productName: 'Disc Host USB',
+    configuration: {
+      interfaces: [
+        {
+          interfaceNumber: 0,
+          alternate: {
+            interfaceClass: 255,
+            endpoints: [
+              { endpointNumber: 1, direction: 'out', type: 'bulk' },
+              { endpointNumber: 2, direction: 'in', type: 'bulk' },
+            ],
+          },
+        },
+      ],
+    },
+    open: vi.fn(),
+    close: vi.fn(async () => {}),
+    claimInterface: vi.fn(),
+    transferOut: vi.fn((_ep, bytes: Uint8Array) => {
+      blocks.push(bytes)
+      return { status: 'ok', bytesWritten: bytes.length }
+    }),
+    transferIn: vi.fn(() => {
+      const last = blocks.at(-1)
+      if (!last) throw Error('missing packet')
+      const view = new DataView(last.buffer)
+      const op = view.getUint32(4, true),
+        pos = view.getUint32(8, true),
+        length = view.getUint32(12, true)
+      const end = op === 3 ? pos + length : op === 4 ? pos : 0
+      return { status: 'ok', data: new DataView(new Uint32Array([0x324f4946, fail ? 4 : 0, end, op]).buffer) }
+    }),
+  }
+  vi.stubGlobal('navigator', {
+    usb: {
+      getDevices: () => [device],
+      addEventListener: (name: string, fn: (e: unknown) => void) => events.set(name, fn),
+    },
+  })
+  vi.stubGlobal('fetch', () =>
+    Promise.resolve({
+      ok: true,
+      json: () => ({ enabled: true, serial: '123', token: 'A'.repeat(64) }),
+    }),
+  )
+  vi.stubGlobal('location', { protocol: 'https:' })
+  vi.stubGlobal('window', { isSecureContext: true })
+  try {
+    const { uploadUSB, initUSB, usbState, usbCRC, usbPayload } = await import('../../src/stores/usb')
+    const file = new File([new Uint8Array(usbPayload + 100)], 'Music.flac')
+    expect(await uploadUSB('/Music/a', file, vi.fn())).toBeNull()
+    await initUSB()
+    expect(usbState.value).toBe('connected')
+    expect(~usbCRC(-1, new TextEncoder().encode('123456789')) >>> 0).toBe(0xcbf43926)
+    expect(await uploadUSB('/Music/a', file, vi.fn())).toBe(true)
+    expect(blocks.map((b) => b.byteLength)).toEqual([16384, 16384, 262144, 16384, 16384])
+    fail = true
+    expect(await uploadUSB('/Music/a', file, vi.fn())).toBe(false)
+    expect(await uploadUSB('/Music/a', file, vi.fn())).toBeNull()
+    expect(blocks.length).toBe(6)
+    fail = false
+    events.get('connect')?.({ device })
+    await vi.waitFor(() => expect(usbState.value).toBe('connected'))
+    events.get('disconnect')?.({ device })
+    expect(usbState.value).toBe('ready')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

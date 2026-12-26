@@ -9,7 +9,11 @@
  * removed transports in an existing file are simply ignored.
 
  * Transports (settings drawer): */
-enum { LINK_HTTP = 0, LINK_MDNS, LINK_COUNT };
+enum { LINK_HTTP = 0, LINK_MDNS,
+#ifdef DISC_USB
+       LINK_USB,
+#endif
+       LINK_COUNT };
 
 void link_settings_init(void);
 bool link_settings_enabled(int which);

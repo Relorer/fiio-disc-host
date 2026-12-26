@@ -1,6 +1,21 @@
 /** English interface strings. Keys and wording follow the reference DISC Web
  * locales where the same screen exists. Plurals use Intl.PluralRules categories. */
 export const en = {
+  usb_setup: 'Set up USB transfers on Windows',
+  usb_verify:
+    'Open Disc-Host.cer and compare Details → Thumbprint with SHA-1 under Connections on the player. Stop if they differ.',
+  usb_install:
+    'Install Certificate → Current User → Place all certificates in the following store → Trusted Root Certification Authorities. Confirm only for your own player. Open HTTPS in Chrome or Edge and enter the PIN again if asked. Never bypass a certificate warning.',
+  usb_cert: '1. Download certificate',
+  usb_open: '2. Open HTTPS',
+  usb_later: 'Later',
+  usb_ready: 'Wi-Fi · Plug in the cable for USB imports.',
+  usb_pair: 'Connect USB',
+  usb_error: 'USB failed. Check the last file before retrying. New uploads use Wi-Fi.',
+  usb_unsupported: 'Wi-Fi · Open HTTPS in Chrome or Edge on a PC for USB.',
+  usb_pairing: 'Checking USB…',
+  usb_sending: 'Importing via USB',
+  usb_connected: 'USB connected · Media imports will use the cable',
   document_title: 'DISC — your music',
   document_title_track: '{track} — DISC',
   skip_to_content: 'Skip to content',

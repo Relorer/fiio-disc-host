@@ -82,6 +82,12 @@
 
 ---
 
+## USB и HTTPS
+
+В сборке 0.6.0 для прошивки 2.73 можно включить импорт по кабелю из Chrome
+или Edge через «Соединения → USB + HTTPS». Опция выключена по умолчанию.
+[Настройка доверия в Windows, сверка отпечатка и откат](docs/usb-https.md).
+
 ## Установка
 
 1. Скачайте последний пакет из [GitHub Releases](https://github.com/Relorer/fiio-disc-host/releases) (или соберите скриптами `scripts/wsl_build.ps1` / `scripts/build_v273.sh`, см. [GUIDE.md](GUIDE.md)).

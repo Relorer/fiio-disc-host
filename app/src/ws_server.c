@@ -5,6 +5,7 @@
  * this is a media server, not a controllable player, so there is no
  * owner slot and nothing to pair. */
 #include "ws_server.h"
+#include "secure_usb.h"
 
 #include <errno.h>
 #include <stdbool.h>
@@ -145,7 +146,7 @@ static int read_exact(int fd, void *buffer, size_t len)
 {
     unsigned char *p = buffer;
     while (len) {
-        ssize_t got = recv(fd, p, len, 0);
+        ssize_t got = host_recv(fd, p, len, 0);
         if (got == 0)
             return -1; /* peer closed */
         if (got < 0) {
@@ -163,7 +164,7 @@ static int write_all(int fd, const void *buffer, size_t len)
 {
     const unsigned char *p = buffer;
     while (len) {
-        ssize_t sent = send(fd, p, len, 0);
+        ssize_t sent = host_send(fd, p, len, 0);
         if (sent < 0) {
             if (errno == EINTR)
                 continue;

@@ -1,5 +1,7 @@
 # Plan
 
+- [x] Optional Disc Host USB imports over an HTTPS origin. Protocol and setup tests in `tests/unit/usb.test.ts` and `tests/e2e/usb.spec.ts`. On-device validation of the integrated build is pending.
+
 Canonical plan for the player UI. `[x]` means implemented and verified within
 the stated scope; each completed item names its evidence. The base
 implementation ports DISC Web's interface and experience

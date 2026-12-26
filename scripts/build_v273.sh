@@ -68,8 +68,8 @@ fi
 make -j "${BUILD_JOBS:-4}" package SDK_ROOT="$sdk" CC="$n8/bin/cc" CXX="$n8/bin/cxx" \
     WEBAPP_DIST="$workspace/webapp/dist" \
     LVGL_LIB="$n8/lvgl/liblvgl.a" FREETYPE_LIB="$n8/freetype/.libs/libfreetype.a" \
-    EXTRA_CPPFLAGS="-DUPDATES_HAVE_CURL -I$deps/target/usr/include/mipsel-linux-gnu -I$deps/target/usr/include" \
-    EXTRA_LDLIBS="-Wl,-rpath-link,$fw/lib -Wl,-rpath-link,$fw/usr/lib $fw/usr/lib/libcurl.so.4 $fw/usr/lib/libexpat.so.1 $fw/usr/lib/libstdc++.so.6 $fw/lib/libgcc_s.so.1 $fw/lib/libc.so.6 $fw/lib/libm.so.6 $fw/lib/libpthread.so.0 $fw/lib/libdl.so.2"
+    EXTRA_CPPFLAGS="-DUPDATES_HAVE_CURL -DDISC_USB -I$deps/target/usr/include/mipsel-linux-gnu -I$deps/target/usr/include" \
+    EXTRA_LDLIBS="-Wl,-rpath-link,$fw/lib -Wl,-rpath-link,$fw/usr/lib $fw/usr/lib/libcurl.so.4 $fw/usr/lib/libssl.so.1.1 $fw/usr/lib/libcrypto.so.1.1 $fw/usr/lib/libexpat.so.1 $fw/usr/lib/libstdc++.so.6 $fw/lib/libgcc_s.so.1 $fw/lib/libc.so.6 $fw/lib/libm.so.6 $fw/lib/libpthread.so.0 $fw/lib/libdl.so.2"
 
 pkg="$app/build/tfcard/apps/fiio-disc-host"
 mkdir -p "$pkg/licenses"

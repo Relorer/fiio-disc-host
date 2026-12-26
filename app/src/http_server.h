@@ -12,12 +12,13 @@
  *
  * http_server_start() binds 0.0.0.0:port and returns NULL with a message
  * in error when the port cannot be used. The server runs on background
- * threads; http_server_stop() only joins the accept loop (in-flight
- * transfers finish or time out on their own). */
+ * threads; http_server_stop() joins the accept loop and wakes workers.
+ * The last detached worker releases the server. */
 
 typedef struct http_server http_server;
 
 http_server *http_server_start(const char *root, int port, char *error, size_t error_size);
+http_server *http_server_start_secure(const char *root);
 void http_server_stop(http_server *server);
 
 #endif

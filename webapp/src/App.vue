@@ -7,6 +7,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { t } from './i18n'
 import AppPlayerBar from './layout/AppPlayerBar.vue'
+import UsbSetup from './layout/UsbSetup.vue'
 import AppSidebar from './layout/AppSidebar.vue'
 import SidebarToggle from './layout/SidebarToggle.vue'
 import AppToast from './layout/AppToast.vue'
@@ -187,6 +188,7 @@ watchEffect(() => {
           <div class="h-full bg-accent transition-[width] duration-200" :style="{ width: `${scanPercent}%` }" />
         </div>
       </div>
+      <UsbSetup />
       <RouterView />
     </main>
   </div>

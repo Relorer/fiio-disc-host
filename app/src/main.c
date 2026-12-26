@@ -1,6 +1,7 @@
 #include "app.h"
 #include "key_input.h"
 #include "link_settings.h"
+#include "secure_usb.h"
 #include "mdns.h"
 #include "net_info.h"
 #include "power_manager.h"
@@ -126,6 +127,9 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
     updates_backend_boot();
     servers_configure(link_settings_enabled(LINK_HTTP));
     servers_start(root, http_port);
+#ifdef DISC_USB
+    secure_usb_enable(link_settings_enabled(LINK_USB) && link_settings_enabled(LINK_HTTP));
+#endif
     /* Announce the HTTP service on the LAN (Bonjour/mDNS). The responder
      * always registers its callbacks so the settings drawer can switch it
      * back on; when the user keeps it off it is stopped again right away. */
@@ -252,6 +256,9 @@ cleanup:
     key_input_close();
     ui_destroy();
     mdns_stop();
+#ifdef DISC_USB
+    secure_usb_enable(false);
+#endif
     servers_stop();
     evdev_close();
     fbdev_exit();
@@ -265,6 +272,13 @@ cleanup:
 
 int main(int argc, char **argv)
 {
+#ifdef DISC_USB
+    if (argc == 2 && !strcmp(argv[1], "--usb-receiver")) {
+        char token[65] = {0};
+        if (read(STDIN_FILENO, token, 64) != 64) return 1;
+        return usb_receiver(token);
+    }
+#endif
     static const struct option options[] = {
         {"touch", required_argument, NULL, 't'},
         {"root", required_argument, NULL, 'r'},

@@ -1,6 +1,21 @@
 import type { Messages } from './en'
 
 export const ru: Messages = {
+  usb_setup: 'Передача по USB в Windows',
+  usb_verify:
+    'Откройте Disc-Host.cer. Сверьте «Состав → Отпечаток» с SHA-1 в разделе «Соединения» на плеере. Если они отличаются, отмените установку.',
+  usb_install:
+    'Установить сертификат → Текущий пользователь → Поместить все сертификаты в следующее хранилище → Доверенные корневые центры сертификации. Подтверждайте только для своего плеера. Откройте HTTPS в Chrome или Edge, при запросе снова введите PIN. Не игнорируйте предупреждения о сертификате.',
+  usb_cert: '1. Скачать сертификат',
+  usb_open: '2. Открыть HTTPS',
+  usb_later: 'Позже',
+  usb_ready: 'Wi-Fi · Для импорта по USB подключите кабель.',
+  usb_pair: 'Подключить USB',
+  usb_error: 'Ошибка USB. Проверьте последний файл перед повтором. Новые загрузки идут по Wi-Fi.',
+  usb_unsupported: 'Wi-Fi · Для USB откройте HTTPS в Chrome или Edge на ПК.',
+  usb_pairing: 'Проверяем USB…',
+  usb_sending: 'Импорт по USB',
+  usb_connected: 'USB подключён · Импорт медиа по кабелю',
   document_title: 'DISC — ваша музыка',
   document_title_track: '{track} — DISC',
   skip_to_content: 'К содержимому',

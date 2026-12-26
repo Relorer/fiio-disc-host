@@ -1,0 +1,52 @@
+/* Native smoke test. Run in an empty private directory, never against a card. */
+#include <assert.h>
+#define DEVICE_PEM "./test.pem"
+#define CARD "./card"
+#include "secure_usb.c"
+#include "usb_receiver.c"
+
+int main(void)
+{
+    assert(init_tls());
+    assert(der_size > 0 && der_size < (int)sizeof(der));
+    FILE *f = fopen("test.cer", "wb");
+    assert(f && fwrite(der,1,der_size,f)==(size_t)der_size);
+    assert(!fclose(f));
+    char saved[sizeof(fingerprint)];
+    strcpy(saved,fingerprint);
+    SSL_CTX_free(context);
+    context = NULL;
+    assert(init_tls() && !strcmp(saved,fingerprint));
+    SSL_CTX_free(context);
+    assert(!mkdir(CARD,0700));
+    secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    pkt.magic = MAGIC;
+    pkt.op = 2;
+    assert(process()==6);
+    pkt.op = 1;
+    pkt.n = 64;
+    assert(process()==6);
+    memcpy(pkt.data,secret,64);
+    assert(!process());
+    pkt.op = 2;
+    pkt.offset = 9;
+    strcpy((char *)pkt.data,"/../escape");
+    pkt.n = strlen((char *)pkt.data);
+    assert(process()==2);
+    strcpy((char *)pkt.data,"/song.flac");
+    pkt.n = strlen((char *)pkt.data);
+    assert(!process());
+    init_crc();
+    pkt.op = 3;
+    pkt.offset = 0;
+    pkt.n = 9;
+    memcpy(pkt.data,"123456789",9);
+    assert(!process());
+    pkt.op = 4;
+    pkt.offset = 9;
+    pkt.n = 123;
+    assert(process()==5 && access(CARD "/song.flac",F_OK)!=0);
+    pkt.n = 0xcbf43926u;
+    assert(!process() && !access(CARD "/song.flac",F_OK));
+    return 0;
+}

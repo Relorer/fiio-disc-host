@@ -63,6 +63,7 @@ LDFLAGS += -Wl,-e,disc_entry -Wl,--dynamic-linker=$(DYNAMIC_LINKER) -Wl,--disabl
 LDLIBS += -lgcc_s -lc -lm -lpthread -ldl
 LDLIBS += -Wl,-rpath-link,$(SDK_SYSROOT)/lib -Wl,-rpath-link,$(SDK_ROOT)/lib
 
+.DEFAULT_GOAL := all
 APP := fiio-disc-host
 TARGET := build/$(APP)
 PACKAGE_DIR := build/tfcard/apps/$(APP)
@@ -74,6 +75,15 @@ OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_s
            build/pathutil.o build/web_bundle.o \
            build/qr.o build/key_input.o build/screen_control.o build/status_bar.o \
            build/text_keyboard.o build/radio_ui.o build/fbdev.o build/evdev.o
+
+ifneq (,$(findstring -DDISC_USB,$(EXTRA_CPPFLAGS)))
+OBJECTS += build/secure_usb.o build/usb_receiver.o
+CPPFLAGS += -Ibuild
+build/secure_usb.o: build/usb_launch.inc
+build/usb_launch.inc: src/usb_launch.sh | build
+	sh -n $<
+	python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < $< > $@
+endif
 
 DISC_HW_LIB := $(DISC_HW)/lib/libdisc_hw.so.1
 # Firmware 2.73 needs the NaN2008 builds of the static libraries; the plain

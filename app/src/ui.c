@@ -7,6 +7,7 @@
 
 #include "app.h"
 #include "link_settings.h"
+#include "secure_usb.h"
 #include "localization.h"
 #include "mdns.h"
 #include "net_info.h"
@@ -866,6 +867,10 @@ static const char *link_setting_text(int which)
     switch (which) {
     case LINK_HTTP:
         return T(HTTP_SERVER);
+#ifdef DISC_USB
+    case LINK_USB:
+        return "USB + HTTPS";
+#endif
     default:
         return T(LAN_DISCOVERY);
     }
@@ -899,8 +904,15 @@ static void update_drawer_mdns(void)
     lv_obj_center(drawer_mdns_canvas);
 }
 
+#ifdef DISC_USB
+static lv_obj_t *cert_label;
+#endif
 static void update_drawer_links(void)
 {
+#ifdef DISC_USB
+    if (cert_label)
+        lv_label_set_text(cert_label, link_settings_enabled(LINK_USB) ? secure_usb_display() : "");
+#endif
     servers_status servers;
     servers_get_status(&servers);
     for (int i = 0; i < LINK_COUNT; ++i) {
@@ -915,6 +927,10 @@ static void update_drawer_links(void)
             if (i == LINK_HTTP)
                 snprintf(desc, sizeof(desc), T(HTTP_SERVER_DESC),
                          servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT);
+#ifdef DISC_USB
+            else if (i == LINK_USB)
+                snprintf(desc, sizeof(desc), "%s", on ? "https://fiio-host.local" : "OFF");
+#endif
             else
                 snprintf(desc, sizeof(desc), "%s", T(LAN_DISCOVERY_DESC));
             lv_label_set_text(drawer_link_desc[i], desc);
@@ -1172,6 +1188,12 @@ static void drawer_link_clicked(lv_event_t *e)
     switch (which) {
     case LINK_HTTP:
         servers_set_http_enabled(on);
+#ifdef DISC_USB
+        secure_usb_enable(on && link_settings_enabled(LINK_USB));
+        break;
+    case LINK_USB:
+        secure_usb_enable(on && link_settings_enabled(LINK_HTTP));
+#endif
         break;
     default:
         mdns_set_enabled(on);
@@ -1362,8 +1384,7 @@ static void build_drawer(void)
     lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_links_view = drawer_view_container(drawer_panel);
-    /* One server card; LAN discovery lives on the vertical badge at the
-     * right edge, so the whole list fits one screen with room to spare. */
+    /* Reserve the right gutter for the vertical LAN discovery badge. */
     int card_y = 64;
     for (int i = 0; i < LINK_COUNT; ++i) {
         if (i == LINK_MDNS)
@@ -1371,6 +1392,15 @@ static void build_drawer(void)
         drawer_link_card_obj[i] = drawer_link_card(drawer_links_view, card_y, i);
         card_y += 54;
     }
+#ifdef DISC_USB
+    cert_label = lv_label_create(drawer_links_view);
+    lv_obj_set_style_text_font(cert_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(cert_label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_set_style_text_align(cert_label,LV_TEXT_ALIGN_CENTER,0);
+    lv_obj_set_width(cert_label,240);
+    lv_obj_set_pos(cert_label,60,card_y);
+    lv_label_set_text(cert_label,"");
+#endif
     drawer_mdns_btn = lv_btn_create(drawer_links_view);
     lv_obj_set_style_radius(drawer_mdns_btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(drawer_mdns_btn, 0, 0);

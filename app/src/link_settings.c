@@ -16,7 +16,11 @@
 #define LINK_SETTINGS_FILE APP_DATA_ROOT "/link_settings"
 #define PIN_MAX 64
 
-static const char *keys[LINK_COUNT] = {"http", "mdns"};
+static const char *keys[LINK_COUNT] = {"http", "mdns"
+#ifdef DISC_USB
+    , "usb_https"
+#endif
+};
 static bool enabled[LINK_COUNT] = {true, true};
 static char secret[PIN_MAX + 1] = "0000";
 static bool secret_required = true;

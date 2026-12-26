@@ -1,4 +1,5 @@
 #include "http_server.h"
+#include "secure_usb.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -47,8 +48,10 @@
 
 struct http_server {
     int listen_fd;
+    bool secure, released;
+    int clients[HTTP_MAX_WORKERS];
     int wake_pipe[2];
-    volatile bool stopping;
+    _Atomic bool stopping;
     pthread_t accept_thread;
     pthread_mutex_t lock;
     int workers;
@@ -110,7 +113,7 @@ static long send_all(int fd, const void *data, size_t length)
     const char *cursor = (const char *)data;
     size_t remaining = length;
     while (remaining) {
-        ssize_t sent = send(fd, cursor, remaining, MSG_NOSIGNAL);
+        ssize_t sent = host_send(fd, cursor, remaining, MSG_NOSIGNAL);
         if (sent <= 0) {
             if (sent < 0 && errno == EINTR)
                 continue;
@@ -1427,8 +1430,8 @@ static bool send_file_range(int fd, int file, off_t start, long long length,
     uint64_t sent_total = 0;
 
 #ifndef _WIN32
-    /* Zero-copy sendfile() on Linux; falls back cleanly to read/send. */
-    while (remaining > 0) {
+    /* TLS must pass every byte through SSL_write. */
+    while (!tls_active() && remaining > 0) {
         size_t want = remaining > HTTP_COPY_SIZE ? HTTP_COPY_SIZE : (size_t)remaining;
         ssize_t sent = sendfile(fd, file, &offset, want);
         if (sent > 0) {
@@ -1708,7 +1711,7 @@ static bool handle_put(int fd, const char *full_path, long long body_length,
             consumed += take;
             got = (ssize_t)take;
         } else {
-            got = recv(fd, chunk, want, 0);
+            got = host_recv(fd, chunk, want, 0);
             if (got < 0) {
                 if (errno == EINTR)
                     continue;
@@ -1911,7 +1914,7 @@ static bool handle_stock_db_toggle(int fd, long long body_length, const char *bu
     if (consumed_body)
         *consumed_body = take;
     while (got_total < (size_t)body_length) {
-        ssize_t n = recv(fd, body + got_total, (size_t)body_length - got_total, 0);
+        ssize_t n = host_recv(fd, body + got_total, (size_t)body_length - got_total, 0);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
@@ -2006,7 +2009,7 @@ static bool handle_podcast_download(int fd, const char *root, long long body_len
     if (consumed_body)
         *consumed_body = take;
     while (got_total < (size_t)body_length) {
-        ssize_t n = recv(fd, body + got_total, (size_t)body_length - got_total, 0);
+        ssize_t n = host_recv(fd, body + got_total, (size_t)body_length - got_total, 0);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
@@ -2184,6 +2187,21 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return false;
     }
 
+#ifdef DISC_USB
+    if (strcmp(vpath, "/api/usb/certificate.cer") == 0 && !strcmp(method, "GET")) {
+        const unsigned char *cert;
+        int n = secure_usb_cert(&cert);
+        if (!n) {
+            send_simple_conn(fd, 404, "Not Found", "USB disabled", false);
+            return false;
+        }
+        send_status_conn(fd, 200, "OK", "application/pkix-cert", n,
+                         "Content-Disposition: attachment; filename=\"Disc-Host.cer\"\r\n"
+                         "Cache-Control: no-store\r\n", false);
+        send_all(fd, cert, n);
+        return false;
+    }
+#endif
     /* With an access password set, every request needs HTTP Basic auth. */
     if (access_required()) {
         char authorization[256] = {0};
@@ -2195,6 +2213,13 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         }
     }
 
+#ifdef DISC_USB
+    if (!strcmp(vpath, "/api/usb") && !strcmp(method, "GET")) {
+        char status[160];
+        secure_usb_status(status, sizeof(status), tls_active());
+        return send_json_buf(fd, 200, "OK", status, false, keep_alive);
+    }
+#endif
     if (strcmp(vpath, "/__zip") == 0) {
         if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
             handle_zip(fd, root, query, strcmp(method, "HEAD") == 0);
@@ -2601,7 +2626,7 @@ static void handle_connection(struct http_server *server, int fd, const char *ro
         char *body_start = used > 0 ? strstr(headers, "\r\n\r\n") : NULL;
         bool complete = body_start != NULL;
         while (!complete && used + 1 < HTTP_HEADER_LIMIT) {
-            ssize_t got = recv(fd, headers + used, HTTP_HEADER_LIMIT - used, 0);
+            ssize_t got = host_recv(fd, headers + used, HTTP_HEADER_LIMIT - used, 0);
             if (got < 0) {
                 if (errno == EINTR)
                     continue;
@@ -2670,12 +2695,28 @@ static void *worker_thread(void *argument)
 {
     worker_arg *arg = (worker_arg *)argument;
     struct http_server *server = arg->server;
+#ifdef DISC_USB
+    set_timeouts_sec(arg->fd, 8, 8);
+    if (!server->secure || tls_accept_client(arg->fd))
+        handle_connection(server, arg->fd, server->root);
+    tls_finish();
+#else
     handle_connection(server, arg->fd, server->root);
+#endif
+    pthread_mutex_lock(&server->lock);
+    for (int i=0; i<server->workers; ++i)
+        if (server->clients[i] == arg->fd) {
+            server->clients[i] = server->clients[--server->workers];
+            break;
+        }
+    bool last = server->released && !server->workers;
+    pthread_mutex_unlock(&server->lock);
     close(arg->fd);
     free(arg);
-    pthread_mutex_lock(&server->lock);
-    --server->workers;
-    pthread_mutex_unlock(&server->lock);
+    if (last) {
+        pthread_mutex_destroy(&server->lock);
+        free(server);
+    }
     return NULL;
 }
 
@@ -2709,7 +2750,7 @@ static void *accept_thread(void *argument)
             break;
         if (!(fds[0].revents & POLLIN))
             continue;
-        int fd = accept(server->listen_fd, NULL, NULL);
+        int fd = accept4(server->listen_fd, NULL, NULL, SOCK_CLOEXEC);
         if (fd < 0) {
             if (errno == EINTR || errno == EAGAIN)
                 continue;
@@ -2718,10 +2759,10 @@ static void *accept_thread(void *argument)
         pthread_mutex_lock(&server->lock);
         bool overloaded = server->workers >= HTTP_MAX_WORKERS;
         if (!overloaded)
-            ++server->workers;
+            server->clients[server->workers++] = fd;
         pthread_mutex_unlock(&server->lock);
         if (overloaded) {
-            send_simple(fd, 503, "Service Unavailable", "Too many transfers, try again.");
+            if (!server->secure) send_simple(fd, 503, "Service Unavailable", "Too many transfers, try again.");
             close(fd);
             continue;
         }
@@ -2746,7 +2787,7 @@ static void *accept_thread(void *argument)
             --server->workers;
             pthread_mutex_unlock(&server->lock);
             free(arg);
-            send_simple(fd, 500, "Internal Server Error", "Cannot start a worker.");
+            if (!server->secure) send_simple(fd, 500, "Internal Server Error", "Cannot start a worker.");
             close(fd);
             continue;
         }
@@ -2755,7 +2796,7 @@ static void *accept_thread(void *argument)
     return NULL;
 }
 
-http_server *http_server_start(const char *root, int port, char *error, size_t error_size)
+static http_server *start_listener(const char *root, int port, char *error, size_t error_size, bool secure)
 {
     if (error && error_size)
         error[0] = '\0';
@@ -2802,6 +2843,7 @@ http_server *http_server_start(const char *root, int port, char *error, size_t e
         close(fd);
         return NULL;
     }
+    server->secure = secure;
     server->listen_fd = fd;
     server->wake_pipe[0] = -1;
     server->wake_pipe[1] = -1;
@@ -2827,6 +2869,18 @@ http_server *http_server_start(const char *root, int port, char *error, size_t e
     return server;
 }
 
+http_server *http_server_start(const char *root, int port, char *error, size_t error_size)
+{
+    return start_listener(root, port, error, error_size, false);
+}
+
+#ifdef DISC_USB
+http_server *http_server_start_secure(const char *root)
+{
+    return start_listener(root, 443, NULL, 0, true);
+}
+#endif
+
 void http_server_stop(http_server *server)
 {
     if (!server)
@@ -2844,6 +2898,14 @@ void http_server_stop(http_server *server)
         close(server->wake_pipe[0]);
     if (server->wake_pipe[1] >= 0)
         close(server->wake_pipe[1]);
-    pthread_mutex_destroy(&server->lock);
-    free(server);
+    pthread_mutex_lock(&server->lock);
+    server->released = true;
+    bool last = !server->workers;
+    for (int i=0; i<server->workers; ++i)
+        shutdown(server->clients[i], SHUT_RDWR);
+    pthread_mutex_unlock(&server->lock);
+    if (last) {
+        pthread_mutex_destroy(&server->lock);
+        free(server);
+    }
 }
