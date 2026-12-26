@@ -815,7 +815,7 @@ static void mode_pill_clicked(lv_event_t *e)
     servers_cycle_mode(1);
     update_mode_pill();
     update_link_label();
-    update_qr();
+    update_connection();
 }
 
 static void update_speed(void)
