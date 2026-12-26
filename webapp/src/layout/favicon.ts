@@ -22,9 +22,7 @@ export function faviconFor(
   const card = cardTransport()
   if (card) {
     const url = card.coverUrl(track.path)
-    // Browser fetches <link rel="icon"> directly (bypassing cardTransport);
-    // only use real same-origin file URLs, otherwise keep the default favicon.
-    return url && !url.startsWith('blob:') ? { href: url, type: cover.type } : own
+    return url ? { href: url, type: cover.type } : own
   }
   return { href: coverUrl(track.path), type: cover.type }
 }

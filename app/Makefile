@@ -151,6 +151,12 @@ $(TARGET): $(STARTUP_OBJECTS) $(OBJECTS) $(LIBS) Makefile
 build/usb_receiver.o: src/usb_receiver.c | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
+build/manifest_cache.o: src/manifest_cache.c | build
+	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
+
+build/http_server.o: src/http_server.c | build
+	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
+
 build/%.o: src/%.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -c $< -o $@
 
