@@ -21,7 +21,7 @@ import { adoptPlayerLanguage } from '../i18n'
 import { cacheGet, cacheSet } from '../lib/idb'
 import { http } from './connection'
 import { albumCoverState, enrichment, wantDurations } from './enrichment'
-import { isPodcastTrack } from './hostState'
+import { hostState, isPodcastTrack } from './hostState'
 
 /** Same bound as the reference Library synchronization. */
 export const MAX_TRACKS = 10_000
@@ -65,18 +65,29 @@ const state = reactive<LibraryModel>({
 })
 export const library = readonly(state)
 
-/** Durations the database lacks, filled from listening observations or bitrate/size (not for CUE tracks). */
+/** Apply saved metadata overrides (artist/album) and fill missing durations. */
 function enriched(tracks: readonly LibraryTrack[]): LibraryTrack[] {
+  const overrides = hostState.trackOverrides
   return tracks.map((track) => {
-    if (track.durationMs !== null || !track.path || track.cue) return track
-    const observed = enrichment.durations[track.path]
-    if (observed) return { ...track, durationMs: observed }
-    const facts = enrichment.files[track.path]
-    const bitRate = facts?.bitRate ?? enrichment.qualities[track.path]?.bitRate
-    if (facts && facts.bytes > 0 && bitRate && bitRate > 0) {
-      return { ...track, durationMs: Math.round((facts.bytes * 8 * 1000) / bitRate) }
+    let next = track
+    const ov = track.path ? overrides[track.path] : undefined
+    if (ov) {
+      next = {
+        ...next,
+        ...(ov.title ? { title: ov.title } : {}),
+        ...(ov.artist !== undefined ? { artist: ov.artist || null } : {}),
+        ...(ov.album !== undefined ? { album: ov.album || null } : {}),
+      }
     }
-    return track
+    if (next.durationMs !== null || !next.path || next.cue) return next
+    const observed = enrichment.durations[next.path]
+    if (observed) return { ...next, durationMs: observed }
+    const facts = enrichment.files[next.path]
+    const bitRate = facts?.bitRate ?? enrichment.qualities[next.path]?.bitRate
+    if (facts && facts.bytes > 0 && bitRate && bitRate > 0) {
+      return { ...next, durationMs: Math.round((facts.bytes * 8 * 1000) / bitRate) }
+    }
+    return next
   })
 }
 export const allTracks = computed(() => enriched(state.tracks))

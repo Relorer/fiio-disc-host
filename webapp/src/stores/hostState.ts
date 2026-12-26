@@ -33,11 +33,18 @@ export interface HostPlaylist {
   updatedAt: number
 }
 
+export interface TrackMetaOverride {
+  title?: string
+  artist?: string
+  album?: string
+}
+
 interface HostStatePayload {
   version: number
   settings: HostMediaSettings
   likes: string[]
   playlists: HostPlaylist[]
+  trackOverrides?: Record<string, TrackMetaOverride>
   updatedAt: number
 }
 
@@ -88,6 +95,7 @@ const state = reactive({
   settings: { ...DEFAULT_HOST_SETTINGS },
   likes: [] as string[],
   playlists: [] as HostPlaylist[],
+  trackOverrides: {} as Record<string, TrackMetaOverride>,
   updatedAt: 0,
 })
 
@@ -123,6 +131,7 @@ function payload(): HostStatePayload {
     },
     likes: [...state.likes],
     playlists: state.playlists.map((p) => ({ ...p, paths: [...p.paths] })),
+    trackOverrides: { ...state.trackOverrides },
     updatedAt: state.updatedAt,
   }
 }
@@ -168,6 +177,19 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
         paths: Array.isArray(p.paths) ? p.paths.filter((x): x is string => typeof x === 'string') : [],
         updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
       }))
+  }
+  if (raw.trackOverrides && typeof raw.trackOverrides === 'object') {
+    const clean: Record<string, TrackMetaOverride> = {}
+    for (const [k, v] of Object.entries(raw.trackOverrides)) {
+      if (v && typeof v === 'object') {
+        const entry: TrackMetaOverride = {}
+        if (typeof v.title === 'string' && v.title.trim()) entry.title = v.title.trim()
+        if (typeof v.artist === 'string') entry.artist = v.artist.trim()
+        if (typeof v.album === 'string') entry.album = v.album.trim()
+        if (Object.keys(entry).length) clean[k] = entry
+      }
+    }
+    state.trackOverrides = clean
   }
   if (typeof raw.updatedAt === 'number') state.updatedAt = raw.updatedAt
 }
@@ -284,6 +306,19 @@ export async function saveHostState(): Promise<boolean> {
   } finally {
     state.saving = false
   }
+}
+
+export async function setTrackMetaOverride(
+  path: string,
+  patch: TrackMetaOverride,
+): Promise<void> {
+  if (!path) return
+  const next: TrackMetaOverride = { ...state.trackOverrides[path] }
+  if (patch.artist !== undefined) next.artist = patch.artist.trim()
+  if (patch.album !== undefined) next.album = patch.album.trim()
+  if (patch.title !== undefined && patch.title.trim()) next.title = patch.title.trim()
+  state.trackOverrides[path] = next
+  await saveHostState()
 }
 
 export async function updateHostSettings(patch: Partial<HostMediaSettings>): Promise<void> {

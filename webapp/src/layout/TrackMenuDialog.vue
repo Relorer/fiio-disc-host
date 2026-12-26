@@ -19,6 +19,7 @@ import {
   isDisliked as isHostDisliked,
   saveCoverSidecar,
   saveLyricsSidecar,
+  setTrackMetaOverride,
   toggleDislike as toggleHostDislike,
 } from '../stores/hostState'
 import { library, loadCollection, trackByPath } from '../stores/library'
@@ -35,6 +36,9 @@ const dialog = ref<HTMLDialogElement | null>(null)
 const coverInput = ref<HTMLInputElement | null>(null)
 const lyricsInput = ref<HTMLInputElement | null>(null)
 const pendingTarget = ref<{ path: string; title: string; artist: string | null; album: string | null } | null>(null)
+const editingMeta = ref(false)
+const editArtist = ref('')
+const editAlbum = ref('')
 const menu = computed(() => ui.trackMenu)
 /**
  * The row's file is on the card. A favorite or playlist entry whose file was deleted stays
@@ -72,6 +76,12 @@ const items = computed<{ id: string; icon: IconName; label: string; enabled: boo
           id: 'host-dislike',
           icon: 'ban' as const,
           label: isHostDisliked(menu.value.track.path) ? 'Remove from Disliked' : 'Dislike',
+          enabled: true,
+        },
+        {
+          id: 'edit-meta',
+          icon: 'artist' as const,
+          label: 'Edit artist / album',
           enabled: true,
         },
         {
@@ -189,8 +199,26 @@ async function onLyricsFile(event: Event): Promise<void> {
   }
 }
 
+async function saveMetaEdit(): Promise<void> {
+  const current = menu.value
+  if (!current?.track.path) return
+  await setTrackMetaOverride(current.track.path, {
+    artist: editArtist.value,
+    album: editAlbum.value,
+  })
+  editingMeta.value = false
+  closeTrackMenu()
+}
+
 async function choose(id: string): Promise<void> {
   const current = menu.value
+  if (id === 'edit-meta' && current?.track.path) {
+    editArtist.value = current.track.artist ?? ''
+    editAlbum.value = current.track.album ?? ''
+    editingMeta.value = true
+    return
+  }
+  editingMeta.value = false
   closeTrackMenu()
   if (!current) return
   if (id === 'play' && current.play) await playFrom(current.play)
@@ -272,7 +300,10 @@ onMounted(() => {
     if (menu.value) closeTrackMenu()
   })
 })
-watch(menu, (value) => void sync(value !== null))
+watch(menu, (value) => {
+  if (!value) editingMeta.value = false
+  void sync(value !== null)
+})
 onBeforeUnmount(() => cleanup())
 </script>
 
@@ -297,7 +328,40 @@ onBeforeUnmount(() => cleanup())
         </span>
         <UiIconButton icon="close" :label="t('close')" @click="closeTrackMenu" />
       </div>
-      <div role="menu" :aria-label="t('track_actions')">
+      <form v-if="editingMeta" class="grid gap-10 px-4 py-6" @submit.prevent="saveMetaEdit">
+        <label class="grid gap-4 text-caption text-muted">
+          <span>Artist</span>
+          <input
+            v-model="editArtist"
+            type="text"
+            class="w-full rounded-8 border border-line bg-surface px-10 py-7 text-body text-ink"
+          />
+        </label>
+        <label class="grid gap-4 text-caption text-muted">
+          <span>Album</span>
+          <input
+            v-model="editAlbum"
+            type="text"
+            class="w-full rounded-8 border border-line bg-surface px-10 py-7 text-body text-ink"
+          />
+        </label>
+        <div class="mt-4 flex justify-end gap-8">
+          <button
+            type="button"
+            class="rounded-8 border border-line bg-surface px-12 py-6 text-footnote text-ink hover:bg-hover"
+            @click="editingMeta = false"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            class="rounded-8 bg-accent px-14 py-6 text-footnote font-semibold text-white hover:opacity-90"
+          >
+            Save
+          </button>
+        </div>
+      </form>
+      <div v-else role="menu" :aria-label="t('track_actions')">
         <input ref="coverInput" type="file" accept="image/*" class="hidden" @change="onCoverFile" />
         <input ref="lyricsInput" type="file" accept=".lrc,.txt,text/plain" class="hidden" @change="onLyricsFile" />
         <template v-for="item in items" :key="item.id">
