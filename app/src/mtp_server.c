@@ -499,13 +499,13 @@ static const struct mtp_fs_descs descriptors = {
     .os_head = {
         .interface = 0,
         .dwLength = sizeof(struct usb_os_desc_header) + sizeof(struct usb_ext_compat_desc),
-        .bcdVersion = 0x0100,
-        .wIndex = 4, /* Extended Compat ID */
+        .bcdVersion = 1, /* Linux 4.4 FunctionFS expects bcdVersion=1 (not 0x0100) */
+        .wIndex = 4,     /* Extended Compat ID */
         .bCount = 1,
     },
     .os_compat = {
         .bFirstInterfaceNumber = 0,
-        .Reserved1 = 1,
+        .Reserved1 = 0,  /* Linux 4.4 expects 0; fallback retries with 1 below */
         .CompatibleID = {'M', 'T', 'P', 0, 0, 0, 0, 0},
         .SubCompatibleID = {0},
     },
@@ -949,9 +949,14 @@ int usb_mtp_receiver(const char *work_dir)
     int ep0 = open(ep0_path, O_RDWR);
     if (ep0 < 0) { perror("mtp ep0"); return 1; }
     if (write(ep0, &descriptors, sizeof(descriptors)) != (ssize_t)sizeof(descriptors)) {
-        perror("mtp desc");
-        close(ep0);
-        return 1;
+        /* Some vendor kernels backported the Reserved1=1 check. */
+        struct mtp_fs_descs alt = descriptors;
+        alt.os_compat.Reserved1 = 1;
+        if (write(ep0, &alt, sizeof(alt)) != (ssize_t)sizeof(alt)) {
+            perror("mtp desc");
+            close(ep0);
+            return 1;
+        }
     }
     if (write(ep0, &strings, sizeof(strings)) != (ssize_t)sizeof(strings)) {
         perror("mtp strings");
