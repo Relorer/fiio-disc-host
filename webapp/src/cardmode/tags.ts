@@ -237,10 +237,15 @@ export function parseId3v2(
     else if (id === 'TCON' || id === 'TCO') tags.genre = textValue(body)
     else if (id === 'TRCK' || id === 'TRK') tags.trackNumber = trackFromText(textValue(body))
     else if (id === 'TYER' || id === 'TDRC' || id === 'TYE') tags.year = yearFromText(textValue(body))
-    else if (id === 'USLT' || id === 'ULT') tags.lyrics = lyricsFrame(body, major)
+    else if (id === 'TLEN') {
+      const ms = Number(textValue(body).trim())
+      if (Number.isFinite(ms) && ms > 0) tags.durationMs = Math.round(ms)
+    } else if (id === 'USLT' || id === 'ULT') tags.lyrics = lyricsFrame(body, major)
     else if (id === 'APIC' || id === 'PIC') {
       tags.hasCover = true
-      if (!options.skipCover) {
+      // Only extract the picture when the entire frame fits in the buffer;
+      // otherwise leave tags.cover unset so fetchEmbeddedCover fetches the rest.
+      if (!options.skipCover && offset + size <= work.length) {
         const cover = pictureFrame(body, major)
         if (cover) tags.cover = cover
       }
