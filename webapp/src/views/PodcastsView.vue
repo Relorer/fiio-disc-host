@@ -18,6 +18,7 @@ import {
   detectPodcastsApp,
   fetchPodcastDownloads,
   fetchPodcastFeed,
+  importPodcastsAppSubscriptions,
   isEpisodeDownloaded,
   queuePodcastDownload,
   searchPodcasts,
@@ -185,8 +186,23 @@ async function downloadEpisode(feed: PodcastFeed, ep: PodcastEpisodeItem): Promi
   }
 }
 
+async function syncFromPodcastsApp(): Promise<number> {
+  const subs = await importPodcastsAppSubscriptions()
+  let added = 0
+  for (const s of subs) {
+    if (!isPodcastSubscribed(s.feedUrl)) {
+      await subscribePodcast(s)
+      added++
+    }
+  }
+  return added
+}
+
 onMounted(async () => {
   appStatus.value = await detectPodcastsApp()
+  if (appStatus.value.installed && appStatus.value.hasLibrary) {
+    await syncFromPodcastsApp()
+  }
   await refreshDownloads()
   dlTimer = setInterval(() => {
     if (tab.value === 'downloads' || activeDlCount.value > 0) void refreshDownloads()
@@ -348,6 +364,16 @@ onBeforeUnmount(() => {
 
   <!-- TAB: SUBSCRIPTIONS -->
   <template v-else-if="tab === 'subscriptions'">
+    <div v-if="appStatus?.hasLibrary" class="mb-14 flex items-center gap-10">
+      <button
+        type="button"
+        class="inline-flex items-center gap-6 rounded-full border border-line bg-raised px-14 py-6 text-footnote hover:bg-hover"
+        @click="syncFromPodcastsApp"
+      >
+        <UiIcon name="refresh" class="size-14" />
+        <span>Sync from fiio-disc-podcasts</span>
+      </button>
+    </div>
     <div
       v-if="!hostState.podcastSubscriptions.length"
       class="max-w-640 rounded-14 border border-line bg-raised p-24 text-body text-muted"

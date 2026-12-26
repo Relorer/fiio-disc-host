@@ -225,3 +225,53 @@ export async function fetchPodcastDownloads(): Promise<PodcastDownloadJob[]> {
     return []
   }
 }
+
+function readCString(bytes: Uint8Array, offset: number, maxLen: number): string {
+  let end = offset
+  const limit = Math.min(bytes.length, offset + maxLen)
+  while (end < limit && bytes[end] !== 0) ++end
+  return new TextDecoder('utf-8').decode(bytes.subarray(offset, end)).trim()
+}
+
+/**
+ * Read subscribed feeds directly from fiio-disc-podcasts' binary library-v1
+ * (32-bit little-endian MIPS layout):
+ *   Header (16 bytes): uint32 version, int32 feeds, int32 episodes, uint8 reserved + 3 pad
+ *   podcast_t (1704 bytes):
+ *     0: id(4), 4: title(96), 100: author(64), 164: description(220),
+ *     384: keywords(96), 480: feed_url(1024), 1504: image_url(192),
+ *     1696: color(4), 1700: subscribed(1) + 3 pad
+ *   Feed (v6): podcast_t + 3 * time_t(4) = 1716 bytes
+ *   LegacyFeed (v1..5): podcast_t + 2 * time_t(4) = 1712 bytes
+ */
+export async function importPodcastsAppSubscriptions(): Promise<PodcastSearchResult[]> {
+  try {
+    const res = await fetch('/files/apps/fiio-disc-podcasts/data/library-v1', { cache: 'no-store' })
+    if (!res.ok) return []
+    const buf = await res.arrayBuffer()
+    if (buf.byteLength < 16) return []
+    const dv = new DataView(buf)
+    const bytes = new Uint8Array(buf)
+    const version = dv.getUint32(0, true)
+    const feedCount = dv.getInt32(4, true)
+    if (version < 1 || version > 10 || feedCount <= 0 || feedCount > 128) return []
+
+    const stride = version >= 6 ? 1716 : 1712
+    const out: PodcastSearchResult[] = []
+    for (let i = 0; i < feedCount; ++i) {
+      const base = 16 + i * stride
+      if (base + 1704 > bytes.length) break
+      const subscribed = bytes[base + 1700] !== 0
+      if (!subscribed) continue
+      const feedUrl = readCString(bytes, base + 480, 1024)
+      if (!isWebUrl(feedUrl)) continue
+      const title = readCString(bytes, base + 4, 96) || feedUrl
+      const author = readCString(bytes, base + 100, 64)
+      const imageUrl = readCString(bytes, base + 1504, 192)
+      out.push({ feedUrl, title, author, imageUrl })
+    }
+    return out
+  } catch {
+    return []
+  }
+}
