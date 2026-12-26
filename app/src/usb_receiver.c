@@ -159,8 +159,12 @@ static int bulk(void) {
         printf("ffs event %d\n",event.type);
         if (event.type == FUNCTIONFS_ENABLE) session(in,out);
         if (event.type == FUNCTIONFS_SETUP) {
-            if (event.u.setup.bRequestType & 128) (void)read(ctrl,&event,0);
-            else (void)write(ctrl,&event,0);
+            /* Opposite-direction I/O stalls an unsupported control request.
+             * FunctionFS reports a successful stall as EL2HLT. */
+            ssize_t stall = (event.u.setup.bRequestType & 128)
+                ? read(ctrl, &event, 0) : write(ctrl, &event, 0);
+            if (stall < 0 && errno != EL2HLT && errno != EIDRM && !stop)
+                perror("FunctionFS stall");
         }
     }
     return 0;
