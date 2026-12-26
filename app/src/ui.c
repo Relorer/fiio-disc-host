@@ -734,29 +734,6 @@ static void wifi_resume_clicked(lv_event_t *e)
         lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void update_mode_pill(void)
-{
-    if (!mode_pill_btn || !mode_pill_label)
-        return;
-    servers_mode_t m = servers_get_mode();
-    uint32_t col = 0x2F7D32; /* HTTP green */
-    const char *label = "HTTP";
-    if (m == SERVER_MODE_DLNA) { col = 0x1565C0; label = "DLNA"; }
-    else if (m == SERVER_MODE_SMB) { col = 0x6A1B9A; label = "SMB"; }
-    else if (m == SERVER_MODE_SFTP) { col = 0xB26A00; label = "SFTP"; }
-    lv_label_set_text(mode_pill_label, label);
-    lv_obj_set_style_bg_color(mode_pill_btn, lv_color_hex(col), 0);
-}
-
-static void mode_pill_clicked(lv_event_t *e)
-{
-    (void)e;
-    servers_cycle_mode(1);
-    update_mode_pill();
-    update_link_label();
-    update_qr();
-}
-
 static void update_usb_wifi_auto_off(void)
 {
     static uint32_t last_check_ms;
@@ -766,7 +743,6 @@ static void update_usb_wifi_auto_off(void)
 
     bool paired = read_usb_paired_flag();
     bool auto_off = link_settings_enabled(LINK_USB_WIFI_OFF);
-    update_mode_pill();
 
     if (!paired) {
         usb_paired_since_ms = 0;
@@ -819,8 +795,32 @@ static void update_usb_wifi_auto_off(void)
 }
 #endif
 
+static void update_mode_pill(void)
+{
+    if (!mode_pill_btn || !mode_pill_label)
+        return;
+    servers_mode_t m = servers_get_mode();
+    uint32_t col = 0x2F7D32; /* HTTP green */
+    const char *label = "HTTP";
+    if (m == SERVER_MODE_DLNA) { col = 0x1565C0; label = "DLNA"; }
+    else if (m == SERVER_MODE_SMB) { col = 0x6A1B9A; label = "SMB"; }
+    else if (m == SERVER_MODE_SFTP) { col = 0xB26A00; label = "SFTP"; }
+    lv_label_set_text(mode_pill_label, label);
+    lv_obj_set_style_bg_color(mode_pill_btn, lv_color_hex(col), 0);
+}
+
+static void mode_pill_clicked(lv_event_t *e)
+{
+    (void)e;
+    servers_cycle_mode(1);
+    update_mode_pill();
+    update_link_label();
+    update_qr();
+}
+
 static void update_speed(void)
 {
+    update_mode_pill();
 #ifdef DISC_USB
     update_usb_wifi_auto_off();
 #endif
