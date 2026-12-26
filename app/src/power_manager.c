@@ -208,6 +208,15 @@ const char *power_manager_state_name(power_state_t state)
     }
 }
 
+uint32_t power_manager_idle_ms(void)
+{
+    uint64_t now = monotonic_ms64();
+    if (last_input_ms == 0 || now <= last_input_ms)
+        return 0;
+    uint64_t diff = now - last_input_ms;
+    return diff > UINT32_MAX ? UINT32_MAX : (uint32_t)diff;
+}
+
 uint32_t power_manager_next_timeout(bool has_animation)
 {
     uint64_t now = monotonic_ms64();

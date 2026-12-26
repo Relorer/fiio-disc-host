@@ -179,6 +179,11 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
         radio_ui_poll();
 
         bool off = screen_control_is_off();
+        if (!off && power_manager_idle_ms() >= 60000U) {
+            /* Auto-sleep the screen after 1 minute without input (same as lock key). */
+            screen_control_toggle();
+            off = screen_control_is_off();
+        }
         if (was_screen_off && !off) {
             /* Just woke up: refresh all visible widgets once immediately. */
             lv_tick_inc(elapsed);

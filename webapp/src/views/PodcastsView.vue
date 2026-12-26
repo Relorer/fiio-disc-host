@@ -28,6 +28,7 @@ import {
   type PodcastSearchResult,
   type PodcastsAppStatus,
 } from '../cardmode/podcasts'
+import { ensureScan } from '../cardmode/client'
 import { formatDuration, type LibraryTrack } from '../domain/track'
 import { playInBrowser } from '../stores/browser'
 import { coverFor } from '../stores/enrichment'
@@ -66,7 +67,9 @@ const HOMOGLYPHS: Record<string, string> = {
 }
 
 function normalizeShowKey(name: string): string {
-  const base = name.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase()
+  // Strip trailing parenthetical alias like "Завтракаст (Zavtracast)" so it merges with "Завтракаст".
+  const stripped = name.replace(/\s*\([^()]*\)\s*$/, '').trim() || name
+  const base = stripped.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase()
   return Array.from(base, (ch) => HOMOGLYPHS[ch] ?? ch).join('')
 }
 
@@ -129,8 +132,22 @@ const activeDlCount = computed(
   () => downloads.value.filter((j) => j.state === 'queued' || j.state === 'downloading').length,
 )
 
+const seenDoneIds = new Set<number>()
+
 async function refreshDownloads(): Promise<void> {
-  downloads.value = await fetchPodcastDownloads()
+  const list = await fetchPodcastDownloads()
+  let newlyDone = false
+  for (const job of list) {
+    if (job.state === 'done' && !seenDoneIds.has(job.id)) {
+      seenDoneIds.add(job.id)
+      newlyDone = true
+    }
+  }
+  downloads.value = list
+  if (newlyDone) {
+    // Automatically refresh library scan so newly downloaded episodes appear right away.
+    void ensureScan(true)
+  }
 }
 
 async function runSearch(): Promise<void> {

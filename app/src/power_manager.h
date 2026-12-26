@@ -41,6 +41,9 @@ const char *power_manager_state_name(power_state_t state);
 /* Recommended wait timeout (ms) for the main loop poll(). */
 uint32_t power_manager_next_timeout(bool has_animation);
 
+/* Milliseconds elapsed since the last touch/key input. */
+uint32_t power_manager_idle_ms(void);
+
 /* Diagnostics counters (in-memory only, no disk writes). */
 void power_manager_note_loop_iteration(void);
 void power_manager_note_wakeup(void);

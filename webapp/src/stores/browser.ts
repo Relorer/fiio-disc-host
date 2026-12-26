@@ -324,7 +324,13 @@ function load(index: number, positionMs = 0, play = true): void {
   saveSession(true)
   if (!play) return
   wakeGraph()
-  void player.play().catch(() => toast('browser_play_unsupported', true))
+  const loadIndex = index
+  void player.play().catch((err: unknown) => {
+    // Rapidly skipping tracks aborts the previous play() promise — never treat that as unsupported!
+    const name = err instanceof Error ? err.name : ''
+    if (name === 'AbortError' || state.index !== loadIndex) return
+    toast('browser_play_unsupported', true)
+  })
 }
 
 /** The track ended by itself (`pressed` false) or Next was pressed. */

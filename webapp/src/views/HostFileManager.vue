@@ -17,6 +17,7 @@ const AUD_EXT = /\.(mp3|flac|m4a|aac|ogg|oga|opus|wav)$/i
 const entries = ref<ManifestEntry[]>([])
 const currentPath = ref('/')
 const selected = ref<Set<string>>(new Set())
+const lastClickedPath = ref<string | null>(null)
 const loading = ref(false)
 const error = ref('')
 const note = ref('')
@@ -100,13 +101,42 @@ const allSelected = computed(
 function goTo(path: string): void {
   currentPath.value = norm(path)
   selected.value = new Set()
+  lastClickedPath.value = null
 }
 
-function toggleSelect(path: string): void {
-  const next = new Set(selected.value)
-  if (next.has(path)) next.delete(path)
-  else next.add(path)
-  selected.value = next
+function handleItemClick(entry: ManifestEntry, event: MouseEvent): void {
+  const path = entry.path
+  const list = itemsHere.value
+  if (event.shiftKey && lastClickedPath.value) {
+    const a = list.findIndex((e) => e.path === lastClickedPath.value)
+    const b = list.findIndex((e) => e.path === path)
+    if (a >= 0 && b >= 0) {
+      const [lo, hi] = a <= b ? [a, b] : [b, a]
+      const next = event.ctrlKey || event.metaKey ? new Set(selected.value) : new Set<string>()
+      for (let i = lo; i <= hi; ++i) {
+        const item = list[i]
+        if (item) next.add(item.path)
+      }
+      selected.value = next
+      return
+    }
+  }
+  if (event.ctrlKey || event.metaKey) {
+    const next = new Set(selected.value)
+    if (next.has(path)) next.delete(path)
+    else next.add(path)
+    selected.value = next
+    lastClickedPath.value = path
+    return
+  }
+  // Single click selects only this item (Windows Explorer behaviour).
+  selected.value = new Set([path])
+  lastClickedPath.value = path
+}
+
+function handleItemDblClick(entry: ManifestEntry): void {
+  if (entry.is_dir) goTo(entry.path)
+  else previewItem.value = entry
 }
 
 function toggleSelectAll(): void {
@@ -319,20 +349,25 @@ onMounted(() => void load(false))
         </button>
       </form>
 
-      <label v-if="itemsHere.length" class="flex cursor-pointer items-center gap-6 text-caption text-muted">
-        <input type="checkbox" :checked="allSelected" class="accent-accent" @change="toggleSelectAll" />
-        <span>Select all</span>
-      </label>
-
       <button
-        v-if="selected.size"
         type="button"
-        class="inline-flex items-center gap-6 rounded-full border border-accent/40 bg-accent/10 px-12 py-5 text-caption font-medium text-accent hover:bg-accent/20"
+        :disabled="!selected.size"
+        class="inline-flex shrink-0 items-center gap-6 rounded-full border px-12 py-5 text-caption font-medium transition-opacity"
+        :class="
+          selected.size
+            ? 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/20'
+            : 'border-line bg-surface text-muted opacity-45'
+        "
         @click="deleteSelected"
       >
         <UiIcon name="trash" class="size-13" />
-        <span>Delete ({{ selected.size }})</span>
+        <span>Delete{{ selected.size ? ` (${selected.size})` : '' }}</span>
       </button>
+
+      <label v-if="itemsHere.length" class="flex shrink-0 cursor-pointer items-center gap-6 text-caption text-muted">
+        <input type="checkbox" :checked="allSelected" class="accent-accent" @change="toggleSelectAll" />
+        <span>Select all</span>
+      </label>
     </div>
 
     <p v-if="error" class="m-0 mb-10 text-footnote text-accent">{{ error }}</p>
@@ -346,35 +381,27 @@ onMounted(() => void load(false))
     <p v-else-if="!itemsHere.length" class="m-0 py-20 text-center text-footnote text-muted">
       Empty folder. Drag &amp; drop files or folders here to upload.
     </p>
-    <div v-else class="grid grid-cols-4 gap-10 compact:grid-cols-3 phone:grid-cols-2">
+    <div v-else class="grid grid-cols-6 gap-8 compact:grid-cols-4 phone:grid-cols-2">
       <div
         v-for="entry in itemsHere"
         :key="entry.path"
-        class="group relative flex flex-col overflow-hidden rounded-10 border bg-surface transition-colors"
-        :class="selected.has(entry.path) ? 'border-accent bg-accent/5' : 'border-line hover:bg-soft'"
+        role="button"
+        tabindex="0"
+        class="group relative flex cursor-pointer select-none flex-col overflow-hidden rounded-9 border bg-surface transition-colors"
+        :class="selected.has(entry.path) ? 'border-accent bg-accent/10 ring-1 ring-accent/40' : 'border-line hover:bg-soft'"
+        @click="handleItemClick(entry, $event)"
+        @dblclick="handleItemDblClick(entry)"
       >
-        <label class="absolute top-6 left-6 z-10 cursor-pointer rounded-4 bg-black/35 p-3 backdrop-blur-xs">
-          <input
-            type="checkbox"
-            :checked="selected.has(entry.path)"
-            class="block size-13 accent-accent"
-            @change="toggleSelect(entry.path)"
-          />
-        </label>
         <button
           type="button"
-          class="absolute top-6 right-6 z-10 grid size-22 place-items-center rounded-full bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-accent"
+          class="absolute top-4 right-4 z-10 grid size-20 place-items-center rounded-full bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-accent"
           aria-label="Delete"
-          @click="deleteSingle(entry)"
+          @click.stop="deleteSingle(entry)"
         >
-          <UiIcon name="trash" class="size-12" />
+          <UiIcon name="trash" class="size-11" />
         </button>
 
-        <button
-          type="button"
-          class="grid aspect-4/3 w-full place-items-center overflow-hidden bg-soft"
-          @click="entry.is_dir ? goTo(entry.path) : (previewItem = entry)"
-        >
+        <div class="grid aspect-square w-full place-items-center overflow-hidden bg-soft">
           <img
             v-if="!entry.is_dir && isImage(entry.name)"
             :src="fileUrl(entry.path)"
@@ -393,13 +420,13 @@ onMounted(() => void load(false))
           <UiIcon
             v-else
             :name="entry.is_dir ? 'folder' : isAudio(entry.name) ? 'music' : 'album'"
-            class="size-28"
+            class="size-24"
             :class="entry.is_dir ? 'text-accent' : 'text-muted'"
           />
-        </button>
-        <div class="flex flex-col gap-2 p-8">
-          <span class="truncate text-caption font-medium text-ink" :title="entry.name">{{ entry.name }}</span>
-          <span class="text-[11px] text-muted tabular-nums">{{ entry.is_dir ? 'Folder' : formatBytes(entry.size) }}</span>
+        </div>
+        <div class="flex flex-col gap-1 px-7 py-6">
+          <span class="truncate text-[12px] font-medium text-ink" :title="entry.name">{{ entry.name }}</span>
+          <span class="text-[10px] text-muted tabular-nums">{{ entry.is_dir ? 'Folder' : formatBytes(entry.size) }}</span>
         </div>
       </div>
     </div>

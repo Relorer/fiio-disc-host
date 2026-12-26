@@ -45,6 +45,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pdl_job_t g_jobs[MAX_PODCAST_JOBS];
 #ifdef UPDATES_HAVE_CURL
 static unsigned int g_next_id = 1;
+static bool g_worker_running = false;
 #endif
 
 static bool is_web_url(const char *url)
@@ -249,66 +250,63 @@ static bool curl_download_to_file(const char *root, const char *url, const char 
 
 static void *download_worker(void *arg)
 {
-    unsigned int job_id = (unsigned int)(size_t)arg;
-    char root[PATH_MAX];
-    char url[1024];
-    char dest[PATH_MAX];
-    char cover_url[1024];
+    (void)arg;
+    for (;;) {
+        unsigned int job_id = 0;
+        char root[PATH_MAX];
+        char url[1024];
+        char dest[PATH_MAX];
 
-    pthread_mutex_lock(&g_lock);
-    int slot = -1;
-    for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
-        if (g_jobs[i].used && g_jobs[i].id == job_id) {
-            slot = i;
-            g_jobs[i].state = PDL_DOWNLOADING;
-            snprintf(root, sizeof(root), "%s", g_jobs[i].root);
-            snprintf(url, sizeof(url), "%s", g_jobs[i].url);
-            snprintf(dest, sizeof(dest), "%s", g_jobs[i].dest);
-            snprintf(cover_url, sizeof(cover_url), "%s", g_jobs[i].cover_url);
-            break;
+        pthread_mutex_lock(&g_lock);
+        /* Pick the oldest queued job (strictly 1 download at a time, FIFO). */
+        unsigned int best_id = 0;
+        int slot = -1;
+        for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
+            if (g_jobs[i].used && g_jobs[i].state == PDL_QUEUED) {
+                if (slot < 0 || g_jobs[i].id < best_id) {
+                    slot = i;
+                    best_id = g_jobs[i].id;
+                }
+            }
         }
-    }
-    pthread_mutex_unlock(&g_lock);
-    if (slot < 0)
-        return NULL;
-
-    /* Ensure parent directory exists. */
-    char dir[PATH_MAX];
-    snprintf(dir, sizeof(dir), "%s", dest);
-    char *slash = strrchr(dir, '/');
-    if (slash && slash != dir) {
-        *slash = '\0';
-        mkdir_p(dir);
-    }
-
-    /* Best-effort show cover download to folder.jpg if missing. */
-    if (is_web_url(cover_url) && slash && slash != dir) {
-        char cover_path[PATH_MAX];
-        struct stat cst;
-        if (snprintf(cover_path, sizeof(cover_path), "%s/folder.jpg", dir) < (int)sizeof(cover_path) &&
-            stat(cover_path, &cst) != 0) {
-            char ignored[128];
-            curl_download_to_file(root, cover_url, cover_path, 0, ignored, sizeof(ignored));
+        if (slot < 0) {
+            g_worker_running = false;
+            pthread_mutex_unlock(&g_lock);
+            return NULL;
         }
-    }
+        job_id = g_jobs[slot].id;
+        g_jobs[slot].state = PDL_DOWNLOADING;
+        snprintf(root, sizeof(root), "%s", g_jobs[slot].root);
+        snprintf(url, sizeof(url), "%s", g_jobs[slot].url);
+        snprintf(dest, sizeof(dest), "%s", g_jobs[slot].dest);
+        pthread_mutex_unlock(&g_lock);
 
-    char err[128] = "";
-    bool ok = curl_download_to_file(root, url, dest, job_id, err, sizeof(err));
-
-    pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
-        if (g_jobs[i].used && g_jobs[i].id == job_id) {
-            g_jobs[i].state = ok ? PDL_DONE : PDL_ERROR;
-            g_jobs[i].finished_at = (long)time(NULL);
-            if (!ok)
-                snprintf(g_jobs[i].error, sizeof(g_jobs[i].error), "%s", err);
-            else if (g_jobs[i].total > 0)
-                g_jobs[i].downloaded = g_jobs[i].total;
-            break;
+        /* Ensure parent directory exists. */
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof(dir), "%s", dest);
+        char *slash = strrchr(dir, '/');
+        if (slash && slash != dir) {
+            *slash = '\0';
+            mkdir_p(dir);
         }
+
+        char err[128] = "";
+        bool ok = curl_download_to_file(root, url, dest, job_id, err, sizeof(err));
+
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
+            if (g_jobs[i].used && g_jobs[i].id == job_id) {
+                g_jobs[i].state = ok ? PDL_DONE : PDL_ERROR;
+                g_jobs[i].finished_at = (long)time(NULL);
+                if (!ok)
+                    snprintf(g_jobs[i].error, sizeof(g_jobs[i].error), "%s", err);
+                else if (g_jobs[i].total > 0)
+                    g_jobs[i].downloaded = g_jobs[i].total;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
     }
-    pthread_mutex_unlock(&g_lock);
-    return NULL;
 }
 
 typedef struct {
@@ -419,23 +417,29 @@ int podcast_dl_enqueue(const char *root, const char *url, const char *dest_rel,
     snprintf(g_jobs[slot].title, sizeof(g_jobs[slot].title), "%s", title ? title : "");
     snprintf(g_jobs[slot].cover_url, sizeof(g_jobs[slot].cover_url), "%s",
              cover_url ? cover_url : "");
+    bool need_worker = !g_worker_running;
+    if (need_worker)
+        g_worker_running = true;
     pthread_mutex_unlock(&g_lock);
 
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&th, &attr, download_worker, (void *)(size_t)id) != 0) {
+    if (need_worker) {
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &attr, download_worker, NULL) != 0) {
+            pthread_attr_destroy(&attr);
+            pthread_mutex_lock(&g_lock);
+            g_worker_running = false;
+            g_jobs[slot].state = PDL_ERROR;
+            g_jobs[slot].finished_at = (long)time(NULL);
+            snprintf(g_jobs[slot].error, sizeof(g_jobs[slot].error), "Cannot start worker");
+            pthread_mutex_unlock(&g_lock);
+            snprintf(out, out_size, "{\"ok\":false,\"error\":\"Cannot start worker\"}");
+            return 500;
+        }
         pthread_attr_destroy(&attr);
-        pthread_mutex_lock(&g_lock);
-        g_jobs[slot].state = PDL_ERROR;
-        g_jobs[slot].finished_at = (long)time(NULL);
-        snprintf(g_jobs[slot].error, sizeof(g_jobs[slot].error), "Cannot start worker");
-        pthread_mutex_unlock(&g_lock);
-        snprintf(out, out_size, "{\"ok\":false,\"error\":\"Cannot start worker\"}");
-        return 500;
     }
-    pthread_attr_destroy(&attr);
 
     snprintf(out, out_size, "{\"ok\":true,\"id\":%u}", id);
     return 202;
