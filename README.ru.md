@@ -130,4 +130,4 @@
 ## Благодарности
 
 - Веб-плеер основан на [eudj1n/snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player)
-- Поддержка подкастов вдохновлена и совместима с [Relorer/fiio-disc-podcasts](https://github.com/Relorer/fiio-disc-podcasts)
+- Поддержка подкастов вдохновлена [AntennaPod](https://github.com/AntennaPod/AntennaPod)

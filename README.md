@@ -130,4 +130,4 @@ Development, build and test instructions live in [GUIDE.md](GUIDE.md).
 ## Credits
 
 - Web player UI based on [eudj1n/snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player)
-- Podcast integration inspired by and compatible with [Relorer/fiio-disc-podcasts](https://github.com/Relorer/fiio-disc-podcasts)
+- Podcast integration inspired by [AntennaPod](https://github.com/AntennaPod/AntennaPod)
