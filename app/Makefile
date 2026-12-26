@@ -72,18 +72,16 @@ OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_s
            build/link_settings.o build/power_manager.o build/manifest_cache.o build/stock_db.o \
            build/podcast_dl.o \
            build/servers.o build/http_server.o build/ws_server.o \
+           build/dlna_server.o build/smb_server.o build/sftp_server.o \
            build/pathutil.o build/web_bundle.o \
            build/qr.o build/key_input.o build/screen_control.o build/status_bar.o \
            build/text_keyboard.o build/radio_ui.o build/fbdev.o build/evdev.o
 
 ifneq (,$(findstring -DDISC_USB,$(EXTRA_CPPFLAGS)))
-OBJECTS += build/secure_usb.o build/usb_receiver.o build/mtp_server.o
+OBJECTS += build/secure_usb.o build/usb_receiver.o
 CPPFLAGS += -Ibuild
-build/secure_usb.o: build/usb_launch.inc build/usb_mtp.inc
+build/secure_usb.o: build/usb_launch.inc
 build/usb_launch.inc: src/usb_launch.sh | build
-	sh -n $<
-	python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < $< > $@
-build/usb_mtp.inc: src/usb_mtp.sh | build
 	sh -n $<
 	python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < $< > $@
 endif
@@ -154,7 +152,13 @@ $(TARGET): $(STARTUP_OBJECTS) $(OBJECTS) $(LIBS) Makefile
 build/usb_receiver.o: src/usb_receiver.c | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
-build/mtp_server.o: src/mtp_server.c | build
+build/dlna_server.o: src/dlna_server.c | build
+	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
+
+build/smb_server.o: src/smb_server.c | build
+	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
+
+build/sftp_server.o: src/sftp_server.c | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
 build/manifest_cache.o: src/manifest_cache.c | build

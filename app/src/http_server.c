@@ -19,7 +19,6 @@
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #ifndef _WIN32
-#include <linux/input.h>
 #include <sys/sendfile.h>
 #endif
 #include <time.h>
@@ -2119,53 +2118,6 @@ static bool handle_library_index_put(int fd, const char *root, long long body_le
 
 /* Handles one request parsed from headers/request_headers.
  * Returns true if the connection should stay open for another request. */
-#ifdef DISC_USB
-#ifndef _WIN32
-static pthread_mutex_t debug_key_lock = PTHREAD_MUTEX_INITIALIZER;
-static bool debug_key_started;
-static char debug_key_lines[64][96];
-static unsigned debug_key_head;
-static unsigned debug_key_count;
-static int debug_key_open_err;
-
-static void *debug_keylog_worker(void *arg)
-{
-    (void)arg;
-    int efd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (efd < 0) {
-        pthread_mutex_lock(&debug_key_lock);
-        debug_key_open_err = errno;
-        pthread_mutex_unlock(&debug_key_lock);
-        return NULL;
-    }
-    struct input_event ev[16];
-    for (;;) {
-        ssize_t n = read(efd, ev, sizeof(ev));
-        if (n > 0) {
-            size_t cnt = (size_t)n / sizeof(ev[0]);
-            pthread_mutex_lock(&debug_key_lock);
-            for (size_t i = 0; i < cnt; ++i) {
-                if (ev[i].type != EV_KEY) continue;
-                unsigned idx = debug_key_head % 64u;
-                snprintf(debug_key_lines[idx], sizeof(debug_key_lines[idx]),
-                         "%ld.%03ld  code=%u  value=%d (%s)\n",
-                         (long)ev[i].time.tv_sec, (long)(ev[i].time.tv_usec / 1000),
-                         (unsigned)ev[i].code, (int)ev[i].value,
-                         ev[i].value == 1 ? "down" : (ev[i].value == 0 ? "up" : "repeat"));
-                debug_key_head = (debug_key_head + 1u) % 64u;
-                if (debug_key_count < 64u) debug_key_count++;
-            }
-            pthread_mutex_unlock(&debug_key_lock);
-        } else {
-            struct pollfd pfd = {.fd = efd, .events = POLLIN};
-            (void)poll(&pfd, 1, 250);
-        }
-    }
-    return NULL;
-}
-#endif
-#endif
-
 static bool handle_request(struct http_server *server, int fd, const char *root,
                            char *headers, char *request_headers,
                            const char *buffered_body, size_t buffered_body_length,
@@ -2277,119 +2229,6 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         char status[160];
         secure_usb_status(status, sizeof(status), tls_active());
         return send_json_buf(fd, 200, "OK", status, false, keep_alive);
-    }
-    if (!strcmp(vpath, "/api/usb/storage-log") && !strcmp(method, "GET")) {
-        text_buffer out = {0};
-        FILE *f = fopen("/tmp/disc-usb-mtp.log", "r");
-        if (!f) f = fopen("/tmp/disc-usb-storage.log", "r");
-        if (f) {
-            char line[256];
-            while (fgets(line, sizeof(line), f)) buffer_string(&out, line);
-            fclose(f);
-        } else {
-            buffer_string(&out, "(no /tmp/disc-usb-mtp.log)\n");
-        }
-        buffer_string(&out, "\n--- /proc/mounts ---\n");
-        f = fopen("/proc/mounts", "r");
-        if (f) {
-            char line[256];
-            while (fgets(line, sizeof(line), f)) buffer_string(&out, line);
-            fclose(f);
-        }
-        buffer_string(&out, "\n--- processes holding /tmp/sdcard ---\n");
-        DIR *proc = opendir("/proc");
-        if (proc) {
-            struct dirent *de;
-            while ((de = readdir(proc)) != NULL) {
-                if (!isdigit((unsigned char)de->d_name[0])) continue;
-                char path[512], link[PATH_MAX], comm[64] = "?";
-                snprintf(path, sizeof(path), "/proc/%s/comm", de->d_name);
-                FILE *cf = fopen(path, "r");
-                if (cf) {
-                    if (fgets(comm, sizeof(comm), cf)) {
-                        size_t cl = strlen(comm);
-                        while (cl > 0 && (comm[cl - 1] == '\n' || comm[cl - 1] == '\r')) comm[--cl] = '\0';
-                    }
-                    fclose(cf);
-                }
-                const char *kinds[2] = {"exe", "cwd"};
-                for (int k = 0; k < 2; ++k) {
-                    snprintf(path, sizeof(path), "/proc/%s/%s", de->d_name, kinds[k]);
-                    ssize_t n = readlink(path, link, sizeof(link) - 1);
-                    if (n > 0) {
-                        link[n] = '\0';
-                        if (strncmp(link, "/tmp/sdcard", 11) == 0)
-                            buffer_printf(&out, "pid=%s (%s) %s: %s\n", de->d_name, comm, kinds[k], link);
-                    }
-                }
-                snprintf(path, sizeof(path), "/proc/%s/fd", de->d_name);
-                DIR *fdd = opendir(path);
-                if (fdd) {
-                    struct dirent *fe;
-                    while ((fe = readdir(fdd)) != NULL) {
-                        if (fe->d_name[0] == '.') continue;
-                        char fdp[784];
-                        snprintf(fdp, sizeof(fdp), "%s/%s", path, fe->d_name);
-                        ssize_t n = readlink(fdp, link, sizeof(link) - 1);
-                        if (n > 0) {
-                            link[n] = '\0';
-                            if (strncmp(link, "/tmp/sdcard", 11) == 0)
-                                buffer_printf(&out, "pid=%s (%s) fd/%s: %s\n", de->d_name, comm, fe->d_name, link);
-                        }
-                    }
-                    closedir(fdd);
-                }
-            }
-            closedir(proc);
-        }
-        send_status_conn(fd, 200, "OK", "text/plain; charset=utf-8", (long long)out.length,
-                         "Cache-Control: no-store\r\n", keep_alive);
-        if (out.length) send_all(fd, out.data, out.length);
-        free(out.data);
-        return keep_alive;
-    }
-    if (!strcmp(vpath, "/api/debug/input") && !strcmp(method, "GET")) {
-        text_buffer out = {0};
-        buffer_string(&out, "--- /proc/bus/input/devices ---\n");
-        FILE *f = fopen("/proc/bus/input/devices", "r");
-        if (f) {
-            char line[256];
-            while (fgets(line, sizeof(line), f)) buffer_string(&out, line);
-            fclose(f);
-        } else {
-            buffer_string(&out, "(cannot open /proc/bus/input/devices)\n");
-        }
-#ifndef _WIN32
-        buffer_string(&out, "\n--- /dev/input/event0 key events (last 64) ---\n");
-        pthread_mutex_lock(&debug_key_lock);
-        if (!debug_key_started) {
-            debug_key_started = true;
-            pthread_t tid;
-            pthread_attr_t attr;
-            pthread_attr_init(&attr);
-            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-            if (pthread_create(&tid, &attr, debug_keylog_worker, NULL) != 0)
-                debug_key_started = false;
-            pthread_attr_destroy(&attr);
-        }
-        if (debug_key_open_err) {
-            buffer_printf(&out, "(open /dev/input/event0 failed: errno=%d)\n", debug_key_open_err);
-        } else if (debug_key_count == 0) {
-            buffer_string(&out, "(no key events yet - press hardware buttons and refresh)\n");
-        } else {
-            unsigned start = (debug_key_head + 64u - debug_key_count) % 64u;
-            for (unsigned i = 0; i < debug_key_count; ++i) {
-                unsigned idx = (start + i) % 64u;
-                buffer_string(&out, debug_key_lines[idx]);
-            }
-        }
-        pthread_mutex_unlock(&debug_key_lock);
-#endif
-        send_status_conn(fd, 200, "OK", "text/plain; charset=utf-8", (long long)out.length,
-                         "Cache-Control: no-store\r\n", keep_alive);
-        if (out.length) send_all(fd, out.data, out.length);
-        free(out.data);
-        return keep_alive;
     }
 #endif
     if (strcmp(vpath, "/__zip") == 0) {

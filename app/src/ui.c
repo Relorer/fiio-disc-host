@@ -84,12 +84,12 @@ static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
 static lv_obj_t *pin_label;
 static lv_obj_t *speed_label;
+static lv_obj_t *mode_pill_btn;
+static lv_obj_t *mode_pill_label;
+static void mode_pill_clicked(lv_event_t *e);
 #ifdef DISC_USB
 static lv_obj_t *wifi_resume_btn;
-static lv_obj_t *usb_storage_btn;
-static lv_obj_t *usb_storage_label;
 static void wifi_resume_clicked(lv_event_t *e);
-static void usb_storage_clicked(lv_event_t *e);
 #endif
 static lv_obj_t *version_label;
 static lv_obj_t *no_ip_group;
@@ -293,20 +293,20 @@ static void build_main_screen(void)
     lv_obj_set_style_text_color(wifi_resume_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(wifi_resume_label);
     lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
-
-    usb_storage_btn = lv_btn_create(main_screen);
-    lv_obj_set_size(usb_storage_btn, 180, 34);
-    lv_obj_align(usb_storage_btn, LV_ALIGN_BOTTOM_MID, 0, -28);
-    lv_obj_set_style_radius(usb_storage_btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(0x3A3D45), 0);
-    lv_obj_set_style_shadow_width(usb_storage_btn, 0, 0);
-    lv_obj_add_event_cb(usb_storage_btn, usb_storage_clicked, LV_EVENT_CLICKED, NULL);
-    usb_storage_label = lv_label_create(usb_storage_btn);
-    lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB MTP");
-    lv_obj_set_style_text_font(usb_storage_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(usb_storage_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_center(usb_storage_label);
 #endif
+
+    mode_pill_btn = lv_btn_create(main_screen);
+    lv_obj_set_size(mode_pill_btn, 144, 34);
+    lv_obj_align(mode_pill_btn, LV_ALIGN_BOTTOM_MID, 0, -28);
+    lv_obj_set_style_radius(mode_pill_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(mode_pill_btn, lv_color_hex(0x2F7D32), 0);
+    lv_obj_set_style_shadow_width(mode_pill_btn, 0, 0);
+    lv_obj_add_event_cb(mode_pill_btn, mode_pill_clicked, LV_EVENT_CLICKED, NULL);
+    mode_pill_label = lv_label_create(mode_pill_btn);
+    lv_label_set_text(mode_pill_label, "HTTP");
+    lv_obj_set_style_text_font(mode_pill_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(mode_pill_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(mode_pill_label);
 
     /* "No Wi-Fi" group. */
     no_ip_group = lv_obj_create(main_screen);
@@ -526,6 +526,36 @@ static void update_link_label(void)
 {
     servers_status servers;
     servers_get_status(&servers);
+    if (servers.mode == SERVER_MODE_DLNA) {
+        char line[96];
+        if (servers.dlna_running)
+            snprintf(line, sizeof(line), "DLNA :%d", servers.dlna_port);
+        else
+            snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "DLNA failed");
+        lv_label_set_text(wifi_text, line);
+        lv_obj_set_style_text_color(wifi_text, lv_color_hex(servers.dlna_running ? COL_TEXT : COL_WARN), 0);
+        return;
+    }
+    if (servers.mode == SERVER_MODE_SMB) {
+        char line[96];
+        if (servers.smb_running)
+            snprintf(line, sizeof(line), "\\\\%s\\", current_ip[0] ? current_ip : "fiio-host.local");
+        else
+            snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "SMB failed");
+        lv_label_set_text(wifi_text, line);
+        lv_obj_set_style_text_color(wifi_text, lv_color_hex(servers.smb_running ? COL_TEXT : COL_WARN), 0);
+        return;
+    }
+    if (servers.mode == SERVER_MODE_SFTP) {
+        char line[96];
+        if (servers.sftp_running)
+            snprintf(line, sizeof(line), "sftp://%s:%d", current_ip[0] ? current_ip : "fiio-host.local", servers.sftp_port);
+        else
+            snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "SFTP failed");
+        lv_label_set_text(wifi_text, line);
+        lv_obj_set_style_text_color(wifi_text, lv_color_hex(servers.sftp_running ? COL_TEXT : COL_WARN), 0);
+        return;
+    }
     if (!link_settings_enabled(LINK_HTTP)) {
         lv_label_set_text(wifi_text, T(SERVERS_STOPPED));
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
@@ -704,75 +734,27 @@ static void wifi_resume_clicked(lv_event_t *e)
         lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
 }
 
-static bool storage_attempted;
-static bool storage_was_active;
-
-static void show_storage_error_if_any(void)
+static void update_mode_pill(void)
 {
-    if (!usb_storage_label || secure_usb_storage_active())
+    if (!mode_pill_btn || !mode_pill_label)
         return;
-    FILE *f = fopen("/tmp/disc-usb-mtp.log", "r");
-    if (!f)
-        return;
-    char line[128] = {0}, last[128] = {0};
-    while (fgets(line, sizeof(line), f)) {
-        size_t n = strlen(line);
-        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
-        if (n > 0 && strcmp(line, "stopped") != 0 && strcmp(line, "stopping mtp") != 0)
-            snprintf(last, sizeof(last), "%s", line);
-    }
-    fclose(f);
-    if (last[0]) {
-        lv_label_set_text(usb_storage_label, last);
-        lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(COL_ERR), 0);
-    }
+    servers_mode_t m = servers_get_mode();
+    uint32_t col = 0x2F7D32; /* HTTP green */
+    const char *label = "HTTP";
+    if (m == SERVER_MODE_DLNA) { col = 0x1565C0; label = "DLNA"; }
+    else if (m == SERVER_MODE_SMB) { col = 0x6A1B9A; label = "SMB"; }
+    else if (m == SERVER_MODE_SFTP) { col = 0xB26A00; label = "SFTP"; }
+    lv_label_set_text(mode_pill_label, label);
+    lv_obj_set_style_bg_color(mode_pill_btn, lv_color_hex(col), 0);
 }
 
-static void update_usb_storage_btn(void)
-{
-    if (!usb_storage_btn || !usb_storage_label)
-        return;
-    bool on = secure_usb_storage_active();
-    if (on) {
-        storage_was_active = true;
-        storage_attempted = false;
-        lv_label_set_text(usb_storage_label, LV_SYMBOL_EJECT "  Exit MTP");
-        lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(COL_WARN), 0);
-    } else if (storage_attempted) {
-        storage_attempted = false;
-        show_storage_error_if_any();
-        if (link_settings_enabled(LINK_USB))
-            secure_usb_enable(true);
-    } else if (storage_was_active) {
-        storage_was_active = false;
-        lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB MTP");
-        lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(0x3A3D45), 0);
-        if (link_settings_enabled(LINK_USB))
-            secure_usb_enable(true);
-    }
-}
-
-static void usb_storage_clicked(lv_event_t *e)
+static void mode_pill_clicked(lv_event_t *e)
 {
     (void)e;
-    bool next = !secure_usb_storage_active();
-    if (next) {
-        remove("/tmp/disc-usb-mtp.log");
-        storage_attempted = true;
-    } else {
-        storage_attempted = false;
-        storage_was_active = false;
-    }
-    secure_usb_storage_set(next);
-    if (!next && link_settings_enabled(LINK_USB)) {
-        secure_usb_enable(true);
-    }
-    if (!next) {
-        lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB MTP");
-        lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(0x3A3D45), 0);
-    } else {
-        update_usb_storage_btn();
-    }
+    servers_cycle_mode(1);
+    update_mode_pill();
+    update_link_label();
+    update_qr();
 }
 
 static void update_usb_wifi_auto_off(void)
@@ -784,7 +766,7 @@ static void update_usb_wifi_auto_off(void)
 
     bool paired = read_usb_paired_flag();
     bool auto_off = link_settings_enabled(LINK_USB_WIFI_OFF);
-    update_usb_storage_btn();
+    update_mode_pill();
 
     if (!paired) {
         usb_paired_since_ms = 0;

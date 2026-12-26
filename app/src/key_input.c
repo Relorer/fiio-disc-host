@@ -7,6 +7,7 @@
 
 #include "disc_hw.h"
 #include "screen_control.h"
+#include "servers.h"
 
 static int key_fd = -1;
 
@@ -49,5 +50,9 @@ void key_input_poll(void)
             continue;
         if (key == DISC_HW_KEY_POWER)
             screen_control_toggle();
+        else if (code == 251)
+            servers_cycle_mode(1);
+        else if (code == 252)
+            servers_cycle_mode(-1);
     }
 }
