@@ -2230,6 +2230,46 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         secure_usb_status(status, sizeof(status), tls_active());
         return send_json_buf(fd, 200, "OK", status, false, keep_alive);
     }
+    if (!strcmp(vpath, "/api/usb/storage-log") && !strcmp(method, "GET")) {
+        text_buffer out = {0};
+        FILE *f = fopen("/tmp/disc-usb-storage.log", "r");
+        if (f) {
+            char line[256];
+            while (fgets(line, sizeof(line), f)) buffer_string(&out, line);
+            fclose(f);
+        } else {
+            buffer_string(&out, "(no /tmp/disc-usb-storage.log)\n");
+        }
+        buffer_string(&out, "\n--- /proc/mounts ---\n");
+        f = fopen("/proc/mounts", "r");
+        if (f) {
+            char line[256];
+            while (fgets(line, sizeof(line), f)) buffer_string(&out, line);
+            fclose(f);
+        }
+        send_status_conn(fd, 200, "OK", "text/plain; charset=utf-8", (long long)out.length,
+                         "Cache-Control: no-store\r\n", keep_alive);
+        if (out.length) send_all(fd, out.data, out.length);
+        free(out.data);
+        return keep_alive;
+    }
+    if (!strcmp(vpath, "/api/debug/input") && !strcmp(method, "GET")) {
+        text_buffer out = {0};
+        buffer_string(&out, "--- /proc/bus/input/devices ---\n");
+        FILE *f = fopen("/proc/bus/input/devices", "r");
+        if (f) {
+            char line[256];
+            while (fgets(line, sizeof(line), f)) buffer_string(&out, line);
+            fclose(f);
+        } else {
+            buffer_string(&out, "(cannot open /proc/bus/input/devices)\n");
+        }
+        send_status_conn(fd, 200, "OK", "text/plain; charset=utf-8", (long long)out.length,
+                         "Cache-Control: no-store\r\n", keep_alive);
+        if (out.length) send_all(fd, out.data, out.length);
+        free(out.data);
+        return keep_alive;
+    }
 #endif
     if (strcmp(vpath, "/__zip") == 0) {
         if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
