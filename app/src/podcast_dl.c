@@ -1,0 +1,520 @@
+#include "podcast_dl.h"
+#include "pathutil.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef UPDATES_HAVE_CURL
+#include <curl/curl.h>
+#endif
+
+#define MAX_PODCAST_JOBS 16
+#define MAX_PROXY_BYTES (2 * 1024 * 1024)
+
+typedef enum {
+    PDL_QUEUED = 0,
+    PDL_DOWNLOADING,
+    PDL_DONE,
+    PDL_ERROR,
+} pdl_state_t;
+
+typedef struct {
+    bool used;
+    unsigned int id;
+    pdl_state_t state;
+    char url[1024];
+    char dest[PATH_MAX];
+    char title[256];
+    char cover_url[1024];
+    char root[PATH_MAX];
+    char error[128];
+    unsigned long long downloaded;
+    unsigned long long total;
+    long started_at;
+    long finished_at;
+} pdl_job_t;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pdl_job_t g_jobs[MAX_PODCAST_JOBS];
+static unsigned int g_next_id = 1;
+
+static bool is_web_url(const char *url)
+{
+    if (!url)
+        return false;
+    return strncmp(url, "https://", 8) == 0 || strncmp(url, "http://", 7) == 0;
+}
+
+static void json_escape_copy(char *dst, size_t dst_size, const char *src)
+{
+    if (!dst || dst_size == 0)
+        return;
+    size_t j = 0;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    for (size_t i = 0; src[i] && j + 2 < dst_size; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') {
+            if (j + 3 >= dst_size)
+                break;
+            dst[j++] = '\\';
+            dst[j++] = (char)c;
+        } else if (c == '\n') {
+            if (j + 3 >= dst_size)
+                break;
+            dst[j++] = '\\';
+            dst[j++] = 'n';
+        } else if (c == '\r') {
+            if (j + 3 >= dst_size)
+                break;
+            dst[j++] = '\\';
+            dst[j++] = 'r';
+        } else if (c == '\t') {
+            if (j + 3 >= dst_size)
+                break;
+            dst[j++] = '\\';
+            dst[j++] = 't';
+        } else if (c >= 0x20) {
+            dst[j++] = (char)c;
+        }
+    }
+    dst[j] = '\0';
+}
+
+static bool mkdir_p(const char *path)
+{
+    char tmp[PATH_MAX];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(tmp))
+        return false;
+    memcpy(tmp, path, len + 1);
+    while (len > 1 && tmp[len - 1] == '/')
+        tmp[--len] = '\0';
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+                return false;
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+        return false;
+    return true;
+}
+
+void podcast_dl_detect_json(const char *root, char *out, size_t out_size)
+{
+    char app_json[PATH_MAX];
+    char lib_path[PATH_MAX];
+    struct stat st;
+    bool installed = false;
+    bool has_lib = false;
+
+    if (snprintf(app_json, sizeof(app_json), "%s/apps/fiio-disc-podcasts/app.json", root)
+            < (int)sizeof(app_json) &&
+        stat(app_json, &st) == 0 && S_ISREG(st.st_mode)) {
+        installed = true;
+    }
+    if (snprintf(lib_path, sizeof(lib_path), "%s/apps/fiio-disc-podcasts/data/library-v1", root)
+            < (int)sizeof(lib_path) &&
+        stat(lib_path, &st) == 0 && S_ISREG(st.st_mode)) {
+        has_lib = true;
+    }
+
+    snprintf(out, out_size,
+             "{\"installed\":%s,\"hasLibrary\":%s,\"mediaFolder\":\"/Podcasts\"}",
+             installed ? "true" : "false", has_lib ? "true" : "false");
+}
+
+#ifdef UPDATES_HAVE_CURL
+
+static const char *find_ca_bundle(const char *root, char *buf, size_t buf_size)
+{
+    struct stat st;
+    const char *candidates[] = {
+        "/apps/fiio-disc-host/ca-certificates.crt",
+        "/apps/fiio-disc-podcasts/ca-certificates.crt",
+        NULL,
+    };
+    for (int i = 0; candidates[i]; ++i) {
+        if (snprintf(buf, buf_size, "%s%s", root, candidates[i]) < (int)buf_size &&
+            stat(buf, &st) == 0 && S_ISREG(st.st_mode)) {
+            return buf;
+        }
+    }
+    return NULL;
+}
+
+typedef struct {
+    unsigned int job_id;
+} progress_ctx_t;
+
+static int curl_progress_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
+                            curl_off_t ultotal, curl_off_t ulnow)
+{
+    (void)ultotal;
+    (void)ulnow;
+    progress_ctx_t *ctx = (progress_ctx_t *)clientp;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
+        if (g_jobs[i].used && g_jobs[i].id == ctx->job_id) {
+            if (dlnow >= 0)
+                g_jobs[i].downloaded = (unsigned long long)dlnow;
+            if (dltotal > 0)
+                g_jobs[i].total = (unsigned long long)dltotal;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return 0;
+}
+
+static bool curl_download_to_file(const char *root, const char *url, const char *dest,
+                                  unsigned int job_id, char *err_buf, size_t err_size)
+{
+    char part[PATH_MAX + 8];
+    if (snprintf(part, sizeof(part), "%s.part", dest) >= (int)sizeof(part)) {
+        snprintf(err_buf, err_size, "Path too long");
+        return false;
+    }
+
+    FILE *fp = fopen(part, "wb");
+    if (!fp) {
+        snprintf(err_buf, err_size, "Cannot open file for writing");
+        return false;
+    }
+
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        fclose(fp);
+        unlink(part);
+        snprintf(err_buf, err_size, "curl init failed");
+        return false;
+    }
+
+    char ca_buf[PATH_MAX];
+    const char *ca = find_ca_bundle(root, ca_buf, sizeof(ca_buf));
+    progress_ctx_t pctx = { .job_id = job_id };
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "fiio-disc-host/podcast-dl");
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
+    if (ca)
+        curl_easy_setopt(curl, CURLOPT_CAINFO, ca);
+    if (job_id > 0) {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_progress_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &pctx);
+    }
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_cleanup(curl);
+    int close_rc = fclose(fp);
+
+    if (res != CURLE_OK || close_rc != 0) {
+        unlink(part);
+        snprintf(err_buf, err_size, "%s",
+                 res != CURLE_OK ? curl_easy_strerror(res) : "Disk write error");
+        return false;
+    }
+
+    if (rename(part, dest) != 0) {
+        unlink(part);
+        snprintf(err_buf, err_size, "Rename failed");
+        return false;
+    }
+    return true;
+}
+
+static void *download_worker(void *arg)
+{
+    unsigned int job_id = (unsigned int)(size_t)arg;
+    char root[PATH_MAX];
+    char url[1024];
+    char dest[PATH_MAX];
+    char cover_url[1024];
+
+    pthread_mutex_lock(&g_lock);
+    int slot = -1;
+    for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
+        if (g_jobs[i].used && g_jobs[i].id == job_id) {
+            slot = i;
+            g_jobs[i].state = PDL_DOWNLOADING;
+            snprintf(root, sizeof(root), "%s", g_jobs[i].root);
+            snprintf(url, sizeof(url), "%s", g_jobs[i].url);
+            snprintf(dest, sizeof(dest), "%s", g_jobs[i].dest);
+            snprintf(cover_url, sizeof(cover_url), "%s", g_jobs[i].cover_url);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (slot < 0)
+        return NULL;
+
+    /* Ensure parent directory exists. */
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", dest);
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir) {
+        *slash = '\0';
+        mkdir_p(dir);
+    }
+
+    /* Best-effort show cover download to folder.jpg if missing. */
+    if (is_web_url(cover_url) && slash && slash != dir) {
+        char cover_path[PATH_MAX];
+        struct stat cst;
+        if (snprintf(cover_path, sizeof(cover_path), "%s/folder.jpg", dir) < (int)sizeof(cover_path) &&
+            stat(cover_path, &cst) != 0) {
+            char ignored[128];
+            curl_download_to_file(root, cover_url, cover_path, 0, ignored, sizeof(ignored));
+        }
+    }
+
+    char err[128] = "";
+    bool ok = curl_download_to_file(root, url, dest, job_id, err, sizeof(err));
+
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
+        if (g_jobs[i].used && g_jobs[i].id == job_id) {
+            g_jobs[i].state = ok ? PDL_DONE : PDL_ERROR;
+            g_jobs[i].finished_at = (long)time(NULL);
+            if (!ok)
+                snprintf(g_jobs[i].error, sizeof(g_jobs[i].error), "%s", err);
+            else if (g_jobs[i].total > 0)
+                g_jobs[i].downloaded = g_jobs[i].total;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return NULL;
+}
+
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+    bool overflow;
+} mem_sink_t;
+
+static size_t mem_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    mem_sink_t *sink = (mem_sink_t *)userdata;
+    size_t n = size * nmemb;
+    if (sink->len + n + 1 > MAX_PROXY_BYTES) {
+        sink->overflow = true;
+        return 0;
+    }
+    if (sink->len + n + 1 > sink->cap) {
+        size_t new_cap = sink->cap ? sink->cap * 2 : 16384;
+        while (new_cap < sink->len + n + 1)
+            new_cap *= 2;
+        if (new_cap > MAX_PROXY_BYTES)
+            new_cap = MAX_PROXY_BYTES;
+        char *nb = (char *)realloc(sink->buf, new_cap);
+        if (!nb)
+            return 0;
+        sink->buf = nb;
+        sink->cap = new_cap;
+    }
+    memcpy(sink->buf + sink->len, ptr, n);
+    sink->len += n;
+    sink->buf[sink->len] = '\0';
+    return n;
+}
+
+#endif /* UPDATES_HAVE_CURL */
+
+int podcast_dl_enqueue(const char *root, const char *url, const char *dest_rel,
+                       const char *title, const char *cover_url,
+                       char *out, size_t out_size)
+{
+    if (!is_web_url(url) || !dest_rel || !dest_rel[0]) {
+        snprintf(out, out_size, "{\"ok\":false,\"error\":\"Invalid url or dest\"}");
+        return 400;
+    }
+
+    char vpath[PATH_MAX];
+    const char *rel = dest_rel;
+    while (*rel == '/')
+        ++rel;
+    if (snprintf(vpath, sizeof(vpath), "/%s", rel) >= (int)sizeof(vpath)) {
+        snprintf(out, out_size, "{\"ok\":false,\"error\":\"Path too long\"}");
+        return 400;
+    }
+
+    char full_dest[PATH_MAX];
+    if (!pathutil_resolve(root, vpath, full_dest, sizeof(full_dest))) {
+        snprintf(out, out_size, "{\"ok\":false,\"error\":\"Forbidden path\"}");
+        return 403;
+    }
+
+    struct stat st;
+    if (stat(full_dest, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        snprintf(out, out_size, "{\"ok\":true,\"alreadyExists\":true}");
+        return 200;
+    }
+
+#ifndef UPDATES_HAVE_CURL
+    (void)title;
+    (void)cover_url;
+    snprintf(out, out_size, "{\"ok\":false,\"error\":\"libcurl not available in this build\"}");
+    return 501;
+#else
+    pthread_mutex_lock(&g_lock);
+    int slot = -1;
+    /* Reuse a free slot or the oldest finished slot. */
+    for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
+        if (!g_jobs[i].used) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        long oldest = LONG_MAX;
+        for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
+            if ((g_jobs[i].state == PDL_DONE || g_jobs[i].state == PDL_ERROR) &&
+                g_jobs[i].finished_at < oldest) {
+                oldest = g_jobs[i].finished_at;
+                slot = i;
+            }
+        }
+    }
+    if (slot < 0) {
+        pthread_mutex_unlock(&g_lock);
+        snprintf(out, out_size, "{\"ok\":false,\"error\":\"Download queue full\"}");
+        return 429;
+    }
+
+    unsigned int id = g_next_id++;
+    memset(&g_jobs[slot], 0, sizeof(g_jobs[slot]));
+    g_jobs[slot].used = true;
+    g_jobs[slot].id = id;
+    g_jobs[slot].state = PDL_QUEUED;
+    g_jobs[slot].started_at = (long)time(NULL);
+    snprintf(g_jobs[slot].root, sizeof(g_jobs[slot].root), "%s", root);
+    snprintf(g_jobs[slot].url, sizeof(g_jobs[slot].url), "%s", url);
+    snprintf(g_jobs[slot].dest, sizeof(g_jobs[slot].dest), "%s", full_dest);
+    snprintf(g_jobs[slot].title, sizeof(g_jobs[slot].title), "%s", title ? title : "");
+    snprintf(g_jobs[slot].cover_url, sizeof(g_jobs[slot].cover_url), "%s",
+             cover_url ? cover_url : "");
+    pthread_mutex_unlock(&g_lock);
+
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &attr, download_worker, (void *)(size_t)id) != 0) {
+        pthread_attr_destroy(&attr);
+        pthread_mutex_lock(&g_lock);
+        g_jobs[slot].state = PDL_ERROR;
+        g_jobs[slot].finished_at = (long)time(NULL);
+        snprintf(g_jobs[slot].error, sizeof(g_jobs[slot].error), "Cannot start worker");
+        pthread_mutex_unlock(&g_lock);
+        snprintf(out, out_size, "{\"ok\":false,\"error\":\"Cannot start worker\"}");
+        return 500;
+    }
+    pthread_attr_destroy(&attr);
+
+    snprintf(out, out_size, "{\"ok\":true,\"id\":%u}", id);
+    return 202;
+#endif
+}
+
+void podcast_dl_list_json(char *out, size_t out_size)
+{
+    size_t pos = 0;
+    if (out_size < 16) {
+        if (out_size > 0)
+            out[0] = '\0';
+        return;
+    }
+    pos += (size_t)snprintf(out + pos, out_size - pos, "{\"jobs\":[");
+    bool first = true;
+
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
+        const pdl_job_t *j = &g_jobs[i];
+        if (!j->used)
+            continue;
+        const char *st = j->state == PDL_QUEUED ? "queued" :
+                         j->state == PDL_DOWNLOADING ? "downloading" :
+                         j->state == PDL_DONE ? "done" : "error";
+        char title_esc[512];
+        char err_esc[256];
+        json_escape_copy(title_esc, sizeof(title_esc), j->title);
+        json_escape_copy(err_esc, sizeof(err_esc), j->error);
+        const char *base = strrchr(j->dest, '/');
+        char name_esc[512];
+        json_escape_copy(name_esc, sizeof(name_esc), base ? base + 1 : j->dest);
+
+        char entry[1600];
+        int n = snprintf(entry, sizeof(entry),
+                         "%s{\"id\":%u,\"state\":\"%s\",\"title\":\"%s\","
+                         "\"file\":\"%s\",\"downloaded\":%llu,\"total\":%llu,"
+                         "\"error\":\"%s\"}",
+                         first ? "" : ",", j->id, st, title_esc, name_esc,
+                         j->downloaded, j->total, err_esc);
+        if (n > 0 && pos + (size_t)n + 4 < out_size) {
+            memcpy(out + pos, entry, (size_t)n);
+            pos += (size_t)n;
+            first = false;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    snprintf(out + pos, out_size - pos, "]}");
+}
+
+int podcast_dl_proxy(const char *url, char **out_body, size_t *out_len)
+{
+    *out_body = NULL;
+    *out_len = 0;
+    if (!is_web_url(url))
+        return 400;
+#ifndef UPDATES_HAVE_CURL
+    return 501;
+#else
+    CURL *curl = curl_easy_init();
+    if (!curl)
+        return 500;
+    mem_sink_t sink = { 0 };
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 6L);
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "fiio-disc-host/podcast-rss");
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, mem_write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_cleanup(curl);
+    if (res != CURLE_OK || sink.overflow || !sink.buf) {
+        free(sink.buf);
+        return 502;
+    }
+    *out_body = sink.buf;
+    *out_len = sink.len;
+    return 200;
+#endif
+}

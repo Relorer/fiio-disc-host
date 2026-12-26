@@ -29,6 +29,7 @@
 #include "pathutil.h"
 #include "power_manager.h"
 #include "stock_db.h"
+#include "podcast_dl.h"
 #include "transfer_stats.h"
 #include "ws_server.h"
 
@@ -1893,6 +1894,109 @@ static bool handle_stock_db_toggle(int fd, long long body_length, const char *bu
     return ok;
 }
 
+static bool extract_json_str(const char *body, const char *key, char *out, size_t out_size)
+{
+    if (!out || out_size == 0)
+        return false;
+    out[0] = '\0';
+    char needle[64];
+    if (snprintf(needle, sizeof(needle), "\"%s\"", key) >= (int)sizeof(needle))
+        return false;
+    const char *p = strstr(body, needle);
+    if (!p)
+        return false;
+    p += strlen(needle);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        ++p;
+    if (*p != ':')
+        return false;
+    ++p;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        ++p;
+    if (*p != '"')
+        return false;
+    ++p;
+    size_t j = 0;
+    while (*p && *p != '"' && j + 1 < out_size) {
+        if (*p == '\\' && p[1]) {
+            ++p;
+            if (*p == 'n') out[j++] = '\n';
+            else if (*p == 'r') out[j++] = '\r';
+            else if (*p == 't') out[j++] = '\t';
+            else out[j++] = *p;
+            ++p;
+        } else {
+            out[j++] = *p++;
+        }
+    }
+    out[j] = '\0';
+    return j > 0;
+}
+
+static bool send_json_buf(int fd, int status, const char *reason, const char *json,
+                          bool head_only, bool keep_alive)
+{
+    size_t len = strlen(json);
+    send_status_conn(fd, status, reason, "application/json", (long long)len,
+                     "Cache-Control: no-store\r\n", keep_alive);
+    if (!head_only && len > 0) {
+        if (send_all(fd, json, len) < 0)
+            return false;
+    }
+    return keep_alive;
+}
+
+static bool handle_podcast_download(int fd, const char *root, long long body_length,
+                                    const char *buffered, size_t buffered_length,
+                                    size_t *consumed_body, bool keep_alive)
+{
+    if (consumed_body)
+        *consumed_body = 0;
+    if (body_length <= 0 || body_length > 8192) {
+        send_simple_conn(fd, 400, "Bad Request", "Invalid body length.", false);
+        return false;
+    }
+    char body[8193];
+    size_t got_total = 0;
+    size_t take = buffered_length < (size_t)body_length ? buffered_length : (size_t)body_length;
+    if (take > 0) {
+        memcpy(body, buffered, take);
+        got_total = take;
+    }
+    if (consumed_body)
+        *consumed_body = take;
+    while (got_total < (size_t)body_length) {
+        ssize_t n = recv(fd, body + got_total, (size_t)body_length - got_total, 0);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (n == 0)
+            break;
+        got_total += (size_t)n;
+    }
+    body[got_total] = '\0';
+
+    char url[1024] = "";
+    char dest[PATH_MAX] = "";
+    char title[256] = "";
+    char cover_url[1024] = "";
+    extract_json_str(body, "url", url, sizeof(url));
+    extract_json_str(body, "dest", dest, sizeof(dest));
+    extract_json_str(body, "title", title, sizeof(title));
+    extract_json_str(body, "coverUrl", cover_url, sizeof(cover_url));
+
+    char resp[512];
+    int code = podcast_dl_enqueue(root, url, dest, title, cover_url, resp, sizeof(resp));
+    const char *reason = code == 200 ? "OK" :
+                         code == 202 ? "Accepted" :
+                         code == 403 ? "Forbidden" :
+                         code == 429 ? "Too Many Requests" :
+                         code == 501 ? "Not Implemented" : "Bad Request";
+    return send_json_buf(fd, code, reason, resp, false, keep_alive);
+}
+
 static bool handle_metrics(struct http_server *server, int fd, const char *root,
                            bool head_only, bool keep_alive)
 {
@@ -2199,6 +2303,75 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                                           consumed_body, keep_alive);
         }
         send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/podcasts/detect") == 0) {
+        if (is_get_or_head) {
+            char resp[256];
+            podcast_dl_detect_json(root, resp, sizeof(resp));
+            return send_json_buf(fd, 200, "OK", resp, head_only, keep_alive);
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/podcasts/downloads") == 0) {
+        if (is_get_or_head) {
+            char resp[24576];
+            podcast_dl_list_json(resp, sizeof(resp));
+            return send_json_buf(fd, 200, "OK", resp, head_only, keep_alive);
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/podcasts/download") == 0) {
+        if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0) {
+            long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
+            return handle_podcast_download(fd, root, body, buffered_body,
+                                           buffered_body_length, consumed_body, keep_alive);
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/podcasts/proxy") == 0) {
+        if (is_get_or_head) {
+            char encoded[1024] = "";
+            const char *q = strstr(query, "url=");
+            if (q) {
+                q += 4;
+                size_t n = 0;
+                while (q[n] && q[n] != '&' && n + 1 < sizeof(encoded)) {
+                    encoded[n] = q[n];
+                    ++n;
+                }
+                encoded[n] = '\0';
+            }
+            char target_url[1024];
+            if (!encoded[0] || !url_decode(encoded, target_url, sizeof(target_url))) {
+                send_simple_conn(fd, 400, "Bad Request", "Missing url parameter.", keep_alive);
+                return keep_alive;
+            }
+            char *body = NULL;
+            size_t body_len = 0;
+            int code = podcast_dl_proxy(target_url, &body, &body_len);
+            if (code != 200 || !body) {
+                const char *msg = code == 501 ? "libcurl not available." : "Feed fetch failed.";
+                send_simple_conn(fd, code, code == 501 ? "Not Implemented" : "Bad Gateway",
+                                 msg, keep_alive);
+                return keep_alive;
+            }
+            send_status_conn(fd, 200, "OK", "application/xml; charset=utf-8",
+                             (long long)body_len, "Cache-Control: no-store\r\n", keep_alive);
+            bool ok = true;
+            if (!head_only && body_len > 0)
+                ok = send_all(fd, body, body_len) >= 0;
+            free(body);
+            return ok ? keep_alive : false;
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
         return keep_alive;
     }
 

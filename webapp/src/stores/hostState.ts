@@ -39,12 +39,21 @@ export interface TrackMetaOverride {
   album?: string
 }
 
+export interface PodcastSubscription {
+  feedUrl: string
+  title: string
+  author: string
+  imageUrl: string
+  addedAt: number
+}
+
 interface HostStatePayload {
   version: number
   settings: HostMediaSettings
   likes: string[]
   playlists: HostPlaylist[]
   trackOverrides?: Record<string, TrackMetaOverride>
+  podcastSubscriptions?: PodcastSubscription[]
   updatedAt: number
 }
 
@@ -96,6 +105,7 @@ const state = reactive({
   likes: [] as string[],
   playlists: [] as HostPlaylist[],
   trackOverrides: {} as Record<string, TrackMetaOverride>,
+  podcastSubscriptions: [] as PodcastSubscription[],
   updatedAt: 0,
 })
 
@@ -132,6 +142,7 @@ function payload(): HostStatePayload {
     likes: [...state.likes],
     playlists: state.playlists.map((p) => ({ ...p, paths: [...p.paths] })),
     trackOverrides: { ...state.trackOverrides },
+    podcastSubscriptions: state.podcastSubscriptions.map((s) => ({ ...s })),
     updatedAt: state.updatedAt,
   }
 }
@@ -190,6 +201,17 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
       }
     }
     state.trackOverrides = clean
+  }
+  if (Array.isArray(raw.podcastSubscriptions)) {
+    state.podcastSubscriptions = raw.podcastSubscriptions
+      .filter((s): s is PodcastSubscription => typeof s?.feedUrl === 'string' && s.feedUrl.trim().length > 0)
+      .map((s) => ({
+        feedUrl: s.feedUrl.trim(),
+        title: typeof s.title === 'string' ? s.title : s.feedUrl,
+        author: typeof s.author === 'string' ? s.author : '',
+        imageUrl: typeof s.imageUrl === 'string' ? s.imageUrl : '',
+        addedAt: typeof s.addedAt === 'number' ? s.addedAt : Date.now(),
+      }))
   }
   if (typeof raw.updatedAt === 'number') state.updatedAt = raw.updatedAt
 }
@@ -319,6 +341,22 @@ export async function setTrackMetaOverride(
   if (patch.title !== undefined && patch.title.trim()) next.title = patch.title.trim()
   state.trackOverrides[path] = next
   await saveHostState()
+}
+
+export async function subscribePodcast(sub: Omit<PodcastSubscription, 'addedAt'>): Promise<void> {
+  if (!sub.feedUrl) return
+  if (state.podcastSubscriptions.some((s) => s.feedUrl === sub.feedUrl)) return
+  state.podcastSubscriptions.unshift({ ...sub, addedAt: Date.now() })
+  await saveHostState()
+}
+
+export async function unsubscribePodcast(feedUrl: string): Promise<void> {
+  state.podcastSubscriptions = state.podcastSubscriptions.filter((s) => s.feedUrl !== feedUrl)
+  await saveHostState()
+}
+
+export function isPodcastSubscribed(feedUrl: string): boolean {
+  return state.podcastSubscriptions.some((s) => s.feedUrl === feedUrl)
 }
 
 export async function updateHostSettings(patch: Partial<HostMediaSettings>): Promise<void> {
