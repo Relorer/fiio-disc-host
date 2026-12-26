@@ -17,21 +17,20 @@ import { computed, ref, watch } from 'vue'
 import Artwork from '../components/artwork/Artwork.vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { formatDuration, type LibraryTrack } from '../domain/track'
-import { findAndSaveCover, findAndSaveLyrics } from '../cardmode/mediaSync'
 import { browserPlayback, browserTrack, playInBrowser, setBrowserWaveProvider } from '../stores/browser'
 import { coverFor } from '../stores/enrichment'
-import { isDisliked, isLiked, likedSet, toggleDislike, toggleLike } from '../stores/hostState'
+import { dislikedSet, isLiked, likedSet, toggleDislike, toggleLike } from '../stores/hostState'
 import { tracks } from '../stores/library'
-import { toast } from '../stores/ui'
+import { openTrackMenu } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
 
 const recentPaths = ref<string[]>([])
 const lastTrack = ref<LibraryTrack | null>(null)
-const fetchingMeta = ref(false)
-const metaNote = ref('')
 const previewWave = ref<LibraryTrack[]>([])
 
-const playableMusic = computed(() => tracks.value.filter((t) => Boolean(t.path) && !isDisliked(t.path)))
+const playableMusic = computed(() =>
+  tracks.value.filter((t) => Boolean(t.path) && !dislikedSet.value.has(t.path ?? '')),
+)
 const current = computed(() => {
   const path = browserTrack.value?.path
   return path ? (playableMusic.value.find((t) => t.path === path) ?? lastTrack.value) : lastTrack.value
@@ -107,21 +106,25 @@ function refreshPreview(): void {
 watch(
   playableMusic,
   (list) => {
+    // Immediately prune any newly disliked track from the preview list.
+    previewWave.value = previewWave.value.filter((t) => t.path && !dislikedSet.value.has(t.path))
     if (list.length && !previewWave.value.length) refreshPreview()
   },
   { immediate: true },
 )
 
 const upcomingTracks = computed<LibraryTrack[]>(() => {
-  // When the browser queue is active on the wave, show the next queued items.
+  // When the browser queue is active on the wave, show the next queued items (excluding disliked).
   if (browserPlayback.queue.length && browserPlayback.index >= 0 && current.value) {
     const ahead = browserPlayback.queue
-      .slice(browserPlayback.index + 1, browserPlayback.index + 9)
+      .slice(browserPlayback.index + 1, browserPlayback.index + 16)
+      .filter((item) => item.path && !dislikedSet.value.has(item.path))
+      .slice(0, 8)
       .map((item) => (item.path ? playableMusic.value.find((t) => t.path === item.path) : undefined))
       .filter((t): t is LibraryTrack => Boolean(t))
     if (ahead.length) return ahead
   }
-  return previewWave.value
+  return previewWave.value.filter((t) => t.path && !dislikedSet.value.has(t.path))
 })
 
 function installInfiniteProvider(): void {
@@ -165,38 +168,6 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
     previewWave.value = previewWave.value.filter((t) => t.path !== path)
     if (isCurrent) skipNext()
     else if (previewWave.value.length < 6) refreshPreview()
-  }
-}
-
-async function fetchMissingMedia(): Promise<void> {
-  const track = current.value
-  if (!track?.path || fetchingMeta.value) return
-  fetchingMeta.value = true
-  metaNote.value = 'Searching lyrics and cover…'
-  try {
-    const [lyr, cov] = await Promise.all([
-      findAndSaveLyrics({
-        path: track.path,
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        durationMs: track.durationMs,
-      }),
-      findAndSaveCover({
-        path: track.path,
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        durationMs: track.durationMs,
-      }),
-    ])
-    const parts: string[] = []
-    if (lyr) parts.push(lyr.saved ? 'Lyrics saved (.lrc)' : 'Lyrics found')
-    if (cov) parts.push(cov.saved ? 'Cover saved' : 'Cover found')
-    metaNote.value = parts.length ? parts.join(' · ') : 'Nothing new found online'
-    if (parts.length) toast('lyrics_saved')
-  } finally {
-    fetchingMeta.value = false
   }
 }
 </script>
@@ -289,25 +260,13 @@ async function fetchMissingMedia(): Promise<void> {
           <button
             v-if="current?.path"
             type="button"
-            class="inline-flex items-center gap-8 rounded-full border border-white/25 bg-white/12 px-14 py-9 text-body text-white/85 backdrop-blur-md hover:bg-white/22"
+            class="inline-flex items-center gap-8 rounded-full border border-line/0 bg-white/12 px-14 py-9 text-body text-white/85 backdrop-blur-md hover:bg-white/22"
             @click="dislikeTrack(current.path, true)"
           >
             <UiIcon name="ban" class="size-16" />
             <span>Dislike</span>
           </button>
-          <button
-            v-if="current?.path"
-            type="button"
-            :disabled="fetchingMeta"
-            class="inline-flex items-center gap-8 rounded-full border border-white/25 bg-white/12 px-14 py-9 text-body text-white/85 backdrop-blur-md hover:bg-white/22 disabled:opacity-50"
-            @click="fetchMissingMedia"
-          >
-            <UiIcon name="lyrics" class="size-16" />
-            <span>{{ fetchingMeta ? 'Searching…' : 'Lyrics & cover' }}</span>
-          </button>
         </div>
-
-        <p v-if="metaNote" role="status" class="mt-12 mb-0 text-footnote text-white/80">{{ metaNote }}</p>
       </div>
     </div>
   </section>
@@ -361,6 +320,15 @@ async function fetchMissingMedia(): Promise<void> {
           @click="dislikeTrack(item.path, false)"
         >
           <UiIcon name="ban" class="size-15" />
+        </button>
+        <button
+          v-if="item.path"
+          type="button"
+          class="grid size-30 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
+          aria-label="Track actions"
+          @click="(e) => openTrackMenu(item, null, e.currentTarget as HTMLElement)"
+        >
+          <UiIcon name="more" class="size-16" />
         </button>
         <span class="w-44 shrink-0 text-right text-footnote text-muted tabular-nums">
           {{ formatDuration(item.durationMs) ?? '--:--' }}

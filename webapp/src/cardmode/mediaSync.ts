@@ -3,16 +3,58 @@
  * the audio file (sidecar .lrc / cover.jpg) in Host media-server mode.
  *
  * Uses LRCLIB for synced/plain lyrics and MusicBrainz + Cover Art Archive
- * for album artwork. Fails quietly when offline.
+ * for album artwork. Failed attempts are remembered for 3 days so tracks are
+ * not hammered on every play, while retrying automatically afterwards.
  */
 import { hostState, saveCoverSidecar, saveLyricsSidecar } from '../stores/hostState'
 
-interface TrackLookup {
+export interface TrackLookup {
   path: string | null
   title: string
   artist: string | null
   album: string | null
   durationMs: number | null
+}
+
+interface LookupRecord {
+  status: 'ok' | 'miss'
+  at: number
+}
+
+const LOOKUP_CACHE_KEY = 'fiio-disc-host.media-lookup.v1'
+const RETRY_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000
+const inFlight = new Set<string>()
+
+function readLookupCache(): Record<string, LookupRecord> {
+  try {
+    const raw = localStorage.getItem(LOOKUP_CACHE_KEY)
+    return raw ? (JSON.parse(raw) as Record<string, LookupRecord>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeLookupCache(cache: Record<string, LookupRecord>): void {
+  try {
+    localStorage.setItem(LOOKUP_CACHE_KEY, JSON.stringify(cache))
+  } catch {
+    // Ignore storage quota / private mode errors.
+  }
+}
+
+function recordLookup(kind: 'cover' | 'lyrics', path: string, status: 'ok' | 'miss'): void {
+  const cache = readLookupCache()
+  cache[`${kind}:${path}`] = { status, at: Date.now() }
+  writeLookupCache(cache)
+}
+
+export function shouldLookupMedia(kind: 'cover' | 'lyrics', path: string | null, force = false): boolean {
+  if (!path) return false
+  if (force) return true
+  const entry = readLookupCache()[`${kind}:${path}`]
+  if (!entry) return true
+  if (entry.status === 'ok') return false
+  return Date.now() - entry.at >= RETRY_COOLDOWN_MS
 }
 
 interface LrclibHit {
@@ -98,4 +140,64 @@ export async function findAndSaveCover(track: TrackLookup): Promise<{ blob: Blob
     return null
   }
   return null
+}
+
+/**
+ * Automatically (or forcibly) looks up missing cover and lyrics for a track.
+ * Respects the 3-day cooldown after failed attempts unless `force` is true.
+ */
+export async function lookupTrackMedia(
+  track: TrackLookup,
+  options: {
+    force?: boolean
+    hasCover?: boolean
+    hasLyrics?: boolean
+    onCover?: (blob: Blob) => void
+  } = {},
+): Promise<{ coverFound: boolean; lyricsFound: boolean }> {
+  const path = track.path
+  if (!path) return { coverFound: false, lyricsFound: false }
+  const force = Boolean(options.force)
+  const wantCover = !options.hasCover && shouldLookupMedia('cover', path, force)
+  const wantLyrics = !options.hasLyrics && shouldLookupMedia('lyrics', path, force)
+  if (!wantCover && !wantLyrics) return { coverFound: false, lyricsFound: false }
+
+  const key = `media:${path}`
+  if (!force && inFlight.has(key)) return { coverFound: false, lyricsFound: false }
+  inFlight.add(key)
+
+  let coverFound = false
+  let lyricsFound = false
+  try {
+    const tasks: Promise<void>[] = []
+    if (wantCover) {
+      tasks.push(
+        findAndSaveCover(track).then((res) => {
+          if (res) {
+            coverFound = true
+            recordLookup('cover', path, 'ok')
+            options.onCover?.(res.blob)
+          } else {
+            recordLookup('cover', path, 'miss')
+          }
+        }),
+      )
+    }
+    if (wantLyrics) {
+      tasks.push(
+        findAndSaveLyrics(track).then((res) => {
+          if (res) {
+            lyricsFound = true
+            recordLookup('lyrics', path, 'ok')
+          } else {
+            recordLookup('lyrics', path, 'miss')
+          }
+        }),
+      )
+    }
+    await Promise.all(tasks)
+  } finally {
+    inFlight.delete(key)
+  }
+  return { coverFound, lyricsFound }
 }

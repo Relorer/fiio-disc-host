@@ -9,12 +9,20 @@ import { creditLabel } from '../domain/artist'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Artwork from '../components/artwork/Artwork.vue'
-import { coverFor } from '../stores/enrichment'
+import { lookupTrackMedia } from '../cardmode/mediaSync'
+import { coverFor, setCustomCover } from '../stores/enrichment'
 import { t } from '../i18n'
 import { connection } from '../stores/connection'
-import { library, trackByPath } from '../stores/library'
+import {
+  deleteCardFile,
+  isDisliked as isHostDisliked,
+  saveCoverSidecar,
+  saveLyricsSidecar,
+  toggleDislike as toggleHostDislike,
+} from '../stores/hostState'
+import { library, loadCollection, trackByPath } from '../stores/library'
 import { disliked, isDisliked, toggleDislike } from '../stores/disliked'
-import { closeTrackMenu, openPlaylistDialog, ui } from '../stores/ui'
+import { closeTrackMenu, openPlaylistDialog, toast, ui } from '../stores/ui'
 import { backdropDismissal, trackOpen } from '../ui/dialogs'
 import UiIcon from '../ui/UiIcon.vue'
 import type { IconName } from '../ui/icons'
@@ -23,6 +31,9 @@ import { playFrom } from '../views/playAlbum'
 
 const router = useRouter()
 const dialog = ref<HTMLDialogElement | null>(null)
+const coverInput = ref<HTMLInputElement | null>(null)
+const lyricsInput = ref<HTMLInputElement | null>(null)
+const pendingTarget = ref<{ path: string; title: string; artist: string | null; album: string | null } | null>(null)
 const menu = computed(() => ui.trackMenu)
 /**
  * The row's file is on the card. A favorite or playlist entry whose file was deleted stays
@@ -54,16 +65,49 @@ const items = computed<{ id: string; icon: IconName; label: string; enabled: boo
   { id: 'album', icon: 'album', label: t('go_to_album'), enabled: Boolean(menu.value?.track.album) },
   { id: 'artist', icon: 'artist', label: t('go_to_artist'), enabled: Boolean(menu.value?.track.artist) },
   // combined-008: the service's store and audio route.
-  ...(connection.store && disliked.available && menu.value?.track.path
+  ...(connection.mediaServer && menu.value?.track.path
     ? [
         {
-          id: 'dislike',
+          id: 'host-dislike',
           icon: 'ban' as const,
-          label: t(isDisliked(menu.value.track) ? 'undislike' : 'dislike'),
-          enabled: !disliked.busy && onCard.value,
+          label: isHostDisliked(menu.value.track.path) ? 'Remove from Disliked' : 'Dislike',
+          enabled: true,
+        },
+        {
+          id: 'find-media',
+          icon: 'search' as const,
+          label: 'Find cover & lyrics',
+          enabled: true,
+        },
+        {
+          id: 'upload-cover',
+          icon: 'image' as const,
+          label: 'Upload cover',
+          enabled: true,
+        },
+        {
+          id: 'upload-lyrics',
+          icon: 'lyrics' as const,
+          label: 'Upload lyrics',
+          enabled: true,
+        },
+        {
+          id: 'delete-file',
+          icon: 'trash' as const,
+          label: 'Delete track',
+          enabled: true,
         },
       ]
-    : []),
+    : connection.store && disliked.available && menu.value?.track.path
+      ? [
+          {
+            id: 'dislike',
+            icon: 'ban' as const,
+            label: t(isDisliked(menu.value.track) ? 'undislike' : 'dislike'),
+            enabled: !disliked.busy && onCard.value,
+          },
+        ]
+      : []),
   // Only rows opened from a playlist page can leave it.
   ...(menu.value?.playlist
     ? [{ id: 'remove', icon: 'close' as const, label: t('remove_from_playlist'), enabled: true }]
@@ -110,12 +154,83 @@ function move(event: KeyboardEvent): void {
   buttons[next]?.focus()
 }
 
+async function onCoverFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const target = pendingTarget.value
+  input.value = ''
+  pendingTarget.value = null
+  if (!file || !target) return
+  const saved = await saveCoverSidecar(target.path, file, !target.album)
+  if (saved) {
+    await setCustomCover(target, file)
+    toast('lyrics_saved')
+  }
+}
+
+async function onLyricsFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const target = pendingTarget.value
+  input.value = ''
+  pendingTarget.value = null
+  if (!file || !target) return
+  const text = await file.text()
+  if (text.trim()) {
+    const saved = await saveLyricsSidecar(target.path, text)
+    if (saved) toast('lyrics_saved')
+  }
+}
+
 async function choose(id: string): Promise<void> {
   const current = menu.value
   closeTrackMenu()
   if (!current) return
   if (id === 'play' && current.play) await playFrom(current.play)
   if (id === 'dislike') await toggleDislike(current.track)
+  if (id === 'host-dislike' && current.track.path) await toggleHostDislike(current.track.path)
+  if (id === 'find-media' && current.track.path) {
+    const path = current.track.path
+    const res = await lookupTrackMedia(
+      {
+        path,
+        title: current.track.title,
+        artist: current.track.artist,
+        album: current.track.album,
+        durationMs: current.track.durationMs,
+      },
+      {
+        force: true,
+        onCover: (blob) => void setCustomCover({ path, album: current.track.album, artist: current.track.artist }, blob),
+      },
+    )
+    if (res.coverFound || res.lyricsFound) toast('lyrics_saved')
+  }
+  if (id === 'upload-cover' && current.track.path) {
+    pendingTarget.value = {
+      path: current.track.path,
+      title: current.track.title,
+      artist: current.track.artist,
+      album: current.track.album,
+    }
+    coverInput.value?.click()
+  }
+  if (id === 'upload-lyrics' && current.track.path) {
+    pendingTarget.value = {
+      path: current.track.path,
+      title: current.track.title,
+      artist: current.track.artist,
+      album: current.track.album,
+    }
+    lyricsInput.value?.click()
+  }
+  if (id === 'delete-file' && current.track.path) {
+    const ok = window.confirm(`Delete "${current.track.title}" from the card?`)
+    if (ok) {
+      const deleted = await deleteCardFile(current.track.path)
+      if (deleted) await loadCollection(true)
+    }
+  }
   if (id === 'add') openPlaylistDialog({ mode: 'add', tracks: [{ ...current.track }], title: current.track.title })
   if (id === 'remove' && current.playlist)
     openPlaylistDialog({ mode: 'remove', playlist: current.playlist, track: { ...current.track } })
@@ -167,6 +282,8 @@ onBeforeUnmount(() => cleanup())
         <UiIconButton icon="close" :label="t('close')" @click="closeTrackMenu" />
       </div>
       <div role="menu" :aria-label="t('track_actions')">
+        <input ref="coverInput" type="file" accept="image/*" class="hidden" @change="onCoverFile" />
+        <input ref="lyricsInput" type="file" accept=".lrc,.txt,text/plain" class="hidden" @change="onLyricsFile" />
         <template v-for="item in items" :key="item.id">
           <div v-if="item.id === 'album'" role="separator" class="mx-10 my-7 h-1 bg-line" />
           <button

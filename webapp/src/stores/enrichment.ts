@@ -430,6 +430,26 @@ export function albumCoverState(
   return state.coverMisses >= 0 && recent(noCover[key]) ? 'missing' : 'unknown'
 }
 
+/** Immediately store a fetched or uploaded custom cover in memory and IndexedDB. */
+export async function setCustomCover(
+  track: { path: string; album?: string | null; artist?: string | null },
+  blob: Blob,
+): Promise<void> {
+  state.covers[track.path] = blob
+  await cacheSet(coverKey(track.path), blob)
+  if (track.album && !state.albumCovers[track.album]) {
+    state.albumCovers[track.album] = track.path
+    await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+  }
+  if (track.album && track.artist) {
+    const scoped = scopeKey(track.album, track.artist)
+    state.scopedCovers[scoped] = track.path
+    await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+  }
+  noCover = Object.fromEntries(Object.entries(noCover).filter(([k]) => k !== track.path))
+  await cacheSet(NO_COVER, { ...noCover })
+}
+
 /** Reads a release's cover again (after one was saved beside its tracks), forgetting that it had none. */
 export async function recheckAlbumCover(
   album: { title: string; trackArtists: readonly string[]; paths?: Readonly<Record<string, string>> },

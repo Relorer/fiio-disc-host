@@ -320,10 +320,13 @@ export function isPodcastTrack(track: { path?: string | null; genre?: string | n
 
 export const DISLIKED_PLAYLIST_NAME = 'Disliked'
 
-export function isDisliked(path: string | null | undefined): boolean {
-  if (!path) return false
+export const dislikedSet = computed(() => {
   const pl = state.playlists.find((p) => p.name.toLowerCase() === DISLIKED_PLAYLIST_NAME.toLowerCase())
-  return Boolean(pl && pl.paths.includes(path))
+  return new Set(pl?.paths ?? [])
+})
+
+export function isDisliked(path: string | null | undefined): boolean {
+  return Boolean(path && dislikedSet.value.has(path))
 }
 
 export async function toggleDislike(path: string | null | undefined): Promise<boolean> {
@@ -575,6 +578,27 @@ export async function uploadFilesToCard(
 function isVideoName(name: string): boolean {
   const dot = name.lastIndexOf('.')
   return dot >= 0 && VIDEO_EXTS.has(name.slice(dot).toLowerCase())
+}
+
+/** Delete an audio/video file from the TF card and remove it from likes/playlists. */
+export async function deleteCardFile(path: string): Promise<boolean> {
+  if (!path) return false
+  try {
+    const response = await fetch(`/files${encodeCardPath(path)}`, { method: 'DELETE' })
+    if (!response.ok) return false
+    state.likes = state.likes.filter((p) => p !== path)
+    for (const pl of state.playlists) {
+      if (pl.paths.includes(path)) {
+        pl.paths = pl.paths.filter((p) => p !== path)
+        pl.updatedAt = Date.now()
+        void exportPlaylistM3u8(pl)
+      }
+    }
+    await saveHostState()
+    return true
+  } catch {
+    return false
+  }
 }
 
 export async function loadVideosFromFolders(folders: readonly string[]): Promise<VideoItem[]> {

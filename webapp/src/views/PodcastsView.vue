@@ -12,6 +12,7 @@ import { playInBrowser } from '../stores/browser'
 import { coverFor } from '../stores/enrichment'
 import { hostState, isLiked, toggleLike } from '../stores/hostState'
 import { podcastTracks } from '../stores/library'
+import { openTrackMenu } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
 
 const selectedAlbum = ref<string | null>(null)
@@ -180,6 +181,15 @@ function playEpisode(episodes: LibraryTrack[], index: number): void {
               @click="toggleLike(ep.path)"
             >
               <UiIcon name="heart" :filled="isLiked(ep.path)" class="size-16" />
+            </button>
+            <button
+              v-if="ep.path"
+              type="button"
+              class="grid size-30 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
+              aria-label="Track actions"
+              @click="(e) => openTrackMenu(ep, null, e.currentTarget as HTMLElement)"
+            >
+              <UiIcon name="more" class="size-16" />
             </button>
             <span class="w-44 shrink-0 text-right text-footnote text-muted tabular-nums">
               {{ formatDuration(ep.durationMs) ?? '--:--' }}

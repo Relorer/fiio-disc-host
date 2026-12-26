@@ -22,8 +22,10 @@ import { snowfall } from './stores/appearance'
 import './stores/disliked'
 import './stores/pins'
 import { onCardScanState, type CardScanState } from './cardmode/client'
+import { lookupTrackMedia } from './cardmode/mediaSync'
+import { browserTrack } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
-import { loadEnrichment } from './stores/enrichment'
+import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
 import { loadHostState } from './stores/hostState'
 import { loadArtistPictures } from './stores/artistPictures'
 import { loadCollection, loadLibraryFacts, loadSavedCollection } from './stores/library'
@@ -53,6 +55,30 @@ const scanPercent = computed(() =>
 
 /** The bar shows while the player has a track, and always on this browser's side: it holds the switch back. */
 const barVisible = computed(() => playerVisible.value || output.side === 'browser')
+// Auto-lookup missing cover & lyrics when a track plays in Host mode (with 3-day retry cooldown).
+watch(
+  () => browserTrack.value?.path,
+  (path) => {
+    const track = browserTrack.value
+    if (!connection.mediaServer || !path || !track) return
+    const hasCover = Boolean(coverFor(track))
+    void lookupTrackMedia(
+      {
+        path,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        durationMs: track.durationMs,
+      },
+      {
+        hasCover,
+        hasLyrics: false,
+        onCover: (blob) => void setCustomCover({ path, album: track.album, artist: track.artist }, blob),
+      },
+    )
+  },
+)
+
 // A player that becomes unreachable keeps the shown collection as a saved copy.
 watch(
   () => connection.gateway,
