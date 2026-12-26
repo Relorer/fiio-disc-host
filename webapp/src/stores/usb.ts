@@ -88,7 +88,7 @@ async function commandRaw(d: DiscDevice, op: number, pos: number, n: number, dat
 
 async function command(d: DiscDevice, op: number, pos: number, n: number, data?: Uint8Array) {
   const got = await commandRaw(d, op, pos, n, data)
-  const expected = op === 3 ? pos + n : op === 4 ? pos : 0
+  const expected = op === 3 ? (pos + n) >>> 0 : op === 4 ? pos >>> 0 : 0
   if (got !== expected) throw Error('USB ACK')
 }
 
@@ -299,7 +299,7 @@ export function usbFallbackReason(path: string, file: File): string | null {
   if (!device) return 'no-device'
   if (usbState.value !== 'connected' && usbState.value !== 'sending') return `state:${usbState.value}`
   if (!file.size) return 'empty-file'
-  if (file.size > 0x7fffffff) return 'file-too-large'
+  if (file.size > Number.MAX_SAFE_INTEGER) return 'file-too-large'
   if (/^\/apps\//i.test(path)) return 'apps-path'
   if (path.includes('/.')) return 'hidden-path'
   if (new TextEncoder().encode(path).length >= 4096) return 'path-too-long'
@@ -307,7 +307,13 @@ export function usbFallbackReason(path: string, file: File): string | null {
 }
 
 // null allows HTTP only before any USB mutation. Never replay a lost ACK.
-export async function uploadUSB(path: string, file: File, progress: (n: number) => void): Promise<boolean | null> {
+export async function uploadUSB(
+  path: string,
+  file: File,
+  progress: (n: number) => void,
+  signal?: AbortSignal,
+): Promise<boolean | null> {
+  if (signal?.aborted) return false
   const reason = usbFallbackReason(path, file)
   if (reason) {
     if (usbState.value === 'connected' || usbState.value === 'sending') {
@@ -317,26 +323,39 @@ export async function uploadUSB(path: string, file: File, progress: (n: number) 
   }
   const name = new TextEncoder().encode(path)
   return withUsbLock(async () => {
+    if (signal?.aborted) return false
     const d = device
     if (!d || (usbState.value !== 'connected' && usbState.value !== 'sending')) return null
     usbState.value = 'sending'
     try {
-      await command(d, 2, file.size, name.length, name)
+      if (file.size <= 0xffffffff) {
+        await command(d, 2, file.size, name.length, name)
+      } else {
+        const startData = new Uint8Array(8 + name.length)
+        const view = new DataView(startData.buffer)
+        view.setUint32(0, file.size >>> 0, true)
+        view.setUint32(4, Math.floor(file.size / 0x100000000) >>> 0, true)
+        startData.set(name, 8)
+        await command(d, 7, 0, name.length, startData)
+      }
       let crc = -1,
         pos = 0
       const batchSize = 16 * usbPayload
       while (pos < file.size) {
+        if (signal?.aborted) throw Error('Cancelled')
         const batch = new Uint8Array(await file.slice(pos, pos + batchSize).arrayBuffer())
         if (!batch.length) throw Error('Empty read')
         for (let off = 0; off < batch.length; off += usbPayload) {
+          if (signal?.aborted) throw Error('Cancelled')
           const chunk = batch.subarray(off, Math.min(off + usbPayload, batch.length))
           crc = usbCRC(crc, chunk)
-          await command(d, 3, pos, chunk.length, chunk)
+          await command(d, 3, pos >>> 0, chunk.length, chunk)
           pos += chunk.length
           progress(pos)
         }
       }
-      await command(d, 4, pos, ~crc)
+      if (signal?.aborted) throw Error('Cancelled')
+      await command(d, 4, pos >>> 0, ~crc)
       if (device === d) usbState.value = 'connected'
       return true
     } catch {
@@ -344,7 +363,7 @@ export async function uploadUSB(path: string, file: File, progress: (n: number) 
         device = undefined
         openReadPath = ''
         openReadSize = 0
-        usbState.value = 'error'
+        usbState.value = signal?.aborted ? 'ready' : 'error'
       }
       await d.close().catch(() => {})
       return false

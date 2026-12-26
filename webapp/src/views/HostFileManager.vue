@@ -5,7 +5,7 @@
  * (with confirmation), drag-and-drop upload of whole files and folders via the
  * persistent background upload queue, and inline previews for images & video.
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { encodeCardPath, type Manifest, type ManifestEntry } from '../cardmode/scan'
 import { startUpload } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
@@ -22,7 +22,6 @@ const loading = ref(false)
 const error = ref('')
 const note = ref('')
 const newFolder = ref('')
-const dragOver = ref(false)
 const previewItem = ref<ManifestEntry | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const dirInput = ref<HTMLInputElement | null>(null)
@@ -227,7 +226,7 @@ async function collectDroppedEntry(entry: FileSystemEntry, prefix = ''): Promise
 }
 
 async function onDrop(event: DragEvent): Promise<void> {
-  dragOver.value = false
+  event.preventDefault()
   const dt = event.dataTransfer
   if (!dt) return
   const uploadItems: { relPath: string; file: File }[] = []
@@ -263,17 +262,23 @@ function onPickedFiles(files: FileList | null): void {
   void startUpload(currentPath.value, items).then(() => load(true))
 }
 
-onMounted(() => void load(false))
+function onWindowDragOver(event: DragEvent): void {
+  if (event.dataTransfer?.types?.includes('Files')) event.preventDefault()
+}
+
+onMounted(() => {
+  void load(false)
+  window.addEventListener('dragover', onWindowDragOver)
+  window.addEventListener('drop', onDrop)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('dragover', onWindowDragOver)
+  window.removeEventListener('drop', onDrop)
+})
 </script>
 
 <template>
-  <section
-    class="rounded-14 border bg-raised p-16 transition-colors"
-    :class="dragOver ? 'border-accent bg-accent/5' : 'border-line'"
-    @dragover.prevent="dragOver = true"
-    @dragleave.prevent="dragOver = false"
-    @drop.prevent="onDrop"
-  >
+  <section class="rounded-14 border border-line bg-raised p-16">
     <!-- Toolbar -->
     <div class="mb-12 flex flex-wrap items-center gap-8">
       <nav class="flex min-w-0 flex-1 flex-wrap items-center gap-4 text-footnote">
@@ -372,10 +377,6 @@ onMounted(() => void load(false))
 
     <p v-if="error" class="m-0 mb-10 text-footnote text-accent">{{ error }}</p>
     <p v-if="note" class="m-0 mb-10 text-footnote text-muted">{{ note }}</p>
-
-    <div v-if="dragOver" class="mb-12 rounded-10 border-2 border-dashed border-accent p-16 text-center text-body text-accent">
-      Drop files or folders here to upload into <code>{{ currentPath }}</code>
-    </div>
 
     <p v-if="loading" class="m-0 text-footnote text-muted">Loading…</p>
     <p v-else-if="!itemsHere.length" class="m-0 py-20 text-center text-footnote text-muted">

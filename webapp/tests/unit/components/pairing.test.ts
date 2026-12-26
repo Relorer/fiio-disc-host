@@ -103,7 +103,8 @@ describe('media-server mode (health mediaServer)', () => {
 
     const host = mount(CardTabs, { props: { current: 'space', trash: true, management: false }, ...options })
     expect(host.text()).toContain('Space')
-    expect(host.text()).not.toContain('Files')
+    expect(host.text()).toContain('Files')
+    expect(host.text()).not.toContain('Trash')
     expect(host.text()).not.toContain('State')
   })
 })

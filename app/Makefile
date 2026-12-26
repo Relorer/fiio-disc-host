@@ -148,6 +148,9 @@ verify: $(TARGET)
 $(TARGET): $(STARTUP_OBJECTS) $(OBJECTS) $(LIBS) Makefile
 	$(CC) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN' $(STARTUP_OBJECTS) $(OBJECTS) $(LIBS) $(LDLIBS) -o $@
 
+build/usb_receiver.o: src/usb_receiver.c | build
+	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
+
 build/%.o: src/%.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -c $< -o $@
 

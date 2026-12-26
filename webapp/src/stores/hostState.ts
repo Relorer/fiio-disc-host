@@ -629,17 +629,25 @@ function putFileWithProgress(
   url: string,
   file: File,
   onBytes: (loaded: number) => void,
+  signal?: AbortSignal,
 ): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false)
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest()
+    const onAbort = () => xhr.abort()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const finish = (ok: boolean) => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve(ok)
+    }
     xhr.open('PUT', url, true)
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream')
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onBytes(event.loaded)
     }
-    xhr.onload = () => resolve(xhr.status >= 200 && xhr.status < 300)
-    xhr.onerror = () => resolve(false)
-    xhr.onabort = () => resolve(false)
+    xhr.onload = () => finish(xhr.status >= 200 && xhr.status < 300)
+    xhr.onerror = () => finish(false)
+    xhr.onabort = () => finish(false)
     xhr.send(file)
   })
 }
@@ -648,12 +656,15 @@ export async function uploadFilesToCard(
   targetFolder: string,
   items: UploadItem[],
   onProgress?: (progress: UploadProgress) => void,
-): Promise<{ uploaded: number; failed: number }> {
+  options?: { signal?: AbortSignal; onFileDone?: (relPath: string) => void },
+): Promise<{ uploaded: number; failed: number; cancelled: boolean }> {
+  const signal = options?.signal
   const base = normalizeFolder(targetFolder)
   const totalBytes = items.reduce((sum, item) => sum + item.file.size, 0)
   let doneBytes = 0
   let uploaded = 0
   let failed = 0
+  let cancelled = false
   const startedAt = Date.now()
 
   let currentTransport: 'usb' | 'wifi' | undefined
@@ -678,6 +689,10 @@ export async function uploadFilesToCard(
 
   if (!isUsbConnected()) await ensureDir(base)
   for (let i = 0; i < items.length; ++i) {
+    if (signal?.aborted) {
+      cancelled = true
+      break
+    }
     const item = items[i]
     if (!item) continue
     const rel = item.relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/\.\//g, '/')
@@ -691,34 +706,47 @@ export async function uploadFilesToCard(
 
     emit(i, 0, item.file.size, item.file.name)
     const report = (loaded: number) => emit(i, loaded, item.file.size, item.file.name)
-    const usbResult = await uploadUSB(fullPath, item.file, report)
+    const usbResult = await uploadUSB(fullPath, item.file, report, signal)
+    if (signal?.aborted) {
+      cancelled = true
+      break
+    }
     let ok: boolean
-    if (usbResult === null) {
-      currentTransport = 'wifi'
-      currentFallback = usbFallbackReason(fullPath, item.file) ?? currentFallback
-      if (dir) await ensureDir(dir)
-      ok = await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, report)
-    } else {
+    if (usbResult === true) {
       currentTransport = 'usb'
       currentFallback = undefined
-      ok = usbResult
+      ok = true
+    } else {
+      // Seamless fallback to Wi-Fi if USB wasn't available OR disconnected mid-file.
+      currentTransport = 'wifi'
+      currentFallback = usbResult === null ? (usbFallbackReason(fullPath, item.file) ?? currentFallback) : 'usb-disconnected'
+      if (dir) await ensureDir(dir)
+      ok = await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, report, signal)
+      if (signal?.aborted) {
+        cancelled = true
+        break
+      }
     }
-    if (ok) uploaded++
-    else failed++
+    if (ok) {
+      uploaded++
+      options?.onFileDone?.(item.relPath)
+    } else failed++
     doneBytes += item.file.size
     emit(i + 1, item.file.size, item.file.size, item.file.name)
   }
 
-  emit(items.length, 0, 0, '')
+  emit(cancelled ? uploaded + failed : items.length, 0, 0, '')
 
   // Force manifest cache rebuild so new files appear immediately.
-  try {
-    await fetch('/api/manifest?refresh=1', { cache: 'no-store' })
-  } catch {
-    // Ignore refresh error.
+  if (uploaded > 0) {
+    try {
+      await fetch('/api/manifest?refresh=1', { cache: 'no-store' })
+    } catch {
+      // Ignore refresh error.
+    }
   }
 
-  return { uploaded, failed }
+  return { uploaded, failed, cancelled }
 }
 
 function isVideoName(name: string): boolean {

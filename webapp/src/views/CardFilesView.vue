@@ -43,6 +43,7 @@ import { playback } from '../stores/playback'
 import { operation, run } from '../stores/operation'
 import { pairing, pairingToken } from '../stores/pairing'
 import { openDialog, openTrackPanel, toast } from '../stores/ui'
+import HostFileManager from './HostFileManager.vue'
 import UiChips from '../ui/UiChips.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import UiIcon from '../ui/UiIcon.vue'
@@ -324,10 +325,12 @@ function addHere(): void {
 </script>
 
 <template>
-  <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="meta">
+  <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="connection.mediaServer ? null : meta">
     <CardTabs current="files" :trash="connection.trash" :management="!connection.mediaServer" />
   </ViewHeading>
 
+  <HostFileManager v-if="connection.mediaServer" />
+  <template v-else>
   <RescanNote />
   <nav
     :aria-label="t('files_breadcrumbs')"
@@ -553,4 +556,5 @@ function addHere(): void {
     {{ t('files_truncated', { count: MAX_ENTRIES }) }}
   </p>
   <p class="mt-20 text-footnote leading-[1.55] text-muted">{{ t('files_note') }}</p>
+  </template>
 </template>

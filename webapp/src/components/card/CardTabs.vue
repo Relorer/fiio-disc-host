@@ -14,9 +14,9 @@ const props = withDefaults(
 )
 const tabs = computed(() => [
   { to: '/card', text: t('space_tab'), current: props.current === 'space' },
+  { to: '/card/files', text: t('files_tab'), current: props.current === 'files' },
   ...(props.management
     ? [
-        { to: '/card/files', text: t('files_tab'), current: props.current === 'files' },
         ...(props.trash ? [{ to: '/card/trash', text: t('trash_tab'), current: props.current === 'trash' }] : []),
         { to: '/card/state', text: t('state_tab'), current: props.current === 'state' },
       ]

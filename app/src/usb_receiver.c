@@ -25,10 +25,11 @@ static struct {
     uint32_t magic, op, offset, n;
     unsigned char data[16*BLOCK-16];
 } pkt;
-static uint32_t table[256], crc, total, done;
+static uint32_t table[256], crc;
+static uint64_t total, done;
 static int file = -1;
 static int read_fd = -1;
-static uint32_t read_size;
+static uint64_t read_size;
 static char read_path[PATH_MAX];
 static char tmp[PATH_MAX], target[PATH_MAX];
 static const char *secret;
@@ -70,16 +71,18 @@ static int all(int fd, void *p, size_t n, int send) {
     }
     return n ? -1 : 0;
 }
-static int start(void) {
+static int start_common(uint64_t size, const unsigned char *name, unsigned name_len) {
     cancel();
-    if (!pkt.n || pkt.n >= PATH_MAX || !pkt.offset || pkt.offset > 2147483647u) return 2;
-    for (unsigned i=0; i<pkt.n; i++)
-        if (pkt.data[i] < 32 || strchr("\\:*?\"<>|", pkt.data[i])) return 2;
-    pkt.data[pkt.n] = 0;
+    if (!name_len || name_len >= PATH_MAX || !size) return 2;
+    for (unsigned i=0; i<name_len; i++)
+        if (name[i] < 32 || strchr("\\:*?\"<>|", name[i])) return 2;
+    char path[PATH_MAX];
+    memcpy(path, name, name_len);
+    path[name_len] = 0;
     struct statvfs space;
-    if (statvfs(CARD,&space) || !space.f_frsize ||
-        space.f_bavail < (pkt.offset + 16777216u) / space.f_frsize + 1) return 3;
-    const char *path = (const char *)pkt.data;
+    if (statvfs(CARD,&space) || !space.f_frsize) return 3;
+    uint64_t need = (size + 16777216ULL) / (uint64_t)space.f_frsize + 1;
+    if ((uint64_t)space.f_bavail < need) return 3;
     if (path[0]!='/' || strstr(path,"/.") || strstr(path,"//") ||
         !strncasecmp(path,"/apps/",6) || !pathutil_resolve(CARD,path,target,sizeof(target)))
         return 2;
@@ -87,10 +90,21 @@ static int start(void) {
     if (snprintf(tmp,sizeof(tmp),"%s.XXXXXX.part",target) >= (int)sizeof(tmp)) return 2;
     file = mkstemps(tmp,5);
     if (file < 0) return 4;
-    total = pkt.offset;
+    total = size;
     crc = ~0u;
-    printf("receiving %u bytes\n",total);
+    printf("receiving %llu bytes\n",(unsigned long long)total);
     return 0;
+}
+static int start(void) {
+    if (!pkt.n || pkt.n >= PATH_MAX || !pkt.offset) return 2;
+    return start_common((uint64_t)pkt.offset, pkt.data, pkt.n);
+}
+static int start64(void) {
+    if (!pkt.n || pkt.n >= PATH_MAX || pkt.n + 8 > sizeof(pkt.data)) return 2;
+    uint64_t size = 0;
+    for (int i = 0; i < 8; i++)
+        size |= ((uint64_t)pkt.data[i]) << (i * 8);
+    return start_common(size, pkt.data + 8, pkt.n);
 }
 static int open_read(void) {
     close_read();
@@ -105,12 +119,12 @@ static int open_read(void) {
     int fd = open(target, O_RDONLY);
     if (fd < 0) return 4;
     struct stat st;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size > 2147483647ULL) {
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size > 0xffffffffULL) {
         close(fd);
         return 2;
     }
     read_fd = fd;
-    read_size = (uint32_t)st.st_size;
+    read_size = (uint64_t)st.st_size;
     strncpy(read_path, path, sizeof(read_path) - 1);
     read_path[sizeof(read_path) - 1] = 0;
     return 0;
@@ -126,9 +140,10 @@ static int process(void) {
     if (!paired) return 6;
     if (pkt.op == 5) return open_read();
     if (pkt.op == 2) return start();
-    if (file < 0 || pkt.offset != done) return 1;
+    if (pkt.op == 7) return start64();
+    if (file < 0 || pkt.offset != (uint32_t)done) return 1;
     if (pkt.op == 3) {
-        if (!pkt.n || pkt.n > sizeof(pkt.data) || pkt.n > total-done) return 1;
+        if (!pkt.n || pkt.n > sizeof(pkt.data) || (uint64_t)pkt.n > total-done) return 1;
         if (all(file,pkt.data,pkt.n,1)) return 4;
         for (unsigned i=0; i<pkt.n; i++)
             crc = table[(crc ^ pkt.data[i]) & 255] ^ (crc >> 8);
@@ -140,7 +155,7 @@ static int process(void) {
     if (close(file)) bad = 1;
     file = -1;
     if (bad || rename(tmp,target)) { unlink(tmp); return 4; }
-    printf("saved %u bytes crc=%08x\n",done,~crc);
+    printf("saved %llu bytes crc=%08x\n",(unsigned long long)done,~crc);
     return 0;
 }
 static void session(int in, int out) {
@@ -161,8 +176,8 @@ static void session(int in, int out) {
             else if (read_fd < 0 || !pkt.n || pkt.n > sizeof(pkt.data)) status = 1;
             else if (pkt.offset >= read_size) got = 0;
             else {
-                uint32_t want = pkt.n;
-                if (want > read_size - pkt.offset) want = read_size - pkt.offset;
+                uint64_t left = read_size - (uint64_t)pkt.offset;
+                uint32_t want = (uint64_t)pkt.n > left ? (uint32_t)left : pkt.n;
                 if (lseek(read_fd, (off_t)pkt.offset, SEEK_SET) < 0) status = 4;
                 else {
                     while (got < want && !stop) {
@@ -179,7 +194,7 @@ static void session(int in, int out) {
             continue;
         }
         int status = process();
-        uint32_t ack_val = pkt.op == 5 ? read_size : done;
+        uint32_t ack_val = pkt.op == 5 ? (uint32_t)read_size : (uint32_t)done;
         uint32_t ack[] = {MAGIC,status,ack_val,pkt.op};
         if (status) { printf("error %d\n",status); if (pkt.op == 5) close_read(); else cancel(); }
         if (all(out,ack,sizeof(ack),1)) break;

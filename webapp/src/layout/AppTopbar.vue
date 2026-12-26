@@ -149,7 +149,11 @@ function onUsbClick(): void {
         "
         @click="onUsbClick"
       >
-        <UiIcon name="usb" class="size-18" :class="{ 'animate-pulse': usbState === 'pairing' || usbState === 'sending' }" />
+        <UiIcon
+          name="usb"
+          class="size-18 stroke-[2.2]"
+          :class="{ 'animate-pulse': usbState === 'pairing' || usbState === 'sending' }"
+        />
       </button>
       <UiIconButton icon="settings" :label="t('settings')" class="phone:w-28" @click="$router.push('/settings')" />
     </div>

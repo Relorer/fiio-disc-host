@@ -3,29 +3,55 @@
  * Dedicated Uploads tab under "Your player" showing all active and recent
  * background file uploads across page transitions.
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { t } from '../i18n'
-import { clearFinishedUploads, formatUploadBytes, uploadJobs, type UploadJob } from '../stores/uploads'
+import {
+  cancelUpload,
+  clearFinishedUploads,
+  formatUploadBytes,
+  resumeUpload,
+  uploadJobs,
+  type UploadJob,
+} from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
 
 const jobs = computed(() => uploadJobs.jobs)
 const hasFinished = computed(() => jobs.value.some((j) => j.status !== 'uploading'))
 const activeCount = computed(() => jobs.value.filter((j) => j.status === 'uploading').length)
 
-function overallPercent(job: UploadJob): number {
+const resumeInput = ref<HTMLInputElement | null>(null)
+const resumeJobId = ref<string | null>(null)
+
+function triggerResume(jobId: string): void {
+  resumeJobId.value = jobId
+  resumeInput.value?.click()
+}
+
+function onResumePicked(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const id = resumeJobId.value
+  if (id && input.files?.length) {
+    void resumeUpload(id, input.files)
+  }
+  input.value = ''
+  resumeJobId.value = null
+}
+
+function overallPercent(job: Pick<UploadJob, 'status' | 'totalBytes' | 'loadedBytes'>): number {
   if (job.status === 'done') return 100
   if (job.totalBytes <= 0) return 0
   return Math.min(100, Math.round((job.loadedBytes / job.totalBytes) * 100))
 }
 
-function filePercent(job: UploadJob): number {
+function filePercent(job: Pick<UploadJob, 'fileTotalBytes' | 'fileLoadedBytes'>): number {
   if (job.fileTotalBytes <= 0) return 0
   return Math.min(100, Math.round((job.fileLoadedBytes / job.fileTotalBytes) * 100))
 }
 </script>
 
 <template>
+  <input ref="resumeInput" type="file" multiple class="hidden" @change="onResumePicked" />
   <ViewHeading
     :eyebrow="t('your_player')"
     :title="t('uploads')"
@@ -48,11 +74,7 @@ function filePercent(job: UploadJob): number {
   </div>
 
   <div v-else class="grid max-w-820 gap-12">
-    <section
-      v-for="job in jobs"
-      :key="job.id"
-      class="rounded-14 border border-line bg-raised p-18"
-    >
+    <section v-for="job in jobs" :key="job.id" class="rounded-14 border border-line bg-raised p-18">
       <div class="flex items-start justify-between gap-12">
         <div class="min-w-0 flex-1">
           <p class="m-0 flex items-center gap-8 text-body font-semibold text-ink">
@@ -84,20 +106,44 @@ function filePercent(job: UploadJob): number {
               Uploaded {{ job.uploaded }} {{ job.uploaded === 1 ? 'file' : 'files' }}
               <template v-if="job.failed > 0"> · {{ job.failed }} failed</template>
             </template>
+            <template v-else-if="job.status === 'cancelled'">
+              Cancelled ({{ job.uploaded }} uploaded)
+            </template>
+            <template v-else-if="job.status === 'interrupted'">
+              Interrupted by reload — re-select remaining files to resume
+            </template>
             <template v-else>
               Failed ({{ job.uploaded }} uploaded, {{ job.failed }} failed)
             </template>
           </p>
         </div>
-        <span class="shrink-0 text-caption text-muted tabular-nums">
-          {{ formatUploadBytes(job.loadedBytes) }} / {{ formatUploadBytes(job.totalBytes) }}
-        </span>
+        <div class="flex shrink-0 items-center gap-8">
+          <span class="text-caption text-muted tabular-nums">
+            {{ formatUploadBytes(job.loadedBytes) }} / {{ formatUploadBytes(job.totalBytes) }}
+          </span>
+          <button
+            v-if="job.status === 'uploading'"
+            type="button"
+            class="rounded-full border border-line bg-surface px-10 py-4 text-caption font-medium text-secondary hover:bg-hover hover:text-ink"
+            @click="cancelUpload(job.id)"
+          >
+            Cancel
+          </button>
+          <button
+            v-else-if="job.status === 'interrupted'"
+            type="button"
+            class="rounded-full border border-accent/40 bg-accent/10 px-10 py-4 text-caption font-medium text-accent hover:bg-accent/20"
+            @click="triggerResume(job.id)"
+          >
+            Resume
+          </button>
+        </div>
       </div>
 
       <div class="mt-12 h-6 overflow-hidden rounded-full bg-soft">
         <div
           class="h-full rounded-full transition-[width] duration-150"
-          :class="job.status === 'error' ? 'bg-notice' : 'bg-accent'"
+          :class="job.status === 'error' || job.status === 'interrupted' ? 'bg-notice' : 'bg-accent'"
           :style="{ width: `${overallPercent(job)}%` }"
         />
       </div>
@@ -105,6 +151,8 @@ function filePercent(job: UploadJob): number {
       <div class="mt-8 flex items-center justify-between text-caption text-muted tabular-nums">
         <span v-if="job.status === 'uploading' && job.speedBps > 0">{{ formatUploadBytes(job.speedBps) }}/s</span>
         <span v-else-if="job.status === 'uploading'">Preparing…</span>
+        <span v-else-if="job.status === 'cancelled'">Cancelled</span>
+        <span v-else-if="job.status === 'interrupted'">Interrupted</span>
         <span v-else>{{ job.status === 'done' ? 'Done' : 'Error' }}</span>
         <span>{{ job.totalFiles }} {{ job.totalFiles === 1 ? 'file' : 'files' }}</span>
       </div>
