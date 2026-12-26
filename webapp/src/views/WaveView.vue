@@ -17,7 +17,7 @@ import { computed, ref, watch } from 'vue'
 import Artwork from '../components/artwork/Artwork.vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { formatDuration, type LibraryTrack } from '../domain/track'
-import { browserPlayback, browserTrack, playInBrowser, setBrowserWaveProvider } from '../stores/browser'
+import { browserIsWave, browserPlayback, browserTrack, playInBrowser, setBrowserWaveProvider } from '../stores/browser'
 import { coverFor } from '../stores/enrichment'
 import { dislikedSet, isLiked, likedSet, toggleDislike, toggleLike } from '../stores/hostState'
 import { tracks } from '../stores/library'
@@ -109,6 +109,8 @@ watch(
     // Immediately prune any newly disliked track from the preview list.
     previewWave.value = previewWave.value.filter((t) => t.path && !dislikedSet.value.has(t.path))
     if (list.length && !previewWave.value.length) refreshPreview()
+    // Re-attach infinite provider after a page reload if the restored queue was My Wave.
+    if (list.length && browserIsWave()) installInfiniteProvider()
   },
   { immediate: true },
 )

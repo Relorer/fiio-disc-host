@@ -60,7 +60,78 @@ export type BrowserOrigin =
   | { kind: 'target'; target: SelectionTarget }
 
 const VOLUME_KEY = 'disc-player.browser-volume'
+const SESSION_KEY = 'fiio-disc-host.browser-session.v1'
 const savedVolume = Number(readPreference(VOLUME_KEY) ?? 100)
+
+interface SavedBrowserSession {
+  queue: BrowserTrack[]
+  index: number
+  position: number
+  repeat: Repeat
+  isWave: boolean
+  savedAt: number
+}
+
+let isWaveMode = false
+let lastSavedAt = 0
+
+function saveSession(force = false): void {
+  if (!state.queue.length || state.index < 0) return
+  const now = Date.now()
+  if (!force && now - lastSavedAt < 1500) return
+  lastSavedAt = now
+  try {
+    const start = Math.max(0, state.index - 5)
+    const slice = state.queue.slice(start, start + 60)
+    const data: SavedBrowserSession = {
+      queue: slice,
+      index: state.index - start,
+      position: Math.max(0, Math.round(state.position)),
+      repeat: state.repeat,
+      isWave: isWaveMode,
+      savedAt: now,
+    }
+    localStorage.setItem(SESSION_KEY, JSON.stringify(data))
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+function clearSavedSession(): void {
+  try {
+    localStorage.removeItem(SESSION_KEY)
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+export function browserIsWave(): boolean {
+  return isWaveMode
+}
+
+export function restoreBrowserSession(): boolean {
+  if (state.queue.length > 0 && state.index >= 0) return false
+  try {
+    const raw = localStorage.getItem(SESSION_KEY)
+    if (!raw) return false
+    const data = JSON.parse(raw) as Partial<SavedBrowserSession>
+    if (!Array.isArray(data.queue) || !data.queue.length) return false
+    const idx = typeof data.index === 'number' ? Math.max(0, Math.min(data.index, data.queue.length - 1)) : 0
+    const current = data.queue[idx]
+    if (!current?.path) return false
+    state.queue = data.queue
+    state.repeat = data.repeat === 'one' || data.repeat === 'all' ? data.repeat : 'off'
+    isWaveMode = Boolean(data.isWave)
+    load(idx, typeof data.position === 'number' ? Math.max(0, data.position) : 0, false)
+    return true
+  } catch {
+    return false
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', () => saveSession(true))
+}
 
 interface BrowserState {
   queue: BrowserTrack[]
@@ -160,6 +231,7 @@ function element(): HTMLAudioElement {
   audio.addEventListener('pause', () => {
     state.playing = false
     setSchedulerPlayback(false, false)
+    saveSession(true)
   })
   audio.addEventListener('timeupdate', () => {
     const current = browserTrack.value
@@ -167,6 +239,7 @@ function element(): HTMLAudioElement {
     state.position = Math.max(0, audio.currentTime * 1000 - current.offsetMs)
     state.positionAt = performance.now()
     listen()
+    saveSession(false)
     // A CUE track ends where the next one starts.
     if (current.durationMs !== null && state.position >= current.durationMs) advance(false)
   })
@@ -175,7 +248,10 @@ function element(): HTMLAudioElement {
     if (current && current.durationMs === null && audio && Number.isFinite(audio.duration))
       state.lengthMs = audio.duration * 1000
   })
-  audio.addEventListener('seeked', () => (lastTime = audio?.currentTime ?? null))
+  audio.addEventListener('seeked', () => {
+    lastTime = audio?.currentTime ?? null
+    saveSession(true)
+  })
   audio.addEventListener('ended', () => advance(false))
   audio.addEventListener('error', () => {
     const code = audio?.error?.code
@@ -245,6 +321,7 @@ function load(index: number, positionMs = 0, play = true): void {
   reported = false
   state.position = Math.max(0, positionMs)
   state.lengthMs = current.durationMs ?? (Number.isFinite(player.duration) ? player.duration * 1000 : null)
+  saveSession(true)
   if (!play) return
   wakeGraph()
   void player.play().catch(() => toast('browser_play_unsupported', true))
@@ -338,7 +415,12 @@ export function playInBrowser(
   options: PlayOptions = {},
 ): boolean {
   failed = new Set()
-  if (!options.keepWave) waveProvider = null
+  if (!options.keepWave) {
+    waveProvider = null
+    isWaveMode = false
+  } else {
+    isWaveMode = true
+  }
   state.context = context
   state.origin = options.origin ?? null
   if (options.repeat) state.repeat = options.repeat
@@ -410,6 +492,8 @@ export function stopInBrowser(): void {
   if (audio) audio.removeAttribute('src')
   failed = new Set()
   waveProvider = null
+  isWaveMode = false
+  clearSavedSession()
   state.queue = []
   state.index = -1
   state.playing = false

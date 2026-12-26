@@ -23,7 +23,7 @@ import './stores/disliked'
 import './stores/pins'
 import { onCardScanState, type CardScanState } from './cardmode/client'
 import { lookupTrackMedia } from './cardmode/mediaSync'
-import { browserTrack } from './stores/browser'
+import { browserTrack, restoreBrowserSession } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
 import { loadHostState } from './stores/hostState'
@@ -117,6 +117,7 @@ onMounted(async () => {
       // The Host is a pure media server: no control session to resume, and
       // tracks play in this browser straight away.
       setSide('browser')
+      restoreBrowserSession()
     } else {
       // A tab that was connected before its reload takes control back (reads only).
       void resumeAfterReload()
