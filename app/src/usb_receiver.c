@@ -50,6 +50,7 @@ static void write_paired_state(int on) {
         close(fd);
     }
 }
+static int all(int fd, void *p, size_t n, int send);
 static int proxy_http(const unsigned char *req, uint32_t req_len, int out) {
     int sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) return 4;
