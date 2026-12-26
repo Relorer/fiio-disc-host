@@ -1,108 +1,133 @@
-# Host — music server app for FiiO Snowsky Disc
+<div align="center">
 
-![Host app icon](preview/icon.png)
+<img src="preview/icon.png" alt="Host icon" width="88" />
+
+# Host
+
+**HTTP + mDNS media server & full-featured web player for the FiiO Snowsky Disc**
+
+[![Release](https://img.shields.io/github/v/release/Relorer/fiio-disc-host?style=flat-square&color=e8302a)](https://github.com/Relorer/fiio-disc-host/releases)
+[![Firmware](https://img.shields.io/badge/FiiO%20Disc-fw%202.73-222222?style=flat-square)](#install)
+[![mDNS](https://img.shields.io/badge/LAN-fiio--host.local-4a7c59?style=flat-square)](#using-the-share)
 
 **English** · [Русский](README.ru.md)
 
-A third-party app for the **FiiO Snowsky Disc** music player (firmware 2.73).
-The moment it starts, an HTTP server is up and the round screen shows a
-**QR code**: scan it and your phone opens the bundled **Disc Player web UI**
-(based on [snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player)),
-which indexes the TF card and plays music, podcasts, movies and series
-**through the browser** — the player itself acts purely as a media server.
+<br />
+
+<img src="preview/hero-device.jpg" alt="FiiO Snowsky Disc running Host" width="460" />
+
+</div>
+
+Launch **Host** on your **FiiO Snowsky Disc** (firmware 2.73) and scan the QR code on the round screen. Any phone, tablet, or computer on the same Wi-Fi opens the bundled **Disc Player web UI** — browse, stream, upload, manage files, and listen to music, podcasts, movies, and series right in the browser while the Disc stays a cool, low-power media server.
+
+---
+
+## Screenshots
+
+### Web player
+
+| Albums (Light) | Albums (Dark) |
+| :---: | :---: |
+| ![Albums grid light](preview/web-albums.jpg) | ![Albums grid dark](preview/web-albums-dark.jpg) |
+
+| My Wave · Infinite Radio | Podcasts Hub |
+| :---: | :---: |
+| ![My Wave](preview/web-wave.jpg) | ![Podcasts hub](preview/web-podcasts.jpg) |
+
+| Listening Stats | Card & File Manager |
+| :---: | :---: |
+| ![Listening stats](preview/web-stats.jpg) | ![Card storage](preview/web-card.jpg) |
+
+### Mobile
+
+<p align="center">
+  <img src="preview/web-phone.jpg" alt="Mobile albums view" width="280" />
+</p>
+
+### Player screen & settings
+
+| Main screen with QR | Settings drawer | Connections |
+| :---: | :---: | :---: |
+| ![Main screen with QR](preview/01-main-idle.png) | ![Settings drawer](preview/07-drawer.png) | ![Connections switches](preview/09-drawer-connections.png) |
+
+| Access PIN | Updates | Open share hint |
+| :---: | :---: | :---: |
+| ![Access password](preview/10-drawer-access.png) | ![Updates page](preview/13-updates.png) | ![Open share hint](preview/17-main-open-share.png) |
+
+---
 
 ## Highlights
 
-- **Disc Player web UI** at `http://<player-ip>/`:
-  - **Music** — albums, artists, genres, tracks, search, playlists, equalizer / AutoEQ, and **My Wave** (smart continuous radio excluding podcasts & disliked tracks);
-  - **Podcasts** — separated from music by configurable folders or genres, grouped by album (show name) with Cyrillic/Latin homoglyph normalization, embedded cover extraction and per-episode artwork;
-  - **Movies & Series** — dedicated video library sections mapped to configurable folders on the card;
-  - **Likes & Dislikes** — heart button (synced with the stock FiiO `song.db` `MY_LOVE` table when available) and ban button (auto-creates and maintains a `Disliked` playlist);
-  - **Playlists** — synced with the player's own SQLite database (`/usr/data/fiio/db/song.db`) via a runtime `libsqlite3.so.0` bridge;
-  - **Apple Music–style fullscreen player** — blurred ambient cover backdrop, large cover art, inline timeline, minimal transport controls and auto-scrolling synced lyrics with progressive blur;
-  - **Media Import** — upload music, podcasts, movies and series straight from the browser with live byte-level progress, speed and ETA;
-  - **Lyrics & covers** — automatic lookup and optional saving of sidecar `.lrc` lyrics and embedded covers back to the player card.
-- **Classic file browser** at `http://<player-ip>/files/` — browse, download (multi-select ZIP), drag-&-drop upload and delete from any browser.
-- **mDNS LAN discovery** — publishes the player as «FiiO Host» (`fiio-host.local`).
-- **Low-power & fast-loading architecture**:
-  - adaptive main loop and `power_manager` state machine (`ACTIVE` / `IDLE` / `STREAMING` / `STANDBY`) with UI updates paused when the screen is off;
-  - event-driven HTTP & mDNS threads, cached TF-card manifest with `/api/library/status` and `ETag`/`304`, HTTP/1.1 Keep-Alive, and build-time gzip pre-compression;
-  - Stale-While-Revalidate IndexedDB library snapshots, adaptive 16 KiB header tag scanning in a Web Worker, lazy on-demand cover extraction (up to 8 MiB) and visibility-aware background work.
-- **On the round 360×360 screen**: QR code and address of the web UI, Wi-Fi status row (tap to retry connection or swap between mDNS name and raw IP), live transfer speed, and access PIN hint under the QR.
+### Media & web player
+- **Music library** — albums, artists, genres, tracks, instant search (`Ctrl+K`), playlists, equalizer / AutoEQ, format & quality badge in the player bar, and persistent browser playback state across reloads.
+- **My Wave** — infinite smart radio with aurora hero card and upcoming queue; boosts likes, avoids repeats, and automatically excludes podcasts and disliked tracks.
+- **Podcasts hub** — full 4-tab view (**Library**, **Subscriptions**, **Search & RSS**, **Downloads**):
+  - auto-detects and syncs subscriptions from [fiio-disc-podcasts](https://github.com/Relorer/fiio-disc-podcasts) binary library on startup;
+  - serialized FIFO download queue (1 active download at a time), embedded cover art (no loose `folder.jpg`), cross-folder deduplication, and automatic re-index after download;
+  - configurable podcast folders (dynamic rows with visual SD-card picker) and genres.
+- **Movies & Series** — dedicated video library sections with cached thumbnails and Windows Explorer–style selection & deletion (single click to select, `Ctrl`/`Shift` multi-select, double click to play, no checkboxes).
+- **Listening Stats** — tracks plays (`≥ 30s` or `≥ 80%` duration), total listening time, daily 14-day activity chart, and top songs, artists, albums & genres at `#/stats`.
+- **Likes, Dislikes & Playlists** — heart button synced with the stock FiiO `song.db` (`MY_LOVE`), ban button maintaining a `Disliked` playlist, and playlists bridged to `/usr/data/fiio/db/song.db` via runtime `libsqlite3.so.0`.
+- **Apple Music–style fullscreen player** — blurred cover backdrop, large artwork, inline timeline, volume slider, and synced / proportional auto-scrolling lyrics.
+- **Track actions menu (`⋯`)** — available on every row and for the currently playing track: find cover & lyrics (with 3-day retry cooldown), upload custom cover/lyrics, edit artist/album overrides, download, dislike, or delete.
+- **Card storage & File Manager** — space breakdown by format and largest albums, plus a hidden-by-default **File manager** subtab with Explorer-style selection, drag-&-drop file/folder upload, previews, and folder creation.
+- **Persistent Uploads tab** — background file uploads survive page navigation with live progress, speed, and ETA under **Your player → Uploads**.
+- **Themes** — light & dark palettes including **Snow** (light) and **Frost** (dark) with an optional subtle vector snowfall canvas overlay.
 
-Everything is chrooted to the whole TF card, so any device on the LAN sees the
-exact files on the card — add media or pull recordings without unplugging anything.
+### Power & performance
+- **Low-power FiiO server** — adaptive main loop, `power_manager` state machine (`ACTIVE` / `IDLE` / `STREAMING` / `STANDBY`), UI updates paused when screen is off, and **1-minute auto screen-off**.
+- **Fast HTTP & network** — event-driven HTTP & mDNS threads, cached TF-card manifest (`/api/library/status` + `ETag`/`304`), HTTP/1.1 Keep-Alive, and build-time gzip pre-compression.
+- **Fast web startup** — Stale-While-Revalidate IndexedDB snapshots, optional shared on-card `/api/library/index`, adaptive 16 KiB header tag scanning in a Web Worker, and lazy on-demand cover extraction (up to 8 MiB).
+- **On the round 360×360 screen** — QR code, Wi-Fi status row (tap to retry or toggle mDNS/IP), live transfer speed, optional access PIN hint, and quick **Exit** button after OTA updates.
+
+---
 
 ## Install
 
-1. Copy the prepared package folder `app/build/tfcard/apps/fiio-disc-host/`
-   (from the latest [GitHub Release](https://github.com/Relorer/fiio-disc-host/releases)
-   or built with `scripts/wsl_build.ps1` / `scripts/build_v273.sh`, see
-   [GUIDE.md](GUIDE.md)) onto the TF card so that the card contains
-   `/apps/fiio-disc-host/app.json`.
-2. On the player open the stock **File** browser, navigate to that folder and
-   tap `app.json`. The app starts; the Wi-Fi helper restores networking
-   automatically on firmware 2.73.
-3. Scan the QR code with your phone or open the shown `http://…` address on
-   your computer. Both must be on the same LAN/Wi-Fi network.
+1. Download the latest release package from [GitHub Releases](https://github.com/Relorer/fiio-disc-host/releases) (or build it yourself with `scripts/wsl_build.ps1` / `scripts/build_v273.sh` — see [GUIDE.md](GUIDE.md)).
+2. Copy the folder `apps/fiio-disc-host/` onto the TF card so it contains `/apps/fiio-disc-host/app.json`.
+3. On the player open the stock **File** browser, navigate to that folder, and tap `app.json`.
+4. Scan the QR code or open `http://fiio-host.local/` on any device in the same Wi-Fi network.
 
 ## Using the share
 
 | Task | How |
 | --- | --- |
-| Play music, podcasts & video | Open `http://<player-ip>/` (or scan the QR) |
-| Configure podcast/movie/series folders | In the web UI: **Settings → Media & folders** |
-| Browse & download files | Open `http://<player-ip>/files/` |
-| Upload files | Use **Import** in any web UI section, drag onto `/files/`, or `curl -T file.mp3 http://<ip>/files/` |
-| Transfer speed | Shown on the player screen while a transfer is active |
-| LAN discovery | mDNS announcement as «FiiO Host» (`fiio-host.local`) |
+| Music, My Wave, Podcasts, Video & Stats | Open `http://fiio-host.local/` (or scan the QR) |
+| Configure media & podcast folders | **Settings → Media & folders** (with visual folder picker) |
+| Browse & manage card files | **Your player → Card → File manager** or `http://<ip>/files/` |
+| Upload files & folders | **Import** in any section, drag onto File manager, or `curl -T file.mp3 http://<ip>/files/` |
+| OTA updates on device | Tap the vertical version number on the right edge of the player screen |
 
-Uploads are written to a `.part` file first and renamed on completion, so a
-reader never sees a half-written file. Directory traversal outside the card
-root is refused (HTTP 403).
+Uploads are written to a `.part` file first and atomically renamed on completion. Directory traversal outside the TF card root is refused (HTTP 403).
 
 ## Configuration
 
-Swipe down from the top of the player screen to open the settings drawer:
-interface language (10 languages incl. CJK), keyboard layouts, **Connections**
-(HTTP server toggle; mDNS toggle is the vertical badge on the right edge) and
-**Access** (optional PIN code embedded in the QR). Tapping the vertical version
-number on the right opens **Updates** (checks `Relorer/fiio-disc-host` on GitHub,
-verifies SHA-256 and updates the server binary, web UI and app icon together).
+Swipe down from the top of the player screen to open the settings drawer: interface language (10 languages incl. CJK), keyboard layouts, **Connections** (HTTP / mDNS toggles), and **Access** (optional PIN embedded in the QR).
 
-Environment variables (all optional):
-
-| Variable | Meaning | Default |
+| Environment variable | Meaning | Default |
 | --- | --- | --- |
-| `HOST_HTTP_PORT` | preferred HTTP port | `80` |
+| `HOST_HTTP_PORT` | preferred HTTP port | `80` (falls back to `8080`) |
 | `HOST_ROOT` | share root | whole TF card (`/tmp/sdcard`) |
 | `HOST_UPDATE_REPO` | GitHub repo polled for updates | `Relorer/fiio-disc-host` |
 
 CLI flags: `--touch`, `--root <path>`, `--http-port <n>`.
 
-When the preferred port is busy the server falls back to port 8080 and shows
-the actual bound port on screen.
-
-## Screenshots
-
-### Player screen & settings
-
-| ![Main screen with QR](preview/01-main-idle.png) | ![Settings drawer](preview/07-drawer.png) |
-| --- | --- |
-| ![Connections switches](preview/09-drawer-connections.png) | ![Access password](preview/10-drawer-access.png) |
-| ![Updates page](preview/13-updates.png) | ![Open share hint](preview/17-main-open-share.png) |
+---
 
 ## Repository layout
 
-- `app/src/` — C sources (LVGL 8.4 UI, HTTP server + Keep-Alive, `manifest_cache`,
-  `power_manager`, `stock_db` SQLite bridge, QR encoder, mDNS, Wi-Fi helper);
-- `app/compat/v273/` — firmware startup shim (`disc_entry`/`disc_init`);
-- `webapp/` — Disc Player web UI (based on [eudj1n/snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player),
-  Vue 3 + TypeScript SPA with card mode, adaptive tag scanner/Web Worker,
-  podcasts/movies/series, My Wave, fullscreen lyrics);
-- `sdk/` — toolchain, LVGL/FreeType/lv_drivers sources and prebuilt nan2008 static libs;
-- `scripts/` — build, icon, preview and test scripts;
-- `preview/` — app icon and UI screenshots;
-- `docs/gateway-contract.md` — web API contract; `docs/cardmode-spec.md` — firmware vs browser split.
+- `app/src/` — C sources (LVGL 8.4 UI, HTTP/1.1 Keep-Alive server, `manifest_cache`, `power_manager`, `podcast_dl` FIFO downloader, `stock_db` SQLite bridge, QR encoder, mDNS, Wi-Fi helper)
+- `app/compat/v273/` — firmware startup shim (`disc_entry` / `disc_init`)
+- `webapp/` — Vue 3 + TypeScript Disc Player web UI (card mode, Web Worker tag scanner, podcasts hub, My Wave, stats, file manager, fullscreen lyrics)
+- `sdk/` — toolchain, LVGL/FreeType/lv_drivers sources and prebuilt nan2008 static libs
+- `scripts/` — build, icon, preview and test scripts
+- `preview/` — app icon, hero device photo, and UI screenshots
+- `docs/` — [gateway-contract.md](docs/gateway-contract.md), [cardmode-spec.md](docs/cardmode-spec.md)
 
 Development, build and test instructions live in [GUIDE.md](GUIDE.md).
+
+## Credits
+
+- Web player UI based on [eudj1n/snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player)
+- Podcast integration inspired by and compatible with [Relorer/fiio-disc-podcasts](https://github.com/Relorer/fiio-disc-podcasts)
