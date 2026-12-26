@@ -28,6 +28,7 @@ import { browserTrack, restoreBrowserSession } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
 import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
+import { startStatsTracker } from './stores/stats'
 import { loadArtistPictures } from './stores/artistPictures'
 import { loadCollection, loadLibraryFacts, loadSavedCollection } from './stores/library'
 import { output, setSide } from './stores/output'
@@ -109,6 +110,7 @@ onMounted(async () => {
   })
   void readLocalAccess()
   void loadHostState()
+  startStatsTracker()
   void loadEnrichment()
   void loadArtistPictures()
   // Stale-while-revalidate: show saved collection immediately before network probe finishes.

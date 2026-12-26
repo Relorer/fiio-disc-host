@@ -20,6 +20,7 @@ export const en = {
   favorites: 'Favorites',
   playlists: 'Playlists',
   uploads: 'Uploads',
+  stats: 'Stats',
   disconnected: 'Disconnected',
   connected: 'Connected',
   connecting: 'Connecting…',

@@ -20,6 +20,7 @@ export const ru: Messages = {
   favorites: 'Любимое',
   playlists: 'Плейлисты',
   uploads: 'Загрузки',
+  stats: 'Статистика',
   disconnected: 'Не подключён',
   connected: 'Подключён',
   connecting: 'Подключение…',

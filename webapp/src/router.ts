@@ -20,6 +20,7 @@ export const SECTIONS = [
   { name: 'series', path: '/series', icon: 'tv', title: 'series', phone: false },
   { name: 'favorites', path: '/favorites', icon: 'heart', title: 'favorites' },
   { name: 'playlists', path: '/playlists', icon: 'playlist', title: 'playlists' },
+  { name: 'stats', path: '/stats', icon: 'clock', title: 'stats', phone: false },
   // Settings (owner, 2026-10-01: a page under Your player); on phones the top bar's gear opens it.
   { name: 'settings', path: '/settings', icon: 'settings', title: 'settings', phone: false },
   { name: 'uploads', path: '/uploads', icon: 'upload', title: 'uploads', phone: false },
@@ -64,6 +65,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/favorites', name: 'favorites', component: () => import('./views/FavoritesView.vue') },
   { path: '/disliked', name: 'disliked', component: () => import('./views/DislikedView.vue') },
   { path: '/playlists', name: 'playlists', component: () => import('./views/PlaylistsView.vue') },
+  { path: '/stats', name: 'stats', component: () => import('./views/StatsView.vue') },
   // The global search's page (owner, 2026-09-30): #/search?q=…&from=albums.
   { path: '/search', name: 'search', component: () => import('./views/SearchView.vue') },
   { path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue') },
