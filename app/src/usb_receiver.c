@@ -105,7 +105,7 @@ static int open_read(void) {
     int fd = open(target, O_RDONLY);
     if (fd < 0) return 4;
     struct stat st;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 2147483647LL) {
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size > 2147483647ULL) {
         close(fd);
         return 2;
     }
