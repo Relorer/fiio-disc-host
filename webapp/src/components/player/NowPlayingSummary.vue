@@ -17,15 +17,18 @@ withDefaults(
     favoriteLabel: string
     favorite: boolean | null
     favoriteDisabled: boolean
+    /** Optional Dislike button shown tightly beside Like (Host mode). */
+    showDislike?: boolean
+    disliked?: boolean
     titleTo?: RouteLocationRaw | null
     /** The subtitle as links (each artist of a joint credit), instead of plain text. */
     subtitleLinks?: { text: string; to: RouteLocationRaw }[] | null
     /** Where playback comes from; shown after the artist on wide screens. */
     context?: { text: string; to: RouteLocationRaw | null } | null
   }>(),
-  { titleTo: null, subtitleLinks: null, context: null },
+  { showDislike: false, disliked: false, titleTo: null, subtitleLinks: null, context: null },
 )
-const emit = defineEmits<{ open: [opener: HTMLElement]; favorite: [] }>()
+const emit = defineEmits<{ open: [opener: HTMLElement]; favorite: []; dislike: [] }>()
 </script>
 
 <template>
@@ -83,13 +86,23 @@ const emit = defineEmits<{ open: [opener: HTMLElement]; favorite: [] }>()
         </template>
       </span>
     </div>
-    <UiIconButton
-      icon="heart"
-      :label="favoriteLabel"
-      :pressed="favorite ?? false"
-      :disabled="favoriteDisabled"
-      class="ml-6 not-aria-pressed:text-muted rail:hidden [&>svg]:size-17"
-      @click="emit('favorite')"
-    />
+    <div class="ml-auto flex shrink-0 items-center gap-4 rail:hidden">
+      <UiIconButton
+        icon="heart"
+        :label="favoriteLabel"
+        :pressed="favorite ?? false"
+        :disabled="favoriteDisabled"
+        class="not-aria-pressed:text-muted [&>svg]:size-17"
+        @click="emit('favorite')"
+      />
+      <UiIconButton
+        v-if="showDislike"
+        icon="ban"
+        label="Dislike"
+        :pressed="disliked"
+        class="not-aria-pressed:text-muted [&>svg]:size-16"
+        @click="emit('dislike')"
+      />
+    </div>
   </div>
 </template>
