@@ -37,7 +37,8 @@ let scanPromise: Promise<void> | null = null
 let hydrated = false
 let scanning = false
 let lastScanCompletedAt = 0
-const RESCAN_COOLDOWN_MS = 5000
+/** Avoid re-walking the card on every page transition; explicit rescan overrides this. */
+const RESCAN_COOLDOWN_MS = 120_000
 let scanController: AbortController | null = null
 let scanState: CardScanState = {
   phase: 'idle',

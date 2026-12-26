@@ -905,7 +905,6 @@ export function formatFromName(name: string): AudioFormat | null {
       return 'flac'
     case '.m4a':
     case '.aac':
-    case '.mp4':
       return 'mp4'
     case '.ogg':
     case '.oga':

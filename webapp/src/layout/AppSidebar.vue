@@ -15,6 +15,7 @@ import { imports } from '../stores/imports'
 import { runFlag } from '../stores/runFlag'
 import { railShown } from '../stores/sidebar'
 import { openDialog } from '../stores/ui'
+import { activeUploadCount, hasActiveUploads } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
 
@@ -83,6 +84,17 @@ async function connectFromCard(): Promise<void> {
             class="text-secondary group-aria-[current=page]:text-accent phone:size-19 phone:text-current"
           />
           <span>{{ t(section.title) }}</span>
+          <template v-if="section.name === 'uploads' && hasActiveUploads">
+            <span
+              class="ml-auto rounded-full bg-accent px-7 py-2 text-[10px] leading-none font-bold text-white tabular-nums slim:hidden"
+            >
+              {{ activeUploadCount }}
+            </span>
+            <i
+              aria-hidden="true"
+              class="hidden size-7 shrink-0 rounded-full bg-accent slim:absolute slim:top-10 slim:right-10 slim:block"
+            />
+          </template>
           <template v-if="section.name === 'card' && importActive">
             <span class="sr-only">, {{ t(runFlag.active ? 'state_run_going' : 'import_workflow') }}</span>
             <i

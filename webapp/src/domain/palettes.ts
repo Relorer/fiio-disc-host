@@ -4,7 +4,7 @@
  * data-dark-palette. Swatches here only draw the appearance dialog's previews:
  * sidebar surface, page paper and the primary button.
  */
-export const LIGHT_PALETTES = ['sage', 'paper', 'mist', 'white'] as const
+export const LIGHT_PALETTES = ['sage', 'paper', 'mist', 'snow', 'white'] as const
 export const DARK_PALETTES = ['charcoal', 'olive', 'graphite', 'espresso'] as const
 export type LightPalette = (typeof LIGHT_PALETTES)[number]
 export type DarkPalette = (typeof DARK_PALETTES)[number]
@@ -21,6 +21,7 @@ export const SWATCHES: Record<LightPalette | DarkPalette, Swatch> = {
   sage: { surface: '#f2f1ec', paper: '#faf9f6', strong: '#30362b' },
   paper: { surface: '#f3efe8', paper: '#faf7f2', strong: '#3a322a' },
   mist: { surface: '#eff1f3', paper: '#f7f8f9', strong: '#2b3137' },
+  snow: { surface: '#f1f5f9', paper: '#fafcff', strong: '#243447' },
   white: { surface: '#f5f5f5', paper: '#ffffff', strong: '#1f1f1f' },
   charcoal: { surface: '#121110', paper: '#262320', strong: '#e9e2d9' },
   olive: { surface: '#101410', paper: '#22291f', strong: '#d8e1cc' },

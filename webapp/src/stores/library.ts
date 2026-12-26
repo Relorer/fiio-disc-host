@@ -74,9 +74,16 @@ function enriched(tracks: readonly LibraryTrack[]): LibraryTrack[] {
   )
 }
 export const allTracks = computed(() => enriched(state.tracks))
-/** Music-only tracks: podcasts (by configured folder/genre) stay exclusively in Podcasts. */
-const musicRaw = computed(() => state.tracks.filter((track) => !isPodcastTrack(track)))
-export const podcastTracks = computed(() => enriched(state.tracks.filter((track) => isPodcastTrack(track))))
+const VIDEO_EXT_RE = /\.(mp4|m4v|mkv|webm|avi|mov)$/i
+function isVideoPath(path: string | null | undefined): boolean {
+  return Boolean(path && VIDEO_EXT_RE.test(path))
+}
+
+/** Music-only tracks: podcasts (by configured folder/genre) and videos stay out of Music. */
+const musicRaw = computed(() => state.tracks.filter((track) => !isPodcastTrack(track) && !isVideoPath(track.path)))
+export const podcastTracks = computed(() =>
+  enriched(state.tracks.filter((track) => isPodcastTrack(track) && !isVideoPath(track.path))),
+)
 export const tracks = computed(() => enriched(musicRaw.value))
 export const favorites = computed(() => enriched(state.favorites))
 /** Stock title groups: an album page shows one, with its artists as filters. */

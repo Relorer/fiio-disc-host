@@ -124,17 +124,36 @@ watch(() => props.folders.join('|'), () => void refresh())
             v-for="item in group.items"
             :key="item.path"
             type="button"
-            class="group flex flex-col gap-8 rounded-12 border border-line bg-raised p-16 text-left hover:bg-soft"
+            class="group flex flex-col overflow-hidden rounded-12 border border-line bg-raised text-left hover:bg-soft"
             @click="active = item"
           >
-            <div class="flex items-center justify-between gap-8">
-              <span class="grid size-40 shrink-0 place-items-center rounded-10 bg-soft text-accent">
-                <UiIcon name="play" filled class="size-18 translate-x-1" />
+            <div class="relative aspect-video w-full overflow-hidden bg-black/80">
+              <video
+                :src="`${videoSrc(item)}#t=2`"
+                preload="metadata"
+                muted
+                playsinline
+                class="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              />
+              <span
+                class="pointer-events-none absolute inset-0 grid place-items-center bg-black/20 transition-colors group-hover:bg-black/35"
+              >
+                <span
+                  class="grid size-44 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-transform group-hover:scale-105"
+                >
+                  <UiIcon name="play" filled class="size-18 translate-x-1" />
+                </span>
               </span>
-              <span class="text-caption text-muted tabular-nums">{{ formatBytes(item.size) }}</span>
+              <span
+                class="pointer-events-none absolute right-8 bottom-8 rounded-6 bg-black/65 px-7 py-2 text-[11px] font-medium text-white tabular-nums backdrop-blur-sm"
+              >
+                {{ formatBytes(item.size) }}
+              </span>
             </div>
-            <strong class="line-clamp-2 text-body font-semibold">{{ item.title }}</strong>
-            <span class="truncate text-caption text-muted">{{ item.folder }}</span>
+            <div class="flex flex-col gap-4 p-12">
+              <strong class="line-clamp-2 text-body font-semibold">{{ item.title }}</strong>
+              <span class="truncate text-caption text-muted">{{ item.folder }}</span>
+            </div>
           </button>
         </div>
       </section>

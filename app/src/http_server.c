@@ -1777,18 +1777,27 @@ static bool handle_library_status(struct http_server *server, int fd, const char
 {
     manifest_status_t st;
     manifest_cache_status(root, &st);
-    char body[512];
+    unsigned long long disk_total = 0;
+    unsigned long long disk_free = 0;
+    struct statvfs vfs;
+    if (statvfs(root, &vfs) == 0) {
+        disk_total = (unsigned long long)vfs.f_blocks * (unsigned long long)vfs.f_frsize;
+        disk_free = (unsigned long long)vfs.f_bavail * (unsigned long long)vfs.f_frsize;
+    }
+    char body[640];
     int len = snprintf(body, sizeof(body),
                        "{\"deviceId\":\"%s\",\"cardId\":\"%s\",\"revision\":\"%llu\","
                        "\"etag\":%s%s%s,\"tracks\":%zu,\"entries\":%zu,"
-                       "\"truncated\":%s,\"cached\":%s,\"dirty\":%s,\"scanning\":%s}",
+                       "\"truncated\":%s,\"cached\":%s,\"dirty\":%s,\"scanning\":%s,"
+                       "\"diskTotal\":%llu,\"diskFree\":%llu}",
                        st.device_id, st.card_id, (unsigned long long)st.revision,
                        st.etag[0] ? "" : "\"", st.etag[0] ? st.etag : "", st.etag[0] ? "" : "\"",
                        st.track_count, st.entry_count,
                        st.truncated ? "true" : "false",
                        st.cached ? "true" : "false",
                        st.dirty ? "true" : "false",
-                       st.building ? "true" : "false");
+                       st.building ? "true" : "false",
+                       disk_total, disk_free);
     if (len < 0)
         len = 0;
     send_status_conn(fd, 200, "OK", "application/json", (long long)len,

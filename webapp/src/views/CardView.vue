@@ -74,8 +74,18 @@ const music = computed(() => measuredFiles.value.reduce((sum, file) => sum + fil
 const complete = computed(() => measuredFiles.value.length + unreadable.value >= withPath.value.length)
 const measuring = computed(() => enrichment.pending > 0 && !complete.value)
 
-const usage = computed(() => cardUsage(device.facts?.card ?? null, music.value))
-const level = computed(() => (device.facts?.card ? (cardSpace(device.facts.card)?.level ?? 'ok') : 'ok'))
+const hostCardSpace = ref<{ totalBytes: number; freeBytes: number } | null>(null)
+const cardInfo = computed(() => {
+  const fromDevice = device.facts?.card ?? null
+  if (fromDevice) return fromDevice
+  if (!hostCardSpace.value) return null
+  return {
+    totalBytes: hostCardSpace.value.totalBytes,
+    freeBytes: hostCardSpace.value.freeBytes,
+  }
+})
+const usage = computed(() => cardUsage(cardInfo.value, music.value))
+const level = computed(() => (cardInfo.value ? (cardSpace(cardInfo.value)?.level ?? 'ok') : 'ok'))
 const formats = computed(() => byFormat(measuredFiles.value))
 
 const played = computed(() => playsByPath(history.plays))
@@ -151,8 +161,23 @@ async function measureAgain(): Promise<void> {
   await measure()
 }
 
+async function refreshHostDiskSpace(): Promise<void> {
+  if (!connection.mediaServer) return
+  try {
+    const res = await fetch('/api/library/status', { cache: 'no-store' })
+    if (!res.ok) return
+    const data = (await res.json()) as { diskTotal?: number; diskFree?: number }
+    if (typeof data.diskTotal === 'number' && data.diskTotal > 0 && typeof data.diskFree === 'number') {
+      hostCardSpace.value = { totalBytes: data.diskTotal, freeBytes: data.diskFree }
+    }
+  } catch {
+    // Ignore when unavailable.
+  }
+}
+
 onMounted(() => {
   void refreshDevice()
+  void refreshHostDiskSpace()
   if (!history.loaded) void loadHistory()
   if (connection.trash) void loadTrash()
 })

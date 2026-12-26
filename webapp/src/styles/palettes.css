@@ -200,6 +200,46 @@
   --toast: #2c3238;
 }
 
+/* Snow: crisp, understated winter white with soft ice-blue undertones. */
+:root[data-theme='light'][data-light-palette='snow'] {
+  --paper: #fafcff;
+  --line: #e2e8f0;
+  --ink: #1e293b;
+  --surface: #f1f5f9;
+  --raised: #ffffff;
+  --soft: #eef3f8;
+  --hover: #e5edf5;
+  --selected: #dce6f1;
+  --secondary: #475569;
+  --accent: #3b82f6;
+  --banner: #eff5fb;
+  --banner-ink: #47607a;
+  --progress-bg: #dbe5f0;
+  --progress-fill: #4b74a1;
+  --player-bg: #fafcfff5;
+  --muted: #64748b;
+  --strong: #243447;
+  --strong-hover: #2f4259;
+  --strong-ink: #f8fbff;
+  --chip-on: #3b5978;
+  --chip-on-ink: #f8fbff;
+  --art-a: #d9e4ef;
+  --art-b: #eef4fa;
+  --art-edge: #c4d3e2;
+  --art-edge-2: #aec2d6;
+  --ring-edge: #d4e0ec;
+  --ring-a: #e5edf5;
+  --ring-b: #d0ddeb;
+  --ring-c: #edf3f9;
+  --ring-d: #d8e3ee;
+  --online-ring: #e6eef6;
+  --focus-ring: #93b4d8;
+  --hero: #1f2e3d;
+  --hero-from: #1a2735;
+  --hero-mid: #243647;
+  --toast: #243447;
+}
+
 /* White: neutral, near monochrome. */
 :root[data-theme='light'][data-light-palette='white'] {
   --paper: #ffffff;

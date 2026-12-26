@@ -1,0 +1,102 @@
+<script setup lang="ts">
+/**
+ * Dedicated Uploads tab under "Your player" showing all active and recent
+ * background file uploads across page transitions.
+ */
+import { computed } from 'vue'
+import ViewHeading from '../components/common/ViewHeading.vue'
+import { t } from '../i18n'
+import { clearFinishedUploads, formatUploadBytes, uploadJobs, type UploadJob } from '../stores/uploads'
+import UiIcon from '../ui/UiIcon.vue'
+
+const jobs = computed(() => uploadJobs.jobs)
+const hasFinished = computed(() => jobs.value.some((j) => j.status !== 'uploading'))
+const activeCount = computed(() => jobs.value.filter((j) => j.status === 'uploading').length)
+
+function overallPercent(job: UploadJob): number {
+  if (job.status === 'done') return 100
+  if (job.totalBytes <= 0) return 0
+  return Math.min(100, Math.round((job.loadedBytes / job.totalBytes) * 100))
+}
+
+function filePercent(job: UploadJob): number {
+  if (job.fileTotalBytes <= 0) return 0
+  return Math.min(100, Math.round((job.fileLoadedBytes / job.fileTotalBytes) * 100))
+}
+</script>
+
+<template>
+  <ViewHeading
+    :eyebrow="t('your_player')"
+    :title="t('uploads')"
+    :meta="activeCount ? `${activeCount} active` : `${jobs.length} total`"
+  >
+    <div v-if="hasFinished" class="flex items-center gap-8 self-end">
+      <button
+        type="button"
+        class="rounded-full border border-line bg-raised px-14 py-7 text-footnote text-secondary hover:bg-hover hover:text-ink"
+        @click="clearFinishedUploads"
+      >
+        Clear finished
+      </button>
+    </div>
+  </ViewHeading>
+
+  <div v-if="!jobs.length" class="max-w-640 rounded-14 border border-line bg-raised p-24 text-body text-muted">
+    No uploads yet. Use <strong>Import</strong> in Music, Podcasts, Movies or Series — uploads keep running in the
+    background even when you switch pages.
+  </div>
+
+  <div v-else class="grid max-w-820 gap-12">
+    <section
+      v-for="job in jobs"
+      :key="job.id"
+      class="rounded-14 border border-line bg-raised p-18"
+    >
+      <div class="flex items-start justify-between gap-12">
+        <div class="min-w-0 flex-1">
+          <p class="m-0 flex items-center gap-8 text-body font-semibold text-ink">
+            <UiIcon
+              :name="job.status === 'uploading' ? 'upload' : job.status === 'done' ? 'check' : 'close'"
+              class="size-16 shrink-0"
+              :class="job.status === 'error' ? 'text-accent' : job.status === 'done' ? 'text-secondary' : 'text-accent'"
+            />
+            <span class="truncate">{{ job.targetFolder }}</span>
+            <span v-if="job.status === 'uploading'" class="text-accent tabular-nums">{{ overallPercent(job) }}%</span>
+          </p>
+          <p class="m-0 mt-4 truncate text-caption text-muted">
+            <template v-if="job.status === 'uploading'">
+              {{ Math.min(job.doneFiles + 1, job.totalFiles) }} / {{ job.totalFiles }} · {{ job.currentName }}
+              ({{ filePercent(job) }}%)
+            </template>
+            <template v-else-if="job.status === 'done'">
+              Uploaded {{ job.uploaded }} {{ job.uploaded === 1 ? 'file' : 'files' }}
+              <template v-if="job.failed > 0"> · {{ job.failed }} failed</template>
+            </template>
+            <template v-else>
+              Failed ({{ job.uploaded }} uploaded, {{ job.failed }} failed)
+            </template>
+          </p>
+        </div>
+        <span class="shrink-0 text-caption text-muted tabular-nums">
+          {{ formatUploadBytes(job.loadedBytes) }} / {{ formatUploadBytes(job.totalBytes) }}
+        </span>
+      </div>
+
+      <div class="mt-12 h-6 overflow-hidden rounded-full bg-soft">
+        <div
+          class="h-full rounded-full transition-[width] duration-150"
+          :class="job.status === 'error' ? 'bg-notice' : 'bg-accent'"
+          :style="{ width: `${overallPercent(job)}%` }"
+        />
+      </div>
+
+      <div class="mt-8 flex items-center justify-between text-caption text-muted tabular-nums">
+        <span v-if="job.status === 'uploading' && job.speedBps > 0">{{ formatUploadBytes(job.speedBps) }}/s</span>
+        <span v-else-if="job.status === 'uploading'">Preparing…</span>
+        <span v-else>{{ job.status === 'done' ? 'Done' : 'Error' }}</span>
+        <span>{{ job.totalFiles }} {{ job.totalFiles === 1 ? 'file' : 'files' }}</span>
+      </div>
+    </section>
+  </div>
+</template>

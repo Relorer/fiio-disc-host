@@ -27,6 +27,7 @@ const lightNames = computed(() => ({
   sage: t('palette_sage'),
   paper: t('palette_paper'),
   mist: t('palette_mist'),
+  snow: t('palette_snow'),
   white: t('palette_white'),
 }))
 const sizeNames = computed(() => ({
