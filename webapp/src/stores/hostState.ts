@@ -11,7 +11,7 @@
  *  - Playlists synced across browsers via the player card and exported as
  *    standard UTF-8 .m3u8 files under /Playlists/
  */
-import { isUsbConnected, uploadUSB } from './usb'
+import { isUsbConnected, uploadUSB, usbFallbackReason } from './usb'
 import { computed, reactive, readonly } from 'vue'
 import { encodeCardPath, fileStem, type Manifest } from '../cardmode/scan'
 import { applySyncedPreferences, collectLocalPreferences, onPreferenceWrite } from '../lib/storage'
@@ -84,6 +84,8 @@ export interface UploadProgress {
   fileTotalBytes: number
   speedBps: number
   currentName: string
+  transport?: 'usb' | 'wifi'
+  fallbackReason?: string
 }
 
 const LOCAL_KEY = 'fiio-disc-host.state.v1'
@@ -654,6 +656,9 @@ export async function uploadFilesToCard(
   let failed = 0
   const startedAt = Date.now()
 
+  let currentTransport: 'usb' | 'wifi' | undefined
+  let currentFallback: string | undefined
+
   const emit = (fileIndex: number, fileLoaded: number, fileTotal: number, name: string) => {
     const loaded = Math.min(totalBytes, doneBytes + fileLoaded)
     const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000)
@@ -666,6 +671,8 @@ export async function uploadFilesToCard(
       fileTotalBytes: fileTotal,
       speedBps: loaded / elapsedSec,
       currentName: name,
+      transport: currentTransport,
+      fallbackReason: currentFallback,
     })
   }
 
@@ -673,19 +680,27 @@ export async function uploadFilesToCard(
   for (let i = 0; i < items.length; ++i) {
     const item = items[i]
     if (!item) continue
-    const rel = item.relPath.replace(/\\/g, '/').replace(/^\/+/, '')
+    const rel = item.relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/\.\//g, '/')
     const fullPath = base === '/' ? `/${rel}` : `${base}/${rel}`
     const dir = fullPath.slice(0, fullPath.lastIndexOf('/'))
     if (!isUsbConnected() && dir && dir !== base) await ensureDir(dir)
+
+    const fallback = usbFallbackReason(fullPath, item.file)
+    currentTransport = fallback ? 'wifi' : 'usb'
+    currentFallback = fallback ?? undefined
 
     emit(i, 0, item.file.size, item.file.name)
     const report = (loaded: number) => emit(i, loaded, item.file.size, item.file.name)
     const usbResult = await uploadUSB(fullPath, item.file, report)
     let ok: boolean
     if (usbResult === null) {
+      currentTransport = 'wifi'
+      currentFallback = usbFallbackReason(fullPath, item.file) ?? currentFallback
       if (dir) await ensureDir(dir)
       ok = await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, report)
     } else {
+      currentTransport = 'usb'
+      currentFallback = undefined
       ok = usbResult
     }
     if (ok) uploaded++

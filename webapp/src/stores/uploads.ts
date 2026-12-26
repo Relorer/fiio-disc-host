@@ -19,6 +19,8 @@ export interface UploadJob {
   fileTotalBytes: number
   speedBps: number
   currentName: string
+  transport?: 'usb' | 'wifi'
+  fallbackReason?: string
   uploaded: number
   failed: number
   startedAt: number
@@ -82,6 +84,8 @@ export async function startUpload(
       job.fileTotalBytes = p.fileTotalBytes
       job.speedBps = p.speedBps
       job.currentName = p.currentName
+      if (p.transport) job.transport = p.transport
+      job.fallbackReason = p.fallbackReason
     })
     job.uploaded = result.uploaded
     job.failed = result.failed

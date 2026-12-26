@@ -150,11 +150,6 @@ function onUsbClick(): void {
         @click="onUsbClick"
       >
         <UiIcon name="usb" class="size-18" :class="{ 'animate-pulse': usbState === 'pairing' || usbState === 'sending' }" />
-        <span
-          v-if="usbState === 'connected' || usbState === 'sending'"
-          aria-hidden="true"
-          class="absolute right-6 bottom-6 size-6 rounded-full bg-accent ring-2 ring-paper phone:right-3 phone:bottom-3"
-        />
       </button>
       <UiIconButton icon="settings" :label="t('settings')" class="phone:w-28" @click="$router.push('/settings')" />
     </div>

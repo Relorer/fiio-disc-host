@@ -62,6 +62,17 @@ function filePercent(job: UploadJob): number {
               :class="job.status === 'error' ? 'text-accent' : job.status === 'done' ? 'text-secondary' : 'text-accent'"
             />
             <span class="truncate">{{ job.targetFolder }}</span>
+            <span
+              v-if="job.transport"
+              :title="job.fallbackReason"
+              class="shrink-0 rounded-full border px-8 py-1 text-caption2 font-semibold uppercase"
+              :class="
+                job.transport === 'usb'
+                  ? 'border-accent/40 bg-accent/10 text-accent'
+                  : 'border-line bg-soft text-muted'
+              "
+              >{{ job.transport === 'usb' ? 'USB' : 'Wi-Fi' }}</span
+            >
             <span v-if="job.status === 'uploading'" class="text-accent tabular-nums">{{ overallPercent(job) }}%</span>
           </p>
           <p class="m-0 mt-4 truncate text-caption text-muted">

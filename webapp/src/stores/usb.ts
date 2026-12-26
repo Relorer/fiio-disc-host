@@ -34,7 +34,7 @@ const table = Uint32Array.from({ length: 256 }, (_, c) => {
   return c
 })
 export function usbCRC(c: number, bytes: Uint8Array) {
-  for (const byte of bytes) c = (table[(c ^ byte) & 255] ?? 0) ^ (c >>> 8)
+  for (let i = 0; i < bytes.length; i++) c = (table[(c ^ bytes[i]!) & 255] ?? 0) ^ (c >>> 8)
   return c
 }
 export function usbFrame(op: number, pos: number, n: number, data?: Uint8Array) {
@@ -295,19 +295,27 @@ export async function readUSB(path: string, range: string | null = null): Promis
   })
 }
 
+export function usbFallbackReason(path: string, file: File): string | null {
+  if (!device) return 'no-device'
+  if (usbState.value !== 'connected' && usbState.value !== 'sending') return `state:${usbState.value}`
+  if (!file.size) return 'empty-file'
+  if (file.size > 0x7fffffff) return 'file-too-large'
+  if (/^\/apps\//i.test(path)) return 'apps-path'
+  if (path.includes('/.')) return 'hidden-path'
+  if (new TextEncoder().encode(path).length >= 4096) return 'path-too-long'
+  return null
+}
+
 // null allows HTTP only before any USB mutation. Never replay a lost ACK.
 export async function uploadUSB(path: string, file: File, progress: (n: number) => void): Promise<boolean | null> {
-  if (
-    !device ||
-    (usbState.value !== 'connected' && usbState.value !== 'sending') ||
-    !file.size ||
-    file.size > 0x7fffffff ||
-    /^\/apps\//i.test(path) ||
-    path.includes('/.')
-  )
+  const reason = usbFallbackReason(path, file)
+  if (reason) {
+    if (usbState.value === 'connected' || usbState.value === 'sending') {
+      console.warn('[USB] upload fallback to Wi-Fi:', reason, path)
+    }
     return null
+  }
   const name = new TextEncoder().encode(path)
-  if (name.length >= 4096) return null
   return withUsbLock(async () => {
     const d = device
     if (!d || (usbState.value !== 'connected' && usbState.value !== 'sending')) return null
@@ -316,13 +324,17 @@ export async function uploadUSB(path: string, file: File, progress: (n: number) 
       await command(d, 2, file.size, name.length, name)
       let crc = -1,
         pos = 0
+      const batchSize = 16 * usbPayload
       while (pos < file.size) {
-        const chunk = new Uint8Array(await file.slice(pos, pos + usbPayload).arrayBuffer())
-        if (!chunk.length) throw Error('Empty read')
-        crc = usbCRC(crc, chunk)
-        await command(d, 3, pos, chunk.length, chunk)
-        pos += chunk.length
-        progress(pos)
+        const batch = new Uint8Array(await file.slice(pos, pos + batchSize).arrayBuffer())
+        if (!batch.length) throw Error('Empty read')
+        for (let off = 0; off < batch.length; off += usbPayload) {
+          const chunk = batch.subarray(off, Math.min(off + usbPayload, batch.length))
+          crc = usbCRC(crc, chunk)
+          await command(d, 3, pos, chunk.length, chunk)
+          pos += chunk.length
+          progress(pos)
+        }
       }
       await command(d, 4, pos, ~crc)
       if (device === d) usbState.value = 'connected'
