@@ -11,6 +11,7 @@ const char *secure_usb_display(void);
 bool secure_usb_status(char *out, size_t size, bool secure);
 int secure_usb_cert(const unsigned char **data);
 int usb_receiver(const char *token);
+int usb_mtp_receiver(const char *work_dir);
 bool tls_accept_client(int fd);
 void tls_finish(void);
 bool tls_active(void);

@@ -302,7 +302,7 @@ static void build_main_screen(void)
     lv_obj_set_style_shadow_width(usb_storage_btn, 0, 0);
     lv_obj_add_event_cb(usb_storage_btn, usb_storage_clicked, LV_EVENT_CLICKED, NULL);
     usb_storage_label = lv_label_create(usb_storage_btn);
-    lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB Storage");
+    lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB MTP");
     lv_obj_set_style_text_font(usb_storage_label, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(usb_storage_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(usb_storage_label);
@@ -711,14 +711,14 @@ static void show_storage_error_if_any(void)
 {
     if (!usb_storage_label || secure_usb_storage_active())
         return;
-    FILE *f = fopen("/tmp/disc-usb-storage.log", "r");
+    FILE *f = fopen("/tmp/disc-usb-mtp.log", "r");
     if (!f)
         return;
     char line[128] = {0}, last[128] = {0};
     while (fgets(line, sizeof(line), f)) {
         size_t n = strlen(line);
         while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
-        if (n > 0 && strcmp(line, "stopped") != 0 && strcmp(line, "stopping usb-storage") != 0)
+        if (n > 0 && strcmp(line, "stopped") != 0 && strcmp(line, "stopping mtp") != 0)
             snprintf(last, sizeof(last), "%s", line);
     }
     fclose(f);
@@ -736,7 +736,7 @@ static void update_usb_storage_btn(void)
     if (on) {
         storage_was_active = true;
         storage_attempted = false;
-        lv_label_set_text(usb_storage_label, LV_SYMBOL_EJECT "  Exit Storage");
+        lv_label_set_text(usb_storage_label, LV_SYMBOL_EJECT "  Exit MTP");
         lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(COL_WARN), 0);
     } else if (storage_attempted) {
         storage_attempted = false;
@@ -745,7 +745,7 @@ static void update_usb_storage_btn(void)
             secure_usb_enable(true);
     } else if (storage_was_active) {
         storage_was_active = false;
-        lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB Storage");
+        lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB MTP");
         lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(0x3A3D45), 0);
         if (link_settings_enabled(LINK_USB))
             secure_usb_enable(true);
@@ -757,7 +757,7 @@ static void usb_storage_clicked(lv_event_t *e)
     (void)e;
     bool next = !secure_usb_storage_active();
     if (next) {
-        remove("/tmp/disc-usb-storage.log");
+        remove("/tmp/disc-usb-mtp.log");
         storage_attempted = true;
     } else {
         storage_attempted = false;
@@ -768,7 +768,7 @@ static void usb_storage_clicked(lv_event_t *e)
         secure_usb_enable(true);
     }
     if (!next) {
-        lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB Storage");
+        lv_label_set_text(usb_storage_label, LV_SYMBOL_SD_CARD "  USB MTP");
         lv_obj_set_style_bg_color(usb_storage_btn, lv_color_hex(0x3A3D45), 0);
     } else {
         update_usb_storage_btn();

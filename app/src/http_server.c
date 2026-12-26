@@ -2280,13 +2280,14 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
     }
     if (!strcmp(vpath, "/api/usb/storage-log") && !strcmp(method, "GET")) {
         text_buffer out = {0};
-        FILE *f = fopen("/tmp/disc-usb-storage.log", "r");
+        FILE *f = fopen("/tmp/disc-usb-mtp.log", "r");
+        if (!f) f = fopen("/tmp/disc-usb-storage.log", "r");
         if (f) {
             char line[256];
             while (fgets(line, sizeof(line), f)) buffer_string(&out, line);
             fclose(f);
         } else {
-            buffer_string(&out, "(no /tmp/disc-usb-storage.log)\n");
+            buffer_string(&out, "(no /tmp/disc-usb-mtp.log)\n");
         }
         buffer_string(&out, "\n--- /proc/mounts ---\n");
         f = fopen("/proc/mounts", "r");

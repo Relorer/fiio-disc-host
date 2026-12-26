@@ -32,7 +32,7 @@ static const char launch_script[] =
 #include "usb_launch.inc"
 ;
 static const char storage_script[] =
-#include "usb_storage.inc"
+#include "usb_mtp.inc"
 ;
 
 static bool extension(X509 *cert, int nid, const char *value)
@@ -240,10 +240,12 @@ void secure_usb_storage_set(bool on)
         if (storage_pid > 0 && waitpid(storage_pid, NULL, WNOHANG) == storage_pid)
             storage_pid = 0;
         if (storage_pid <= 0) {
+            char path[64];
+            snprintf(path, sizeof(path), "/proc/%ld/exe", (long)getpid());
             storage_pid = fork();
             if (storage_pid == 0) {
                 if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1) _exit(127);
-                execl("/bin/sh", "sh", "-c", storage_script, "disc-usb-storage", (char *)NULL);
+                execl("/bin/sh", "sh", "-c", storage_script, "disc-usb-mtp", path, serial_id, (char *)NULL);
                 _exit(127);
             }
         }

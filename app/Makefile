@@ -77,13 +77,13 @@ OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_s
            build/text_keyboard.o build/radio_ui.o build/fbdev.o build/evdev.o
 
 ifneq (,$(findstring -DDISC_USB,$(EXTRA_CPPFLAGS)))
-OBJECTS += build/secure_usb.o build/usb_receiver.o
+OBJECTS += build/secure_usb.o build/usb_receiver.o build/mtp_server.o
 CPPFLAGS += -Ibuild
-build/secure_usb.o: build/usb_launch.inc build/usb_storage.inc
+build/secure_usb.o: build/usb_launch.inc build/usb_mtp.inc
 build/usb_launch.inc: src/usb_launch.sh | build
 	sh -n $<
 	python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < $< > $@
-build/usb_storage.inc: src/usb_storage.sh | build
+build/usb_mtp.inc: src/usb_mtp.sh | build
 	sh -n $<
 	python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < $< > $@
 endif
@@ -152,6 +152,9 @@ $(TARGET): $(STARTUP_OBJECTS) $(OBJECTS) $(LIBS) Makefile
 	$(CC) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN' $(STARTUP_OBJECTS) $(OBJECTS) $(LIBS) $(LDLIBS) -o $@
 
 build/usb_receiver.o: src/usb_receiver.c | build
+	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
+
+build/mtp_server.o: src/mtp_server.c | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
 build/manifest_cache.o: src/manifest_cache.c | build

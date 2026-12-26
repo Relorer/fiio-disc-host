@@ -365,6 +365,9 @@ int main(int argc, char **argv)
         if (read(STDIN_FILENO, token, 64) != 64) return 1;
         return usb_receiver(token);
     }
+    if (argc == 3 && !strcmp(argv[1], "--usb-mtp")) {
+        return usb_mtp_receiver(argv[2]);
+    }
 #ifndef _WIN32
     maybe_reexec_from_tmp(argv);
 #endif
