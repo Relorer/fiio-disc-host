@@ -1,13 +1,13 @@
 /** English interface strings. Keys and wording follow the reference DISC Web
  * locales where the same screen exists. Plurals use Intl.PluralRules categories. */
 export const en = {
-  usb_setup: 'Set up USB transfers on Windows',
+  usb_setup: 'USB transfers',
+  usb_help: 'Install the certificate on Windows',
   usb_verify:
     'Open Disc-Host.cer and compare Details → Thumbprint with SHA-1 under Connections on the player. Stop if they differ.',
   usb_install:
     'Install Certificate → Current User → Place all certificates in the following store → Trusted Root Certification Authorities. Confirm only for your own player. Open HTTPS in Chrome or Edge and enter the PIN again if asked. Never bypass a certificate warning.',
-  usb_cert: '1. Download certificate',
-  usb_open: '2. Open HTTPS',
+  usb_cert: 'Download certificate',
   usb_later: 'Later',
   usb_ready: 'Wi-Fi · Plug in the cable for USB imports.',
   usb_pair: 'Connect USB',

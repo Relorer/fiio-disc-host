@@ -127,8 +127,16 @@ export async function initUSB() {
   try {
     const info = await status()
     if (!info.enabled) return
-    if (location.protocol !== 'https:') {
-      usbState.value = 'setup'
+    if (location.protocol === 'http:') {
+      if (new URLSearchParams(location.search).get('setup') === 'cert') {
+        usbState.value = 'setup'
+        return
+      }
+      const target = new URL('https://fiio-host.local/')
+      target.pathname = location.pathname
+      target.search = location.search
+      target.hash = location.hash
+      location.replace(target.href)
       return
     }
     if (!bus || !window.isSecureContext) {

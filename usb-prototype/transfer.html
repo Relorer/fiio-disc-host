@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disc Host · Передача по USB</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101316;color:#f6f7fa;font:16px/1.5 system-ui,sans-serif}
+main{width:min(720px,94%);margin:7vh auto}header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;font:600 13px monospace;letter-spacing:1px;color:#90e9c5}
+h1{font-size:clamp(28px,5vw,42px);line-height:1.12;letter-spacing:-1.4px;margin:32px 0 12px}
+p,small{color:#b4bec7}section{margin:18px 0;padding:24px;border:1px solid #333a40;border-radius:20px;background:#1a1e22}
+button,select,input::file-selector-button{font:600 15px system-ui;color:#eee;background:#303842;border:0;border-radius:10px;padding:13px 18px;cursor:pointer}
+button.primary{color:#102a20;background:#86eac1}button:disabled,input:disabled{opacity:.42;cursor:default}
+button:hover:enabled{filter:brightness(1.13)}input{max-width:100%;margin-bottom:20px}
+progress{width:100%;height:13px;accent-color:#86eac1;margin:20px 0 6px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:210px;overflow:auto;color:#b5cbc5;font:14px/1.6 monospace}
+#state{letter-spacing:0;border:1px solid #395e53;padding:6px 12px;border-radius:40px}
+</style>
+<main><header>DISC HOST / USB LAB <span id="state">Нет связи</span></header>
+<h1>Передача на плеер</h1>
+<p>Выберите режим, установленный на плеере. Разрешите доступ только к устройству Disc Host. Во время записи оставьте вкладку открытой.</p>
+<section><div class="row"><select id="mode" aria-label="Режим"><option value="usb">WebUSB</option><option value="serial">Web Serial</option></select>
+<button class="primary" id="connect">Подключить</button><button id="close" disabled>Отключить</button></div>
+<p id="info"></p>
+<input type="file" id="files" multiple aria-label="Файлы для передачи">
+<div class="row"><button id="send" class="primary" disabled>Передать</button><button id="cancel" disabled>Остановить</button></div>
+<progress id="progress" value="0" max="1"></progress>
+<div id="stats">Файлы сохраняются в USB-Inbox на карте памяти.</div></section>
+<small>Журнал проверки</small><pre id="log" aria-live="polite"></pre></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const MAGIC=0x314f4946, BLOCK=16384, payload=BLOCK-16;
+const table=Uint32Array.from({length:256},(_,c)=>{
+  for(let i=0;i<8;i++) c=(c>>>1)^((c&1)?0xedb88320:0);
+  return c;
+});
+function crcUpdate(c,bytes){for(let i=0;i<bytes.length;i++)c=table[(c^bytes[i])&255]^(c>>>8);return c}
+function frame(op,offset,n,data){
+  const bytes=new Uint8Array(BLOCK), view=new DataView(bytes.buffer);
+  [MAGIC,op,offset,n].forEach((v,i)=>view.setUint32(i*4,v,true));
+  if(data)bytes.set(data,16);
+  return bytes;
+}
+function verify(reply,op,expected){
+  const u=i=>reply.getUint32(i*4,true);
+  if(reply.byteLength!==16||u(0)!==MAGIC||u(3)!==op)throw Error('Неверный ответ плеера');
+  if(u(1))throw Error(['','Ошибка протокола','Проверьте имя и размер файла','На карте недостаточно места','Ошибка записи на карту','Не совпала CRC32'][u(1)]||'Ошибка плеера');
+  if(u(2)!==expected)throw Error('Не совпало число принятых байтов');
+}
+let usb,port,reader,writer,epIn,epOut,online=false,busy=false,cancel=false;
+function log(s){$('log').textContent=(new Date().toLocaleTimeString()+'  '+s+'\n'+$('log').textContent).slice(0,6000)}
+function ui(){
+  $('connect').disabled=busy||online;
+  $('close').disabled=busy||!online;
+  $('mode').disabled=busy||online;
+  $('send').disabled=busy||!online||!$('files').files.length;
+  $('files').disabled=busy;
+  $('cancel').disabled=!busy||!online;
+  $('state').textContent=online?(busy?'Передача':'На связи'):(busy?'Подключение':'Нет связи');
+}
+async function timed(p){
+  let timer;
+  try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Плеер не ответил за 30 с')),30000)})])}
+  finally{clearTimeout(timer)}
+}
+async function exchange(bytes){
+  if(usb){
+    const d=usb, w=await d.transferOut(epOut,bytes);
+    if(w.status!=='ok'||w.bytesWritten!==BLOCK)throw Error('Ошибка USB OUT');
+    const r=await d.transferIn(epIn,16);
+    if(r.status!=='ok')throw Error('Ошибка USB IN');
+    return r.data;
+  }
+  await writer.write(bytes);
+  const a=new Uint8Array(16);
+  for(let i=0;i<16;){
+    const {value,done}=await reader.read();
+    if(done||!value||!value.length||i+value.length>16)throw Error('Ошибка COM-порта');
+    a.set(value,i); i+=value.length;
+  }
+  return new DataView(a.buffer);
+}
+async function command(op,offset=0,n=0,data){
+  verify(await timed(exchange(frame(op,offset,n,data))),op,op===3?offset+n:op===4?offset:0);
+}
+async function disconnect(){
+  online=false;
+  try{if(reader)await reader.cancel()}catch{}
+  try{reader?.releaseLock()}catch{}
+  try{writer?.releaseLock()}catch{}
+  try{await port?.close()}catch{}
+  try{await usb?.close()}catch{}
+  usb=port=reader=writer=null;ui();
+}
+async function connect(){
+  busy=true;ui();
+  try{
+    if($('mode').value==='usb'){
+      usb=await navigator.usb.requestDevice({filters:[{vendorId:0x1209,productId:1}]});
+      if(usb.productName!=='Disc Host webusb')throw Error('Выберите Disc Host webusb');
+      await usb.open();
+      if(!usb.configuration)await usb.selectConfiguration(1);
+      const iface=usb.configuration.interfaces.find(i=>i.alternate.interfaceClass===255);
+      if(!iface)throw Error('Нет интерфейса Disc Host');
+      await usb.claimInterface(iface.interfaceNumber);
+      const endpoint=direction=>iface.alternate.endpoints.find(e=>e.direction===direction&&e.type==='bulk').endpointNumber;
+      epOut=endpoint('out');epIn=endpoint('in');
+    }else{
+      port=await navigator.serial.requestPort({filters:[{usbVendorId:0x1209,usbProductId:2}]});
+      await port.open({baudRate:115200,bufferSize:65536});
+      reader=port.readable.getReader();writer=port.writable.getWriter();
+    }
+    await command(1);
+    online=true;log('Плеер ответил по '+$('mode').selectedOptions[0].text);
+  }catch(e){log(e.message);await disconnect()}
+  finally{busy=false;ui()}
+}
+async function upload(file){
+  const name=new TextEncoder().encode(file.name);
+  if(!file.size||file.size>1073741824||name.length>160)throw Error('Предел 1 ГиБ и 160 байт в имени. Пустые файлы не поддерживаются.');
+  $('progress').value=0;
+  log('Отправка '+file.name);
+  await command(2,file.size,name.length,name);
+  const start=performance.now();
+  let crc=-1,pos=0;
+  while(pos<file.size){
+    const buf=new Uint8Array(await file.slice(pos,pos+64*payload).arrayBuffer());
+    if(!buf.length)throw Error('Не удалось прочитать файл');
+    for(let i=0;i<buf.length;i+=payload){
+      if(cancel){await command(1);return}
+      const chunk=buf.subarray(i,i+payload);
+      crc=crcUpdate(crc,chunk);
+      await command(3,pos,chunk.length,chunk);
+      pos+=chunk.length;
+    }
+    $('progress').value=pos/file.size;
+    $('stats').textContent=file.name+' · '+Math.floor(100*pos/file.size)+'% · '+speed(pos,start);
+  }
+  if(cancel){await command(1);return}
+  await command(4,pos,~crc);
+  log('Сохранено в USB-Inbox · '+file.name+' · '+speed(pos,start)+' · CRC32 '+((~crc)>>>0).toString(16).padStart(8,'0'));
+}
+function speed(n,start){return (n/1048576/((performance.now()-start)/1000)).toFixed(2)+' МиБ/с'}
+$('connect').onclick=connect;
+$('close').onclick=disconnect;
+$('files').onchange=ui;
+$('cancel').onclick=()=>{cancel=true};
+$('send').onclick=async()=>{
+  busy=true;cancel=false;ui();
+  try{
+    for(const f of $('files').files){await upload(f);if(cancel){log('Очередь остановлена');break}}
+  }catch(e){log(e.message);await disconnect()}
+  finally{busy=false;ui()}
+};
+for(const api of [navigator.usb,navigator.serial])api?.addEventListener('disconnect',e=>{
+  if((usb&&e.device===usb)||(port&&e.target===port)){log('Кабель отключён');if(!busy)disconnect()}
+});
+$('info').textContent=window.isSecureContext?'Доступно в браузере · '+[navigator.usb?'WebUSB':'',navigator.serial?'Web Serial':''].filter(Boolean).join(' / '):'Откройте скачанный HTML с диска в Chrome или Edge.';
+ui();
+</script></html>
