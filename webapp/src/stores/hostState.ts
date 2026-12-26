@@ -21,10 +21,12 @@ export interface HostMediaSettings {
   podcastFolders: string[]
   movieFolders: string[]
   seriesFolders: string[]
+  photoFolders: string[]
   musicImportFolder: string
   podcastImportFolder: string
   movieImportFolder: string
   seriesImportFolder: string
+  photoImportFolder: string
   autoSaveOnlineMedia: boolean
 }
 
@@ -49,6 +51,11 @@ export interface PodcastSubscription {
   addedAt: number
 }
 
+export interface ListeningStatsPayload {
+  byPath: Record<string, { path: string; plays: number; totalMs: number; lastPlayedAt: number; title: string; artist: string; album: string; genre: string }>
+  byDay: Record<string, { plays: number; ms: number }>
+}
+
 interface HostStatePayload {
   version: number
   settings: HostMediaSettings
@@ -57,6 +64,7 @@ interface HostStatePayload {
   trackOverrides?: Record<string, TrackMetaOverride>
   podcastSubscriptions?: PodcastSubscription[]
   browserPrefs?: Record<string, string>
+  listeningStats?: ListeningStatsPayload
   updatedAt: number
 }
 
@@ -96,10 +104,12 @@ export const DEFAULT_HOST_SETTINGS: HostMediaSettings = {
   podcastFolders: ['/Podcasts'],
   movieFolders: ['/Movies'],
   seriesFolders: ['/Series'],
+  photoFolders: ['/Photos', '/Google Photos'],
   musicImportFolder: '/Music',
   podcastImportFolder: '/Podcasts',
   movieImportFolder: '/Movies',
   seriesImportFolder: '/Series',
+  photoImportFolder: '/Photos',
   autoSaveOnlineMedia: true,
 }
 
@@ -113,6 +123,7 @@ const state = reactive({
   trackOverrides: initialOverrides,
   podcastSubscriptions: [] as PodcastSubscription[],
   browserPrefs: {} as Record<string, string>,
+  listeningStats: null as ListeningStatsPayload | null,
   updatedAt: 0,
 })
 
@@ -145,12 +156,14 @@ function payload(): HostStatePayload {
       podcastFolders: [...state.settings.podcastFolders],
       movieFolders: [...state.settings.movieFolders],
       seriesFolders: [...state.settings.seriesFolders],
+      photoFolders: [...state.settings.photoFolders],
     },
     likes: [...state.likes],
     playlists: state.playlists.map((p) => ({ ...p, paths: [...p.paths] })),
     trackOverrides: { ...state.trackOverrides },
     podcastSubscriptions: state.podcastSubscriptions.map((s) => ({ ...s })),
     browserPrefs: { ...state.browserPrefs },
+    listeningStats: state.listeningStats ?? undefined,
     updatedAt: state.updatedAt,
   }
 }
@@ -163,6 +176,7 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
       podcastFolders: normalizeList(s.podcastFolders, DEFAULT_HOST_SETTINGS.podcastFolders, true),
       movieFolders: normalizeList(s.movieFolders, DEFAULT_HOST_SETTINGS.movieFolders, true),
       seriesFolders: normalizeList(s.seriesFolders, DEFAULT_HOST_SETTINGS.seriesFolders, true),
+      photoFolders: normalizeList(s.photoFolders, DEFAULT_HOST_SETTINGS.photoFolders, true),
       musicImportFolder:
         typeof s.musicImportFolder === 'string' && s.musicImportFolder.trim()
           ? normalizeFolder(s.musicImportFolder)
@@ -179,6 +193,10 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
         typeof s.seriesImportFolder === 'string' && s.seriesImportFolder.trim()
           ? normalizeFolder(s.seriesImportFolder)
           : DEFAULT_HOST_SETTINGS.seriesImportFolder,
+      photoImportFolder:
+        typeof s.photoImportFolder === 'string' && s.photoImportFolder.trim()
+          ? normalizeFolder(s.photoImportFolder)
+          : DEFAULT_HOST_SETTINGS.photoImportFolder,
       autoSaveOnlineMedia:
         typeof s.autoSaveOnlineMedia === 'boolean' ? s.autoSaveOnlineMedia : DEFAULT_HOST_SETTINGS.autoSaveOnlineMedia,
     }
@@ -227,6 +245,12 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
       if (typeof v === 'string') clean[k] = v
     }
     state.browserPrefs = clean
+  }
+  if (raw.listeningStats && typeof raw.listeningStats === 'object') {
+    const rs = raw.listeningStats
+    if (rs.byPath && typeof rs.byPath === 'object' && rs.byDay && typeof rs.byDay === 'object') {
+      state.listeningStats = { byPath: { ...rs.byPath }, byDay: { ...rs.byDay } }
+    }
   }
   if (typeof raw.updatedAt === 'number') state.updatedAt = raw.updatedAt
 }
@@ -305,6 +329,33 @@ async function syncFromStockDb(): Promise<void> {
   }
 }
 
+const statsSyncedListeners = new Set<(data: ListeningStatsPayload) => void>()
+
+export function onHostStatsSynced(listener: (data: ListeningStatsPayload) => void): () => void {
+  statsSyncedListeners.add(listener)
+  if (state.listeningStats) listener(state.listeningStats)
+  return () => statsSyncedListeners.delete(listener)
+}
+
+let statsSaveTimer: ReturnType<typeof setTimeout> | null = null
+
+export function pushHostStats(data: ListeningStatsPayload, immediate = false): void {
+  state.listeningStats = data
+  saveLocal()
+  if (immediate) {
+    if (statsSaveTimer) {
+      clearTimeout(statsSaveTimer)
+      statsSaveTimer = null
+    }
+    void saveHostState()
+    return
+  }
+  statsSaveTimer ??= setTimeout(() => {
+    statsSaveTimer = null
+    void saveHostState()
+  }, 5000)
+}
+
 let prefSaveTimer: ReturnType<typeof setTimeout> | null = null
 
 onPreferenceWrite((key, value) => {
@@ -349,6 +400,9 @@ export function loadHostState(): Promise<void> {
           applyPayload(remote)
           if (remote.browserPrefs && Object.keys(remote.browserPrefs).length > 0) {
             applySyncedPreferences(state.browserPrefs)
+          }
+          if (state.listeningStats) {
+            for (const listener of statsSyncedListeners) listener(state.listeningStats)
           }
           saveLocal()
         }

@@ -1,0 +1,547 @@
+<script lang="ts">
+interface PhotoMeta {
+  title?: string
+  description?: string
+  takenAt?: number
+  favorited?: boolean
+  archived?: boolean
+  trashed?: boolean
+  lat?: number
+  lng?: number
+}
+
+interface PhotoItem {
+  path: string
+  name: string
+  album: string
+  isVideo: boolean
+  size: number
+  mtime: number
+  takenAt: number
+  metaPath: string | null
+  metaLoaded: boolean
+  description: string
+  favorited: boolean
+  archived: boolean
+  trashed: boolean
+  lat: number
+  lng: number
+}
+
+const metaCache = new Map<string, PhotoMeta>()
+const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i
+const VIDEO_EXT = /\.(mp4|mov|m4v|webm)$/i
+const SKIP_ALBUMS = new Set(['bin', 'trash', 'failed videos', 'locked folder'])
+
+function guessTakenAt(name: string, album: string, mtime: number): number {
+  const dt = /(?:^|\D)(20\d{2}|19\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?:[-_T]([0-2]\d)([0-5]\d)([0-5]\d))?/.exec(name)
+  if (dt) {
+    const y = Number(dt[1])
+    const m = Number(dt[2]) - 1
+    const d = Number(dt[3])
+    const hh = dt[4] ? Number(dt[4]) : 12
+    const mm = dt[5] ? Number(dt[5]) : 0
+    const ss = dt[6] ? Number(dt[6]) : 0
+    const ts = new Date(y, m, d, hh, mm, ss).getTime()
+    if (Number.isFinite(ts) && ts > 0) return ts
+  }
+  const unixMs = /^(\d{13})\D/.exec(name)
+  if (unixMs) {
+    const ts = Number(unixMs[1])
+    if (ts > 946684800000 && ts < 4102444800000) return ts
+  }
+  const yr = /photos from (\d{4})/i.exec(album)
+  if (yr) return new Date(Number(yr[1]), 0, 1, 12, 0, 0).getTime()
+  return mtime > 0 ? mtime * 1000 : Date.now()
+}
+</script>
+
+<script setup lang="ts">
+/**
+ * Google Photos-style gallery supporting Google Photos Takeout exports
+ * (album folders + `.supplemental-metadata.json` / `.json` sidecars) as well
+ * as ordinary photo folders on the player's TF card.
+ */
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { encodeCardPath, type Manifest } from '../cardmode/scan'
+import ViewHeading from '../components/common/ViewHeading.vue'
+import { locale, t } from '../i18n'
+import { deleteCardFile, hostState, normalizeFolder } from '../stores/hostState'
+import UiIcon from '../ui/UiIcon.vue'
+import MediaImportButton from './MediaImportButton.vue'
+
+type Tab = 'timeline' | 'albums' | 'favorites' | 'trash'
+
+const tab = ref<Tab>('timeline')
+const selectedAlbum = ref<string | null>(null)
+const items = ref<PhotoItem[]>([])
+const loading = ref(false)
+const activeIndex = ref<number | null>(null)
+const showInfo = ref(false)
+const metaCount = ref(0)
+
+const folders = computed(() => hostState.settings.photoFolders)
+const importFolder = computed(() => hostState.settings.photoImportFolder)
+
+function fileUrl(path: string): string {
+  return `/files${encodeCardPath(path)}`
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function underFolder(filePath: string, folder: string): string | null {
+  const normBase = normalizeFolder(folder)
+  const lower = filePath.toLowerCase()
+  const baseLower = normBase.toLowerCase()
+  if (normBase === '/') return filePath.slice(1)
+  if (!lower.startsWith(`${baseLower}/`)) return null
+  return filePath.slice(normBase.length + 1)
+}
+
+async function fetchMeta(metaPath: string): Promise<PhotoMeta> {
+  const cached = metaCache.get(metaPath)
+  if (cached) return cached
+  try {
+    const res = await fetch(fileUrl(metaPath), { cache: 'force-cache' })
+    if (!res.ok) return {}
+    const raw = (await res.json()) as {
+      title?: string
+      description?: string
+      favorited?: boolean
+      archived?: boolean
+      trashed?: boolean
+      photoTakenTime?: { timestamp?: string | number }
+      creationTime?: { timestamp?: string | number }
+      geoData?: { latitude?: number; longitude?: number }
+      geoDataExif?: { latitude?: number; longitude?: number }
+    }
+    const tsRaw = raw.photoTakenTime?.timestamp ?? raw.creationTime?.timestamp
+    const tsNum = tsRaw !== undefined ? Number(tsRaw) : NaN
+    const geo =
+      raw.geoData && (raw.geoData.latitude || raw.geoData.longitude) ? raw.geoData : raw.geoDataExif
+    const parsed: PhotoMeta = {
+      title: typeof raw.title === 'string' ? raw.title : undefined,
+      description: typeof raw.description === 'string' ? raw.description : '',
+      takenAt: Number.isFinite(tsNum) && tsNum > 0 ? tsNum * 1000 : undefined,
+      favorited: Boolean(raw.favorited),
+      archived: Boolean(raw.archived),
+      trashed: Boolean(raw.trashed),
+      lat: geo?.latitude || 0,
+      lng: geo?.longitude || 0,
+    }
+    metaCache.set(metaPath, parsed)
+    return parsed
+  } catch {
+    return {}
+  }
+}
+
+async function hydrateMetadataBatch(list: PhotoItem[]): Promise<void> {
+  const queue = list.filter((it) => it.metaPath && !it.metaLoaded).slice(0, 120)
+  for (let i = 0; i < queue.length; i += 6) {
+    const slice = queue.slice(i, i + 6)
+    await Promise.all(
+      slice.map(async (it) => {
+        if (!it.metaPath) return
+        const meta = await fetchMeta(it.metaPath)
+        it.metaLoaded = true
+        if (meta.takenAt) it.takenAt = meta.takenAt
+        if (meta.description) it.description = meta.description
+        if (meta.favorited) it.favorited = true
+        if (meta.archived) it.archived = true
+        if (meta.trashed) it.trashed = true
+        if (meta.lat) it.lat = meta.lat
+        if (meta.lng) it.lng = meta.lng
+      }),
+    )
+    metaCount.value++
+  }
+}
+
+async function load(force = false): Promise<void> {
+  loading.value = true
+  try {
+    const res = await fetch(force ? '/api/manifest?refresh=1' : '/api/manifest', {
+      cache: force ? 'no-store' : 'no-cache',
+    })
+    if (!res.ok) return
+    const manifest = (await res.json()) as Manifest
+    const pathSet = new Set(manifest.entries.map((e) => e.path.toLowerCase()))
+    const sidecarByLower = new Map<string, string>()
+    for (const e of manifest.entries) {
+      if (!e.is_dir && /\.json$/i.test(e.name)) {
+        sidecarByLower.set(e.path.toLowerCase(), e.path)
+      }
+    }
+
+    const found: PhotoItem[] = []
+    for (const entry of manifest.entries) {
+      if (entry.is_dir) continue
+      const isImg = IMAGE_EXT.test(entry.name)
+      const isVid = !isImg && VIDEO_EXT.test(entry.name)
+      if (!isImg && !isVid) continue
+      let rel: string | null = null
+      for (const f of folders.value) {
+        rel = underFolder(entry.path, f)
+        if (rel !== null) break
+      }
+      if (rel === null) continue
+      const album = rel.includes('/') ? (rel.split('/')[0] ?? 'Unsorted') : 'Photos'
+      const low = entry.path.toLowerCase()
+      const supKey = `${low}.supplemental-metadata.json`
+      const jsonKey = `${low}.json`
+      const metaPath = sidecarByLower.get(supKey) ?? sidecarByLower.get(jsonKey) ?? (pathSet.has(supKey) ? `${entry.path}.supplemental-metadata.json` : null)
+      const cached = metaPath ? metaCache.get(metaPath) : undefined
+      const albumLow = album.toLowerCase()
+      const item: PhotoItem = {
+        path: entry.path,
+        name: entry.name,
+        album,
+        isVideo: isVid,
+        size: entry.size,
+        mtime: entry.mtime,
+        takenAt: cached?.takenAt ?? guessTakenAt(entry.name, album, entry.mtime),
+        metaPath,
+        metaLoaded: Boolean(cached),
+        description: cached?.description ?? '',
+        favorited: Boolean(cached?.favorited),
+        archived: Boolean(cached?.archived),
+        trashed: Boolean(cached?.trashed) || SKIP_ALBUMS.has(albumLow),
+        lat: cached?.lat ?? 0,
+        lng: cached?.lng ?? 0,
+      }
+      found.push(item)
+    }
+    found.sort((a, b) => b.takenAt - a.takenAt)
+    items.value = found
+    void hydrateMetadataBatch(found)
+  } finally {
+    loading.value = false
+  }
+}
+
+const visibleItems = computed(() => {
+  void metaCount.value
+  if (tab.value === 'trash') return items.value.filter((i) => i.trashed)
+  if (tab.value === 'favorites') return items.value.filter((i) => !i.trashed && i.favorited)
+  if (selectedAlbum.value) return items.value.filter((i) => i.album === selectedAlbum.value)
+  return items.value.filter((i) => !i.trashed && !i.archived)
+})
+
+const groupedTimeline = computed(() => {
+  const fmt = new Intl.DateTimeFormat(locale.value, { month: 'long', year: 'numeric' })
+  const groups = new Map<string, { label: string; items: PhotoItem[] }>()
+  for (const item of [...visibleItems.value].sort((a, b) => b.takenAt - a.takenAt)) {
+    const d = new Date(item.takenAt)
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    let g = groups.get(key)
+    if (!g) {
+      g = { label: fmt.format(d), items: [] }
+      groups.set(key, g)
+    }
+    g.items.push(item)
+  }
+  return Array.from(groups.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([, v]) => v)
+})
+
+const albums = computed(() => {
+  const map = new Map<string, PhotoItem[]>()
+  for (const item of items.value) {
+    if (SKIP_ALBUMS.has(item.album.toLowerCase()) && tab.value !== 'trash') continue
+    const list = map.get(item.album) ?? []
+    list.push(item)
+    map.set(item.album, list)
+  }
+  return Array.from(map.entries())
+    .map(([name, list]) => ({
+      name,
+      count: list.length,
+      cover: list.find((i) => !i.isVideo) ?? list[0]!,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+})
+
+const activeList = computed(() =>
+  selectedAlbum.value || tab.value !== 'albums' ? visibleItems.value : [],
+)
+const activeItem = computed(() =>
+  activeIndex.value !== null ? (activeList.value[activeIndex.value] ?? null) : null,
+)
+
+function openPhoto(item: PhotoItem): void {
+  const idx = activeList.value.findIndex((i) => i.path === item.path)
+  if (idx >= 0) activeIndex.value = idx
+}
+
+function closeViewer(): void {
+  activeIndex.value = null
+  showInfo.value = false
+}
+
+function stepViewer(delta: number): void {
+  if (activeIndex.value === null || !activeList.value.length) return
+  const len = activeList.value.length
+  activeIndex.value = (activeIndex.value + delta + len) % len
+}
+
+function onKeydown(e: KeyboardEvent): void {
+  if (activeIndex.value === null) return
+  if (e.key === 'Escape') closeViewer()
+  else if (e.key === 'ArrowRight') stepViewer(1)
+  else if (e.key === 'ArrowLeft') stepViewer(-1)
+  else if (e.key === 'i' || e.key === 'I') showInfo.value = !showInfo.value
+}
+
+async function removeActive(): Promise<void> {
+  const item = activeItem.value
+  if (!item) return
+  if (!confirm(`Delete "${item.name}" from the card?`)) return
+  if (await deleteCardFile(item.path)) {
+    items.value = items.value.filter((i) => i.path !== item.path)
+    if (!activeList.value.length) closeViewer()
+    else if (activeIndex.value !== null && activeIndex.value >= activeList.value.length) {
+      activeIndex.value = activeList.value.length - 1
+    }
+  }
+}
+
+watch(folders, () => void load(false))
+onMounted(() => {
+  void load(false)
+  window.addEventListener('keydown', onKeydown)
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+</script>
+
+<template>
+  <ViewHeading
+    eyebrow="GOOGLE PHOTOS"
+    :title="selectedAlbum ?? t('photos')"
+    :meta="`${items.length} items`"
+  >
+    <div class="flex flex-wrap items-center gap-10 self-end">
+      <nav class="flex flex-wrap gap-4 rounded-24 bg-soft p-4">
+        <button
+          v-for="id in (['timeline', 'albums', 'favorites', 'trash'] as Tab[])"
+          :key="id"
+          type="button"
+          class="rounded-20 px-12 py-6 text-footnote font-medium capitalize transition-colors"
+          :class="
+            tab === id && !selectedAlbum
+              ? 'bg-selected text-ink'
+              : 'text-muted hover:bg-hover hover:text-ink'
+          "
+          @click="
+            tab = id;
+            selectedAlbum = null
+          "
+        >
+          {{ id === 'timeline' ? 'Photos' : id === 'albums' ? 'Albums' : id === 'favorites' ? 'Favorites' : 'Archive / Bin' }}
+        </button>
+      </nav>
+      <MediaImportButton
+        :target-folder="importFolder"
+        accept="image/*,video/*,.json"
+        label="Import photos"
+        @done="load(true)"
+      />
+    </div>
+  </ViewHeading>
+
+  <button
+    v-if="selectedAlbum"
+    type="button"
+    class="mb-14 inline-flex items-center gap-6 rounded-full border border-line bg-raised px-12 py-5 text-footnote text-secondary hover:bg-hover hover:text-ink"
+    @click="selectedAlbum = null"
+  >
+    <UiIcon name="back" class="size-14" />
+    <span>All albums</span>
+  </button>
+
+  <p v-if="loading" class="text-body text-muted">Loading photos…</p>
+  <div
+    v-else-if="!items.length"
+    class="max-w-680 rounded-14 border border-line bg-raised p-24 text-body text-muted"
+  >
+    No photos found in <code>{{ folders.join(', ') }}</code>. Copy your <strong>Google Photos</strong> Takeout folder
+    to the card or use <strong>Import photos</strong>. Folder paths can be changed in <strong>Settings → Media</strong>.
+  </div>
+
+  <!-- Albums grid -->
+  <div
+    v-else-if="tab === 'albums' && !selectedAlbum"
+    class="grid grid-cols-5 gap-16 wide:grid-cols-6 compact:grid-cols-3 phone:grid-cols-2"
+  >
+    <button
+      v-for="album in albums"
+      :key="album.name"
+      type="button"
+      class="group flex flex-col text-left"
+      @click="selectedAlbum = album.name"
+    >
+      <div class="relative aspect-square w-full overflow-hidden rounded-12 bg-soft">
+        <img
+          v-if="!album.cover.isVideo"
+          :src="fileUrl(album.cover.path)"
+          :alt="album.name"
+          loading="lazy"
+          class="size-full object-cover transition-transform duration-200 group-hover:scale-105"
+        />
+        <div v-else class="grid size-full place-items-center text-muted">
+          <UiIcon name="film" class="size-36" />
+        </div>
+      </div>
+      <strong class="mt-8 truncate text-body font-semibold text-ink">{{ album.name }}</strong>
+      <small class="text-caption text-muted">{{ album.count }} items</small>
+    </button>
+  </div>
+
+  <!-- Timeline / Filtered dense grid -->
+  <div v-else class="grid gap-26">
+    <section v-for="group in groupedTimeline" :key="group.label">
+      <h2 class="sticky top-0 z-10 m-0 mb-10 bg-paper/90 py-6 text-callout font-semibold capitalize text-ink backdrop-blur-sm">
+        {{ group.label }}
+      </h2>
+      <div class="grid grid-cols-6 gap-4 wide:grid-cols-8 compact:grid-cols-4 phone:grid-cols-3">
+        <button
+          v-for="item in group.items"
+          :key="item.path"
+          type="button"
+          class="group relative aspect-square overflow-hidden rounded-4 bg-soft"
+          @click="openPhoto(item)"
+        >
+          <img
+            v-if="!item.isVideo"
+            :src="fileUrl(item.path)"
+            :alt="item.name"
+            loading="lazy"
+            class="size-full object-cover transition-transform duration-150 group-hover:scale-[1.03]"
+          />
+          <div v-else class="grid size-full place-items-center bg-black/80 text-white/80">
+            <UiIcon name="play" class="size-24" />
+          </div>
+          <span
+            v-if="item.isVideo"
+            class="absolute top-6 right-6 rounded-full bg-black/60 px-6 py-2 text-[10px] font-semibold text-white"
+            >VIDEO</span
+          >
+        </button>
+      </div>
+    </section>
+    <p v-if="!groupedTimeline.length" class="text-body text-muted">Nothing here yet.</p>
+  </div>
+
+  <!-- Fullscreen Lightbox -->
+  <div
+    v-if="activeItem"
+    class="fixed inset-0 z-100 flex bg-black/95 text-white"
+    role="dialog"
+    aria-modal="true"
+  >
+    <div class="relative flex min-w-0 flex-1 items-center justify-center p-24">
+      <button
+        type="button"
+        class="absolute top-16 left-16 grid size-40 place-items-center rounded-full bg-white/10 hover:bg-white/20"
+        aria-label="Close"
+        @click="closeViewer"
+      >
+        <UiIcon name="close" class="size-20" />
+      </button>
+      <div class="absolute top-16 right-16 flex items-center gap-8">
+        <button
+          type="button"
+          class="grid size-40 place-items-center rounded-full bg-white/10 hover:bg-white/20"
+          :class="{ 'bg-white/25': showInfo }"
+          aria-label="Info"
+          @click="showInfo = !showInfo"
+        >
+          <UiIcon name="info" class="size-18" />
+        </button>
+        <button
+          type="button"
+          class="grid size-40 place-items-center rounded-full bg-white/10 hover:bg-red-500/70"
+          aria-label="Delete"
+          @click="removeActive"
+        >
+          <UiIcon name="trash" class="size-18" />
+        </button>
+      </div>
+
+      <button
+        v-if="activeList.length > 1"
+        type="button"
+        class="absolute left-16 grid size-44 place-items-center rounded-full bg-white/10 hover:bg-white/20"
+        aria-label="Previous"
+        @click="stepViewer(-1)"
+      >
+        <UiIcon name="back" class="size-22" />
+      </button>
+
+      <video
+        v-if="activeItem.isVideo"
+        :key="activeItem.path"
+        :src="fileUrl(activeItem.path)"
+        controls
+        autoplay
+        class="max-h-full max-w-full rounded-6"
+      />
+      <img
+        v-else
+        :key="activeItem.path"
+        :src="fileUrl(activeItem.path)"
+        :alt="activeItem.name"
+        class="max-h-full max-w-full select-none object-contain"
+      />
+
+      <button
+        v-if="activeList.length > 1"
+        type="button"
+        class="absolute right-16 grid size-44 place-items-center rounded-full bg-white/10 hover:bg-white/20"
+        aria-label="Next"
+        @click="stepViewer(1)"
+      >
+        <UiIcon name="arrow" class="size-22" />
+      </button>
+    </div>
+
+    <aside v-if="showInfo" class="w-300 shrink-0 overflow-y-auto border-l border-white/10 bg-[#141517] p-20 text-footnote">
+      <h3 class="m-0 mb-14 text-callout font-semibold">Info</h3>
+      <dl class="m-0 grid gap-12 text-white/80">
+        <div>
+          <dt class="text-white/50">File</dt>
+          <dd class="m-0 break-all">{{ activeItem.name }}</dd>
+        </div>
+        <div>
+          <dt class="text-white/50">Album</dt>
+          <dd class="m-0">{{ activeItem.album }}</dd>
+        </div>
+        <div>
+          <dt class="text-white/50">Date taken</dt>
+          <dd class="m-0">{{ new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeStyle: 'short' }).format(activeItem.takenAt) }}</dd>
+        </div>
+        <div>
+          <dt class="text-white/50">Size</dt>
+          <dd class="m-0">{{ formatBytes(activeItem.size) }}</dd>
+        </div>
+        <div v-if="activeItem.description">
+          <dt class="text-white/50">Description</dt>
+          <dd class="m-0 whitespace-pre-wrap">{{ activeItem.description }}</dd>
+        </div>
+        <div v-if="activeItem.lat || activeItem.lng">
+          <dt class="text-white/50">Location</dt>
+          <dd class="m-0">{{ activeItem.lat.toFixed(5) }}, {{ activeItem.lng.toFixed(5) }}</dd>
+        </div>
+        <div v-if="activeItem.metaPath">
+          <dt class="text-white/50">Metadata</dt>
+          <dd class="m-0 text-white/60">Google Photos JSON</dd>
+        </div>
+      </dl>
+    </aside>
+  </div>
+</template>

@@ -14,15 +14,22 @@ const podcastGenres = ref(hostState.settings.podcastGenres.join(', '))
 const podcastFolders = ref([...hostState.settings.podcastFolders])
 const movieFolders = ref([...hostState.settings.movieFolders])
 const seriesFolders = ref([...hostState.settings.seriesFolders])
+const photoFolders = ref([...hostState.settings.photoFolders])
 const musicImportFolder = ref(hostState.settings.musicImportFolder)
 const podcastImportFolder = ref(hostState.settings.podcastImportFolder)
 const movieImportFolder = ref(hostState.settings.movieImportFolder)
 const seriesImportFolder = ref(hostState.settings.seriesImportFolder)
+const photoImportFolder = ref(hostState.settings.photoImportFolder)
 const autoSaveOnlineMedia = ref(hostState.settings.autoSaveOnlineMedia)
 const savedNote = ref('')
 
-type SingleField = 'musicImportFolder' | 'podcastImportFolder' | 'movieImportFolder' | 'seriesImportFolder'
-type ListField = 'podcastFolders' | 'movieFolders' | 'seriesFolders'
+type SingleField =
+  | 'musicImportFolder'
+  | 'podcastImportFolder'
+  | 'movieImportFolder'
+  | 'seriesImportFolder'
+  | 'photoImportFolder'
+type ListField = 'podcastFolders' | 'movieFolders' | 'seriesFolders' | 'photoFolders'
 
 const pickerOpen = ref(false)
 const pickerTitle = ref('Choose folder')
@@ -37,6 +44,7 @@ function openSinglePicker(field: SingleField, title: string, initial: string): v
     else if (field === 'podcastImportFolder') podcastImportFolder.value = path
     else if (field === 'movieImportFolder') movieImportFolder.value = path
     else if (field === 'seriesImportFolder') seriesImportFolder.value = path
+    else if (field === 'photoImportFolder') photoImportFolder.value = path
   }
   pickerOpen.value = true
 }
@@ -44,6 +52,7 @@ function openSinglePicker(field: SingleField, title: string, initial: string): v
 function listRef(field: ListField) {
   if (field === 'podcastFolders') return podcastFolders
   if (field === 'movieFolders') return movieFolders
+  if (field === 'photoFolders') return photoFolders
   return seriesFolders
 }
 
@@ -83,10 +92,12 @@ watch(
     podcastFolders.value = [...hostState.settings.podcastFolders]
     movieFolders.value = [...hostState.settings.movieFolders]
     seriesFolders.value = [...hostState.settings.seriesFolders]
+    photoFolders.value = [...hostState.settings.photoFolders]
     musicImportFolder.value = hostState.settings.musicImportFolder
     podcastImportFolder.value = hostState.settings.podcastImportFolder
     movieImportFolder.value = hostState.settings.movieImportFolder
     seriesImportFolder.value = hostState.settings.seriesImportFolder
+    photoImportFolder.value = hostState.settings.photoImportFolder
     autoSaveOnlineMedia.value = hostState.settings.autoSaveOnlineMedia
   },
 )
@@ -103,10 +114,12 @@ async function save(): Promise<void> {
     podcastFolders: podcastFolders.value.map((s) => s.trim()).filter(Boolean),
     movieFolders: movieFolders.value.map((s) => s.trim()).filter(Boolean),
     seriesFolders: seriesFolders.value.map((s) => s.trim()).filter(Boolean),
+    photoFolders: photoFolders.value.map((s) => s.trim()).filter(Boolean),
     musicImportFolder: musicImportFolder.value,
     podcastImportFolder: podcastImportFolder.value,
     movieImportFolder: movieImportFolder.value,
     seriesImportFolder: seriesImportFolder.value,
+    photoImportFolder: photoImportFolder.value,
     autoSaveOnlineMedia: autoSaveOnlineMedia.value,
   })
   savedNote.value = 'Saved to player'
@@ -312,6 +325,24 @@ async function save(): Promise<void> {
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
               aria-label="Browse Series folder"
               @click="openSinglePicker('seriesImportFolder', 'Series import folder', seriesImportFolder)"
+            >
+              <UiIcon name="folder" class="size-15" />
+            </button>
+          </div>
+        </label>
+        <label class="grid gap-6 text-footnote text-muted">
+          Photos folder
+          <div class="flex gap-6">
+            <input
+              v-model="photoImportFolder"
+              type="text"
+              class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+            />
+            <button
+              type="button"
+              class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
+              aria-label="Browse Photos folder"
+              @click="openSinglePicker('photoImportFolder', 'Photos import folder', photoImportFolder)"
             >
               <UiIcon name="folder" class="size-15" />
             </button>

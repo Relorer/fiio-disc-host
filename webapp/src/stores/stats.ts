@@ -10,6 +10,7 @@
  */
 import { computed, reactive, readonly } from 'vue'
 import { browserPlayback, browserTrack } from './browser'
+import { onHostStatsSynced, pushHostStats, type ListeningStatsPayload } from './hostState'
 import { trackByPath } from './library'
 
 export interface TrackStat {
@@ -75,18 +76,61 @@ function scheduleSave(immediate = false): void {
       clearTimeout(saveTimer)
       saveTimer = null
     }
+    const payload: StatsPayload = { version: 1, byPath: state.byPath, byDay: state.byDay }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
+    } catch {
+      // Ignore quota errors.
+    }
+    pushHostStats({ byPath: { ...state.byPath }, byDay: { ...state.byDay } }, true)
+    return
+  }
+  saveTimer ??= setTimeout(() => {
+    saveTimer = null
+    const payload: StatsPayload = { version: 1, byPath: state.byPath, byDay: state.byDay }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
+    } catch {
+      // Ignore quota errors.
+    }
+    pushHostStats({ byPath: { ...state.byPath }, byDay: { ...state.byDay } }, false)
+  }, 2000)
+}
+
+function mergeRemoteStats(remote: ListeningStatsPayload): void {
+  let changed = false
+  for (const [k, v] of Object.entries(remote.byPath)) {
+    if (!v || typeof v !== 'object') continue
+    const local = state.byPath[k]
+    if (!local || v.totalMs > local.totalMs || v.plays > local.plays || v.lastPlayedAt > local.lastPlayedAt) {
+      state.byPath[k] = {
+        ...v,
+        plays: Math.max(local?.plays ?? 0, v.plays ?? 0),
+        totalMs: Math.max(local?.totalMs ?? 0, v.totalMs ?? 0),
+        lastPlayedAt: Math.max(local?.lastPlayedAt ?? 0, v.lastPlayedAt ?? 0),
+      }
+      changed = true
+    }
+  }
+  for (const [k, v] of Object.entries(remote.byDay)) {
+    if (!v || typeof v !== 'object') continue
+    const local = state.byDay[k]
+    if (!local || v.ms > local.ms || v.plays > local.plays) {
+      state.byDay[k] = {
+        plays: Math.max(local?.plays ?? 0, v.plays ?? 0),
+        ms: Math.max(local?.ms ?? 0, v.ms ?? 0),
+      }
+      changed = true
+    }
+  }
+  if (changed) {
     try {
       const payload: StatsPayload = { version: 1, byPath: state.byPath, byDay: state.byDay }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
     } catch {
       // Ignore quota errors.
     }
-    return
   }
-  saveTimer ??= setTimeout(() => {
-    saveTimer = null
-    scheduleSave(true)
-  }, 2000)
 }
 
 /* Active tracking state */
@@ -163,6 +207,7 @@ export function startStatsTracker(): void {
   if (trackerStarted || typeof window === 'undefined') return
   trackerStarted = true
   load()
+  onHostStatsSynced(mergeRemoteStats)
   lastWallAt = Date.now()
   setInterval(tick, 1000)
   window.addEventListener('beforeunload', () => scheduleSave(true))

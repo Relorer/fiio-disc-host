@@ -7,7 +7,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { encodeCardPath, type Manifest, type ManifestEntry } from '../cardmode/scan'
-import { startUpload } from '../stores/uploads'
+import { startUpload, type UploadItemWithHandle } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
 
 const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp)$/i
@@ -229,9 +229,25 @@ async function onDrop(event: DragEvent): Promise<void> {
   event.preventDefault()
   const dt = event.dataTransfer
   if (!dt) return
-  const uploadItems: { relPath: string; file: File }[] = []
+  const uploadItems: UploadItemWithHandle[] = []
   if (dt.items?.length) {
     for (const item of Array.from(dt.items)) {
+      const getHandle = (
+        item as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }
+      ).getAsFileSystemHandle
+      if (getHandle) {
+        try {
+          const handle = await getHandle.call(item)
+          if (handle?.kind === 'file') {
+            const fileHandle = handle as FileSystemFileHandle
+            const f = await fileHandle.getFile()
+            uploadItems.push({ relPath: f.name, file: f, handle: fileHandle })
+            continue
+          }
+        } catch {
+          // Fall through to webkitGetAsEntry.
+        }
+      }
       const fsEntry = item.webkitGetAsEntry?.()
       if (fsEntry) {
         uploadItems.push(...(await collectDroppedEntry(fsEntry)))

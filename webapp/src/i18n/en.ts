@@ -1076,6 +1076,7 @@ export const en = {
   podcasts: 'Podcasts',
   movies: 'Movies',
   series: 'Series',
+  photos: 'Photos',
   media_settings: 'Media & folders',
   media_settings_note: 'Configure podcast genres/folders, video folders, import paths and online lyrics/cover saving.',
 } as const

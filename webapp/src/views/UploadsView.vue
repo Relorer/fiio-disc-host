@@ -129,14 +129,22 @@ function filePercent(job: Pick<UploadJob, 'fileTotalBytes' | 'fileLoadedBytes'>)
           >
             Cancel
           </button>
-          <button
-            v-else-if="job.status === 'interrupted'"
-            type="button"
-            class="rounded-full border border-accent/40 bg-accent/10 px-10 py-4 text-caption font-medium text-accent hover:bg-accent/20"
-            @click="triggerResume(job.id)"
-          >
-            Resume
-          </button>
+          <template v-else-if="job.status === 'interrupted'">
+            <button
+              type="button"
+              class="rounded-full border border-accent/40 bg-accent/10 px-10 py-4 text-caption font-medium text-accent hover:bg-accent/20"
+              @click="triggerResume(job.id)"
+            >
+              Resume
+            </button>
+            <button
+              type="button"
+              class="rounded-full border border-line bg-surface px-10 py-4 text-caption font-medium text-secondary hover:bg-hover hover:text-ink"
+              @click="cancelUpload(job.id)"
+            >
+              Cancel
+            </button>
+          </template>
         </div>
       </div>
 

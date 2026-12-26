@@ -36,8 +36,87 @@ export interface UploadJob {
   files?: UploadJobFile[]
 }
 
+export interface UploadItemWithHandle extends UploadItem {
+  handle?: FileSystemFileHandle
+}
+
 const STORAGE_KEY = 'fiio-disc-host.uploads.v1'
+const HANDLE_DB = 'fiio-disc-host-upload-handles'
+const HANDLE_STORE = 'handles'
 const controllers = new Map<string, AbortController>()
+
+function openHandleDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(HANDLE_DB, 1)
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(HANDLE_STORE)) {
+          req.result.createObjectStore(HANDLE_STORE)
+        }
+      }
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+async function saveHandles(jobId: string, items: readonly UploadItemWithHandle[]): Promise<void> {
+  const withHandles = items.filter((it) => it.handle)
+  if (!withHandles.length) return
+  const db = await openHandleDb()
+  if (!db) return
+  try {
+    const tx = db.transaction(HANDLE_STORE, 'readwrite')
+    const store = tx.objectStore(HANDLE_STORE)
+    for (const it of withHandles) {
+      store.put(it.handle, `${jobId}::${it.relPath}`)
+    }
+  } catch {
+    // Ignore IDB errors.
+  } finally {
+    db.close()
+  }
+}
+
+async function loadHandle(jobId: string, relPath: string): Promise<FileSystemFileHandle | null> {
+  const db = await openHandleDb()
+  if (!db) return null
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(HANDLE_STORE, 'readonly')
+      const req = tx.objectStore(HANDLE_STORE).get(`${jobId}::${relPath}`)
+      req.onsuccess = () => resolve((req.result as FileSystemFileHandle | undefined) ?? null)
+      req.onerror = () => resolve(null)
+      tx.oncomplete = () => db.close()
+    } catch {
+      db.close()
+      resolve(null)
+    }
+  })
+}
+
+async function deleteJobHandles(jobId: string): Promise<void> {
+  const db = await openHandleDb()
+  if (!db) return
+  try {
+    const tx = db.transaction(HANDLE_STORE, 'readwrite')
+    const store = tx.objectStore(HANDLE_STORE)
+    const req = store.openCursor()
+    const prefix = `${jobId}::`
+    req.onsuccess = () => {
+      const cursor = req.result
+      if (!cursor) return
+      if (typeof cursor.key === 'string' && cursor.key.startsWith(prefix)) cursor.delete()
+      cursor.continue()
+    }
+    tx.oncomplete = () => db.close()
+  } catch {
+    db.close()
+  }
+}
 
 function loadPersistedJobs(): UploadJob[] {
   try {
@@ -80,7 +159,7 @@ export function formatUploadBytes(bytes: number): string {
 
 let seq = 0
 
-/** Cancel an active upload job immediately. */
+/** Cancel an active or interrupted upload job immediately. */
 export function cancelUpload(jobId: string): void {
   const controller = controllers.get(jobId)
   if (controller) {
@@ -92,6 +171,7 @@ export function cancelUpload(jobId: string): void {
     job.status = 'cancelled'
     job.speedBps = 0
     job.finishedAt = Date.now()
+    void deleteJobHandles(jobId)
     persistJobs()
   }
 }
@@ -102,13 +182,14 @@ export function cancelUpload(jobId: string): void {
  */
 export async function startUpload(
   targetFolder: string,
-  items: readonly UploadItem[],
+  items: readonly UploadItemWithHandle[],
 ): Promise<{ uploaded: number; failed: number }> {
   if (!items.length) return { uploaded: 0, failed: 0 }
   const totalBytes = items.reduce((sum, item) => sum + item.file.size, 0)
   const id = `up-${Date.now().toString(36)}-${++seq}`
   const controller = new AbortController()
   controllers.set(id, controller)
+  void saveHandles(id, items)
 
   const jobFiles: UploadJobFile[] = items.map((it) => ({
     relPath: it.relPath,
@@ -183,7 +264,47 @@ export async function startUpload(
     return { uploaded: job.uploaded, failed: job.failed }
   } finally {
     controllers.delete(id)
+    void deleteJobHandles(id)
     persistJobs()
+  }
+}
+
+let autoResumeStarted = false
+
+/** Try to automatically resume interrupted jobs using saved FileSystemFileHandles. */
+export async function autoResumeInterruptedUploads(): Promise<void> {
+  if (autoResumeStarted) return
+  autoResumeStarted = true
+  const interrupted = state.jobs.filter((j) => j.status === 'interrupted')
+  for (const job of interrupted) {
+    const remaining = (job.files ?? []).filter((f) => !f.done)
+    if (!remaining.length) {
+      state.jobs = state.jobs.filter((j) => j.id !== job.id)
+      void deleteJobHandles(job.id)
+      persistJobs()
+      continue
+    }
+    const items: UploadItemWithHandle[] = []
+    for (const entry of remaining) {
+      const handle = await loadHandle(job.id, entry.relPath)
+      if (!handle) continue
+      try {
+        const perm = await (
+          handle as FileSystemFileHandle & { queryPermission?: (opts: { mode: string }) => Promise<string> }
+        ).queryPermission?.({ mode: 'read' })
+        if (perm !== undefined && perm !== 'granted') continue
+        const file = await handle.getFile()
+        if (file.size === entry.size) items.push({ relPath: entry.relPath, file, handle })
+      } catch {
+        // File moved, deleted, or permission denied — leave interrupted for manual Resume/Cancel.
+      }
+    }
+    if (items.length > 0) {
+      state.jobs = state.jobs.filter((j) => j.id !== job.id)
+      void deleteJobHandles(job.id)
+      persistJobs()
+      void startUpload(job.targetFolder, items)
+    }
   }
 }
 
@@ -201,6 +322,7 @@ export async function resumeUpload(jobId: string, pickedFiles: FileList | File[]
     })
   if (!items.length) return
   state.jobs = state.jobs.filter((j) => j.id !== jobId)
+  void deleteJobHandles(jobId)
   persistJobs()
   await startUpload(job.targetFolder, items)
 }

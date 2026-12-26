@@ -70,6 +70,7 @@ const serviceListing = computed(() => connection.historyWrites !== null)
 const status = ref<'loading' | 'ready' | 'failed'>('loading')
 let request = 0
 async function load(): Promise<void> {
+  if (connection.mediaServer) return
   const current = ++request
   status.value = 'loading'
   try {
@@ -84,6 +85,7 @@ async function load(): Promise<void> {
 watch(
   folder,
   (path) => {
+    if (connection.mediaServer) return
     // The apps' folder is not browsed, even from a link: the card's root instead.
     if (inApps(path)) void router.replace(folderTo(''))
     else void load()
