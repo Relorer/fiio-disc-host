@@ -286,6 +286,7 @@ static const char *content_type(const char *path)
         {".woff2", "font/woff2"},
         {".ttf", "font/ttf"},
         {".otf", "font/otf"},
+        {".wasm", "application/wasm"},
         {".dsf", "audio/x-dsf"},
         {".ape", "audio/x-ape"},
         {".wv", "audio/x-wavpack"},

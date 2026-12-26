@@ -14,10 +14,11 @@ let lastSeenManifestRev = -1
  * the configured TF-card folders, caches thumbnails across route switches,
  * and plays videos in a built-in HTML5 player using /files/.
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import MediaImportButton from './MediaImportButton.vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { encodeCardPath } from '../cardmode/scan'
+import { MkvAudioController, type AudioTrackOption } from '../media/mkvAudioPlayer'
 import { loadVideosFromFolders, manifestRevision, type VideoItem as VideoEntry } from '../stores/hostState'
 import UiIcon from '../ui/UiIcon.vue'
 
@@ -36,6 +37,51 @@ const selectedGroup = ref<string | null>(null)
 const selectedPaths = ref<Set<string>>(new Set())
 const lastClickedPath = ref<string | null>(null)
 const thumbs = reactive<Record<string, string>>({})
+const playerVideo = ref<HTMLVideoElement | null>(null)
+let mkvAudio: MkvAudioController | null = null
+const audioTracks = ref<AudioTrackOption[]>([])
+const activeAudioTrack = ref<number | null>(null)
+const wasmAudioActive = ref(false)
+const wasmAudioMuted = ref(false)
+const wasmAudioError = ref<string | null>(null)
+
+function disposeMkvAudio(): void {
+  mkvAudio?.dispose()
+  mkvAudio = null
+  audioTracks.value = []
+  activeAudioTrack.value = null
+  wasmAudioActive.value = false
+  wasmAudioMuted.value = false
+  wasmAudioError.value = null
+}
+
+async function attachMkvAudio(item: VideoEntry | null): Promise<void> {
+  disposeMkvAudio()
+  if (!item) return
+  await nextTick()
+  const el = playerVideo.value
+  if (!el || active.value?.path !== item.path) return
+  const ctrl = new MkvAudioController(el, videoSrc(item), (st) => {
+    if (active.value?.path !== item.path) return
+    audioTracks.value = st.tracks
+    activeAudioTrack.value = st.activeTrack?.number ?? null
+    wasmAudioActive.value = st.wasmActive
+    wasmAudioError.value = st.error
+  })
+  mkvAudio = ctrl
+  await ctrl.init()
+}
+
+function onSelectAudioTrack(ev: Event): void {
+  const num = Number((ev.target as HTMLSelectElement).value)
+  if (!Number.isFinite(num) || !mkvAudio) return
+  void mkvAudio.selectTrack(num)
+}
+
+function toggleWasmMute(): void {
+  wasmAudioMuted.value = !wasmAudioMuted.value
+  mkvAudio?.setMuted(wasmAudioMuted.value)
+}
 
 const cacheKey = computed(() => props.folders.join('|'))
 
@@ -244,6 +290,8 @@ async function deleteOne(item: VideoEntry): Promise<void> {
 }
 
 onMounted(() => void refresh(false))
+onBeforeUnmount(() => disposeMkvAudio())
+watch(active, (item) => void attachMkvAudio(item))
 watch(cacheKey, () => void refresh(false))
 watch(manifestRevision, () => {
   listCache.clear()
@@ -289,7 +337,40 @@ watch(manifestRevision, () => {
         <UiIcon name="close" class="size-16" />
       </button>
     </div>
-    <video :src="videoSrc(active)" controls autoplay playsinline class="max-h-[70vh] w-full bg-black" />
+    <video ref="playerVideo" :src="videoSrc(active)" controls autoplay playsinline class="max-h-[70vh] w-full bg-black" />
+    <div
+      v-if="audioTracks.length || wasmAudioError"
+      class="flex flex-wrap items-center justify-between gap-10 border-t border-line bg-raised px-14 py-8 text-caption"
+    >
+      <div class="flex flex-wrap items-center gap-8">
+        <span class="text-muted">Audio</span>
+        <select
+          v-if="audioTracks.length"
+          :value="activeAudioTrack ?? undefined"
+          class="rounded-8 border border-line bg-soft px-8 py-4 text-caption text-ink"
+          @change="onSelectAudioTrack"
+        >
+          <option v-for="track in audioTracks" :key="track.number" :value="track.number">
+            {{ track.label }}{{ track.needsWasm ? ' (WASM)' : '' }}
+          </option>
+        </select>
+        <span
+          v-if="wasmAudioActive"
+          class="rounded-6 bg-accent/15 px-7 py-2 text-[11px] font-medium text-accent"
+        >
+          Software decoded in browser
+        </span>
+        <span v-if="wasmAudioError" class="text-danger">{{ wasmAudioError }}</span>
+      </div>
+      <button
+        v-if="wasmAudioActive"
+        type="button"
+        class="rounded-8 border border-line bg-soft px-10 py-4 text-caption text-ink hover:bg-hover"
+        @click="toggleWasmMute"
+      >
+        {{ wasmAudioMuted ? 'Unmute audio' : 'Mute audio' }}
+      </button>
+    </div>
   </div>
 
   <p v-if="loading" class="text-body text-muted">Loading…</p>
