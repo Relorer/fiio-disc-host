@@ -43,7 +43,9 @@ typedef struct {
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pdl_job_t g_jobs[MAX_PODCAST_JOBS];
+#ifdef UPDATES_HAVE_CURL
 static unsigned int g_next_id = 1;
+#endif
 
 static bool is_web_url(const char *url)
 {
@@ -90,6 +92,7 @@ static void json_escape_copy(char *dst, size_t dst_size, const char *src)
     dst[j] = '\0';
 }
 
+#ifdef UPDATES_HAVE_CURL
 static bool mkdir_p(const char *path)
 {
     char tmp[PATH_MAX];
@@ -111,6 +114,7 @@ static bool mkdir_p(const char *path)
         return false;
     return true;
 }
+#endif
 
 void podcast_dl_detect_json(const char *root, char *out, size_t out_size)
 {
