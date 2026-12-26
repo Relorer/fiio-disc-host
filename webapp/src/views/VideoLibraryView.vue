@@ -32,6 +32,8 @@ const videos = ref<VideoEntry[]>([])
 const loading = ref(false)
 const active = ref<VideoEntry | null>(null)
 const selectedGroup = ref<string | null>(null)
+const selectedPaths = ref<Set<string>>(new Set())
+const lastClickedPath = ref<string | null>(null)
 const thumbs = reactive<Record<string, string>>({})
 
 const cacheKey = computed(() => props.folders.join('|'))
@@ -168,13 +170,93 @@ const shownGroups = computed(() =>
   selectedGroup.value ? groups.value.filter((g) => g.name === selectedGroup.value) : groups.value,
 )
 
+const flatShown = computed(() => shownGroups.value.flatMap((g) => g.items))
+
+function handleCardClick(item: VideoEntry, event: MouseEvent): void {
+  const path = item.path
+  const list = flatShown.value
+  if (event.shiftKey && lastClickedPath.value) {
+    const a = list.findIndex((e) => e.path === lastClickedPath.value)
+    const b = list.findIndex((e) => e.path === path)
+    if (a >= 0 && b >= 0) {
+      const [lo, hi] = a <= b ? [a, b] : [b, a]
+      const next = event.ctrlKey || event.metaKey ? new Set(selectedPaths.value) : new Set<string>()
+      for (let i = lo; i <= hi; ++i) {
+        const entry = list[i]
+        if (entry) next.add(entry.path)
+      }
+      selectedPaths.value = next
+      return
+    }
+  }
+  if (event.ctrlKey || event.metaKey) {
+    const next = new Set(selectedPaths.value)
+    if (next.has(path)) next.delete(path)
+    else next.add(path)
+    selectedPaths.value = next
+    lastClickedPath.value = path
+    return
+  }
+  selectedPaths.value = new Set([path])
+  lastClickedPath.value = path
+}
+
+async function deleteSelected(): Promise<void> {
+  const targets = [...selectedPaths.value]
+  if (!targets.length) return
+  const msg = targets.length === 1 ? `Delete "${targets[0]}"?` : `Delete ${targets.length} selected videos?`
+  if (!window.confirm(msg)) return
+  for (const path of targets) {
+    try {
+      await fetch(videoSrc({ path } as VideoEntry), { method: 'DELETE' })
+      if (active.value?.path === path) active.value = null
+      thumbCache.delete(path)
+    } catch {
+      // Continue deleting remaining selections.
+    }
+  }
+  selectedPaths.value = new Set()
+  await refresh(true)
+}
+
+async function deleteOne(item: VideoEntry): Promise<void> {
+  if (!window.confirm(`Delete "${item.title}"?`)) return
+  try {
+    const res = await fetch(videoSrc(item), { method: 'DELETE' })
+    if (res.ok) {
+      if (active.value?.path === item.path) active.value = null
+      thumbCache.delete(item.path)
+      const next = new Set(selectedPaths.value)
+      next.delete(item.path)
+      selectedPaths.value = next
+      await refresh(true)
+    }
+  } catch {
+    // Ignore delete failure.
+  }
+}
+
 onMounted(() => void refresh(false))
 watch(cacheKey, () => void refresh(false))
 </script>
 
 <template>
   <ViewHeading :eyebrow="eyebrow" :title="title" :meta="`${videos.length} videos`">
-    <div class="flex flex-wrap items-center gap-12 self-end">
+    <div class="flex flex-wrap items-center gap-10 self-end">
+      <button
+        type="button"
+        :disabled="!selectedPaths.size"
+        class="inline-flex shrink-0 items-center gap-6 rounded-full border px-14 py-7 text-footnote font-medium transition-opacity"
+        :class="
+          selectedPaths.size
+            ? 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/20'
+            : 'border-line bg-raised text-muted opacity-45'
+        "
+        @click="deleteSelected"
+      >
+        <UiIcon name="trash" class="size-14" />
+        <span>Delete{{ selectedPaths.size ? ` (${selectedPaths.size})` : '' }}</span>
+      </button>
       <MediaImportButton
         :target-folder="importFolder"
         accept="video/*,.mkv,.avi,.mov,.webm,.mp4,.m4v"
@@ -232,13 +314,28 @@ watch(cacheKey, () => void refresh(false))
       <section v-for="group in shownGroups" :key="group.name">
         <h2 v-if="groupByFolder" class="mt-0 mb-10 text-title3 font-bold tracking-heading">{{ group.name }}</h2>
         <div class="grid grid-cols-3 gap-14 compact:grid-cols-2 phone:grid-cols-1">
-          <button
+          <div
             v-for="item in group.items"
             :key="item.path"
-            type="button"
-            class="group flex flex-col overflow-hidden rounded-12 border border-line bg-raised text-left hover:bg-soft"
-            @click="active = item"
+            role="button"
+            tabindex="0"
+            class="group relative flex cursor-pointer select-none flex-col overflow-hidden rounded-12 border bg-raised text-left transition-colors"
+            :class="
+              selectedPaths.has(item.path)
+                ? 'border-accent bg-accent/10 ring-1 ring-accent/40'
+                : 'border-line hover:bg-soft'
+            "
+            @click="handleCardClick(item, $event)"
+            @dblclick="active = item"
           >
+            <button
+              type="button"
+              class="absolute top-8 right-8 z-10 grid size-28 place-items-center rounded-full bg-black/55 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-accent"
+              aria-label="Delete video"
+              @click.stop="deleteOne(item)"
+            >
+              <UiIcon name="trash" class="size-14" />
+            </button>
             <div class="relative aspect-video w-full overflow-hidden bg-black/80">
               <img
                 v-if="thumbs[item.path]"
@@ -265,7 +362,7 @@ watch(cacheKey, () => void refresh(false))
               <strong class="line-clamp-2 text-body font-semibold">{{ item.title }}</strong>
               <span class="truncate text-caption text-muted">{{ item.folder }}</span>
             </div>
-          </button>
+          </div>
         </div>
       </section>
     </div>
