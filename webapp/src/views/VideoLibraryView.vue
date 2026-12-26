@@ -252,7 +252,7 @@ watch(cacheKey, () => void refresh(false))
                 <span
                   class="grid size-44 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-transform group-hover:scale-105"
                 >
-                  <UiIcon name="play" filled class="size-18 translate-x-1" />
+                  <UiIcon name="play" filled class="size-18" />
                 </span>
               </span>
               <span

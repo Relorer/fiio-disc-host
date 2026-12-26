@@ -166,7 +166,7 @@ function playEpisode(episodes: LibraryTrack[], index: number): void {
               :aria-label="`Play ${ep.title}`"
               @click="playEpisode(group.episodes, idx)"
             >
-              <UiIcon name="play" filled class="size-14 translate-x-1" />
+              <UiIcon name="play" filled class="size-14" />
             </button>
             <div class="min-w-0 flex-1">
               <p class="m-0 truncate text-body font-medium">{{ ep.title }}</p>

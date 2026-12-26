@@ -12,7 +12,7 @@ export const ICON_PATHS = {
   upload: 'M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6',
   refresh: 'M20 7a9 9 0 1 0 1 8M20 3v5h-5',
   device: 'M5 2h14v20H5Z M8 5h8v8H8Z M14 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
-  play: 'm9 5 11 7-11 7Z',
+  play: 'm8 5 11 7-11 7Z',
   pause: 'M8 5v14M16 5v14',
   previous: 'M5 5v14M19 5 8 12l11 7Z',
   next: 'M19 5v14M5 5l11 7L5 19Z',

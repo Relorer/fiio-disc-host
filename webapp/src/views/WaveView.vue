@@ -226,7 +226,7 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
             class="inline-flex items-center gap-8 rounded-full bg-white px-20 py-10 text-body font-semibold text-[#18122b] shadow-lg transition-transform hover:scale-105 disabled:opacity-40"
             @click="startWave"
           >
-            <UiIcon name="play" filled class="size-16 translate-x-1" />
+            <UiIcon name="play" filled class="size-16" />
             <span>{{ current ? 'Restart wave' : 'Start My Wave' }}</span>
           </button>
           <button

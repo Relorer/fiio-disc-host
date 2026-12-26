@@ -456,10 +456,10 @@ function contextMenu(event: MouseEvent, index: number): void {
             data-track-menu
             :aria-label="`${menuLabel}: ${track.title}`"
             aria-haspopup="menu"
-            class="grid size-27 place-items-center rounded-full text-[24px] leading-none font-light tracking-[1px] text-secondary hover:bg-hover hover:text-ink"
+            class="grid size-28 place-items-center rounded-full text-secondary hover:bg-hover hover:text-ink"
             @click="emit('menu', index, $event.currentTarget as HTMLElement)"
           >
-            ⋯
+            <UiIcon name="more" class="size-16" />
           </button>
         </span>
       </div>

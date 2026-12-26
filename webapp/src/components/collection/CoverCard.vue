@@ -56,11 +56,11 @@ const emit = defineEmits<{ play: [] }>()
         :aria-label="playLabel"
         :title="playLabel"
         :disabled="playDisabled"
-        class="absolute grid size-36 translate-y-4 place-items-center rounded-full border border-[#ffffff40] bg-[#ffffff2e] p-0 text-white opacity-0 shadow-[0_6px_18px_#0003] backdrop-blur-[12px] transition-[opacity,transform,translate,scale,rotate,background-color] duration-200 group-focus-within/card:translate-y-0 group-focus-within/card:opacity-100 group-hover/card:translate-y-0 group-hover/card:opacity-100 hover:enabled:scale-[1.06] hover:enabled:bg-[#ffffff45] disabled:cursor-default motion-reduce:translate-y-0 motion-reduce:transition-none [@media(hover:none)]:hidden"
+        class="absolute grid size-36 translate-y-4 place-items-center rounded-full border border-[#ffffff4d] bg-[#00000073] p-0 text-white opacity-0 shadow-[0_6px_18px_rgba(0,0,0,0.35)] backdrop-blur-[12px] transition-[opacity,transform,translate,scale,rotate,background-color] duration-200 group-focus-within/card:translate-y-0 group-focus-within/card:opacity-100 group-hover/card:translate-y-0 group-hover/card:opacity-100 hover:enabled:scale-[1.06] hover:enabled:bg-[#00000099] disabled:cursor-default motion-reduce:translate-y-0 motion-reduce:transition-none [@media(hover:none)]:hidden"
         :class="artist ? 'right-[calc(50%-18px)] bottom-14' : 'right-10 bottom-10'"
         @click="emit('play')"
       >
-        <UiIcon name="play" filled class="size-15 translate-x-1" />
+        <UiIcon name="play" filled class="size-15" />
       </button>
     </div>
     <h3 class="mt-12 mb-5 truncate text-body font-semibold">
