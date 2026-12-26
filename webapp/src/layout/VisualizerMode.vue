@@ -27,8 +27,10 @@ import {
 } from '../stores/browser'
 import { coverFor } from '../stores/enrichment'
 import { isDisliked, isLiked, toggleDislike, toggleLike } from '../stores/hostState'
+import { trackByPath } from '../stores/library'
 import { lyrics } from '../stores/lyrics'
 import { nowColourStyle } from '../stores/nowColours'
+import { openTrackMenu } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
 import { closeVisualizer, toggleVisualizerFullscreen } from './visualizer'
 
@@ -141,6 +143,12 @@ function toggleMute(): void {
   } else {
     setBrowserVolume(lastNonZeroVolume.value || 100)
   }
+}
+
+function onMenu(event: MouseEvent): void {
+  const path = track.value?.path
+  const full = path ? trackByPath.value.get(path) : undefined
+  if (full) openTrackMenu(full, null, event.currentTarget as HTMLElement)
 }
 
 async function onDislike(): Promise<void> {
@@ -325,6 +333,15 @@ onBeforeUnmount(() => {
               @click="onDislike"
             >
               <UiIcon name="ban" class="size-17" />
+            </button>
+            <button
+              v-if="track?.path"
+              type="button"
+              class="grid size-34 place-items-center rounded-full text-white/60 hover:bg-white/12 hover:text-white"
+              aria-label="Track actions"
+              @click="onMenu"
+            >
+              <UiIcon name="more" class="size-17" />
             </button>
           </div>
 

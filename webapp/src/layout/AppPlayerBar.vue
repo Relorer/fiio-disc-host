@@ -20,7 +20,7 @@ import { imports } from '../stores/imports'
 import { operation } from '../stores/operation'
 import { playback } from '../stores/playback'
 import { inBrowser, nowPlaying, nowPositionMs, output } from '../stores/output'
-import { openDialog, togglePanel, ui } from '../stores/ui'
+import { openDialog, openTrackMenu, togglePanel, ui } from '../stores/ui'
 import { creditArtists, creditLabel } from '../domain/artist'
 import { albumRoute, artistRoute } from '../views/captions'
 import { usePlaybackContext } from './usePlaybackContext'
@@ -99,12 +99,14 @@ const labels = computed(() => ({
       :favorite-disabled="player.favoriteDisabled.value"
       :show-dislike="Boolean(connection.mediaServer && track?.path)"
       :disliked="Boolean(track?.path && isDisliked(track.path))"
+      :show-menu="Boolean(track?.path)"
       :title-to="titleTo"
       :subtitle-links="artistLinks"
       :context="context"
       @open="(opener) => togglePanel('now', opener)"
       @favorite="player.onFavorite"
       @dislike="track?.path && toggleDislike(track.path)"
+      @menu="(opener) => track && openTrackMenu(track, null, opener)"
     />
     <PlayerTransport
       :state="nowPlaying.state"

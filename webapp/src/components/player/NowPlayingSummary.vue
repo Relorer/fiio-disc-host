@@ -20,15 +20,17 @@ withDefaults(
     /** Optional Dislike button shown tightly beside Like (Host mode). */
     showDislike?: boolean
     disliked?: boolean
+    /** Optional three-dots actions menu button for the currently playing track. */
+    showMenu?: boolean
     titleTo?: RouteLocationRaw | null
     /** The subtitle as links (each artist of a joint credit), instead of plain text. */
     subtitleLinks?: { text: string; to: RouteLocationRaw }[] | null
     /** Where playback comes from; shown after the artist on wide screens. */
     context?: { text: string; to: RouteLocationRaw | null } | null
   }>(),
-  { showDislike: false, disliked: false, titleTo: null, subtitleLinks: null, context: null },
+  { showDislike: false, disliked: false, showMenu: false, titleTo: null, subtitleLinks: null, context: null },
 )
-const emit = defineEmits<{ open: [opener: HTMLElement]; favorite: []; dislike: [] }>()
+const emit = defineEmits<{ open: [opener: HTMLElement]; favorite: []; dislike: []; menu: [opener: HTMLElement] }>()
 </script>
 
 <template>
@@ -102,6 +104,13 @@ const emit = defineEmits<{ open: [opener: HTMLElement]; favorite: []; dislike: [
         :pressed="disliked"
         class="not-aria-pressed:text-muted [&>svg]:size-16"
         @click="emit('dislike')"
+      />
+      <UiIconButton
+        v-if="showMenu"
+        icon="more"
+        label="Track actions"
+        class="text-muted [&>svg]:size-16"
+        @click="emit('menu', $event.currentTarget as HTMLElement)"
       />
     </div>
   </div>
