@@ -56,9 +56,11 @@ const titleSize = computed(() => {
 /** `cover`: show the observed cover (or artist picture) in full size. */
 const emit = defineEmits<{ sticky: []; cover: [] }>()
 const observed = ref<CoverColours | null>(null)
+const coverFailed = ref(false)
 watch(
   () => props.cover,
   (cover) => {
+    coverFailed.value = false
     if (!cover) observed.value = null
   },
 )
@@ -159,16 +161,23 @@ function toTop(): void {
       <slot name="artwork">
         <!-- An observed cover (or artist picture) opens in full size; the typographic sleeve does not. -->
         <button
-          v-if="cover"
+          v-if="cover && cover.size > 0 && !coverFailed"
           type="button"
           class="group block size-full cursor-zoom-in p-0"
           :aria-label="t('cover_full_size', { name: title })"
           data-testid="cover-open"
           @click="emit('cover')"
         >
-          <Artwork :title="title" :artist="artist" :cover="cover" tone @tone="(color) => (observed = color)" />
+          <Artwork
+            :title="title"
+            :artist="artist"
+            :cover="cover"
+            tone
+            @tone="(color) => (observed = color)"
+            @error="coverFailed = true"
+          />
         </button>
-        <Artwork v-else :title="title" :artist="artist" :cover="cover" tone @tone="(color) => (observed = color)" />
+        <Artwork v-else :title="title" :artist="artist" :cover="null" tone @tone="(color) => (observed = color)" />
       </slot>
     </div>
     <!-- As tall as the sleeve: the kind on its top edge, the actions on its bottom edge. -->

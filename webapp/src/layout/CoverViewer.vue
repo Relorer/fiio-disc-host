@@ -20,12 +20,20 @@ let cleanup = (): void => undefined
 
 async function measure(blob: Blob | undefined): Promise<void> {
   size.value = null
-  if (!blob) return
+  if (!blob || blob.size === 0) {
+    sync(false)
+    if (blob) closeCover()
+    return
+  }
   try {
     const bitmap = await createImageBitmap(blob)
-    if (ui.cover?.blob === blob) size.value = { width: bitmap.width, height: bitmap.height }
+    if (ui.cover?.blob === blob) {
+      size.value = { width: bitmap.width, height: bitmap.height }
+      sync(true)
+    }
     bitmap.close()
   } catch {
+    sync(false)
     closeCover()
   }
 }
@@ -50,8 +58,8 @@ onMounted(() => {
 watch(
   () => ui.cover?.blob,
   (blob) => {
+    if (!blob) sync(false)
     void measure(blob)
-    sync(blob !== undefined)
   },
 )
 onBeforeUnmount(() => {

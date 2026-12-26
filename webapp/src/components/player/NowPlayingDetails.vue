@@ -8,7 +8,7 @@
  * queue opens from there in a sheet of its own (2026-10-02). The default slot
  * takes what the sheet shows below (the facts, the lyrics).
  */
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import type { Playback, TransportAction } from '../../domain/playback'
 import { formatRate, resampled, type OutputFacts } from '../../domain/device'
@@ -103,6 +103,13 @@ const quality = computed<AudioQuality>(() => ({
   bitRate: props.playback.track?.bitRate ?? null,
   dsd: props.playback.track?.dsd ?? false,
 }))
+const coverFailed = ref(false)
+watch(
+  () => props.cover,
+  () => {
+    coverFailed.value = false
+  },
+)
 const emit = defineEmits<{
   transport: [action: TransportAction]
   mode: [kind: 'shuffle' | 'repeat']
@@ -135,7 +142,7 @@ const emit = defineEmits<{
       >
         <!-- An observed cover opens in full size (owner, 2026-09-30); the typographic sleeve does not. -->
         <button
-          v-if="cover"
+          v-if="cover && cover.size > 0 && !coverFailed"
           :key="identity ?? 'none'"
           type="button"
           class="group block size-full cursor-zoom-in p-0"
@@ -143,9 +150,9 @@ const emit = defineEmits<{
           data-testid="now-cover-open"
           @click="emit('cover')"
         >
-          <Artwork :title="playback.track?.title ?? null" :cover="cover" />
+          <Artwork :title="playback.track?.title ?? null" :cover="cover" @error="coverFailed = true" />
         </button>
-        <Artwork v-else :key="identity ?? 'none'" :title="playback.track?.title ?? null" :cover="cover" />
+        <Artwork v-else :key="identity ?? 'none'" :title="playback.track?.title ?? null" :cover="null" />
       </Transition>
     </div>
     <p class="flex items-center justify-between gap-10 text-footnote text-muted">

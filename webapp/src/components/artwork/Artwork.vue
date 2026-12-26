@@ -11,7 +11,7 @@ const props = withDefaults(defineProps<{ title: string | null; cover?: Blob | nu
   artist: false,
   tone: false,
 })
-const emit = defineEmits<{ tone: [colours: CoverColours] }>()
+const emit = defineEmits<{ tone: [colours: CoverColours]; error: [] }>()
 const failed = ref(false)
 watch(
   () => props.cover,
@@ -19,6 +19,10 @@ watch(
     failed.value = false
   },
 )
+function onError(): void {
+  failed.value = true
+  emit('error')
+}
 </script>
 
 <template>
@@ -28,7 +32,7 @@ watch(
     :tone="tone"
     class="group-hover:scale-[1.035] group-focus-visible:scale-[1.035] motion-reduce:group-hover:scale-100"
     @tone="(colours) => emit('tone', colours)"
-    @error="failed = true"
+    @error="onError"
   />
   <ArtworkSleeve v-else :title="title" :artist="artist" />
 </template>
