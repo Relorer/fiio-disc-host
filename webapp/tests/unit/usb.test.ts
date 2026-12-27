@@ -54,6 +54,12 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
     }),
   )
   vi.stubGlobal('location', { protocol: 'https:' })
+  const session = new Map<string, string>()
+  vi.stubGlobal('sessionStorage', {
+    getItem: (key: string) => session.get(key),
+    setItem: (key: string, value: string) => session.set(key, value),
+    removeItem: (key: string) => session.delete(key),
+  })
   vi.stubGlobal('window', { isSecureContext: true })
   try {
     const { uploadUSB, initUSB, usbState, usbCRC, usbPayload, usbWebError, usbWebReady, connectUsbWeb } =
@@ -94,8 +100,35 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
     expect(usbWebReady.value).toBe(true)
     expect(usbWebError.value).toBe(false)
     expect(register).toHaveBeenCalledTimes(2)
+    const saved = new Map(session)
+    expect(saved.size).toBe(1)
     events.get('disconnect')?.({ device })
     expect(usbWebReady.value).toBe(false)
+    expect(session.size).toBe(0)
+
+    // A reload destroys JS state but preserves the tab's session storage.
+    for (const [key, value] of saved) session.set(key, value)
+    vi.resetModules()
+    const reloaded = await import('../../src/stores/usb')
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError('offline'))
+        .mockResolvedValue(new Response('{}', { headers: { 'X-Disc-Transport': 'usb' } })),
+    )
+    await reloaded.resumeUSB()
+    expect(reloaded.usbWebReady.value).toBe(true)
+    events.get('disconnect')?.({ device })
+
+    for (const [key, value] of saved) session.set(key, value)
+    vi.resetModules()
+    const denied = await import('../../src/stores/usb')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 401 })))
+    device.open.mockClear()
+    await denied.resumeUSB()
+    expect(device.open).not.toHaveBeenCalled()
+    expect(session.size).toBe(0)
   } finally {
     vi.unstubAllGlobals()
   }

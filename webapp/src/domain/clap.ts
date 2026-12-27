@@ -16,7 +16,8 @@ export const CLAP_DIM = 512
 export const CLAP_MIN_WAVE_TRACKS = 10
 
 export type ClapDtype = 'q8' | 'fp32'
-export type ClapWindowCount = 1 | 3
+export type ClapWindowCount = 1 | 3 | 5 | 9
+export const CLAP_WINDOW_COUNTS: readonly ClapWindowCount[] = [1, 3, 5, 9]
 
 /** Parameters that define a uniform CLAP embedding space. */
 export interface ClapProfile {
@@ -46,10 +47,12 @@ export function parseClapProfileKey(key: string): ClapProfile | null {
   const parts = key.split('::')
   if (parts.length !== 3) return null
   const [model, dtype, winRaw] = parts
-  if (!model || (dtype !== 'q8' && dtype !== 'fp32')) return null
-  const windows: ClapWindowCount | null = winRaw === '1x10s' ? 1 : winRaw === '3x10s' ? 3 : null
-  if (!windows) return null
-  return { model, dtype, windows }
+  if (!model || (dtype !== 'q8' && dtype !== 'fp32') || !winRaw) return null
+  const match = /^(\d+)x10s$/.exec(winRaw)
+  if (!match) return null
+  const num = Number(match[1]) as ClapWindowCount
+  if (!CLAP_WINDOW_COUNTS.includes(num)) return null
+  return { model, dtype, windows: num }
 }
 
 export interface SegmentWindow {
@@ -69,22 +72,62 @@ export interface ClapCluster {
 }
 
 /**
- * Plan up to three fixed listening windows (start / middle / end) for a track.
- * For short tracks, returns a single window covering the full file (up to windowSec).
+ * Plan fixed 10s listening windows for a track (each CLAP forward pass accepts
+ * at most `max_length_s=10` @ 48 kHz, so wider coverage uses more 10s chunks):
+ *  - 1: middle window (fast)
+ *  - 3: start / middle / end
+ *  - 5: evenly spaced across the track
+ *  - 9: three 30s spans (start / middle / end), exact `musik` `clap_3x30_v2` style
+ * For short tracks, deduplicates overlapping offsets.
  */
-export function planClapWindows(durationSec: number, windowSec: number = CLAP_WINDOW_SEC): SegmentWindow[] {
+export function planClapWindows(
+  durationSec: number,
+  windowSec: number = CLAP_WINDOW_SEC,
+  count: ClapWindowCount = 3,
+): SegmentWindow[] {
   if (!Number.isFinite(durationSec) || durationSec <= 0) return []
   if (durationSec <= windowSec + 0.05) {
     return [{ name: 'full', offsetSec: 0, durationSec: Math.min(durationSec, windowSec) }]
   }
-  const candidates: SegmentWindow[] = [
-    { name: 'start', offsetSec: 0, durationSec: windowSec },
-    { name: 'middle', offsetSec: Math.max(0, durationSec / 2 - windowSec / 2), durationSec: windowSec },
-    { name: 'end', offsetSec: Math.max(0, durationSec - windowSec), durationSec: windowSec },
-  ]
+  const maxOffset = Math.max(0, durationSec - windowSec)
+  let candidates: SegmentWindow[]
+  if (count === 1) {
+    candidates = [{ name: 'middle', offsetSec: maxOffset / 2, durationSec: windowSec }]
+  } else if (count === 3) {
+    candidates = [
+      { name: 'start', offsetSec: 0, durationSec: windowSec },
+      { name: 'middle', offsetSec: maxOffset / 2, durationSec: windowSec },
+      { name: 'end', offsetSec: maxOffset, durationSec: windowSec },
+    ]
+  } else if (count === 5) {
+    candidates = Array.from({ length: 5 }, (_, i) => ({
+      name: `p${i + 1}`,
+      offsetSec: (maxOffset * i) / 4,
+      durationSec: windowSec,
+    }))
+  } else {
+    // 9 windows: 3 spans × 30s (start / middle / end), each in 3 consecutive 10s chunks.
+    const spanSec = windowSec * 3
+    const spanStarts: [string, number][] = [
+      ['start', 0],
+      ['middle', Math.max(0, durationSec / 2 - spanSec / 2)],
+      ['end', Math.max(0, durationSec - spanSec)],
+    ]
+    candidates = []
+    for (const [label, spanOffset] of spanStarts) {
+      for (let idx = 0; idx < 3; idx++) {
+        const offset = Math.min(maxOffset, spanOffset + idx * windowSec)
+        candidates.push({
+          name: idx === 0 ? label : `${label}+${idx * windowSec}s`,
+          offsetSec: offset,
+          durationSec: windowSec,
+        })
+      }
+    }
+  }
   const unique: SegmentWindow[] = []
   for (const win of candidates) {
-    // Skip near-overlapping windows on shorter tracks (~15-30s).
+    // Skip near-overlapping windows on shorter tracks.
     if (unique.some((u) => Math.abs(u.offsetSec - win.offsetSec) < windowSec * 0.35)) continue
     unique.push(win)
   }
@@ -282,4 +325,99 @@ export function clapSimilarityToWeight(sim: number): number {
   // Typical CLAP cosine similarity between music tracks sits around 0.2 - 0.85.
   const clamped = Math.max(-0.2, Math.min(1, sim))
   return Math.max(0.15, Math.exp(3.2 * (clamped - 0.45)))
+}
+
+export const CLAP_MAX_AUTO_CONCURRENCY = 6
+
+export interface AdaptiveConcurrencySnapshot {
+  current: number
+  best: number
+  bestThroughput: number
+  locked: boolean
+  windowCompleted: number
+  windowTarget: number
+}
+
+/**
+ * Hill-climbing auto-tuner for parallel CLAP track processing.
+ * Starts at 1, probes 2, 3, ... as long as wall-clock throughput (tracks/sec)
+ * improves by >5%, and steps back to the best level (locking there) when
+ * increasing concurrency stalls or slows down.
+ */
+export class AdaptiveConcurrencyController {
+  current = 1
+  best = 1
+  bestThroughput = 0
+  locked = false
+  windowStartMs: number
+  windowCompleted = 0
+  consecutiveErrors = 0
+  readonly max: number
+  readonly improveFactor: number
+
+  constructor(max = CLAP_MAX_AUTO_CONCURRENCY, nowMs = 0, improveFactor = 1.05) {
+    this.max = Math.max(1, Math.floor(max))
+    this.windowStartMs = nowMs
+    this.improveFactor = improveFactor
+    if (this.max === 1) this.locked = true
+  }
+
+  get windowTarget(): number {
+    return Math.max(2, this.current)
+  }
+
+  snapshot(): AdaptiveConcurrencySnapshot {
+    return {
+      current: this.current,
+      best: this.best,
+      bestThroughput: this.bestThroughput,
+      locked: this.locked,
+      windowCompleted: this.windowCompleted,
+      windowTarget: this.windowTarget,
+    }
+  }
+
+  recordSuccess(nowMs: number): boolean {
+    this.consecutiveErrors = 0
+    if (this.locked) return false
+    this.windowCompleted++
+    if (this.windowCompleted < this.windowTarget) return false
+
+    const elapsedSec = Math.max(0.05, (nowMs - this.windowStartMs) / 1000)
+    const throughput = this.windowCompleted / elapsedSec
+    const prev = this.current
+
+    if (this.bestThroughput === 0) {
+      this.bestThroughput = throughput
+      this.best = this.current
+      if (this.current < this.max) this.current += 1
+      else this.locked = true
+    } else if (throughput > this.bestThroughput * this.improveFactor) {
+      this.bestThroughput = throughput
+      this.best = this.current
+      if (this.current < this.max) this.current += 1
+      else this.locked = true
+    } else {
+      // Throughput plateaued or dropped: revert to the best level and lock.
+      this.current = this.best
+      this.locked = true
+    }
+
+    this.windowStartMs = nowMs
+    this.windowCompleted = 0
+    return this.current !== prev
+  }
+
+  recordError(nowMs: number): boolean {
+    this.consecutiveErrors++
+    if (this.consecutiveErrors < 2 || this.current <= 1) return false
+    const prev = this.current
+    this.current = Math.max(1, this.current - 1)
+    this.best = Math.min(this.best, this.current)
+    this.locked = true
+    this.consecutiveErrors = 0
+    this.windowStartMs = nowMs
+    this.windowCompleted = 0
+    return this.current !== prev
+  }
 }

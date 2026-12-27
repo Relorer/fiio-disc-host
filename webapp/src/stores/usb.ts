@@ -107,9 +107,18 @@ function handleUsbRequest(event: MessageEvent) {
 async function startUsbBridge(d: DiscDevice, signal: AbortSignal) {
   const sw = navigator.serviceWorker
   sw.addEventListener('message', handleUsbRequest)
-  await sw.register('/usb-worker.js')
+  // An offline reload already has a controller. During upgrades wait for
+  // the new shell to finish installing before allowing the radio to sleep.
+  const entry = import.meta.url
+  const installed =
+    sw.controller &&
+    typeof caches !== 'undefined' &&
+    (await caches.keys()).some((name) => name.startsWith('disc-usb-shell-')) &&
+    (await caches.match(entry))
+  const previous = sw.controller
+  const registration = installed ? undefined : await sw.register('/usb-worker.js')
   signal.throwIfAborted()
-  if (!sw.controller) {
+  if (!sw.controller || (sw.controller === previous && (registration?.installing || registration?.waiting))) {
     await new Promise<void>((resolve, reject) => {
       sw.addEventListener('controllerchange', () => resolve(), { once: true, signal })
       signal.addEventListener('abort', () => reject(new Error('USB worker activation timed out')), { once: true })
@@ -126,6 +135,9 @@ async function startUsbBridge(d: DiscDevice, signal: AbortSignal) {
   await pulse()
   if (device !== d || signal.aborted) return
   usbWebReady.value = true
+  usbWebError.value = false
+  usbConnectError.value = false
+  usbLastError.value = ''
   clearInterval(heartbeat)
   const timer = setInterval(() => {
     if (device !== d) clearInterval(timer)
@@ -147,7 +159,9 @@ export async function connectUsbWeb(): Promise<void> {
   const controller = new AbortController()
   bridgeAttempt = controller
   usbWebError.value = false
-  const timer = setTimeout(() => controller.abort(), 10000)
+  usbConnectError.value = false
+  usbLastError.value = ''
+  const timer = setTimeout(() => controller.abort(), 60000)
   try {
     await Promise.race([
       startUsbBridge(d, controller.signal),
@@ -409,18 +423,55 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
     }
   })
 }
-async function status() {
-  const response = await fetch('/api/usb', { cache: 'no-store' })
-  if (!response.ok) throw Error('USB unavailable')
-  return (await response.json()) as { enabled: boolean; serial: string; token: string }
+type UsbStatus = { enabled: boolean; serial: string; token: string }
+const sessionKey = 'disc-usb-session'
+function savedSession(): UsbStatus | undefined {
+  try {
+    if (location.protocol !== 'https:') return
+    const info = JSON.parse(sessionStorage.getItem(sessionKey) ?? 'null') as UsbStatus | null
+    if (
+      info?.enabled === true &&
+      typeof info.serial === 'string' &&
+      info.serial &&
+      typeof info.token === 'string' &&
+      /^[A-F0-9]{64}$/.test(info.token)
+    )
+      return info
+  } catch {
+    /* Storage may be disabled. */
+  }
 }
-async function pair(d: DiscDevice) {
+function saveSession(info?: UsbStatus) {
+  try {
+    if (info) sessionStorage.setItem(sessionKey, JSON.stringify(info))
+    else sessionStorage.removeItem(sessionKey)
+  } catch {
+    /* Online pairing still works. */
+  }
+}
+export async function resumeUSB() {
+  if (bus && savedSession()) await initUSB()
+}
+async function status(): Promise<UsbStatus> {
+  const saved = savedSession()
+  let response: Response
+  try {
+    response = await fetch('/api/usb', { cache: 'no-store', signal: AbortSignal.timeout(saved ? 1800 : 5000) })
+  } catch (error) {
+    if (saved) return saved
+    throw error
+  }
+  saveSession()
+  if (!response.ok) throw Error('USB unavailable')
+  return (await response.json()) as UsbStatus
+}
+async function pair(d: DiscDevice, initial?: UsbStatus) {
   if (device || d.serialNumber !== serial || d.productName !== 'Disc Host USB') return
   device = d
   usbConnectError.value = false
   usbState.value = 'pairing'
   try {
-    const info = await status()
+    const info = initial ?? (await status())
     if (!info.enabled || info.serial !== serial || !info.token.match(/^[A-F0-9]{64}$/)) throw Error('USB disabled')
     await d.open()
     if (!d.configuration) await d.selectConfiguration(1)
@@ -439,6 +490,7 @@ async function pair(d: DiscDevice) {
     await command(d, 1, 0, 64, new TextEncoder().encode(info.token))
     if (device === d) {
       proxyToken = info.token
+      saveSession(info)
       usbLastError.value = ''
       usbConnectError.value = false
       usbWebReady.value = false
@@ -500,6 +552,7 @@ export async function initUSB() {
     bus.addEventListener('connect', (e) => void pair(e.device))
     bus.addEventListener('disconnect', (e) => {
       if (e.device === device) {
+        saveSession()
         bridgeAttempt?.abort()
         bridgeAttempt = undefined
         clearInterval(heartbeat)
@@ -513,7 +566,7 @@ export async function initUSB() {
         usbState.value = 'ready'
       }
     })
-    for (const d of await bus.getDevices()) await pair(d)
+    for (const d of await bus.getDevices()) await pair(d, info)
   } catch {
     usbState.value = 'off'
   }

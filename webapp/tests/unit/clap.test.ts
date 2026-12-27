@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AdaptiveConcurrencyController,
   CLAP_MODEL_ID,
   clapProfileKey,
   clapProfileLabel,
@@ -25,6 +26,19 @@ describe('CLAP domain helpers', () => {
   it('plans a single full window for short tracks', () => {
     expect(planClapWindows(7.5)).toEqual([{ name: 'full', offsetSec: 0, durationSec: 7.5 }])
     expect(planClapWindows(0)).toEqual([])
+  })
+
+  it('plans 1, 5, and 9 windows for wider track coverage', () => {
+    expect(planClapWindows(180, 10, 1)).toHaveLength(1)
+    expect(planClapWindows(180, 10, 1)[0]?.offsetSec).toBe(85)
+    const five = planClapWindows(180, 10, 5)
+    expect(five).toHaveLength(5)
+    expect(five[0]?.offsetSec).toBe(0)
+    expect(five[4]?.offsetSec).toBe(170)
+    const nine = planClapWindows(180, 10, 9)
+    expect(nine).toHaveLength(9)
+    expect(nine[0]?.offsetSec).toBe(0)
+    expect(nine[8]?.offsetSec).toBe(170)
   })
 
   it('l2-normalizes vectors and computes dot product', () => {
@@ -80,5 +94,35 @@ describe('CLAP domain helpers', () => {
     expect(parseClapProfileKey(key)).toEqual(profile)
     expect(parseClapProfileKey('bad::key')).toBeNull()
     expect(parseClapProfileKey(`${CLAP_MODEL_ID}::fp16::3x10s`)).toBeNull()
+  })
+
+  it('auto-tunes concurrency up while throughput improves and steps back on plateau', () => {
+    const tuner = new AdaptiveConcurrencyController(6, 0)
+    expect(tuner.current).toBe(1)
+
+    // Level 1: 2 tracks in 2000ms -> 1.0 trk/s -> probe 2
+    tuner.recordSuccess(1000)
+    expect(tuner.recordSuccess(2000)).toBe(true)
+    expect(tuner.current).toBe(2)
+
+    // Level 2: 2 tracks in 1200ms -> 1.67 trk/s -> probe 3
+    tuner.recordSuccess(2600)
+    expect(tuner.recordSuccess(3200)).toBe(true)
+    expect(tuner.current).toBe(3)
+
+    // Level 3: 3 tracks in 1200ms -> 2.5 trk/s -> probe 4
+    tuner.recordSuccess(3600)
+    tuner.recordSuccess(4000)
+    expect(tuner.recordSuccess(4400)).toBe(true)
+    expect(tuner.current).toBe(4)
+
+    // Level 4: 4 tracks in 1800ms -> 2.22 trk/s (slower!) -> step back to 3 and lock
+    tuner.recordSuccess(4900)
+    tuner.recordSuccess(5300)
+    tuner.recordSuccess(5800)
+    expect(tuner.recordSuccess(6200)).toBe(true)
+    expect(tuner.current).toBe(3)
+    expect(tuner.best).toBe(3)
+    expect(tuner.locked).toBe(true)
   })
 })

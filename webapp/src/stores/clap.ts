@@ -14,10 +14,14 @@
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { cardAudioUrl } from '../cardmode/client'
 import {
+  AdaptiveConcurrencyController,
   CLAP_DIM,
+  CLAP_MAX_AUTO_CONCURRENCY,
   CLAP_MIN_WAVE_TRACKS,
   CLAP_MODEL_ID,
   CLAP_SAMPLE_RATE,
+  CLAP_WINDOW_COUNTS,
+  CLAP_WINDOW_SEC,
   DEFAULT_CLAP_PROFILE,
   clapProfileKey,
   clapProfileLabel,
@@ -109,6 +113,8 @@ interface ClapAudioModel {
 const buckets = shallowRef<Map<string, ProfileBucket>>(new Map())
 const hydrated = ref(false)
 
+export type ClapConcurrencyMode = 0 | 1 | 2 | 3 | 4 | 6
+
 interface ClapState {
   status: ClapStatus
   backend: ClapBackend | null
@@ -116,6 +122,11 @@ interface ClapState {
   modelId: string
   pacingMs: number
   windowsPerTrack: ClapWindowCount
+  /** 0 = automatic adaptive hill-climbing; 1..6 = fixed parallel workers. */
+  concurrencyMode: ClapConcurrencyMode
+  activeConcurrency: number
+  concurrencyLocked: boolean
+  inFlightCount: number
   modelProgress: number
   modelStatusText: string
   currentPath: string
@@ -134,6 +145,10 @@ export const clapState = reactive<ClapState>({
   pacingMs: 800,
   /** Number of 10s windows per track (1 = fast middle, 3 = start/middle/end like musik). */
   windowsPerTrack: DEFAULT_CLAP_PROFILE.windows,
+  concurrencyMode: 0,
+  activeConcurrency: 1,
+  concurrencyLocked: false,
+  inFlightCount: 0,
   modelProgress: 0,
   modelStatusText: '',
   currentPath: '',
@@ -150,10 +165,26 @@ let stopRequested = false
 const paused = () => stopRequested
 let loopRunning = false
 let persistTimer: ReturnType<typeof setTimeout> | null = null
-let totalElapsedMs = 0
+let inferQueue: Promise<void> = Promise.resolve()
+
+/** Serialize only the ONNX forward pass so WebGPU/WASM never collide while fetch/decode run in parallel. */
+function withInferLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = inferQueue.then(fn, fn)
+  inferQueue = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return next
+}
 
 function trackSignature(track: LibraryTrack): string {
   return `${track.durationMs ?? 0}:${track.addedAt ?? 0}`
+}
+
+function parseWindowCount(val: unknown): ClapWindowCount | null {
+  return typeof val === 'number' && CLAP_WINDOW_COUNTS.includes(val as ClapWindowCount)
+    ? (val as ClapWindowCount)
+    : null
 }
 
 export const activeProfile = computed<ClapProfile>(() => ({
@@ -298,7 +329,7 @@ export async function hydrateClapIndex(): Promise<void> {
           profile: {
             model: parsedProfile.model || CLAP_MODEL_ID,
             dtype: parsedProfile.dtype === 'fp32' ? 'fp32' : 'q8',
-            windows: parsedProfile.windows === 1 ? 1 : 3,
+            windows: parseWindowCount(parsedProfile.windows) ?? DEFAULT_CLAP_PROFILE.windows,
           },
           entries,
           failed,
@@ -384,14 +415,14 @@ export async function selectClapProfile(next: Partial<Pick<ClapProfile, 'model' 
   if (isClapBusy.value) return
   if (typeof next.model === 'string' && next.model) clapState.modelId = next.model
   if (next.dtype === 'q8' || next.dtype === 'fp32') clapState.dtype = next.dtype
-  if (next.windows === 1 || next.windows === 3) clapState.windowsPerTrack = next.windows
+  const validWin = parseWindowCount(next.windows)
+  if (validWin) clapState.windowsPerTrack = validWin
   clapState.sessionProcessed = 0
   clapState.avgSecondsPerTrack = 0
   clapState.lastError = ''
   if (clapState.status === 'done' || clapState.status === 'paused' || clapState.status === 'error') {
     clapState.status = 'idle'
   }
-  totalElapsedMs = 0
   await schedulePersist(true)
 }
 
@@ -498,12 +529,8 @@ async function decodeTrackWindows(path: string, maxWindows: ClapWindowCount): Pr
   }
 
   const durationSec = decoded.duration
-  let windows = planClapWindows(durationSec)
+  const windows = planClapWindows(durationSec, CLAP_WINDOW_SEC, maxWindows)
   if (!windows.length) throw new Error('Track has zero duration')
-  if (maxWindows === 1 && windows.length > 1) {
-    const mid = Math.floor(windows.length / 2)
-    windows = windows.slice(mid, mid + 1)
-  }
 
   const channels = decoded.numberOfChannels
   const srcRate = decoded.sampleRate
@@ -553,13 +580,18 @@ async function computeTrackEmbedding(path: string, profile: ClapProfile): Promis
   const windowVecs: Float32Array[] = []
 
   for (const pcm of windows) {
+    if (paused()) throw new Error('Paused')
     const inputs = await processorRef(pcm)
-    const output = await modelRef(inputs)
-    const raw = output.audio_embeds?.data ?? output.pooler_output?.data
-    if (!raw || raw.length < 32) {
-      throw new Error(`Unexpected CLAP output size: ${raw?.length ?? 0}`)
-    }
-    windowVecs.push(l2Normalize(raw))
+    const vec = await withInferLock(async () => {
+      if (!modelRef) throw new Error('CLAP model is not loaded')
+      const output = await modelRef(inputs)
+      const raw = output.audio_embeds?.data ?? output.pooler_output?.data
+      if (!raw || raw.length < 32) {
+        throw new Error(`Unexpected CLAP output size: ${raw?.length ?? 0}`)
+      }
+      return l2Normalize(raw)
+    })
+    windowVecs.push(vec)
   }
 
   const mean = meanCentroid(windowVecs)
@@ -590,35 +622,60 @@ export async function startClapIndexing(): Promise<void> {
     }
 
     clapState.status = 'indexing'
-    while (!paused()) {
+    const runStartMs = performance.now()
+    const runProcessedStart = clapState.sessionProcessed
+    const isAuto = clapState.concurrencyMode === 0
+    const tuner = new AdaptiveConcurrencyController(
+      isAuto ? CLAP_MAX_AUTO_CONCURRENCY : clapState.concurrencyMode,
+      runStartMs,
+    )
+    if (!isAuto) {
+      tuner.current = clapState.concurrencyMode
+      tuner.best = clapState.concurrencyMode
+      tuner.locked = true
+    }
+    clapState.activeConcurrency = tuner.current
+    clapState.concurrencyLocked = tuner.locked
+
+    const inFlightPaths = new Set<string>()
+    const inFlightTasks = new Set<Promise<void>>()
+
+    const syncConcurrencyDisplay = () => {
+      const mode = clapState.concurrencyMode
+      if (mode === 0) {
+        clapState.activeConcurrency = tuner.current
+        clapState.concurrencyLocked = tuner.locked
+      } else {
+        clapState.activeConcurrency = mode
+        clapState.concurrencyLocked = true
+      }
+      clapState.inFlightCount = inFlightPaths.size
+    }
+
+    const pickNextTrack = (): LibraryTrack | undefined => {
       const bucket = ensureBucket(runProfile)
-      const next = playableMusicTracks.value.find((t) => {
+      return playableMusicTracks.value.find((t) => {
         const p = t.path
-        if (!p) return false
+        if (!p || inFlightPaths.has(p)) return false
         const existing = bucket.entries.get(p)
         if (existing && existing.sig === trackSignature(t)) return false
         if (bucket.failed.has(p)) return false
         return true
       })
+    }
 
-      if (!next?.path) {
-        clapState.currentPath = ''
-        clapState.currentTitle = ''
-        clapState.status = 'done'
-        break
-      }
-
-      const path = next.path
+    const processOne = async (track: LibraryTrack): Promise<void> => {
+      const path = track.path
+      if (!path) return
       clapState.currentPath = path
-      clapState.currentTitle = [next.artist, next.title].filter(Boolean).join(' — ') || next.title
+      clapState.currentTitle = [track.artist, track.title].filter(Boolean).join(' — ') || track.title
 
-      const t0 = performance.now()
       try {
         const vector = await computeTrackEmbedding(path, runProfile)
-        if (paused()) break
+        if (paused()) return
         const current = ensureBucket(runProfile)
         const updatedEntries = new Map(current.entries)
-        updatedEntries.set(path, { sig: trackSignature(next), vector, at: Date.now() })
+        updatedEntries.set(path, { sig: trackSignature(track), vector, at: Date.now() })
         setBucket(runProfile, {
           profile: current.profile,
           entries: updatedEntries,
@@ -626,15 +683,21 @@ export async function startClapIndexing(): Promise<void> {
           updatedAt: Date.now(),
         })
 
-        const dt = performance.now() - t0
-        totalElapsedMs += dt
+        const now = performance.now()
         clapState.sessionProcessed++
-        clapState.avgSecondsPerTrack = Number((totalElapsedMs / clapState.sessionProcessed / 1000).toFixed(1))
+        const doneThisRun = clapState.sessionProcessed - runProcessedStart
+        if (doneThisRun > 0) {
+          clapState.avgSecondsPerTrack = Number(((now - runStartMs) / doneThisRun / 1000).toFixed(1))
+        }
+        if (clapState.concurrencyMode === 0) {
+          tuner.recordSuccess(now)
+          syncConcurrencyDisplay()
+        }
         void schedulePersist(false)
       } catch (err) {
-        if (paused()) break
+        if (paused()) return
         const msg = err instanceof Error ? err.message : String(err)
-        clapState.lastError = `${next.title}: ${msg}`
+        clapState.lastError = `${track.title}: ${msg}`
         const current = ensureBucket(runProfile)
         const updatedFailed = new Set(current.failed)
         updatedFailed.add(path)
@@ -644,13 +707,54 @@ export async function startClapIndexing(): Promise<void> {
           failed: updatedFailed,
           updatedAt: Date.now(),
         })
+        if (clapState.concurrencyMode === 0) {
+          tuner.recordError(performance.now())
+          syncConcurrencyDisplay()
+        }
         void schedulePersist(false)
+      } finally {
+        inFlightPaths.delete(path)
+        syncConcurrencyDisplay()
+      }
+    }
+
+    while (!paused()) {
+      const target = clapState.concurrencyMode === 0 ? tuner.current : clapState.concurrencyMode
+      let launched = false
+      while (!paused() && inFlightTasks.size < target) {
+        const next = pickNextTrack()
+        if (!next?.path) break
+        const path = next.path
+        inFlightPaths.add(path)
+        syncConcurrencyDisplay()
+        const task = processOne(next).finally(() => {
+          inFlightTasks.delete(task)
+        })
+        inFlightTasks.add(task)
+        launched = true
+        if (clapState.pacingMs > 0 && inFlightTasks.size < target) {
+          await sleep(Math.min(clapState.pacingMs, 250))
+        }
       }
 
-      if (paused()) break
-      if (clapState.pacingMs > 0) {
+      if (inFlightTasks.size === 0) {
+        if (!launched) {
+          clapState.currentPath = ''
+          clapState.currentTitle = ''
+          clapState.status = 'done'
+          break
+        }
+        continue
+      }
+
+      await Promise.race(inFlightTasks)
+      if (!paused() && clapState.pacingMs > 0 && inFlightTasks.size === 0) {
         await sleep(clapState.pacingMs)
       }
+    }
+
+    if (inFlightTasks.size > 0) {
+      await Promise.allSettled(inFlightTasks)
     }
 
     if (paused()) {
@@ -661,6 +765,7 @@ export async function startClapIndexing(): Promise<void> {
     clapState.lastError = err instanceof Error ? err.message : String(err)
   } finally {
     loopRunning = false
+    clapState.inFlightCount = 0
     clapState.currentPath = ''
     clapState.currentTitle = ''
     await schedulePersist(true)
@@ -700,7 +805,6 @@ export async function clearClapIndex(): Promise<void> {
   clapState.avgSecondsPerTrack = 0
   clapState.lastError = ''
   clapState.status = 'idle'
-  totalElapsedMs = 0
   await schedulePersist(true)
 }
 
@@ -792,10 +896,7 @@ export async function importClapIndexJson(text: string): Promise<number> {
       parsed.profile?.dtype === 'fp32' || parsed.profile?.dtype === 'q8'
         ? parsed.profile.dtype
         : (fromKey?.dtype ?? DEFAULT_CLAP_PROFILE.dtype),
-    windows:
-      parsed.profile?.windows === 1 || parsed.profile?.windows === 3
-        ? parsed.profile.windows
-        : (fromKey?.windows ?? DEFAULT_CLAP_PROFILE.windows),
+    windows: parseWindowCount(parsed.profile?.windows) ?? fromKey?.windows ?? DEFAULT_CLAP_PROFILE.windows,
   }
 
   const bucket = ensureBucket(profile)

@@ -1,9 +1,51 @@
 // Route requests from the paired tab, including native audio, artwork and lazy imports.
-self.addEventListener('install', () => self.skipWaiting())
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
+// Vite embeds only the static UI. Never cache API responses or card files.
+const shell = null
+const prefix = 'disc-usb-shell-'
+const cacheName = prefix + shell?.version
+async function install() {
+  if (shell) {
+    const cache = await caches.open(cacheName)
+    await cache.addAll(shell.files.map((path) => new Request(path, { cache: 'reload' })))
+  }
+  await self.skipWaiting()
+}
+self.addEventListener('install', (event) => event.waitUntil(install()))
+async function activate() {
+  if (shell) {
+    for (const name of await caches.keys()) {
+      if (name.startsWith(prefix) && name !== cacheName) await caches.delete(name)
+    }
+  }
+  await self.clients.claim()
+}
+self.addEventListener('activate', (event) => event.waitUntil(activate()))
+
+async function staticResponse(request, path) {
+  // Prefer a fresh entry point online, but bound the wait for a sleeping radio.
+  if (request.mode === 'navigate') {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 2000)
+    try {
+      const response = await fetch(request, { signal: controller.signal })
+      if (response.status < 500) return response
+    } catch {
+      /* offline */
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+  const cached = await caches.match(path, { cacheName })
+  return cached || fetch(request)
+}
 self.addEventListener('fetch', (event) => {
   const request = event.request
   const url = new URL(request.url)
+  const path = url.pathname === '/' ? '/index.html' : url.pathname
+  if (shell && url.origin === self.location.origin && request.method === 'GET' && shell.files.includes(path)) {
+    event.respondWith(staticResponse(request, path))
+    return
+  }
   if (
     url.origin !== self.location.origin ||
     !event.clientId ||

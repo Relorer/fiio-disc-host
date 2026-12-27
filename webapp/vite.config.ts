@@ -1,6 +1,9 @@
 import { defineConfig, loadEnv, type ProxyOptions } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 
 // Development talks to a real gateway (the emulator or a player) through the
 // dev server, so the page stays same-origin. The gateway admits only its own
@@ -29,7 +32,31 @@ export default defineConfig(({ mode }) => {
   const gateway = loadEnv(mode, process.cwd(), 'DISC_').DISC_GATEWAY
   return {
     base: './',
-    plugins: [vue(), tailwindcss()],
+    plugins: [
+      vue(),
+      tailwindcss(),
+      {
+        name: 'usb-offline-shell',
+        writeBundle(options, bundle) {
+          const dir = options.dir
+          if (!dir) throw Error('Missing USB bundle directory')
+          const worker = join(dir, 'usb-worker.js')
+          const files = [
+            'index.html',
+            'theme.js',
+            'favicon.svg',
+            ...Object.keys(bundle).filter((name) => name.startsWith('assets/')),
+          ]
+          const hash = createHash('sha256')
+          for (const file of files) hash.update(file).update(readFileSync(join(dir, file)))
+          const shell = { version: hash.digest('hex'), files: files.map((name) => '/' + name) }
+          writeFileSync(
+            worker,
+            readFileSync(worker, 'utf8').replace('const shell = null', 'const shell = ' + JSON.stringify(shell)),
+          )
+        },
+      },
+    ],
     build: {
       target: 'es2022',
       assetsInlineLimit: 0,

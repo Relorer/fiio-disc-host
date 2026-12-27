@@ -1,5 +1,13 @@
 # Gateway integration
 
+On the HTTPS Host, the production USB worker installs a versioned cache of
+the HTML and bundled assets before the first USB heartbeat. A normal reload
+can then start without Wi-Fi. Only the paired tab keeps the current device
+serial and token in session storage. A network failure permits reusing them
+for USB authentication, while an HTTP rejection or unplug clears them.
+API responses and media stay outside the shell cache. After restarting the
+Host or closing the tab, reconnect over Wi-Fi to obtain a session again.
+
 The app talks only to the DISC service gateway that served it (same origin,
 no CORS). Disc Host also serves the app over optional HTTPS. After detecting the Host marker, the page reads `GET /api/usb` for availability and device serial. Only the authenticated HTTPS origin receives the USB session token. The public DER certificate is available at `GET /api/usb/certificate.cer` while enabled. The authoritative contract lives in
 [snowsky-disc-server](https://github.com/eudj1n/snowsky-disc-server):

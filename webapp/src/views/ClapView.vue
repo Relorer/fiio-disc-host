@@ -80,6 +80,16 @@ const etaText = computed(() => {
 
 const maxClusters = computed(() => Math.max(2, Math.min(16, clapStats.value.indexed)))
 
+const concurrencyBadge = computed(() => {
+  if (clapState.concurrencyMode === 0) {
+    if (!isClapBusy.value && clapState.activeConcurrency === 1 && !clapState.concurrencyLocked) return 'Auto'
+    return clapState.concurrencyLocked
+      ? `Auto: ${clapState.activeConcurrency}× (best)`
+      : `Auto: probing ${clapState.activeConcurrency}×`
+  }
+  return `Parallel: ${clapState.concurrencyMode}×`
+})
+
 function toggleRun(): void {
   if (isClapBusy.value) {
     pauseClapIndexing()
@@ -242,6 +252,12 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
           >
             {{ clapState.backend }}
           </span>
+          <span
+            class="inline-flex items-center rounded-full border border-line bg-soft px-10 py-3 text-caption text-secondary tabular-nums"
+          >
+            {{ concurrencyBadge }}
+            <template v-if="clapState.inFlightCount > 0"> · {{ clapState.inFlightCount }} active</template>
+          </span>
         </div>
 
         <p class="mt-12 mb-0 text-body text-secondary">
@@ -377,8 +393,24 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
             class="rounded-8 border border-line bg-soft px-8 py-4 text-footnote text-ink"
             @change="onWindowsChange"
           >
-            <option :value="3">3 × 10s (start/mid/end)</option>
             <option :value="1">1 × 10s (middle, fast)</option>
+            <option :value="3">3 × 10s (start/mid/end)</option>
+            <option :value="5">5 × 10s (even, 50s)</option>
+            <option :value="9">9 × 10s (3×30s musik)</option>
+          </select>
+        </label>
+        <label class="inline-flex items-center gap-6">
+          <span>Parallel:</span>
+          <select
+            v-model.number="clapState.concurrencyMode"
+            class="rounded-8 border border-line bg-soft px-8 py-4 text-footnote text-ink"
+          >
+            <option :value="0">Auto (adaptive)</option>
+            <option :value="1">1×</option>
+            <option :value="2">2×</option>
+            <option :value="3">3×</option>
+            <option :value="4">4×</option>
+            <option :value="6">6×</option>
           </select>
         </label>
         <label class="inline-flex items-center gap-6">

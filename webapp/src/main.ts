@@ -4,6 +4,7 @@ import { registerCardMode } from './cardmode/register'
 import { followScriptLanguages } from './lib/scriptLanguages'
 import { keepEarlyAddress, MEDIA_SERVER_ROUTES, router } from './router'
 import { cardTransport } from './gateway/address'
+import { resumeUSB } from './stores/usb'
 import './styles/main.css'
 
 keepEarlyAddress()
@@ -19,8 +20,10 @@ router.beforeEach((to) => {
 // Card mode must be installed before App's boot probes /api/health: the page
 // itself answers the gateway API from the TF card (no Service Worker, which
 // plain HTTP on the LAN cannot register).
-void registerCardMode().finally(() => {
-  createApp(App).use(router).mount('#app')
-  // Japanese and Korean names get their language, dialogs included (docs/typography.md).
-  followScriptLanguages(document.body)
-})
+void registerCardMode()
+  .then(resumeUSB)
+  .finally(() => {
+    createApp(App).use(router).mount('#app')
+    // Japanese and Korean names get their language, dialogs included (docs/typography.md).
+    followScriptLanguages(document.body)
+  })
