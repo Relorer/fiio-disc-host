@@ -31,7 +31,7 @@ import {
 } from '../stores/browser'
 import { activeProfileLabel, clapStats, createWaveScorer, hydrateClapIndex } from '../stores/clap'
 import { coverFor } from '../stores/enrichment'
-import { dislikedSet, isLiked, likedSet, toggleDislike, toggleLike } from '../stores/hostState'
+import { dislikedSet, hostState, isLiked, likedSet, toggleDislike, toggleLike } from '../stores/hostState'
 import { tracks } from '../stores/library'
 import { openTrackMenu } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
@@ -87,13 +87,26 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
   const score = waveScore.value
   const seedPath = seedTrack?.path ?? null
   const liked = likedSet.value
+  const statsByPath = hostState.listeningStats?.byPath
+  const nowMs = Date.now()
+  const HOUR_MS = 3_600_000
 
   // Only the best twelve participate in the draw. Avoid sorting the whole card.
   const top: { track: LibraryTrack; weight: number }[] = []
   for (const track of pool) {
     let weight = 10
     const path = track.path ?? ''
-    if (recentSet.has(path)) weight *= 0.08
+    if (recentSet.has(path)) {
+      weight *= 0.08
+    } else if (path && statsByPath) {
+      const lastPlayedAt = statsByPath[path]?.lastPlayedAt ?? 0
+      if (lastPlayedAt > 0) {
+        const ageMs = nowMs - lastPlayedAt
+        if (ageMs < 6 * HOUR_MS) weight *= 0.05
+        else if (ageMs < 24 * HOUR_MS) weight *= 0.15
+        else if (ageMs < 72 * HOUR_MS) weight *= 0.45
+      }
+    }
     const artist = (track.artist ?? '').trim().toLowerCase()
     const album = (track.album ?? '').trim().toLowerCase()
     const genre = (track.genre ?? '').trim().toLowerCase()

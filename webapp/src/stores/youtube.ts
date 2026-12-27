@@ -17,7 +17,7 @@ import {
   type InvidiousQualityMode,
   type InvidiousSearchItem,
 } from '../lib/invidious'
-import { hostState, normalizeFolder, uploadFilesToCard } from './hostState'
+import { hostState, normalizeFolder, saveCoverSidecar, uploadFilesToCard } from './hostState'
 
 export type YouTubeJobStatus =
   | 'queued'
@@ -232,17 +232,21 @@ export function retryFailedYouTubeJobs(): number {
   return count
 }
 
-async function tryUploadSidecarCover(folder: string, thumbnailUrl: string): Promise<void> {
-  if (!thumbnailUrl || savedCoverFolders.has(folder)) return
+async function tryUploadTrackCover(trackPath: string, folder: string, thumbnailUrl: string, saveFolderCover: boolean): Promise<void> {
+  if (!thumbnailUrl) return
   try {
     const res = await fetch(thumbnailUrl)
     if (!res.ok) return
     const blob = await res.blob()
     if (!blob.size || !blob.type.startsWith('image/')) return
-    const ext = blob.type.includes('png') ? 'png' : 'jpg'
-    const file = new File([blob], `cover.${ext}`, { type: blob.type })
-    await uploadFilesToCard(folder, [{ relPath: `cover.${ext}`, file }])
-    savedCoverFolders.add(folder)
+    // Always save per-track sidecar cover (<track>.jpg/.png) so single YouTube tracks get their own art.
+    await saveCoverSidecar(trackPath, blob, true)
+    if (saveFolderCover && !savedCoverFolders.has(folder)) {
+      const ext = blob.type.includes('png') ? 'png' : 'jpg'
+      const file = new File([blob], `cover.${ext}`, { type: blob.type })
+      await uploadFilesToCard(folder, [{ relPath: `cover.${ext}`, file }])
+      savedCoverFolders.add(folder)
+    }
   } catch {
     // Non-fatal: cover download failure must never fail the audio import.
   }
@@ -346,9 +350,10 @@ async function processJobOnce(job: YouTubeDownloadJob, signal: AbortSignal): Pro
   job.uploadPercent = 100
   job.status = 'done'
 
-  // Save thumbnail sidecar into playlist folders (avoid overwriting single shared YouTube/cover.jpg).
-  if (job.targetFolder !== buildTargetFolder() && (details.thumbnailUrl || job.thumbnailUrl)) {
-    void tryUploadSidecarCover(job.targetFolder, details.thumbnailUrl || job.thumbnailUrl)
+  const thumbUrl = details.thumbnailUrl || job.thumbnailUrl
+  if (thumbUrl) {
+    const isPlaylistFolder = job.targetFolder !== buildTargetFolder()
+    await tryUploadTrackCover(job.savedPath, job.targetFolder, thumbUrl, isPlaylistFolder)
   }
 }
 

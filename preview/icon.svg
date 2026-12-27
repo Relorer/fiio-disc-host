@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="40.19244 23.3095 583.694 583.538" width="160" height="160" preserveAspectRatio="none">
+  <defs>
+    <rect id="rearTile" x="139.32969" y="83.6834" width="439.71484" height="439.375" rx="36.33594"/>
+    <linearGradient id="gMain" gradientUnits="userSpaceOnUse" x1="138.025" y1="74.48906" x2="140.04063" y2="504.0125">
+      <stop offset="0" stop-color="#FF5F52"/>
+      <stop offset="0.13141" stop-color="#E8302A"/>
+      <stop offset="1" stop-color="#BC1220"/>
+    </linearGradient>
+
+    <filter id="rearRimLight" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
+      <feComponentTransfer in="SourceAlpha" result="outside">
+        <feFuncA type="table" tableValues="1 0"/>
+      </feComponentTransfer>
+      <feGaussianBlur in="outside" stdDeviation="19" result="softOutside"/>
+      <feComposite in="softOutside" in2="SourceAlpha" operator="in" result="rim"/>
+      <feComponentTransfer in="rim" result="brightRim">
+        <feFuncA type="linear" slope="2.24805"/>
+      </feComponentTransfer>
+      <feFlood flood-color="#FF8572" result="light"/>
+      <feComposite in="light" in2="brightRim" operator="in"/>
+    </filter>
+
+    <filter id="frontRimLight" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
+      <feComponentTransfer in="SourceAlpha" result="outside">
+        <feFuncA type="table" tableValues="1 0"/>
+      </feComponentTransfer>
+      <feGaussianBlur in="outside" stdDeviation="10.25" result="softOutside"/>
+      <feComposite in="softOutside" in2="SourceAlpha" operator="in" result="rim"/>
+      <feComponentTransfer in="rim" result="brightRim">
+        <feFuncA type="linear" slope="2.75625"/>
+      </feComponentTransfer>
+      <feFlood flood-color="#E77B72" result="light"/>
+      <feComposite in="light" in2="brightRim" operator="in"/>
+    </filter>
+
+    <filter id="rearEdge">
+      <feGaussianBlur stdDeviation="2.25"/>
+    </filter>
+    <filter id="fBlur" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="11.625"/>
+    </filter>
+    <filter id="fShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="21"/>
+    </filter>
+    <filter id="fEdge" x="-5%" y="-5%" width="110%" height="110%">
+      <feGaussianBlur stdDeviation="1.6"/>
+    </filter>
+
+    <linearGradient id="rimDirRear" gradientUnits="userSpaceOnUse" x1="579.4" y1="83.7" x2="138.4" y2="521.7">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.88906"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.5125"/>
+    </linearGradient>
+    <mask id="rimMaskRear" maskUnits="userSpaceOnUse" x="40" y="-20" width="640" height="650">
+      <rect x="40" y="-20" width="640" height="650" fill="url(#rimDirRear)"/>
+    </mask>
+    <linearGradient id="rimDirFront" gradientUnits="userSpaceOnUse" x1="484" y1="162" x2="44" y2="602">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.21898" stop-color="#FFFFFF" stop-opacity="0.8016"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.00754"/>
+    </linearGradient>
+    <mask id="rimMaskFront" maskUnits="userSpaceOnUse" x="-50" y="70" width="630" height="630">
+      <rect x="-50" y="70" width="630" height="630" fill="url(#rimDirFront)"/>
+    </mask>
+
+    <rect id="frontTile" x="44.06445" y="161.68476" width="439.92813" height="440.74805" rx="36.05"/>
+    <clipPath id="frontClip">
+      <use href="#frontTile"/>
+    </clipPath>
+  </defs>
+
+  <g id="scene">
+    <g transform="rotate(14.9875 362.10667 301.80895)" filter="url(#rearEdge)">
+      <use href="#rearTile" fill="url(#gMain)"/>
+      <use href="#rearTile" filter="url(#rearRimLight)" mask="url(#rimMaskRear)"/>
+    </g>
+  </g>
+
+  <use href="#frontTile" transform="translate(-1.33604 1.4416)"
+       fill="#000000" opacity="0.23" filter="url(#fShadow)"/>
+
+  <g filter="url(#fEdge)">
+    <g clip-path="url(#frontClip)">
+      <use href="#scene" filter="url(#fBlur)"/>
+      <use href="#frontTile" fill="#FF5F52" opacity="0.505"/>
+      <use href="#frontTile" filter="url(#frontRimLight)" opacity="0.315" mask="url(#rimMaskFront)"/>
+    </g>
+  </g>
+
+  <g fill="none" stroke="#FFF6F4" stroke-width="24">
+    <circle cx="264" cy="382" r="118"/>
+    <circle cx="264" cy="382" r="42"/>
+  </g>
+</svg>

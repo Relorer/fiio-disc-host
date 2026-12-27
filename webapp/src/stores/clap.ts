@@ -218,10 +218,13 @@ function ensureAutoIndexWatcher(): void {
   if (autoIndexWatcherReady) return
   autoIndexWatcherReady = true
   watch(
-    () => playableMusicTracks.value.length,
-    () => {
-      scheduleAutoIndexCheck(2000)
+    () => [playableMusicTracks.value.length, clapStats.value.remaining, clapState.autoIndexNew] as const,
+    ([total, remaining, enabled]) => {
+      if (enabled && total > 0 && remaining > 0) {
+        scheduleAutoIndexCheck(1500)
+      }
     },
+    { immediate: true },
   )
 }
 

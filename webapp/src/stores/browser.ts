@@ -505,7 +505,9 @@ function element(): HTMLAudioElement {
 /** Whether this browser can play the row: by its file's name, and not failed here already. */
 function playable(index: number): boolean {
   const path = state.queue[index]?.path ?? null
-  return !failed.has(index) && playableIn(path, (type) => element().canPlayType(type))
+  if (!path || failed.has(index)) return false
+  if (/^https?:\/\//i.test(path)) return true
+  return playableIn(path, (type) => element().canPlayType(type))
 }
 
 /** Optional infinite-stream provider used by My Wave to top up the queue ahead. */
@@ -680,6 +682,8 @@ function wakeGraph(): void {
 
 /** Whether this browser can play a file, by its name (the switch refuses what it cannot). */
 export function browserCanPlay(path: string | null): boolean {
+  if (!path) return false
+  if (/^https?:\/\//i.test(path)) return true
   return playableIn(path, (type) => element().canPlayType(type))
 }
 

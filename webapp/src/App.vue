@@ -32,6 +32,7 @@ import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/h
 import { startStatsTracker } from './stores/stats'
 import { autoResumeInterruptedUploads } from './stores/uploads'
 import { hydrateClapIndex, isClapAutoIndexEnabled } from './stores/clap'
+import { startDurationIndex } from './stores/durations'
 import { loadArtistPictures } from './stores/artistPictures'
 import { loadCollection, loadLibraryFacts, loadSavedCollection } from './stores/library'
 import { output, setSide } from './stores/output'
@@ -116,6 +117,7 @@ onMounted(async () => {
   startStatsTracker()
   void autoResumeInterruptedUploads()
   if (isClapAutoIndexEnabled()) void hydrateClapIndex()
+  void startDurationIndex()
   void loadEnrichment()
   void loadArtistPictures()
   // Stale-while-revalidate: show saved collection immediately before network probe finishes.

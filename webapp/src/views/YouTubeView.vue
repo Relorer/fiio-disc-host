@@ -221,10 +221,10 @@ function jobStatusText(job: YouTubeDownloadJob): string {
           v-model="query"
           type="text"
           placeholder="Search music or paste YouTube link / playlist…"
-          class="w-full rounded-10 border border-line bg-raised py-10 pr-14 pl-38 text-body text-ink outline-offset-2 focus:border-secondary"
+          class="w-full rounded-10 border border-line bg-raised py-10 pr-14 pl-38 text-body text-ink focus:border-line focus:outline-none focus:ring-1 focus:ring-line"
         />
       </div>
-      <UiPillButton type="submit" :disabled="searching || !query.trim()">
+      <UiPillButton type="submit" class="w-116 justify-center" :disabled="searching || !query.trim()">
         {{ searching ? 'Searching…' : 'Search' }}
       </UiPillButton>
     </form>

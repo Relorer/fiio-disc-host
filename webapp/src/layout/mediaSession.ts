@@ -22,7 +22,6 @@ import {
 } from '../stores/browser'
 import { coverFor } from '../stores/enrichment'
 import { inBrowser, nowPlaying } from '../stores/output'
-import { openMiniPlayer } from './miniPlayer'
 
 /** The one action name the DOM types do not know yet. */
 type SessionAction = MediaSessionAction | 'enterpictureinpicture'
@@ -97,7 +96,6 @@ export function bindMediaSession(session: MediaSession): void {
       'seekto',
       (details) => inBrowser.value && typeof details.seekTime === 'number' && seekInBrowser(details.seekTime * 1000),
     ],
-    ['enterpictureinpicture', () => void openMiniPlayer()],
   ]
   for (const [action, handler] of handlers) {
     try {

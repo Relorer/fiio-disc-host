@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="preview/icon.png" alt="Host icon" width="88" />
+<img src="preview/icon.svg" alt="Host icon" width="96" />
 
 # Host
 
-**HTTP + mDNS media server & full-featured web player for the FiiO Snowsky Disc**
+**Turn your FiiO Snowsky Disc into a sleek wireless media server & web player**
 
 [![Release](https://img.shields.io/github/v/release/Relorer/fiio-disc-host?style=flat-square&color=e8302a)](https://github.com/Relorer/fiio-disc-host/releases)
 [![Firmware](https://img.shields.io/badge/FiiO%20Disc-fw%202.73-222222?style=flat-square)](#install)
@@ -18,7 +18,7 @@
 
 </div>
 
-Launch **Host** on your **FiiO Snowsky Disc** (firmware 2.73) and scan the QR code on the round screen. Any phone, tablet, or computer on the same Wi-Fi opens the bundled **Disc Player web UI** — browse, stream, upload, manage files, and listen to music, podcasts, movies, and series right in the browser while the Disc stays a cool, low-power media server.
+Open **Host** on your **FiiO Snowsky Disc** (firmware 2.73) and scan the QR code. Any phone, tablet, or computer on the same Wi-Fi instantly opens the **Disc Player web UI** — stream, organize, upload, and discover your music, podcasts, videos, and photos while the Disc stays cool and low-power.
 
 ---
 
@@ -60,7 +60,9 @@ Launch **Host** on your **FiiO Snowsky Disc** (firmware 2.73) and scan the QR co
 
 ### Media & web player
 - **Music library** — albums, artists, genres, tracks, instant search (`Ctrl+K`), playlists, equalizer / AutoEQ, format & quality badge in the player bar, and persistent browser playback state across reloads.
-- **My Wave** — infinite smart radio with aurora hero card and upcoming queue; boosts likes, avoids repeats, and automatically excludes podcasts and disliked tracks.
+- **My Wave & CLAP audio indexing** — smart infinite radio powered by optional client-side CLAP embeddings (with background auto-indexing for new tracks), boosts likes, avoids recently played tracks across sessions, and excludes podcasts and dislikes.
+- **Optional YouTube (Invidious)** — hidden until configured in **Settings → Media & folders**. Add one or more mirrors (including local instances), search tracks & playlists, preview in the bottom player, open originals on YouTube, and download in highest quality with automatic browser-side conversion, per-track cover art, cancel, pacing, and retry backoff.
+- **Instant track durations** — background metadata duration index cached in IndexedDB so every track displays its length immediately.
 - **Podcasts hub** — full 4-tab view (**Library**, **Subscriptions**, **Search & RSS**, **Downloads**):
   - auto-detects and syncs subscriptions from [fiio-disc-podcasts](https://github.com/Relorer/fiio-disc-podcasts) binary library on startup;
   - serialized FIFO download queue (1 active download at a time), embedded cover art (no loose `folder.jpg`), cross-folder deduplication, and automatic re-index after download;
@@ -131,3 +133,4 @@ Development, build and test instructions live in [GUIDE.md](GUIDE.md).
 
 - Web player UI based on [eudj1n/snowsky-disc-player](https://github.com/eudj1n/snowsky-disc-player)
 - Podcast integration inspired by [AntennaPod](https://github.com/AntennaPod/AntennaPod)
+- CLAP audio clustering & similarity ideas from [torwin-job/musik](https://github.com/torwin-job/musik)
