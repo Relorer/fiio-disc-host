@@ -17,6 +17,7 @@
 
 void ui_add_back_arrow(lv_obj_t *screen);
 
+void ui_open_usb(void);
 void ui_key(int delta); /* -1 / +1 navigate, 0 confirms */
 void ui_create(void);
 void ui_destroy(void);

@@ -150,6 +150,7 @@ EXPORT const void *preview_step(unsigned ms)
     return pixels;
 }
 
+EXPORT void preview_open_usb(void) { ui_open_usb(); }
 EXPORT void preview_key(int delta) { ui_key(delta); }
 EXPORT int preview_mode(void) { return servers_get_mode(); }
 

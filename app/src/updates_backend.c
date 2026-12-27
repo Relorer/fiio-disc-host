@@ -760,7 +760,7 @@ static bool list_releases(void)
     last_check_error = NULL;
     char url[256];
     snprintf(url, sizeof(url),
-             "https://api.github.com/repos/%s/releases?per_page=5", repo_name());
+             "https://api.github.com/repos/%s/releases?per_page=2", repo_name());
     sink_t sink = {0};
     bool ok = curl_fetch(url, &sink, NULL, 0, NULL);
     if (!ok || !sink.used) {

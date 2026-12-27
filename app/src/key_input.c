@@ -54,9 +54,9 @@ void key_input_poll(void)
             continue;
         }
         if (code == 251 || key == DISC_HW_KEY_VOLUME_UP)
-            ui_key(1);
-        else if (code == 252 || key == DISC_HW_KEY_VOLUME_DOWN)
             ui_key(-1);
+        else if (code == 252 || key == DISC_HW_KEY_VOLUME_DOWN)
+            ui_key(1);
         else if (code == 250 || key == DISC_HW_KEY_PLAY)
             ui_key(0);
         else

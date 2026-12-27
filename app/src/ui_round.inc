@@ -4,11 +4,14 @@ enum round_action {
     SETTINGS,
     EXIT_APP,
     NETWORK,
+    USB_MODE,
     CLIENTS,
     MODES,
     MENU,
     STATS,
     ZOOM,
+    CRED_ZOOM,
+    ADDR_ZOOM,
     MASK_PIN,
     PREVIOUS,
     NEXT,
@@ -17,7 +20,7 @@ enum round_action {
     RESTART
 };
 static int panel_kind, selection, client_page;
-static lv_obj_t *rate_value, *volume_text, *progress_arc, *history_bars[31];
+static lv_obj_t *rate_value, *rate_unit, *volume_text, *progress_arc, *history_bars[31];
 static double samples[31];
 static char panel_ip[48];
 static char zoom_url[sizeof(qr_http_url)];
@@ -97,13 +100,16 @@ static void sectors_draw(int count, int pos)
 static void round_home(void)
 {
     sectors_draw(SERVER_MODE_COUNT, servers_get_mode());
-    wifi_icon =
-        caption(pill(94, 55, 36, 40, 0, NETWORK), 0, 0, LV_SYMBOL_WIFI, ROUND_FONT(14), COL_ACCENT);
+    lv_obj_t *wifi_btn = pill(94, 55, 36, 40, 0, NETWORK);
+    lv_obj_set_style_bg_opa(wifi_btn, LV_OPA_TRANSP, LV_STATE_PRESSED);
+    wifi_icon = caption(wifi_btn, 0, 0, LV_SYMBOL_WIFI, ROUND_FONT(14), COL_ACCENT);
     caption(pill(129, 55, 32, 40, 0, PREVIOUS), 0, 0, LV_SYMBOL_LEFT, ROUND_FONT(14), COL_ACCENT);
     mode_pill_label = caption(pill(180, 55, 70, 40, 0, MODES), 0, 0, "", ROUND_FONT(20), COL_TEXT);
     caption(pill(231, 55, 32, 40, 0, NEXT), 0, 0, LV_SYMBOL_RIGHT, ROUND_FONT(14), COL_ACCENT);
     qr_plate = pill(180, 169, 190, 190, COL_CARD, ZOOM);
     lv_obj_set_style_radius(qr_plate, 23, 0);
+    lv_obj_set_style_bg_color(qr_plate, lv_color_hex(COL_CARD), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(qr_plate, LV_OPA_COVER, LV_STATE_PRESSED);
     shortcuts[0] = pill(49, 132, 46, 46, COL_CARD_HI, STATS);
     int heights[] = {9, 17, 13, 22};
     for (int i = 0; i < 4; i++)
@@ -127,15 +133,19 @@ static void round_home(void)
     lv_obj_add_flag(server_warning, LV_OBJ_FLAG_HIDDEN);
     wifi_row = pill(180, 280, 232, 32, 0, -1);
     lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_opa(wifi_row, LV_OPA_TRANSP, LV_STATE_PRESSED);
     lv_obj_add_event_cb(wifi_row, wifi_row_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(wifi_row, round_clicked, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)ADDR_ZOOM);
     wifi_text = caption(wifi_row, 0, 0, "", font_title, COL_TEXT);
     lv_obj_set_width(wifi_text, 228);
     lv_label_set_long_mode(wifi_text, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_anim_speed(wifi_text, 16, 0);
     lv_obj_set_style_text_align(wifi_text, LV_TEXT_ALIGN_CENTER, 0);
     pin_chip = pill(180, 316, 136, 40, COL_CARD_HI, MASK_PIN);
+    lv_obj_add_event_cb(pin_chip, round_clicked, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)CRED_ZOOM);
     pin_label = caption(pin_chip, 0, 0, "", font_title, COL_ACCENT);
     lv_obj_set_width(pin_label, 120);
-    lv_label_set_long_mode(pin_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_label_set_long_mode(pin_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(pin_label, LV_TEXT_ALIGN_CENTER, 0);
     speed_label = heading(280, "", ROUND_FONT(12), COL_ACCENT);
     lv_obj_add_flag(speed_label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
@@ -147,6 +157,12 @@ static void round_close(void)
 {
     if (!round_panel)
         return;
+    if (panel_kind == USB_MODE) {
+        lv_obj_clear_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_color(wifi_icon, lv_color_hex(COL_ACCENT), 0);
+    }
     lv_obj_add_flag(round_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_del_async(round_panel);
     round_panel = NULL;
@@ -175,7 +191,15 @@ static void render_speed(void)
     }
     char rate[32];
     format_rate(samples[30], rate, sizeof(rate));
-    lv_label_set_text(rate_value, rate);
+    char *sp = strchr(rate, ' ');
+    if (sp) {
+        *sp = '\0';
+        lv_label_set_text(rate_value, rate);
+        lv_label_set_text(rate_unit, sp + 1);
+    } else {
+        lv_label_set_text(rate_value, rate);
+        lv_label_set_text(rate_unit, "");
+    }
     transfer_client clients[TRANSFER_CLIENTS];
     int n = transfer_snapshot(clients);
     double total = 0, done = 0;
@@ -201,7 +225,7 @@ static void render_speed(void)
 
 static void panel_header(const char *text)
 {
-    caption(pill(78, 78, 40, 40, COL_CARD_HI, HOME), 0, 0, LV_SYMBOL_LEFT, ROUND_FONT(14),
+    caption(pill(78, 78, 34, 34, COL_CARD_HI, HOME), 0, 0, LV_SYMBOL_LEFT, ROUND_FONT(14),
             COL_ACCENT);
     lv_obj_t *label = heading(60, text, font_title, COL_TEXT);
     fit_label_font(label, text, font_title, font_body, 162);
@@ -211,6 +235,8 @@ static void round_open(int kind)
 {
     round_close();
     round_panel = pill(180, 180, 360, 360, kind == ZOOM ? COL_CARD : COL_BG, -1);
+    if (kind == USB_MODE)
+        lv_obj_set_style_bg_opa(round_panel, LV_OPA_TRANSP, 0);
     lv_obj_set_style_radius(round_panel, 0, 0);
     lv_obj_add_flag(round_panel, LV_OBJ_FLAG_CLICKABLE);
     panel_kind = kind;
@@ -244,13 +270,14 @@ static void round_open(int kind)
                     ROUND_FONT(14), COL_MUTED);
         }
         bool active = (int)servers_get_mode() == selection;
-        caption(pill(180, 286, 178, 46, COL_ACCENT, CONFIRM), 0, 0,
+        caption(pill(180, 294, 178, 44, COL_ACCENT, CONFIRM), 0, 0,
                 active ? (T(ROUND_SELECTED)) : (T(ROUND_ENABLE)), font_title, COL_INK);
     } else if (kind == STATS) {
         segment(135, 45, COL_STROKE);
         progress_arc = segment(135, 136, COL_ACCENT);
         panel_header(T(ROUND_STATS));
-        rate_value = heading(132, "", ROUND_FONT(24), COL_TEXT);
+        rate_value = heading(118, "", ROUND_FONT(40), COL_TEXT);
+        rate_unit = heading(154, "", font_body, COL_MUTED);
         for (int i = 0; i < 31; i++)
             history_bars[i] = pill(75 + i * 7, 210, 4, 4, i < 22 ? 0x93C9B8 : COL_ACCENT, -1);
         volume_text =
@@ -276,24 +303,51 @@ static void round_open(int kind)
         for (int i = 0; i < 3 && i + client_page * 3 < count; i++)
             caption(pill(180, 142 + i * 52, 238, 44, COL_CARD, -1), 0, 0,
                     clients[i + client_page * 3].ip, ROUND_FONT(20), COL_TEXT);
-        caption(pill(180, 301, 96, 44, COL_CARD_HI, CLIENTS), 0, 0, LV_SYMBOL_REFRESH,
+        caption(pill(180, 294, 96, 44, COL_CARD_HI, CLIENTS), 0, 0, LV_SYMBOL_REFRESH,
                 ROUND_FONT(20), COL_ACCENT);
         if (count > 3)
             for (int j = -1; j <= 1; j += 2)
                 caption(pill(180 + j * 79, 294, 44, 44, COL_CARD_HI, j < 0 ? PREVIOUS : NEXT), 0, 0,
                         j < 0 ? LV_SYMBOL_LEFT : LV_SYMBOL_RIGHT, ROUND_FONT(14), COL_ACCENT);
+    } else if (kind == USB_MODE) {
+        lv_obj_clear_flag(round_panel, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_color(wifi_icon, lv_color_hex(COL_MUTED), 0);
+        lv_obj_t *card = pill(180, 169, 190, 190, COL_BG, -1);
+        lv_obj_set_style_radius(card, 23, 0);
+        caption(pill(180, 134, 76, 76, COL_CARD_HI, -1), 0, 0, LV_SYMBOL_USB, ROUND_FONT(40),
+                COL_ACCENT);
+        heading(198, localization_language() == LANG_RU ? "USB подключён" : "USB connected",
+                font_title, COL_TEXT);
+        heading(228, localization_language() == LANG_RU ? "Wi-Fi выключен" : "Wi-Fi off",
+                font_small, COL_MUTED);
+        lv_obj_t *conn = pill(180, 316, 136, 40, COL_ACCENT, RETRY);
+        caption(conn, 0, 0, localization_language() == LANG_RU ? "Включить" : "Turn on",
+                font_title, COL_INK);
     } else if (kind == NETWORK) {
         panel_header("Wi-Fi");
-        caption(pill(180, 131, 76, 76, COL_CARD_HI, -1), 0, 0, LV_SYMBOL_WIFI, ROUND_FONT(40),
+        caption(pill(180, 148, 104, 104, COL_CARD_HI, -1), 0, 0, LV_SYMBOL_WIFI, ROUND_FONT(40),
                 COL_ACCENT);
         snprintf(panel_ip, sizeof(panel_ip), "%s", current_ip);
-        heading(203, *panel_ip ? panel_ip : T(WIFI_NOT_CONNECTED), font_title, COL_TEXT);
+        heading(240, *panel_ip ? panel_ip : T(WIFI_NOT_CONNECTED), font_title,
+                *panel_ip ? COL_ACCENT : COL_TEXT);
         if (*panel_ip && link_settings_enabled(LINK_MDNS))
-            heading(239, "fiio-host.local", ROUND_FONT(14), COL_ACCENT);
-        caption(pill(180, 291, 186, 44, COL_CARD_HI, *panel_ip ? SETTINGS : RETRY), 0, 0,
-                *panel_ip ? T(SETTINGS) : (T(ROUND_RETRY)), font_title, COL_ACCENT);
+            heading(278, "fiio-host.local", ROUND_FONT(14), COL_MUTED);
+        if (!*panel_ip)
+            caption(pill(180, 294, 186, 44, COL_CARD_HI, RETRY), 0, 0,
+                    T(ROUND_RETRY), font_title, COL_ACCENT);
     } else if (kind == ZOOM) {
         snprintf(zoom_url, sizeof(zoom_url), "%s", qr_http_url);
+        const char *addr = lv_label_get_text(wifi_text);
+        if (addr && *addr) {
+            lv_obj_t *zh = heading(42, addr, ROUND_FONT(14), COL_ACCENT);
+            lv_obj_set_width(zh, 190);
+            lv_label_set_long_mode(zh, LV_LABEL_LONG_SCROLL_CIRCULAR);
+            lv_obj_set_style_anim_speed(zh, 16, 0);
+            lv_obj_set_style_text_align(zh, LV_TEXT_ALIGN_CENTER, 0);
+        }
         lv_obj_t *image = lv_img_create(round_panel);
         lv_img_set_src(image, &qr_descriptor);
         lv_img_set_zoom(image, 374);
@@ -301,7 +355,27 @@ static void round_open(int kind)
         lv_obj_center(image);
         lv_obj_add_event_cb(round_panel, round_clicked, LV_EVENT_CLICKED, (void *)HOME);
         heading(322, LV_SYMBOL_CLOSE, ROUND_FONT(20), COL_ACCENT);
+    } else if (kind == ADDR_ZOOM) {
+        const char *addr = lv_label_get_text(wifi_text);
+        lv_obj_t *lbl = heading(180, (addr && *addr) ? addr : "", ROUND_FONT(20), COL_ACCENT);
+        lv_obj_set_width(lbl, 280);
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_add_event_cb(round_panel, round_clicked, LV_EVENT_CLICKED, (void *)HOME);
+        heading(322, LV_SYMBOL_CLOSE, ROUND_FONT(20), COL_ACCENT);
+    } else if (kind == CRED_ZOOM) {
+        heading(150, "pin", ROUND_FONT(20), COL_MUTED);
+        lv_obj_t *secret = heading(196, access_secret(), ROUND_FONT(24), COL_ACCENT);
+        lv_obj_set_width(secret, 280);
+        lv_obj_set_style_text_align(secret, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_add_event_cb(round_panel, round_clicked, LV_EVENT_CLICKED, (void *)HOME);
+        heading(322, LV_SYMBOL_CLOSE, ROUND_FONT(20), COL_ACCENT);
     }
+}
+
+void ui_open_usb(void)
+{
+    round_open(USB_MODE);
 }
 
 void ui_key(int delta)
@@ -346,9 +420,15 @@ void ui_key(int delta)
     }
 }
 
+static bool round_is_usb(void) { return panel_kind == USB_MODE; }
 static void round_sync(void)
 {
-    if (panel_kind == ZOOM) {
+    if (panel_kind == USB_MODE) {
+        lv_obj_add_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_color(wifi_icon, lv_color_hex(COL_MUTED), 0);
+    } else if (panel_kind == ZOOM) {
         if (lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN))
             round_close();
         else if (strcmp(zoom_url, qr_http_url))

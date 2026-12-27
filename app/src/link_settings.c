@@ -16,7 +16,7 @@
 #include <unistd.h>
 
 #define LINK_SETTINGS_FILE APP_DATA_ROOT "/link_settings"
-#define PIN_MAX 64
+#define PIN_MAX 6
 
 static const char *keys[LINK_COUNT] = {"http", "mdns"
 #ifdef DISC_USB

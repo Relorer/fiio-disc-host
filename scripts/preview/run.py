@@ -113,6 +113,9 @@ def window(args):
         return button
 
     buttons = [control(f"{n}×", lambda n=n: zoom(n)) for n in range(1, 4)]
+    control("No Wi-Fi", lambda: display.lib.preview_set_ip(b""))
+    control("Wi-Fi", lambda: display.lib.preview_set_ip(b"192.168.1.34"))
+    control("USB", lambda: display.lib.preview_open_usb())
     control("PNG  ·  F12", capture)
     control("Folder", lambda: os.startfile(str(SHOTS)))
     SHOTS.mkdir(parents=True, exist_ok=True)
