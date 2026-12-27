@@ -497,6 +497,7 @@ async function pair(d: DiscDevice, initial?: UsbStatus) {
       usbWebError.value = false
       usbState.value = 'connected'
       if ('serviceWorker' in navigator) await connectUsbWeb()
+      else usbWebError.value = true
     }
   } catch (err) {
     recordUsbError('pair', err)

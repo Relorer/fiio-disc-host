@@ -49,15 +49,19 @@ static int bridge_ready;
 static volatile sig_atomic_t stop;
 static void quit(int sig) { (void)sig; stop = 1; }
 
-static void write_paired_state(int on) {
-    if (on && bridge_ready && utimensat(AT_FDCWD, USB_PAIRED_FLAG, NULL, 0) == 0) return;
-    bridge_ready = on;
+static int write_paired_state(int on) {
+    if (on && bridge_ready && utimensat(AT_FDCWD, USB_PAIRED_FLAG, NULL, 0) == 0) return 0;
+    bridge_ready = 0;
     int fd = open(USB_PAIRED_FLAG, O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd >= 0) {
         ssize_t n = write(fd, on ? "1" : "0\n", on ? 1 : 2);
-        (void)n;
         close(fd);
+        if (n == (on ? 1 : 2)) {
+            bridge_ready = on;
+            return 0;
+        }
     }
+    return 4;
 }
 static int all(int fd, void *p, size_t n, int send);
 static int proxy_http(const unsigned char *req, uint32_t req_len, int out) {
@@ -209,7 +213,7 @@ static int process(void) {
         return paired ? 0 : 6;
     }
     if (!paired) return 6;
-    if (pkt.op == 9) { write_paired_state(1); return 0; }
+    if (pkt.op == 9) return write_paired_state(1);
     if (pkt.op == 5) return open_read();
     if (pkt.op == 2) return start();
     if (pkt.op == 7) return start64();

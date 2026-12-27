@@ -8,6 +8,17 @@
 #include <string.h>
 #include <sys/socket.h>
 
+/* rfkill may succeed even when no switch controls the DISC's wlan0. */
+int wlan0_up(void)
+{
+    FILE *f = fopen("/sys/class/net/wlan0/flags", "r");
+    if (!f) return -1;
+    unsigned flags;
+    int ok = fscanf(f, "%x", &flags);
+    fclose(f);
+    return ok == 1 ? !!(flags & IFF_UP) : -1;
+}
+
 static bool pick(const struct ifaddrs *addresses, char *out, size_t out_size,
                  char *iface_out, size_t iface_size, const char *wanted)
 {

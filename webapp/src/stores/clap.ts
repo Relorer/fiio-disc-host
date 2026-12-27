@@ -576,27 +576,47 @@ async function decodeTrackWindows(path: string, maxWindows: ClapWindowCount): Pr
 
 async function computeTrackEmbedding(path: string, profile: ClapProfile): Promise<Float32Array> {
   if (!processorRef || !modelRef) throw new Error('CLAP model is not loaded')
+  // Fetch, decode, and resample run in parallel across tracks.
   const windows = await decodeTrackWindows(path, profile.windows)
-  const windowVecs: Float32Array[] = []
 
-  for (const pcm of windows) {
-    if (paused()) throw new Error('Paused')
-    const inputs = await processorRef(pcm)
-    const vec = await withInferLock(async () => {
-      if (!modelRef) throw new Error('CLAP model is not loaded')
-      const output = await modelRef(inputs)
-      const raw = output.audio_embeds?.data ?? output.pooler_output?.data
-      if (!raw || raw.length < 32) {
-        throw new Error(`Unexpected CLAP output size: ${raw?.length ?? 0}`)
+  // Keep both feature extraction (processorRef) and inference (modelRef) for
+  // all windows of a track serialized behind one lock so ONNX Runtime Web
+  // never throws "Session already started".
+  return withInferLock(async () => {
+    const runOnce = async (): Promise<Float32Array> => {
+      if (!processorRef || !modelRef) await ensureModelLoaded(profile)
+      if (!processorRef || !modelRef) throw new Error('CLAP model is not loaded')
+      const windowVecs: Float32Array[] = []
+      for (const pcm of windows) {
+        if (paused()) throw new Error('Paused')
+        const inputs = await processorRef(pcm)
+        const output = await modelRef(inputs)
+        const raw = output.audio_embeds?.data ?? output.pooler_output?.data
+        if (!raw || raw.length < 32) {
+          throw new Error(`Unexpected CLAP output size: ${raw?.length ?? 0}`)
+        }
+        windowVecs.push(l2Normalize(raw))
       }
-      return l2Normalize(raw)
-    })
-    windowVecs.push(vec)
-  }
+      const mean = meanCentroid(windowVecs)
+      if (!mean || mean.length < 32) throw new Error('Failed to average CLAP window vectors')
+      return mean
+    }
 
-  const mean = meanCentroid(windowVecs)
-  if (!mean || mean.length < 32) throw new Error('Failed to average CLAP window vectors')
-  return mean
+    try {
+      return await runOnce()
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (!paused() && /session already started/i.test(msg)) {
+        // Recover from a stuck ONNX Runtime Web session once before failing.
+        processorRef = null
+        modelRef = null
+        loadedKey = ''
+        await sleep(300)
+        return await runOnce()
+      }
+      throw err
+    }
+  })
 }
 
 function sleep(ms: number): Promise<void> {

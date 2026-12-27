@@ -13,8 +13,13 @@ watch([usbConnectError, usbWebError], ([connErr, webErr]) => {
 })
 
 const showSetup = computed(() => usbState.value === 'setup' && !dismissed.value)
+const isConnected = computed(() => usbState.value === 'connected' || usbState.value === 'sending')
+const isCertError = computed(() => usbWebError.value && /ssl|certificate/i.test(usbLastError.value))
 const showErrorBanner = computed(
-  () => !usbWebReady.value && (usbConnectError.value || usbWebError.value) && !dismissedError.value,
+  () =>
+    !usbWebReady.value &&
+    !dismissedError.value &&
+    ((!isConnected.value && usbConnectError.value) || (isConnected.value && isCertError.value)),
 )
 const visible = computed(() => showSetup.value || showErrorBanner.value)
 
@@ -30,7 +35,7 @@ function dismiss(): void {
     :role="showErrorBanner && !showSetup ? 'alert' : undefined"
     aria-live="polite"
   >
-    <strong>{{ showSetup ? t('usb_setup') : t('usb_connect_failed') }}</strong>
+    <strong>{{ showSetup ? t('usb_setup') : isConnected ? t('usb_help') : t('usb_connect_failed') }}</strong>
     <p v-if="!showSetup && usbLastError" class="mt-8 mb-0 font-mono text-caption text-muted">{{ usbLastError }}</p>
     <details class="mt-14" open>
       <summary class="cursor-pointer font-semibold">{{ t('usb_help') }}</summary>

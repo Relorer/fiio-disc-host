@@ -27,6 +27,7 @@
 #include "app.h"
 #include "link_settings.h"
 #include "manifest_cache.h"
+#include "net_info.h"
 #include "pathutil.h"
 #include "power_manager.h"
 #include "stock_db.h"
@@ -2267,16 +2268,19 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         }
         char json[1280];
         const char *off = "null";
+        const char *wifi_up = "null";
 #ifdef DISC_USB
         off = link_settings_enabled(LINK_USB_WIFI_OFF) ? "true" : "false";
+        int state = wlan0_up();
+        if (state >= 0) wifi_up = state ? "true" : "false";
 #endif
         for (int i = 0; i < 4; ++i)
             for (char *p = cfg.folder[i]; *p; ++p)
                 if ((unsigned char)*p < 32 || *p == '"' || *p == '\\') *p = '?';
         snprintf(json, sizeof(json),
-                 "{\"folders\":[\"%s\",\"%s\",\"%s\",\"%s\"],\"dlna\":%d,\"sftp\":%d,\"pin\":%s,\"wifiOff\":%s}",
+                 "{\"folders\":[\"%s\",\"%s\",\"%s\",\"%s\"],\"dlna\":%d,\"sftp\":%d,\"pin\":%s,\"wifiOff\":%s,\"wifiUp\":%s}",
                  cfg.folder[0], cfg.folder[1], cfg.folder[2], cfg.folder[3],
-                 cfg.dlna_port, cfg.sftp_port, access_required() ? "true" : "false", off);
+                 cfg.dlna_port, cfg.sftp_port, access_required() ? "true" : "false", off, wifi_up);
         return send_json_buf(fd, 200, "OK", json, false, keep_alive);
     }
     if (strcmp(vpath, "/__zip") == 0) {

@@ -736,16 +736,17 @@ static bool set_wlan0_up(bool up)
 #else
     if (up) {
         int rc = system("(rfkill unblock wifi; ip link set wlan0 up || ifconfig wlan0 up) >/dev/null 2>&1");
-        if (rc == 0)
-            (void)system("wpa_cli -i wlan0 reconnect >/dev/null 2>&1 &");
+        int state = wlan0_up();
+        if (state == 0 || (state < 0 && rc != 0)) return false;
+        (void)system("wpa_cli -i wlan0 reconnect >/dev/null 2>&1 &");
         radio_ui_restore_wifi();
-        return rc == 0;
+        return true;
     }
     radio_ui_close();
-    if (system("(rfkill block wifi || ip link set wlan0 down || ifconfig wlan0 down) >/dev/null 2>&1") == 0)
-        return true;
-    radio_ui_restore_wifi();
-    return false;
+    int rc = system("(ip link set wlan0 down || ifconfig wlan0 down) >/dev/null 2>&1");
+    (void)system("rfkill block wifi >/dev/null 2>&1");
+    int state = wlan0_up();
+    return state == 0 || (state < 0 && rc == 0);
 #endif
 }
 
@@ -792,11 +793,13 @@ static void wifi_resume_clicked(lv_event_t *e)
 
 static void update_usb_wifi_auto_off(uint32_t now)
 {
+    static uint32_t last_attempt;
     bool paired = read_usb_paired_flag();
     bool auto_off = link_settings_enabled(LINK_USB_WIFI_OFF);
 
     if (!paired || !auto_off) {
         usb_paired_since_ms = 0;
+        last_attempt = 0;
         wifi_manual_override = false;
         if (wifi_suspended_by_usb) {
             if (!set_wlan0_up(true)) return;
@@ -809,6 +812,12 @@ static void update_usb_wifi_auto_off(uint32_t now)
         return;
     }
 
+    /* A system network manager can bring the interface back up. */
+    if (wifi_suspended_by_usb && !wifi_manual_override && wlan0_up() == 1 &&
+        now - last_attempt >= USB_WIFI_OFF_DELAY_MS) {
+        last_attempt = now;
+        (void)set_wlan0_up(false);
+    }
     if (wifi_manual_override || wifi_suspended_by_usb) {
         if (wifi_resume_btn) {
             if (wifi_suspended_by_usb)
@@ -824,8 +833,14 @@ static void update_usb_wifi_auto_off(uint32_t now)
         return;
     }
 
-    if (now - usb_paired_since_ms >= USB_WIFI_OFF_DELAY_MS) {
-        if (!set_wlan0_up(false)) return;
+    if (now - usb_paired_since_ms >= USB_WIFI_OFF_DELAY_MS &&
+        (!last_attempt || now - last_attempt >= USB_WIFI_OFF_DELAY_MS)) {
+        last_attempt = now;
+        if (!set_wlan0_up(false)) {
+            /* Undo a partial shutdown so a failed attempt cannot strand Wi-Fi. */
+            wifi_suspended_by_usb = !set_wlan0_up(true);
+            return;
+        }
         wifi_suspended_by_usb = true;
         current_ip[0] = 0;
         update_connection();

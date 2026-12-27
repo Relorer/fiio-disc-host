@@ -16,7 +16,7 @@ import { t } from '../i18n'
 import { clapState, clapStats, hydrateClapIndex, isClapBusy } from '../stores/clap'
 import { connection } from '../stores/connection'
 import { openDialog, openPalette, pageCrumbs, toast, type Crumb } from '../stores/ui'
-import { connectUSB, connectUsbWeb, usbLastError, usbState, usbWebError } from '../stores/usb'
+import { connectUSB, connectUsbWeb, fetchUSB, usbLastError, usbState, usbWebError, usbWebReady } from '../stores/usb'
 import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
 
@@ -46,7 +46,7 @@ const usbLabel = computed(() => {
     case 'sending':
       return t('usb_sending')
     case 'connected':
-      return t('usb_connected')
+      return t(usbWebReady.value ? 'usb_connected' : usbWebError.value ? 'usb_web_error' : 'usb_pairing')
     default:
       return t('usb_unsupported')
   }
@@ -63,20 +63,32 @@ const usbTitle = computed(() => {
     case 'sending':
       return t('usb_sending')
     case 'connected':
-      return t('usb_connected')
+      return usbLabel.value
     default:
       return t('usb_unsupported')
   }
 })
-function onUsbClick(): void {
+async function onUsbClick(): Promise<void> {
   if (usbState.value === 'ready' || usbState.value === 'error') {
     void connectUSB()
   } else if (usbState.value === 'connected') {
     if (usbWebError.value) {
       toast('usb_web_error')
       void connectUsbWeb()
+    } else if (!usbWebReady.value) {
+      toast('usb_pairing')
     } else {
-      toast('usb_connected')
+      try {
+        const response = await fetchUSB('/api/shares')
+        if (!response?.ok) throw Error()
+        const status = (await response.json()) as { wifiOff?: boolean; wifiUp?: boolean }
+        if (status.wifiOff === false) toast('usb_wifi_disabled')
+        else if (status.wifiUp === true) toast('usb_wifi_on')
+        else if (status.wifiUp === false) toast('usb_wifi_off')
+        else toast('usb_connected')
+      } catch {
+        toast('usb_wifi_unknown', true)
+      }
     }
   } else if (usbState.value === 'sending') {
     toast('usb_sending')
@@ -181,9 +193,9 @@ function onUsbClick(): void {
         :title="usbTitle"
         class="relative flex size-36 shrink-0 items-center justify-center rounded-full transition-colors duration-150 hover:bg-hover phone:size-28"
         :class="
-          usbState === 'connected' || usbState === 'sending'
+          usbWebReady
             ? 'text-accent'
-            : usbState === 'error'
+            : usbState === 'error' || usbWebError
               ? 'text-danger'
               : 'text-muted hover:text-ink'
         "
