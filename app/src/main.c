@@ -78,9 +78,12 @@ static uint32_t monotonic_ms(void)
 
 static void read_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 {
+    static bool was_pressed;
     data->continue_reading = evdev_read(driver, data);
-    if (data->state == LV_INDEV_STATE_PRESSED)
+    bool pressed = data->state == LV_INDEV_STATE_PRESSED;
+    if (pressed || was_pressed)
         power_manager_notify_input();
+    was_pressed = pressed;
     ui_handle_touch(driver, data);
 }
 

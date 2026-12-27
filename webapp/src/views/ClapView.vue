@@ -8,10 +8,11 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
-import type { ClapCluster } from '../domain/clap'
+import type { ClapCluster, ClapDtype, ClapProfile, ClapWindowCount } from '../domain/clap'
 import type { LibraryTrack } from '../domain/track'
 import { playInBrowser } from '../stores/browser'
 import {
+  activeProfileLabel,
   buildClapClusters,
   clapState,
   clapStats,
@@ -23,7 +24,9 @@ import {
   pauseClapIndexing,
   playableMusicTracks,
   retryFailedClapTracks,
+  selectClapProfile,
   startClapIndexing,
+  storedProfiles,
 } from '../stores/clap'
 import { addTrackToHostPlaylist, createHostPlaylist } from '../stores/hostState'
 import { toast } from '../stores/ui'
@@ -102,11 +105,29 @@ function onExport(): void {
   const json = exportClapIndexJson()
   const blob = new Blob([json], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
+  const slug = `${clapState.dtype}-${clapState.windowsPerTrack}x10s`
   const a = document.createElement('a')
   a.href = url
-  a.download = `clap-index-${new Date().toISOString().slice(0, 10)}.json`
+  a.download = `clap-index-${slug}-${new Date().toISOString().slice(0, 10)}.json`
   a.click()
   URL.revokeObjectURL(url)
+}
+
+function onSelectProfile(next: Partial<Pick<ClapProfile, 'model' | 'dtype' | 'windows'>>): void {
+  if (isClapBusy.value) return
+  clusters.value = []
+  savedClusterIds.value = new Set()
+  void selectClapProfile(next)
+}
+
+function onDtypeChange(event: Event): void {
+  const val = (event.target as HTMLSelectElement).value as ClapDtype
+  onSelectProfile({ dtype: val })
+}
+
+function onWindowsChange(event: Event): void {
+  const val = Number((event.target as HTMLSelectElement).value) as ClapWindowCount
+  onSelectProfile({ windows: val })
 }
 
 function triggerImport(): void {
@@ -121,6 +142,8 @@ async function onImportFile(event: Event): Promise<void> {
   try {
     const text = await file.text()
     const count = await importClapIndexJson(text)
+    clusters.value = []
+    savedClusterIds.value = new Set()
     toast('clap_imported', false, { count })
   } catch (err) {
     toast('clap_import_failed', true, { error: err instanceof Error ? err.message : String(err) })
@@ -204,9 +227,14 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
             {{ statusLabel }}
           </span>
           <span
+            class="inline-flex items-center rounded-full border border-accent/25 bg-accent/10 px-10 py-3 text-caption font-semibold text-accent"
+          >
+            {{ activeProfileLabel }}
+          </span>
+          <span
             class="inline-flex items-center rounded-full border border-line bg-soft px-10 py-3 text-caption text-secondary"
           >
-            My Wave: {{ clapStats.waveReady ? 'CLAP active' : `Fallback (${clapStats.indexed}/${clapStats.minForWave})` }}
+            My Wave: {{ clapStats.waveReady ? `CLAP active (${activeProfileLabel})` : `Fallback (${clapStats.indexed}/${clapStats.minForWave})` }}
           </span>
           <span
             v-if="clapState.backend"
@@ -305,15 +333,37 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
       {{ clapState.lastError }}
     </div>
 
+    <!-- Saved profiles switcher (uniform isolated indexes) -->
+    <div v-if="storedProfiles.length" class="mt-18 flex flex-wrap items-center gap-8 border-t border-line pt-14">
+      <span class="mr-4 text-caption text-muted">Saved indexes:</span>
+      <button
+        v-for="item in storedProfiles"
+        :key="item.key"
+        type="button"
+        :disabled="isClapBusy"
+        class="inline-flex items-center gap-7 rounded-full border px-12 py-5 text-caption transition-colors disabled:opacity-50"
+        :class="
+          item.isActive
+            ? 'border-accent bg-accent/12 font-semibold text-accent'
+            : 'border-line bg-soft text-secondary hover:border-accent/40 hover:text-ink'
+        "
+        @click="onSelectProfile(item.profile)"
+      >
+        <span>{{ item.label }}</span>
+        <span class="tabular-nums opacity-80">{{ item.indexed }}/{{ clapStats.total }}</span>
+      </button>
+    </div>
+
     <!-- Options & Index Backup -->
-    <div class="mt-20 flex flex-wrap items-center justify-between gap-14 border-t border-line pt-16">
+    <div class="mt-18 flex flex-wrap items-center justify-between gap-14 border-t border-line pt-16">
       <div class="flex flex-wrap items-center gap-14 text-footnote text-secondary">
         <label class="inline-flex items-center gap-6">
           <span>Model:</span>
           <select
-            v-model="clapState.dtype"
+            :value="clapState.dtype"
             :disabled="isClapBusy"
             class="rounded-8 border border-line bg-soft px-8 py-4 text-footnote text-ink"
+            @change="onDtypeChange"
           >
             <option value="q8">q8 (~163 MB)</option>
             <option value="fp32">fp32 (~620 MB)</option>
@@ -322,9 +372,10 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
         <label class="inline-flex items-center gap-6">
           <span>Windows:</span>
           <select
-            v-model.number="clapState.windowsPerTrack"
+            :value="clapState.windowsPerTrack"
             :disabled="isClapBusy"
             class="rounded-8 border border-line bg-soft px-8 py-4 text-footnote text-ink"
+            @change="onWindowsChange"
           >
             <option :value="3">3 × 10s (start/mid/end)</option>
             <option :value="1">1 × 10s (middle, fast)</option>

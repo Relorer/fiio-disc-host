@@ -15,6 +15,43 @@ export const CLAP_DIM = 512
 /** Minimum indexed tracks before My Wave switches from classic heuristic to CLAP mode. */
 export const CLAP_MIN_WAVE_TRACKS = 10
 
+export type ClapDtype = 'q8' | 'fp32'
+export type ClapWindowCount = 1 | 3
+
+/** Parameters that define a uniform CLAP embedding space. */
+export interface ClapProfile {
+  model: string
+  dtype: ClapDtype
+  windows: ClapWindowCount
+}
+
+export const DEFAULT_CLAP_PROFILE: ClapProfile = {
+  model: CLAP_MODEL_ID,
+  dtype: 'q8',
+  windows: 3,
+}
+
+/** Stable key identifying a uniform CLAP index profile. */
+export function clapProfileKey(profile: ClapProfile): string {
+  return `${profile.model}::${profile.dtype}::${profile.windows}x${CLAP_WINDOW_SEC}s`
+}
+
+/** Short human-readable label for a profile (e.g. `fp32 · 3×10s`). */
+export function clapProfileLabel(profile: Pick<ClapProfile, 'dtype' | 'windows'>): string {
+  return `${profile.dtype} · ${profile.windows}×${CLAP_WINDOW_SEC}s`
+}
+
+/** Parse a stored profile key back into its typed parameters. */
+export function parseClapProfileKey(key: string): ClapProfile | null {
+  const parts = key.split('::')
+  if (parts.length !== 3) return null
+  const [model, dtype, winRaw] = parts
+  if (!model || (dtype !== 'q8' && dtype !== 'fp32')) return null
+  const windows: ClapWindowCount | null = winRaw === '1x10s' ? 1 : winRaw === '3x10s' ? 3 : null
+  if (!windows) return null
+  return { model, dtype, windows }
+}
+
 export interface SegmentWindow {
   name: string
   offsetSec: number

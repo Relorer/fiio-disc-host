@@ -864,6 +864,7 @@ static void update_mode_pill(void)
 static void mode_pill_clicked(lv_event_t *e)
 {
     (void)e;
+    power_manager_notify_input();
     servers_cycle_mode(1);
     update_mode_pill();
     update_link_label();

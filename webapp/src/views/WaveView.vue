@@ -19,7 +19,7 @@ import ViewHeading from '../components/common/ViewHeading.vue'
 import { clapSimilarityToWeight } from '../domain/clap'
 import { formatDuration, type LibraryTrack } from '../domain/track'
 import { browserIsWave, browserPlayback, browserTrack, playInBrowser, setBrowserWaveProvider } from '../stores/browser'
-import { clapStats, clapWaveScore, hydrateClapIndex } from '../stores/clap'
+import { activeProfileLabel, clapStats, clapWaveScore, hydrateClapIndex } from '../stores/clap'
 import { coverFor } from '../stores/enrichment'
 import { dislikedSet, isLiked, likedSet, toggleDislike, toggleLike } from '../stores/hostState'
 import { tracks } from '../stores/library'
@@ -238,7 +238,11 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
           <RouterLink
             to="/clap"
             class="inline-flex items-center gap-6 rounded-full border border-white/18 bg-white/10 px-10 py-3 text-[11px] font-semibold tracking-wider text-white/85 uppercase backdrop-blur-md hover:bg-white/20"
-            :title="clapStats.waveReady ? 'Powered by local CLAP audio embeddings' : 'Click to open CLAP indexing'"
+            :title="
+              clapStats.waveReady
+                ? `Powered by local CLAP audio embeddings (${activeProfileLabel})`
+                : 'Click to open CLAP indexing'
+            "
           >
             <UiIcon name="clap" class="size-12" />
             <span>{{ clapStats.waveReady ? `CLAP · ${clapStats.indexed}` : 'Classic mode' }}</span>

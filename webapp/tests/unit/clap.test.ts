@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CLAP_MODEL_ID,
+  clapProfileKey,
+  clapProfileLabel,
   clapSimilarityToWeight,
   clusterEmbeddings,
   dot,
   l2Normalize,
   meanCentroid,
+  parseClapProfileKey,
   planClapWindows,
 } from '../../src/domain/clap'
 
@@ -66,5 +70,15 @@ describe('CLAP domain helpers', () => {
     expect(low).toBeLessThan(mid)
     expect(mid).toBeLessThan(high)
     expect(low).toBeGreaterThan(0)
+  })
+
+  it('round-trips CLAP profile keys and formats labels', () => {
+    const profile = { model: CLAP_MODEL_ID, dtype: 'fp32' as const, windows: 3 as const }
+    const key = clapProfileKey(profile)
+    expect(key).toBe(`${CLAP_MODEL_ID}::fp32::3x10s`)
+    expect(clapProfileLabel(profile)).toBe('fp32 · 3×10s')
+    expect(parseClapProfileKey(key)).toEqual(profile)
+    expect(parseClapProfileKey('bad::key')).toBeNull()
+    expect(parseClapProfileKey(`${CLAP_MODEL_ID}::fp16::3x10s`)).toBeNull()
   })
 })

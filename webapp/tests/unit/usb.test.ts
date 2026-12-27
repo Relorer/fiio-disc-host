@@ -56,7 +56,8 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
   vi.stubGlobal('location', { protocol: 'https:' })
   vi.stubGlobal('window', { isSecureContext: true })
   try {
-    const { uploadUSB, initUSB, usbState, usbCRC, usbPayload } = await import('../../src/stores/usb')
+    const { uploadUSB, initUSB, usbState, usbCRC, usbPayload, usbWebError, usbWebReady, connectUsbWeb } =
+      await import('../../src/stores/usb')
     const file = new File([new Uint8Array(usbPayload + 100)], 'Music.flac')
     expect(await uploadUSB('/Music/a', file, vi.fn())).toBeNull()
     await initUSB()
@@ -73,6 +74,28 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
     await vi.waitFor(() => expect(usbState.value).toBe('connected'))
     events.get('disconnect')?.({ device })
     expect(usbState.value).toBe('ready')
+
+    // A worker registration failure must leave the paired bulk endpoints usable.
+    const register = vi.fn().mockRejectedValueOnce(new Error('worker registration failed')).mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'serviceWorker', {
+      value: { addEventListener: vi.fn(), register, controller: {} },
+    })
+    events.get('connect')?.({ device })
+    await vi.waitFor(() => expect(usbWebError.value).toBe(true))
+    expect(usbState.value).toBe('connected')
+    expect(usbWebReady.value).toBe(false)
+    expect(await uploadUSB('/Music/a', file, vi.fn())).toBe(true)
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(new Response('{}', { headers: { 'X-Disc-Transport': 'usb' } }))),
+    )
+    await connectUsbWeb()
+    expect(usbWebReady.value).toBe(true)
+    expect(usbWebError.value).toBe(false)
+    expect(register).toHaveBeenCalledTimes(2)
+    events.get('disconnect')?.({ device })
+    expect(usbWebReady.value).toBe(false)
   } finally {
     vi.unstubAllGlobals()
   }

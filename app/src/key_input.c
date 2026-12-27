@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "disc_hw.h"
+#include "power_manager.h"
 #include "screen_control.h"
 #include "servers.h"
 
@@ -48,9 +49,12 @@ void key_input_poll(void)
         disc_hw_key key = disc_hw_key_from_code(code);
         if (value != 1)
             continue;
-        if (key == DISC_HW_KEY_POWER)
+        if (key == DISC_HW_KEY_POWER) {
             screen_control_toggle();
-        else if (code == 251)
+            continue;
+        }
+        power_manager_notify_input();
+        if (code == 251)
             servers_cycle_mode(1);
         else if (code == 252)
             servers_cycle_mode(-1);

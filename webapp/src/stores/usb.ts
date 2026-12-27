@@ -26,6 +26,13 @@ const bus = typeof navigator === 'undefined' ? undefined : (navigator as Navigat
 export const usbState = ref<'off' | 'setup' | 'unsupported' | 'ready' | 'pairing' | 'connected' | 'error' | 'sending'>(
   'off',
 )
+export const usbLastError = ref('')
+export const usbConnectError = ref(false)
+function recordUsbError(stage: string, err: unknown): void {
+  const msg = err instanceof Error ? err.message : String(err)
+  usbLastError.value = `${stage}: ${msg}`
+  console.error(`[USB] ${stage} failed:`, err)
+}
 const block = 16384
 export const usbPayload = 16 * block - 16
 const magic = 0x324f4946
@@ -48,6 +55,10 @@ let device: DiscDevice | undefined
 let serial = ''
 let proxyToken = ''
 let heartbeat: ReturnType<typeof setInterval> | undefined
+export const usbWebReady = ref(false)
+export const usbWebError = ref(false)
+let bridgeAttempt: AbortController | undefined
+const bridgeProbe = '/api/shares?usb-check=1'
 
 async function serveUsbRequest(
   port: MessagePort,
@@ -81,31 +92,81 @@ function handleUsbRequest(event: MessageEvent) {
     port.postMessage('offline')
     return
   }
-  port.onmessage = ({ data }: MessageEvent<Parameters<typeof serveUsbRequest>[1]>) => void serveUsbRequest(port, data)
+  port.onmessage = ({ data }: MessageEvent<Parameters<typeof serveUsbRequest>[1]>) => {
+    const url = new URL(data.url)
+    if (!usbWebReady.value && url.pathname + url.search !== bridgeProbe) {
+      port.postMessage('offline')
+      port.close()
+      return
+    }
+    void serveUsbRequest(port, data)
+  }
   port.postMessage('ready')
 }
 
-async function startUsbBridge(d: DiscDevice) {
+async function startUsbBridge(d: DiscDevice, signal: AbortSignal) {
   const sw = navigator.serviceWorker
   sw.addEventListener('message', handleUsbRequest)
   await sw.register('/usb-worker.js')
-  await sw.ready
-  if (!sw.controller)
-    await new Promise<void>((resolve) => sw.addEventListener('controllerchange', () => resolve(), { once: true }))
-  const probe = await fetch('/api/shares', { cache: 'no-store' })
+  signal.throwIfAborted()
+  if (!sw.controller) {
+    await new Promise<void>((resolve, reject) => {
+      sw.addEventListener('controllerchange', () => resolve(), { once: true, signal })
+      signal.addEventListener('abort', () => reject(new Error('USB worker activation timed out')), { once: true })
+    })
+  }
+  if (device !== d) return
+  const probe = await fetch(bridgeProbe, { cache: 'no-store', signal })
   if (!probe.ok || probe.headers.get('X-Disc-Transport') !== 'usb') throw Error('USB probe failed')
+  signal.throwIfAborted()
   const pulse = () =>
     withUsbLock(async () => {
-      if (device === d) await commandRaw(d, 9, 0, 0)
+      if (device === d && !signal.aborted) await commandRaw(d, 9, 0, 0)
     })
   await pulse()
-  if (device !== d) return
+  if (device !== d || signal.aborted) return
+  usbWebReady.value = true
   clearInterval(heartbeat)
   const timer = setInterval(() => {
     if (device !== d) clearInterval(timer)
-    else void pulse().catch(() => clearInterval(timer))
+    else
+      void pulse().catch(() => {
+        clearInterval(timer)
+        if (device === d) {
+          usbWebReady.value = false
+          usbWebError.value = true
+        }
+      })
   }, 20000)
   heartbeat = timer
+}
+
+export async function connectUsbWeb(): Promise<void> {
+  const d = device
+  if (!d || usbState.value !== 'connected' || usbWebReady.value || bridgeAttempt) return
+  const controller = new AbortController()
+  bridgeAttempt = controller
+  usbWebError.value = false
+  const timer = setTimeout(() => controller.abort(), 10000)
+  try {
+    await Promise.race([
+      startUsbBridge(d, controller.signal),
+      new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(new Error('USB web connection timed out')), {
+          once: true,
+        })
+      }),
+    ])
+  } catch (err) {
+    recordUsbError('web', err)
+    if (device === d && bridgeAttempt === controller) {
+      usbWebError.value = true
+      usbConnectError.value = true
+    }
+  } finally {
+    clearTimeout(timer)
+    if (bridgeAttempt === controller) bridgeAttempt = undefined
+  }
 }
 
 let epOut = 0,
@@ -132,10 +193,12 @@ async function commandRaw(d: DiscDevice, op: number, pos: number, n: number, dat
     if (w.status !== 'ok' || w.bytesWritten !== bytes.length) throw Error('USB OUT')
     const r = await d.transferIn(epIn, 16)
     const u = (i: number) => r.data.getUint32(i * 4, true)
-    if (op === 5 && r.status === 'ok' && r.data.byteLength === 16 && u(0) === magic && u(3) === op && u(1) !== 0)
-      return -1
-    if (r.status !== 'ok' || r.data.byteLength !== 16 || u(0) !== magic || u(1) !== 0 || u(3) !== op)
+    if (r.status !== 'ok' || r.data.byteLength !== 16 || u(0) !== magic || u(3) !== op) throw Error('USB ACK')
+    if (u(1) !== 0) {
+      if (op === 5) return -1
+      if (op === 8) return 0
       throw Error('USB ACK')
+    }
     return u(2)
   }
   try {
@@ -329,9 +392,12 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
           timer = setTimeout(() => reject(Error('USB proxy timeout')), 20000)
         }),
       ])
-    } catch {
+    } catch (err) {
+      recordUsbError('proxy', err)
       if (device === d) {
         device = undefined
+        usbWebReady.value = false
+        usbWebError.value = false
         openReadPath = ''
         openReadSize = 0
         usbState.value = 'error'
@@ -351,6 +417,7 @@ async function status() {
 async function pair(d: DiscDevice) {
   if (device || d.serialNumber !== serial || d.productName !== 'Disc Host USB') return
   device = d
+  usbConnectError.value = false
   usbState.value = 'pairing'
   try {
     const info = await status()
@@ -372,14 +439,20 @@ async function pair(d: DiscDevice) {
     await command(d, 1, 0, 64, new TextEncoder().encode(info.token))
     if (device === d) {
       proxyToken = info.token
+      usbLastError.value = ''
+      usbConnectError.value = false
+      usbWebReady.value = false
+      usbWebError.value = false
       usbState.value = 'connected'
-      if ('serviceWorker' in navigator) await startUsbBridge(d)
+      if ('serviceWorker' in navigator) await connectUsbWeb()
     }
-  } catch {
+  } catch (err) {
+    recordUsbError('pair', err)
     if (device === d) {
       device = undefined
       openReadPath = ''
       openReadSize = 0
+      usbConnectError.value = true
       usbState.value = 'error'
     }
     await d.close().catch(() => {})
@@ -427,8 +500,13 @@ export async function initUSB() {
     bus.addEventListener('connect', (e) => void pair(e.device))
     bus.addEventListener('disconnect', (e) => {
       if (e.device === device) {
+        bridgeAttempt?.abort()
+        bridgeAttempt = undefined
         clearInterval(heartbeat)
         proxyToken = ''
+        usbWebReady.value = false
+        usbWebError.value = false
+        usbConnectError.value = false
         device = undefined
         openReadPath = ''
         openReadSize = 0
@@ -532,7 +610,8 @@ export async function readUSB(path: string, range: string | null = null): Promis
         return new Response(body, { status: 206, headers })
       }
       return new Response(body, { status: 200, headers })
-    } catch {
+    } catch (err) {
+      recordUsbError('read', err)
       openReadPath = ''
       openReadSize = 0
       if (device === d) {
@@ -609,7 +688,8 @@ export async function uploadUSB(
       if (openReadPath === path) openReadPath = ''
       if (device === d) usbState.value = 'connected'
       return true
-    } catch {
+    } catch (err) {
+      if (!signal?.aborted) recordUsbError('upload', err)
       if (device === d) {
         device = undefined
         openReadPath = ''

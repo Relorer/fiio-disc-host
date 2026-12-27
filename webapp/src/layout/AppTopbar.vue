@@ -16,7 +16,7 @@ import { t } from '../i18n'
 import { clapState, clapStats, hydrateClapIndex, isClapBusy } from '../stores/clap'
 import { connection } from '../stores/connection'
 import { openDialog, openPalette, pageCrumbs, toast, type Crumb } from '../stores/ui'
-import { connectUSB, usbState } from '../stores/usb'
+import { connectUSB, connectUsbWeb, usbLastError, usbState, usbWebError } from '../stores/usb'
 import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
 
@@ -52,11 +52,12 @@ const usbLabel = computed(() => {
   }
 })
 const usbTitle = computed(() => {
+  if (usbState.value === 'connected' && usbWebError.value) return t('usb_web_error')
   switch (usbState.value) {
     case 'ready':
       return t('usb_ready')
     case 'error':
-      return t('usb_error')
+      return usbLastError.value ? `${t('usb_error')} (${usbLastError.value})` : t('usb_error')
     case 'pairing':
       return t('usb_pairing')
     case 'sending':
@@ -71,7 +72,12 @@ function onUsbClick(): void {
   if (usbState.value === 'ready' || usbState.value === 'error') {
     void connectUSB()
   } else if (usbState.value === 'connected') {
-    toast('usb_connected')
+    if (usbWebError.value) {
+      toast('usb_web_error')
+      void connectUsbWeb()
+    } else {
+      toast('usb_connected')
+    }
   } else if (usbState.value === 'sending') {
     toast('usb_sending')
   } else if (usbState.value === 'pairing') {

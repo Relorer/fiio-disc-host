@@ -6,7 +6,10 @@
  * loaded on demand only when the user manually starts indexing from #/clap.
  *
  * Embeddings (512-d L2-normalized Float32Array, 2 KB/track) are persisted in
- * IndexedDB keyed by track path + file signature (`size:mtime`).
+ * IndexedDB **per uniform profile** (`model + dtype + windows`). Different
+ * variants live side-by-side without ever mixing vectors from different
+ * settings, and the last selected profile is restored on reload and used by
+ * My Wave and k-means playlists.
  */
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { cardAudioUrl } from '../cardmode/client'
@@ -15,21 +18,28 @@ import {
   CLAP_MIN_WAVE_TRACKS,
   CLAP_MODEL_ID,
   CLAP_SAMPLE_RATE,
+  DEFAULT_CLAP_PROFILE,
+  clapProfileKey,
+  clapProfileLabel,
   clusterEmbeddings,
   dot,
   l2Normalize,
   meanCentroid,
+  parseClapProfileKey,
   planClapWindows,
   type ClapCluster,
+  type ClapDtype,
+  type ClapProfile,
+  type ClapWindowCount,
 } from '../domain/clap'
 import type { LibraryTrack } from '../domain/track'
 import { cacheGet, cacheSet } from '../lib/idb'
 import { dislikedSet } from './hostState'
 import { tracks } from './library'
 
+export type { ClapDtype, ClapProfile, ClapWindowCount }
 export type ClapStatus = 'idle' | 'loading-model' | 'indexing' | 'paused' | 'done' | 'error'
 export type ClapBackend = 'webgpu' | 'wasm'
-export type ClapDtype = 'q8' | 'fp32'
 
 export interface StoredClapEntry {
   /** File signature so modified/replaced files are re-indexed automatically. */
@@ -40,14 +50,35 @@ export interface StoredClapEntry {
   at: number
 }
 
-interface StoredClapBlob {
-  version: number
-  model: string
-  entries: Record<string, StoredClapEntry>
-  failed: string[]
+interface ProfileBucket {
+  profile: ClapProfile
+  entries: Map<string, StoredClapEntry>
+  failed: Set<string>
+  updatedAt: number
 }
 
-const IDB_KEY = 'clap-index-v1'
+interface SerializedProfileBucket {
+  profile: ClapProfile
+  entries: Record<string, StoredClapEntry>
+  failed: string[]
+  updatedAt: number
+}
+
+interface StoredClapBlobV2 {
+  version: 2
+  activeProfileKey: string
+  profiles: Record<string, SerializedProfileBucket>
+}
+
+interface StoredClapBlobV1 {
+  version: 1
+  model?: string
+  entries?: Record<string, Partial<StoredClapEntry> | null>
+  failed?: string[]
+}
+
+const IDB_KEY_V2 = 'clap-index-v2'
+const IDB_KEY_V1 = 'clap-index-v1'
 const DEFAULT_TRANSFORMERS_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.2'
 
 interface TransformersModule {
@@ -74,9 +105,8 @@ interface ClapAudioModel {
   }>
 }
 
-/** Reactive map of path -> stored embedding. Using shallowRef for fast lookups. */
-const embeddings = shallowRef<Map<string, StoredClapEntry>>(new Map())
-const failedPaths = shallowRef<Set<string>>(new Set())
+/** Reactive map of profileKey -> isolated bucket of embeddings. */
+const buckets = shallowRef<Map<string, ProfileBucket>>(new Map())
 const hydrated = ref(false)
 
 interface ClapState {
@@ -85,7 +115,7 @@ interface ClapState {
   dtype: ClapDtype
   modelId: string
   pacingMs: number
-  windowsPerTrack: 1 | 3
+  windowsPerTrack: ClapWindowCount
   modelProgress: number
   modelStatusText: string
   currentPath: string
@@ -98,12 +128,12 @@ interface ClapState {
 export const clapState = reactive<ClapState>({
   status: 'idle',
   backend: null,
-  dtype: 'q8',
+  dtype: DEFAULT_CLAP_PROFILE.dtype,
   modelId: CLAP_MODEL_ID,
   /** Delay between tracks so the FiiO Disc Wi-Fi & UI stay responsive. */
   pacingMs: 800,
   /** Number of 10s windows per track (1 = fast middle, 3 = start/middle/end like musik). */
-  windowsPerTrack: 3,
+  windowsPerTrack: DEFAULT_CLAP_PROFILE.windows,
   modelProgress: 0,
   modelStatusText: '',
   currentPath: '',
@@ -126,14 +156,31 @@ function trackSignature(track: LibraryTrack): string {
   return `${track.durationMs ?? 0}:${track.addedAt ?? 0}`
 }
 
+export const activeProfile = computed<ClapProfile>(() => ({
+  model: clapState.modelId,
+  dtype: clapState.dtype,
+  windows: clapState.windowsPerTrack,
+}))
+
+export const activeProfileKey = computed<string>(() => clapProfileKey(activeProfile.value))
+export const activeProfileLabel = computed<string>(() => clapProfileLabel(activeProfile.value))
+
+const activeBucket = computed<ProfileBucket | null>(() => buckets.value.get(activeProfileKey.value) ?? null)
+
+const emptyEntries = new Map<string, StoredClapEntry>()
+const emptyFailed = new Set<string>()
+
+const activeEntries = computed<Map<string, StoredClapEntry>>(() => activeBucket.value?.entries ?? emptyEntries)
+const activeFailed = computed<Set<string>>(() => activeBucket.value?.failed ?? emptyFailed)
+
 export const playableMusicTracks = computed<LibraryTrack[]>(() =>
   tracks.value.filter((t) => Boolean(t.path) && !dislikedSet.value.has(t.path ?? '')),
 )
 
 export const clapStats = computed(() => {
   const all = playableMusicTracks.value
-  const map = embeddings.value
-  const failed = failedPaths.value
+  const map = activeEntries.value
+  const failed = activeFailed.value
   let indexed = 0
   let failedCount = 0
   for (const t of all) {
@@ -157,28 +204,139 @@ export const clapStats = computed(() => {
   }
 })
 
+export interface StoredProfileSummary {
+  key: string
+  profile: ClapProfile
+  label: string
+  indexed: number
+  failed: number
+  totalStored: number
+  waveReady: boolean
+  isActive: boolean
+  updatedAt: number
+}
+
+/** Summary of all saved index profiles, newest first. */
+export const storedProfiles = computed<StoredProfileSummary[]>(() => {
+  const all = playableMusicTracks.value
+  const currentKey = activeProfileKey.value
+  const list: StoredProfileSummary[] = []
+  for (const [key, bucket] of buckets.value) {
+    if (!bucket.entries.size && !bucket.failed.size) continue
+    let indexed = 0
+    let failed = 0
+    for (const t of all) {
+      const p = t.path
+      if (!p) continue
+      if (bucket.entries.has(p)) indexed++
+      else if (bucket.failed.has(p)) failed++
+    }
+    list.push({
+      key,
+      profile: bucket.profile,
+      label: clapProfileLabel(bucket.profile),
+      indexed,
+      failed,
+      totalStored: bucket.entries.size,
+      waveReady: indexed >= CLAP_MIN_WAVE_TRACKS,
+      isActive: key === currentKey,
+      updatedAt: bucket.updatedAt,
+    })
+  }
+  list.sort((a, b) => b.updatedAt - a.updatedAt)
+  return list
+})
+
 export const isClapBusy = computed(() => clapState.status === 'loading-model' || clapState.status === 'indexing')
 
-/** Load cached embeddings from IndexedDB once. Safe to call multiple times. */
-export async function hydrateClapIndex(): Promise<void> {
-  if (hydrated.value) return
-  hydrated.value = true
-  const raw = await cacheGet<{
-    version: number
-    entries?: Record<string, Partial<StoredClapEntry> | null>
-    failed?: string[]
-  }>(IDB_KEY)
-  if (!raw || typeof raw !== 'object' || raw.version !== 1) return
-  const next = new Map<string, StoredClapEntry>()
-  for (const [path, entry] of Object.entries(raw.entries ?? {})) {
+function ensureBucket(profile: ClapProfile): ProfileBucket {
+  const key = clapProfileKey(profile)
+  const existing = buckets.value.get(key)
+  if (existing) return existing
+  return {
+    profile: { ...profile },
+    entries: new Map(),
+    failed: new Set(),
+    updatedAt: Date.now(),
+  }
+}
+
+function setBucket(profile: ClapProfile, bucket: ProfileBucket): void {
+  const next = new Map(buckets.value)
+  next.set(clapProfileKey(profile), bucket)
+  buckets.value = next
+}
+
+function hydrateEntries(raw: Record<string, Partial<StoredClapEntry> | null> | undefined): Map<string, StoredClapEntry> {
+  const out = new Map<string, StoredClapEntry>()
+  for (const [path, entry] of Object.entries(raw ?? {})) {
     if (!entry?.vector) continue
     const vec = entry.vector instanceof Float32Array ? entry.vector : new Float32Array(entry.vector)
     if (vec.length >= 32) {
-      next.set(path, { sig: entry.sig ?? '', vector: vec, at: entry.at ?? 0 })
+      out.set(path, { sig: entry.sig ?? '', vector: vec, at: entry.at ?? 0 })
     }
   }
-  embeddings.value = next
-  failedPaths.value = new Set(Array.isArray(raw.failed) ? raw.failed : [])
+  return out
+}
+
+/** Load cached profile buckets from IndexedDB once (migrating v1 if present). */
+export async function hydrateClapIndex(): Promise<void> {
+  if (hydrated.value) return
+  hydrated.value = true
+
+  const rawV2 = await cacheGet<StoredClapBlobV2>(IDB_KEY_V2)
+  if (rawV2 && typeof rawV2 === 'object' && rawV2.version === 2) {
+    const next = new Map<string, ProfileBucket>()
+    for (const [key, item] of Object.entries(rawV2.profiles ?? {})) {
+      if (!item || typeof item !== 'object') continue
+      const parsedProfile = item.profile ?? parseClapProfileKey(key)
+      if (!parsedProfile) continue
+      const entries = hydrateEntries(item.entries)
+      const failed = new Set(Array.isArray(item.failed) ? item.failed : [])
+      if (entries.size || failed.size) {
+        next.set(clapProfileKey(parsedProfile), {
+          profile: {
+            model: parsedProfile.model || CLAP_MODEL_ID,
+            dtype: parsedProfile.dtype === 'fp32' ? 'fp32' : 'q8',
+            windows: parsedProfile.windows === 1 ? 1 : 3,
+          },
+          entries,
+          failed,
+          updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
+        })
+      }
+    }
+    buckets.value = next
+
+    const restored = rawV2.activeProfileKey ? parseClapProfileKey(rawV2.activeProfileKey) : null
+    if (restored) {
+      clapState.modelId = restored.model
+      clapState.dtype = restored.dtype
+      clapState.windowsPerTrack = restored.windows
+    }
+    return
+  }
+
+  // Seamless one-time migration from legacy single-profile v1 cache.
+  const rawV1 = await cacheGet<StoredClapBlobV1>(IDB_KEY_V1)
+  if (!rawV1 || typeof rawV1 !== 'object' || rawV1.version !== 1) return
+  const profile: ClapProfile = {
+    model: typeof rawV1.model === 'string' && rawV1.model ? rawV1.model : CLAP_MODEL_ID,
+    dtype: DEFAULT_CLAP_PROFILE.dtype,
+    windows: DEFAULT_CLAP_PROFILE.windows,
+  }
+  const entries = hydrateEntries(rawV1.entries)
+  const failed = new Set(Array.isArray(rawV1.failed) ? rawV1.failed : [])
+  if (entries.size || failed.size) {
+    const key = clapProfileKey(profile)
+    const next = new Map<string, ProfileBucket>()
+    next.set(key, { profile, entries, failed, updatedAt: Date.now() })
+    buckets.value = next
+    clapState.modelId = profile.model
+    clapState.dtype = profile.dtype
+    clapState.windowsPerTrack = profile.windows
+    await schedulePersist(true)
+  }
 }
 
 function schedulePersist(immediate = false): Promise<void> | void {
@@ -187,40 +345,64 @@ function schedulePersist(immediate = false): Promise<void> | void {
     persistTimer = null
   }
   const write = async () => {
-    const entries: Record<string, StoredClapEntry> = {}
-    for (const [path, entry] of embeddings.value) {
-      entries[path] = {
-        sig: entry.sig,
-        vector: entry.vector,
-        at: entry.at,
+    const profiles: Record<string, SerializedProfileBucket> = {}
+    for (const [key, bucket] of buckets.value) {
+      if (!bucket.entries.size && !bucket.failed.size) continue
+      const entries: Record<string, StoredClapEntry> = {}
+      for (const [path, entry] of bucket.entries) {
+        entries[path] = {
+          sig: entry.sig,
+          vector: entry.vector,
+          at: entry.at,
+        }
+      }
+      profiles[key] = {
+        profile: { ...bucket.profile },
+        entries,
+        failed: [...bucket.failed],
+        updatedAt: bucket.updatedAt,
       }
     }
-    const payload: StoredClapBlob = {
-      version: 1,
-      model: clapState.modelId,
-      entries,
-      failed: [...failedPaths.value],
+    const payload: StoredClapBlobV2 = {
+      version: 2,
+      activeProfileKey: activeProfileKey.value,
+      profiles,
     }
-    await cacheSet(IDB_KEY, payload)
+    await cacheSet(IDB_KEY_V2, payload)
   }
   if (immediate) {
     return write()
-  } else {
-    persistTimer = setTimeout(() => {
-      persistTimer = null
-      void write()
-    }, 1500)
   }
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    void write()
+  }, 1500)
+}
+
+/** Switch the active CLAP profile and remember it as the last selected. */
+export async function selectClapProfile(next: Partial<Pick<ClapProfile, 'model' | 'dtype' | 'windows'>>): Promise<void> {
+  if (isClapBusy.value) return
+  if (typeof next.model === 'string' && next.model) clapState.modelId = next.model
+  if (next.dtype === 'q8' || next.dtype === 'fp32') clapState.dtype = next.dtype
+  if (next.windows === 1 || next.windows === 3) clapState.windowsPerTrack = next.windows
+  clapState.sessionProcessed = 0
+  clapState.avgSecondsPerTrack = 0
+  clapState.lastError = ''
+  if (clapState.status === 'done' || clapState.status === 'paused' || clapState.status === 'error') {
+    clapState.status = 'idle'
+  }
+  totalElapsedMs = 0
+  await schedulePersist(true)
 }
 
 export function getClapVector(path: string | null | undefined): Float32Array | null {
   if (!path) return null
-  return embeddings.value.get(path)?.vector ?? null
+  return activeEntries.value.get(path)?.vector ?? null
 }
 
 export function hasClapEmbedding(path: string | null | undefined): boolean {
   if (!path) return false
-  return embeddings.value.has(path)
+  return activeEntries.value.has(path)
 }
 
 /** Check if the browser supports WebGPU adapter acquisition. */
@@ -237,10 +419,10 @@ async function detectBackend(): Promise<ClapBackend> {
   return 'wasm'
 }
 
-async function ensureModelLoaded(): Promise<void> {
+async function ensureModelLoaded(profile: ClapProfile): Promise<void> {
   const backend = await detectBackend()
   clapState.backend = backend
-  const key = `${clapState.modelId}:${clapState.dtype}:${backend}`
+  const key = `${profile.model}:${profile.dtype}:${backend}`
   if (processorRef && modelRef && loadedKey === key) return
 
   clapState.status = 'loading-model'
@@ -280,9 +462,9 @@ async function ensureModelLoaded(): Promise<void> {
     }
   }
 
-  const processor = await mod.AutoProcessor.from_pretrained(clapState.modelId, { progress_callback })
-  const model = await mod.ClapAudioModelWithProjection.from_pretrained(clapState.modelId, {
-    dtype: clapState.dtype,
+  const processor = await mod.AutoProcessor.from_pretrained(profile.model, { progress_callback })
+  const model = await mod.ClapAudioModelWithProjection.from_pretrained(profile.model, {
+    dtype: profile.dtype,
     device: backend,
     progress_callback,
   })
@@ -298,7 +480,7 @@ async function ensureModelLoaded(): Promise<void> {
  * Decode audio bytes in the browser, mix to mono, resample to 48 kHz, and
  * return fixed 10-second windows ready for CLAP's audio processor.
  */
-async function decodeTrackWindows(path: string, maxWindows: 1 | 3): Promise<Float32Array[]> {
+async function decodeTrackWindows(path: string, maxWindows: ClapWindowCount): Promise<Float32Array[]> {
   const url = cardAudioUrl(path)
   const response = await fetch(url, { cache: 'no-cache' })
   if (!response.ok) throw new Error(`HTTP ${response.status} reading ${path}`)
@@ -365,9 +547,9 @@ async function decodeTrackWindows(path: string, maxWindows: 1 | 3): Promise<Floa
   return chunks
 }
 
-async function computeTrackEmbedding(path: string): Promise<Float32Array> {
+async function computeTrackEmbedding(path: string, profile: ClapProfile): Promise<Float32Array> {
   if (!processorRef || !modelRef) throw new Error('CLAP model is not loaded')
-  const windows = await decodeTrackWindows(path, clapState.windowsPerTrack)
+  const windows = await decodeTrackWindows(path, profile.windows)
   const windowVecs: Float32Array[] = []
 
   for (const pcm of windows) {
@@ -389,7 +571,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** Manually load the model and start gentle background indexing. */
+/** Manually load the model and start gentle background indexing for the active profile. */
 export async function startClapIndexing(): Promise<void> {
   await hydrateClapIndex()
   if (loopRunning) return
@@ -397,8 +579,11 @@ export async function startClapIndexing(): Promise<void> {
   loopRunning = true
   clapState.lastError = ''
 
+  // Lock the profile for the entire indexing run so all written vectors match.
+  const runProfile: ClapProfile = { ...activeProfile.value }
+
   try {
-    await ensureModelLoaded()
+    await ensureModelLoaded(runProfile)
     if (paused()) {
       clapState.status = 'paused'
       return
@@ -406,12 +591,13 @@ export async function startClapIndexing(): Promise<void> {
 
     clapState.status = 'indexing'
     while (!paused()) {
+      const bucket = ensureBucket(runProfile)
       const next = playableMusicTracks.value.find((t) => {
         const p = t.path
         if (!p) return false
-        const existing = embeddings.value.get(p)
+        const existing = bucket.entries.get(p)
         if (existing && existing.sig === trackSignature(t)) return false
-        if (failedPaths.value.has(p)) return false
+        if (bucket.failed.has(p)) return false
         return true
       })
 
@@ -428,11 +614,17 @@ export async function startClapIndexing(): Promise<void> {
 
       const t0 = performance.now()
       try {
-        const vector = await computeTrackEmbedding(path)
+        const vector = await computeTrackEmbedding(path, runProfile)
         if (paused()) break
-        const updated = new Map(embeddings.value)
-        updated.set(path, { sig: trackSignature(next), vector, at: Date.now() })
-        embeddings.value = updated
+        const current = ensureBucket(runProfile)
+        const updatedEntries = new Map(current.entries)
+        updatedEntries.set(path, { sig: trackSignature(next), vector, at: Date.now() })
+        setBucket(runProfile, {
+          profile: current.profile,
+          entries: updatedEntries,
+          failed: current.failed,
+          updatedAt: Date.now(),
+        })
 
         const dt = performance.now() - t0
         totalElapsedMs += dt
@@ -443,9 +635,15 @@ export async function startClapIndexing(): Promise<void> {
         if (paused()) break
         const msg = err instanceof Error ? err.message : String(err)
         clapState.lastError = `${next.title}: ${msg}`
-        const failed = new Set(failedPaths.value)
-        failed.add(path)
-        failedPaths.value = failed
+        const current = ensureBucket(runProfile)
+        const updatedFailed = new Set(current.failed)
+        updatedFailed.add(path)
+        setBucket(runProfile, {
+          profile: current.profile,
+          entries: current.entries,
+          failed: updatedFailed,
+          updatedAt: Date.now(),
+        })
         void schedulePersist(false)
       }
 
@@ -477,14 +675,27 @@ export function pauseClapIndexing(): void {
 }
 
 export async function retryFailedClapTracks(): Promise<void> {
-  failedPaths.value = new Set()
+  const profile = activeProfile.value
+  const current = buckets.value.get(clapProfileKey(profile))
+  if (!current || !current.failed.size) return
+  setBucket(profile, {
+    profile: current.profile,
+    entries: current.entries,
+    failed: new Set(),
+    updatedAt: Date.now(),
+  })
   await schedulePersist(true)
 }
 
+/** Clear only the currently selected profile index, leaving other profiles intact. */
 export async function clearClapIndex(): Promise<void> {
   pauseClapIndexing()
-  embeddings.value = new Map()
-  failedPaths.value = new Set()
+  const key = activeProfileKey.value
+  if (buckets.value.has(key)) {
+    const next = new Map(buckets.value)
+    next.delete(key)
+    buckets.value = next
+  }
   clapState.sessionProcessed = 0
   clapState.avgSecondsPerTrack = 0
   clapState.lastError = ''
@@ -495,21 +706,22 @@ export async function clearClapIndex(): Promise<void> {
 
 /**
  * Return cosine similarity score for a candidate track relative to the current
- * seed track and the user's liked tracks centroid. Returns null if not enough
- * vectors are available.
+ * seed track and the user's liked tracks centroid. Uses the currently selected
+ * profile only. Returns null if not enough vectors are available.
  */
 export function clapWaveScore(
   candidatePath: string,
   seedPath: string | null,
   likedPaths: ReadonlySet<string>,
 ): number | null {
-  const candVec = embeddings.value.get(candidatePath)?.vector
+  const map = activeEntries.value
+  const candVec = map.get(candidatePath)?.vector
   if (!candVec) return null
 
-  const seedVec = seedPath ? embeddings.value.get(seedPath)?.vector : undefined
+  const seedVec = seedPath ? map.get(seedPath)?.vector : undefined
   const likedVecs: Float32Array[] = []
   for (const p of likedPaths) {
-    const v = embeddings.value.get(p)?.vector
+    const v = map.get(p)?.vector
     if (v) likedVecs.push(v)
   }
   const tasteVec = likedVecs.length ? meanCentroid(likedVecs) : null
@@ -520,20 +732,21 @@ export function clapWaveScore(
   return null
 }
 
-/** Build sound-based playlists using cosine k-means (ported from musik). */
+/** Build sound-based playlists using cosine k-means (ported from musik) on the active profile. */
 export function buildClapClusters(k: number): ClapCluster[] {
   const allowed = new Set(playableMusicTracks.value.flatMap((t) => (t.path ? [t.path] : [])))
   const entries: { path: string; vector: Float32Array }[] = []
-  for (const [path, entry] of embeddings.value) {
+  for (const [path, entry] of activeEntries.value) {
     if (allowed.has(path)) entries.push({ path, vector: entry.vector })
   }
   return clusterEmbeddings(entries, k)
 }
 
-/** Export embeddings as a compact JSON file for backup or transfer to another browser. */
+/** Export the active profile's embeddings as a compact JSON file with locked profile metadata. */
 export function exportClapIndexJson(): string {
+  const profile = activeProfile.value
   const entries: Record<string, { sig: string; v: number[]; at: number }> = {}
-  for (const [path, entry] of embeddings.value) {
+  for (const [path, entry] of activeEntries.value) {
     // Round to 4 decimals to keep JSON compact (~3.5 KB/track).
     entries[path] = {
       sig: entry.sig,
@@ -542,34 +755,71 @@ export function exportClapIndexJson(): string {
     }
   }
   return JSON.stringify({
-    version: 1,
-    model: clapState.modelId,
+    version: 2,
+    profile,
+    profileKey: clapProfileKey(profile),
+    model: profile.model,
     dim: CLAP_DIM,
     entries,
   })
 }
 
+/**
+ * Import a JSON index into its matching profile bucket (never mixing different
+ * settings) and switch the active profile to it. Legacy v1 files map to q8 · 3×10s.
+ */
 export async function importClapIndexJson(text: string): Promise<number> {
   await hydrateClapIndex()
   const parsed = JSON.parse(text) as {
     version?: number
+    model?: string
+    profile?: Partial<ClapProfile>
+    profileKey?: string
     entries?: Record<string, { sig?: string; v?: number[]; at?: number } | null> | null
   } | null
   if (!parsed || typeof parsed.entries !== 'object' || !parsed.entries || Array.isArray(parsed.entries)) {
     throw new Error('Invalid CLAP index JSON format')
   }
-  const next = new Map(embeddings.value)
+
+  const fromKey = typeof parsed.profileKey === 'string' ? parseClapProfileKey(parsed.profileKey) : null
+  const profile: ClapProfile = {
+    model:
+      (typeof parsed.profile?.model === 'string' && parsed.profile.model) ||
+      fromKey?.model ||
+      (typeof parsed.model === 'string' && parsed.model) ||
+      CLAP_MODEL_ID,
+    dtype:
+      parsed.profile?.dtype === 'fp32' || parsed.profile?.dtype === 'q8'
+        ? parsed.profile.dtype
+        : (fromKey?.dtype ?? DEFAULT_CLAP_PROFILE.dtype),
+    windows:
+      parsed.profile?.windows === 1 || parsed.profile?.windows === 3
+        ? parsed.profile.windows
+        : (fromKey?.windows ?? DEFAULT_CLAP_PROFILE.windows),
+  }
+
+  const bucket = ensureBucket(profile)
+  const nextEntries = new Map(bucket.entries)
   let imported = 0
   for (const [path, item] of Object.entries(parsed.entries)) {
     if (!item || !Array.isArray(item.v) || item.v.length < 32 || !item.v.every(Number.isFinite)) continue
-    next.set(path, {
+    nextEntries.set(path, {
       sig: item.sig ?? '',
       vector: l2Normalize(item.v),
       at: item.at ?? Date.now(),
     })
     imported++
   }
-  embeddings.value = next
+
+  setBucket(profile, {
+    profile,
+    entries: nextEntries,
+    failed: bucket.failed,
+    updatedAt: Date.now(),
+  })
+  clapState.modelId = profile.model
+  clapState.dtype = profile.dtype
+  clapState.windowsPerTrack = profile.windows
   await schedulePersist(true)
   return imported
 }

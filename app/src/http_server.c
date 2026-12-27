@@ -2203,6 +2203,7 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return false;
     }
     if (!tls_active() && link_settings_enabled(LINK_USB) &&
+        (!query || strcmp(query, "setup=cert") != 0) &&
         (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) &&
         (strcmp(vpath, "/") == 0 || strcmp(vpath, "/index.html") == 0)) {
         char st[160];
