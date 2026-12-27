@@ -50,14 +50,16 @@ static volatile sig_atomic_t stop;
 static void quit(int sig) { (void)sig; stop = 1; }
 
 static int write_paired_state(int on) {
-    if (on && bridge_ready && utimensat(AT_FDCWD, USB_PAIRED_FLAG, NULL, 0) == 0) return 0;
+    if (on == 1 && bridge_ready && utimensat(AT_FDCWD, USB_PAIRED_FLAG, NULL, 0) == 0) return 0;
     bridge_ready = 0;
     int fd = open(USB_PAIRED_FLAG, O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd >= 0) {
-        ssize_t n = write(fd, on ? "1" : "0\n", on ? 1 : 2);
+        /* 2 = authenticated file transfers, 1 = verified web bridge. */
+        char state = '0' + on;
+        ssize_t n = write(fd, &state, 1);
         close(fd);
-        if (n == (on ? 1 : 2)) {
-            bridge_ready = on;
+        if (n == 1) {
+            bridge_ready = on == 1;
             return 0;
         }
     }
@@ -209,7 +211,7 @@ static int process(void) {
         cancel();
         close_read();
         paired = pkt.n == 64 && !memcmp(pkt.data,secret,64);
-        write_paired_state(0);
+        write_paired_state(paired ? 2 : 0);
         return paired ? 0 : 6;
     }
     if (!paired) return 6;
@@ -239,7 +241,7 @@ static void session(int in, int out) {
     unsigned char *pending = NULL;
     size_t pending_len = 0;
     while (!stop && !all(in,&pkt,BLOCK,0)) {
-        if (bridge_ready && pkt.op != 1 && pkt.op != 9)
+        if (paired && pkt.op != 1 && pkt.op != 9)
             utimensat(AT_FDCWD, USB_PAIRED_FLAG, NULL, 0);
         // Keep individual FunctionFS reads small for the 4.4 UDC. One browser
         // transfer carries up to 16 aligned blocks, with a single acknowledgement.

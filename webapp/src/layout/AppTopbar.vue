@@ -73,8 +73,9 @@ async function onUsbClick(): Promise<void> {
     void connectUSB()
   } else if (usbState.value === 'connected') {
     if (usbWebError.value) {
-      toast('usb_web_error')
-      void connectUsbWeb()
+      await connectUsbWeb()
+      if (usbWebReady.value) toast('usb_connected')
+      else toast('usb_web_error')
     } else if (!usbWebReady.value) {
       toast('usb_pairing')
     } else {

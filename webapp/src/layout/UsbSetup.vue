@@ -1,12 +1,28 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { t } from '../i18n'
-import { initUSB, usbConnectError, usbLastError, usbState, usbWebError, usbWebReady } from '../stores/usb'
+import { downloadFromPlayer } from '../stores/download'
+import {
+  connectUsbWeb,
+  initUSB,
+  usbConnectError,
+  usbLastError,
+  usbState,
+  usbWebError,
+  usbWebReady,
+} from '../stores/usb'
 
 const dismissed = ref(false)
 const dismissedError = ref(false)
 
-onMounted(() => void initUSB())
+function retryOnReturn() {
+  if (isCertError.value && !dismissedError.value) void connectUsbWeb()
+}
+onMounted(() => {
+  void initUSB()
+  window.addEventListener('focus', retryOnReturn)
+})
+onUnmounted(() => window.removeEventListener('focus', retryOnReturn))
 
 watch([usbConnectError, usbWebError], ([connErr, webErr]) => {
   if (connErr || webErr) dismissedError.value = false
@@ -35,16 +51,24 @@ function dismiss(): void {
     :role="showErrorBanner && !showSetup ? 'alert' : undefined"
     aria-live="polite"
   >
-    <strong>{{ showSetup ? t('usb_setup') : isConnected ? t('usb_help') : t('usb_connect_failed') }}</strong>
-    <p v-if="!showSetup && usbLastError" class="mt-8 mb-0 font-mono text-caption text-muted">{{ usbLastError }}</p>
+    <strong>{{ showSetup ? t('usb_setup') : isConnected ? t('usb_files_only') : t('usb_connect_failed') }}</strong>
+    <p v-if="isCertError" class="mt-8 mb-0 text-muted">{{ t('usb_tls_error') }}</p>
+    <p v-else-if="!showSetup && usbLastError" class="mt-8 mb-0 font-mono text-caption text-muted">{{ usbLastError }}</p>
     <details class="mt-14" open>
       <summary class="cursor-pointer font-semibold">{{ t('usb_help') }}</summary>
       <p class="my-10">{{ t('usb_verify') }}</p>
-      <a class="font-semibold text-accent underline" download="Disc-Host.cer" href="/api/usb/certificate.cer">{{
-        t('usb_cert')
-      }}</a>
+      <a
+        class="font-semibold text-accent underline"
+        download="Disc-Host.cer"
+        href="/api/usb/certificate.cer"
+        @click.prevent="downloadFromPlayer()"
+        >{{ t('usb_cert') }}</a
+      >
       <p class="mt-10 text-muted">{{ t('usb_install') }}</p>
     </details>
+    <button v-if="isConnected" type="button" class="mt-12 mr-16 text-accent" @click="connectUsbWeb()">
+      {{ t('usb_retry_web') }}
+    </button>
     <button type="button" class="mt-12 text-muted" @click="dismiss">{{ t('usb_later') }}</button>
   </section>
 </template>

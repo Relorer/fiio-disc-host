@@ -59,6 +59,20 @@ export const usbWebReady = ref(false)
 export const usbWebError = ref(false)
 let bridgeAttempt: AbortController | undefined
 const bridgeProbe = '/api/shares?usb-check=1'
+export const certificatePath = '/api/usb/certificate.cer'
+
+function releaseUsb() {
+  bridgeAttempt?.abort()
+  bridgeAttempt = undefined
+  clearInterval(heartbeat)
+  proxyToken = ''
+  usbWebReady.value = false
+  usbWebError.value = false
+  usbConnectError.value = false
+  device = undefined
+  openReadPath = ''
+  openReadSize = 0
+}
 
 async function serveUsbRequest(
   port: MessagePort,
@@ -172,8 +186,8 @@ export async function connectUsbWeb(): Promise<void> {
       }),
     ])
   } catch (err) {
-    recordUsbError('web', err)
     if (device === d && bridgeAttempt === controller) {
+      recordUsbError('web', err)
       usbWebError.value = true
       usbConnectError.value = true
     }
@@ -262,7 +276,7 @@ async function readChunk(d: DiscDevice, offset: number, want: number): Promise<U
 }
 
 export function isUsbConnected(): boolean {
-  return Boolean(device && (usbState.value === 'connected' || usbState.value === 'sending'))
+  return Boolean((usbState.value === 'connected' || usbState.value === 'sending') && device)
 }
 
 function decodeChunkedBody(bytes: Uint8Array): Uint8Array {
@@ -340,9 +354,8 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
     return null
   }
   if (url.origin !== baseOrigin) return null
-  if (url.pathname.startsWith('/api/usb')) return null
-
   const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+  if (url.pathname.startsWith('/api/usb') && !(url.pathname === certificatePath && method === 'GET')) return null
   const headers = new Headers(input instanceof Request ? input.headers : undefined)
   if (init?.headers) new Headers(init.headers).forEach((v, k) => headers.set(k, v))
 
@@ -407,13 +420,9 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
         }),
       ])
     } catch (err) {
-      recordUsbError('proxy', err)
       if (device === d) {
-        device = undefined
-        usbWebReady.value = false
-        usbWebError.value = false
-        openReadPath = ''
-        openReadSize = 0
+        recordUsbError('proxy', err)
+        releaseUsb()
         usbState.value = 'error'
       }
       await d.close().catch(() => {})
@@ -500,11 +509,9 @@ async function pair(d: DiscDevice, initial?: UsbStatus) {
       else usbWebError.value = true
     }
   } catch (err) {
-    recordUsbError('pair', err)
     if (device === d) {
-      device = undefined
-      openReadPath = ''
-      openReadSize = 0
+      recordUsbError('pair', err)
+      releaseUsb()
       usbConnectError.value = true
       usbState.value = 'error'
     }
@@ -554,16 +561,8 @@ export async function initUSB() {
     bus.addEventListener('disconnect', (e) => {
       if (e.device === device) {
         saveSession()
-        bridgeAttempt?.abort()
-        bridgeAttempt = undefined
-        clearInterval(heartbeat)
-        proxyToken = ''
-        usbWebReady.value = false
-        usbWebError.value = false
-        usbConnectError.value = false
-        device = undefined
-        openReadPath = ''
-        openReadSize = 0
+        releaseUsb()
+        usbLastError.value = ''
         usbState.value = 'ready'
       }
     })
@@ -665,11 +664,9 @@ export async function readUSB(path: string, range: string | null = null): Promis
       }
       return new Response(body, { status: 200, headers })
     } catch (err) {
-      recordUsbError('read', err)
-      openReadPath = ''
-      openReadSize = 0
       if (device === d) {
-        device = undefined
+        recordUsbError('read', err)
+        releaseUsb()
         usbState.value = 'error'
       }
       await d.close().catch(() => {})
@@ -743,11 +740,9 @@ export async function uploadUSB(
       if (device === d) usbState.value = 'connected'
       return true
     } catch (err) {
-      if (!signal?.aborted) recordUsbError('upload', err)
       if (device === d) {
-        device = undefined
-        openReadPath = ''
-        openReadSize = 0
+        if (!signal?.aborted) recordUsbError('upload', err)
+        releaseUsb()
         usbState.value = signal?.aborted ? 'ready' : 'error'
       }
       await d.close().catch(() => {})

@@ -53,7 +53,7 @@ static bool generate(X509 *cert, EVP_PKEY *key)
     if (!subject || !X509_set_version(cert, 2) ||
         !ASN1_INTEGER_set(X509_get_serialNumber(cert), (serial & 0x7fffffffu) | 1) ||
         !X509_gmtime_adj(X509_getm_notBefore(cert), -86400L) ||
-        !X509_gmtime_adj(X509_getm_notAfter(cert), 365L*86400) ||
+        !X509_gmtime_adj(X509_getm_notAfter(cert), 3650L*86400) ||
         !X509_set_pubkey(cert, key) ||
         !X509_NAME_add_entry_by_txt(subject, "CN", 0x1001, (const unsigned char *)HOST_NAME, -1,-1,0) ||
         !X509_set_issuer_name(cert, subject) ||
@@ -63,17 +63,17 @@ static bool generate(X509 *cert, EVP_PKEY *key)
         !extension(cert, 85, "DNS:" HOST_NAME) ||
         X509_sign(cert, key, EVP_sha256()) <= 0) return false;
 
-    int fd = open(DEVICE_PEM ".new", O_CREAT|O_TRUNC|O_WRONLY|O_NOFOLLOW|O_CLOEXEC, 0600);
+    char tmp[] = DEVICE_PEM ".XXXXXX";
+    int fd = mkostemp(tmp, O_CLOEXEC);
     if (fd < 0) return false;
     FILE *f = fdopen(fd, "w");
-    if (!f) { close(fd); return false; }
+    if (!f) { close(fd); unlink(tmp); return false; }
     ok = PEM_write_X509(f, cert) && PEM_write_PrivateKey(f,key,NULL,NULL,0,NULL,NULL) &&
          !fflush(f) && !fsync(fd);
-    if (fclose(f) || !ok || rename(DEVICE_PEM ".new", DEVICE_PEM)) {
-        unlink(DEVICE_PEM ".new");
-        return false;
-    }
-    return true;
+    /* Publish only if absent, even if another Host started concurrently. */
+    if (fclose(f) || !ok || link(tmp, DEVICE_PEM)) ok = false;
+    unlink(tmp);
+    return ok;
 }
 
 static void hex(char *dest, const unsigned char *src, unsigned len)
@@ -93,10 +93,8 @@ static bool init_tls(void)
         key = PEM_read_PrivateKey(f,NULL,NULL,NULL);
         fclose(f);
         if (!cert || !key) goto done;
-        if (X509_cmp_current_time(X509_getm_notAfter(cert)) < 0) {
-            X509_free(cert); EVP_PKEY_free(key);
-            cert = NULL; key = NULL;
-        }
+        /* Clock jumps and expiry must never silently change the trusted
+         * certificate, its private key or the WebUSB serial number. */
     } else if (errno != ENOENT) return false;
     if (!cert) {
         cert = X509_new();

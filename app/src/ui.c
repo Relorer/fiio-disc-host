@@ -92,6 +92,8 @@ static void mode_pill_clicked(lv_event_t *e);
 #ifdef DISC_USB
 static bool wifi_suspended_by_usb;
 static lv_obj_t *wifi_resume_btn;
+static lv_obj_t *usb_wifi_label;
+static int usb_link_state;
 static void wifi_resume_clicked(lv_event_t *e);
 #endif
 static lv_obj_t *version_label;
@@ -288,6 +290,10 @@ static void build_main_screen(void)
 
 #ifdef DISC_USB
     wifi_resume_btn = lv_btn_create(main_screen);
+    usb_wifi_label = lv_label_create(main_screen);
+    lv_obj_set_style_text_font(usb_wifi_label, &lv_font_montserrat_14, 0);
+    lv_obj_align(usb_wifi_label, LV_ALIGN_CENTER, 0, -30);
+    lv_obj_add_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_size(wifi_resume_btn, 180, 38);
     lv_obj_align(wifi_resume_btn, LV_ALIGN_CENTER, 0, 16);
     lv_obj_set_style_radius(wifi_resume_btn, LV_RADIUS_CIRCLE, 0);
@@ -630,9 +636,17 @@ static void update_connection(void)
     servers_get_status(&servers);
 
 #ifdef DISC_USB
+    lv_obj_add_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(wifi_icon, LV_OBJ_FLAG_HIDDEN);
     if (wifi_suspended_by_usb && servers.mode == SERVER_MODE_HTTP) {
         shown_has_ip = false;
-        lv_label_set_text(wifi_text, "USB connected");
+        lv_obj_add_flag(wifi_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(wifi_text, "USB Web");
+        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_OK), 0);
+        int up = wlan0_up();
+        lv_label_set_text(usb_wifi_label, up == 0 ? "Wi-Fi OFF" : up == 1 ? "Wi-Fi ON" : "Wi-Fi status unknown");
+        lv_obj_set_style_text_color(usb_wifi_label, lv_color_hex(up == 0 ? COL_OK : COL_WARN), 0);
+        lv_obj_clear_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
@@ -699,6 +713,11 @@ static void update_connection(void)
         /* The host can change without the IP (mDNS toggle), so repaint the
          * address row on every tick. */
         update_link_label();
+#ifdef DISC_USB
+        if (servers.mode == SERVER_MODE_HTTP && usb_link_state) {
+            lv_label_set_text(wifi_text, usb_link_state == 1 ? "USB Web + Wi-Fi" : "USB files + Wi-Fi");
+        }
+#endif
         refresh_qr();
     } else {
         lv_obj_clear_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
@@ -750,7 +769,7 @@ static bool set_wlan0_up(bool up)
 #endif
 }
 
-static bool read_usb_paired_flag(void)
+static int read_usb_paired_flag(void)
 {
     struct stat st;
     if (servers_get_mode() != SERVER_MODE_HTTP || !link_settings_enabled(LINK_USB) ||
@@ -774,7 +793,7 @@ static bool read_usb_paired_flag(void)
         return false;
     int ch = fgetc(f);
     fclose(f);
-    return ch == '1';
+    return ch == '1' ? 1 : ch == '2' ? 2 : 0;
 }
 
 static void wifi_resume_clicked(lv_event_t *e)
@@ -794,7 +813,8 @@ static void wifi_resume_clicked(lv_event_t *e)
 static void update_usb_wifi_auto_off(uint32_t now)
 {
     static uint32_t last_attempt;
-    bool paired = read_usb_paired_flag();
+    usb_link_state = read_usb_paired_flag();
+    bool paired = usb_link_state == 1;
     bool auto_off = link_settings_enabled(LINK_USB_WIFI_OFF);
 
     if (!paired || !auto_off) {
@@ -852,8 +872,7 @@ static void update_usb_wifi_auto_off(uint32_t now)
 bool ui_poll_usb_wifi(uint32_t now)
 {
     static uint32_t last_check;
-    bool watch = wifi_suspended_by_usb || usb_paired_since_ms ||
-                 (link_settings_enabled(LINK_USB_WIFI_OFF) && link_settings_enabled(LINK_USB));
+    bool watch = wifi_suspended_by_usb || usb_paired_since_ms || usb_link_state || link_settings_enabled(LINK_USB);
     if (watch && (!last_check || now - last_check >= 450)) {
         last_check = now;
         update_usb_wifi_auto_off(now);

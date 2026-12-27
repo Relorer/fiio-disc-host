@@ -54,7 +54,7 @@ self.addEventListener('fetch', (event) => {
     url.origin !== self.location.origin ||
     !event.clientId ||
     request.mode === 'navigate' ||
-    url.pathname.startsWith('/api/usb')
+    (url.pathname.startsWith('/api/usb') && url.pathname !== '/api/usb/certificate.cer')
   )
     return
   event.respondWith(route(event.clientId, request))

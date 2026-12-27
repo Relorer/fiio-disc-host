@@ -8,6 +8,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { encodeCardPath, type ManifestEntry } from '../cardmode/scan'
 import { refreshCardAfterChange } from '../stores/hostState'
+import { downloadFromPlayer } from '../stores/download'
 import { getManifest, manifestSnapshot } from '../stores/manifestStore'
 import { startUpload, type UploadItemWithHandle } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
@@ -490,6 +491,7 @@ onBeforeUnmount(() => {
                 :href="fileUrl(previewItem.path)"
                 :download="previewItem.name"
                 class="rounded-full border border-line bg-surface px-12 py-5 text-caption hover:bg-hover"
+                @click.prevent="downloadFromPlayer(previewItem.path)"
               >
                 Download
               </a>

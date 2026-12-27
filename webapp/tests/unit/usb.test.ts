@@ -53,7 +53,7 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
       json: () => ({ enabled: true, serial: '123', token: 'A'.repeat(64) }),
     }),
   )
-  vi.stubGlobal('location', { protocol: 'https:' })
+  vi.stubGlobal('location', { protocol: 'https:', origin: 'https://fiio-host.local' })
   const session = new Map<string, string>()
   vi.stubGlobal('sessionStorage', {
     getItem: (key: string) => session.get(key),
@@ -92,12 +92,32 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
     expect(usbWebReady.value).toBe(false)
     expect(await uploadUSB('/Music/a', file, vi.fn())).toBe(true)
 
+    const { fetchUSB, readUSB, certificatePath } = await import('../../src/stores/usb')
+    expect(await fetchUSB('/api/usb')).toBeNull()
+    expect(await fetchUSB(certificatePath, { method: 'PUT' })).toBeNull()
+    expect(await fetchUSB('https://other.invalid' + certificatePath)).toBeNull()
+    function ack(op: number, size: number) {
+      return { status: 'ok', data: new DataView(new Uint32Array([0x324f4946, 0, size, op]).buffer) }
+    }
+    const reply = new TextEncoder().encode('HTTP/1.1 200 OK\r\nContent-Type: application/pkix-cert\r\n\r\nDER')
+    device.transferIn
+      .mockReturnValueOnce(ack(8, reply.length))
+      .mockReturnValueOnce({ status: 'ok', data: new DataView(reply.buffer) })
+    expect(await (await fetchUSB(certificatePath))?.text()).toBe('DER')
+    expect(new TextDecoder().decode(blocks.at(-1)?.slice(16))).toContain('GET /api/usb/certificate.cer HTTP/1.1')
+    device.transferIn
+      .mockReturnValueOnce(ack(5, 3))
+      .mockReturnValueOnce(ack(6, 3))
+      .mockReturnValueOnce({ status: 'ok', data: new DataView(new Uint8Array([97, 98, 99]).buffer) })
+    expect(await (await readUSB('/Music/a'))?.text()).toBe('abc')
+
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Promise.resolve(new Response('{}', { headers: { 'X-Disc-Transport': 'usb' } }))),
     )
     await connectUsbWeb()
     expect(usbWebReady.value).toBe(true)
+    expect((await import('../../src/stores/usb')).usbLastError.value).toBe('')
     expect(usbWebError.value).toBe(false)
     expect(register).toHaveBeenCalledTimes(2)
     const saved = new Map(session)

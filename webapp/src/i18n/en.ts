@@ -8,6 +8,11 @@ export const en = {
   usb_install:
     'Install Certificate → Current User → Place all certificates in the following store → Trusted Root Certification Authorities. Confirm only for your own player. Open HTTPS in Chrome or Edge and enter the PIN again if asked. Never bypass a certificate warning.',
   usb_cert: 'Download certificate',
+  usb_files_only: 'File transfers are available over USB',
+  usb_tls_error:
+    'The browser rejected the player certificate. The web interface is still on Wi-Fi. Check the fingerprint and validity dates, then retry.',
+  usb_retry_web: 'Retry USB web connection',
+  usb_download_failed: 'USB download failed. Check the connection and try again.',
   usb_later: 'Later',
   usb_ready: 'Wi-Fi · Plug in the cable for USB imports.',
   usb_pair: 'Connect USB',
@@ -1091,7 +1096,8 @@ export const en = {
   series: 'Series',
   photos: 'Photos',
   server_modes: 'Server modes',
-  server_modes_note: 'Tap the mode button on the player to switch servers. Leaving HTTP disconnects the web app. Each mode uses the saved settings the next time it starts.',
+  server_modes_note:
+    'Tap the mode button on the player to switch servers. Leaving HTTP disconnects the web app. Each mode uses the saved settings the next time it starts.',
   media_settings: 'Media & folders',
   media_settings_note: 'Configure podcast genres/folders, video folders, import paths and online lyrics/cover saving.',
 } as const

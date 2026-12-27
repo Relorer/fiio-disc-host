@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { locale } from '../i18n'
+import { locale, t } from '../i18n'
+import { downloadFromPlayer } from '../stores/download'
+import { isUsbConnected } from '../stores/usb'
 import UiPillButton from '../ui/UiPillButton.vue'
 import FolderPickerDialog from './FolderPickerDialog.vue'
 
@@ -70,6 +72,14 @@ onMounted(() => void request())
       </p>
       <div v-for="(mode, i) in modes" :key="mode" class="grid gap-10 rounded-12 border border-line bg-raised p-18">
         <strong class="text-body text-ink">{{ mode }}</strong>
+        <button
+          v-if="i === 0 && isUsbConnected()"
+          type="button"
+          class="text-left text-footnote text-accent underline"
+          @click="downloadFromPlayer()"
+        >
+          {{ t('usb_cert') }}
+        </button>
         <span class="text-footnote text-muted"
           >{{ details[i] }}
           <template v-if="i === 0 || i === 2">{{

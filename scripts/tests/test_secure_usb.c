@@ -16,6 +16,12 @@ int main(void)
     assert(!fclose(f));
     char saved[sizeof(fingerprint)];
     strcpy(saved,fingerprint);
+    /* A second attempted publication must never replace a trusted PEM. */
+    X509 *other = X509_new();
+    EVP_PKEY *other_key = EVP_PKEY_new();
+    assert(other && other_key && !generate(other, other_key));
+    X509_free(other);
+    EVP_PKEY_free(other_key);
     SSL_CTX_free(context);
     context = NULL;
     assert(init_tls() && !strcmp(saved,fingerprint));
@@ -31,6 +37,9 @@ int main(void)
     memcpy(pkt.data,secret,64);
     assert(!process());
     assert(!bridge_ready);
+    f = fopen(USB_PAIRED_FLAG, "r");
+    assert(f && fgetc(f) == '2');
+    fclose(f);
     pkt.op = 9;
     assert(!process() && bridge_ready);
     f = fopen(USB_PAIRED_FLAG, "r");
