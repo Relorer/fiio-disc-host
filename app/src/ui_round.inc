@@ -432,6 +432,11 @@ static void round_sync(void)
         lv_obj_add_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
+#ifdef DISC_USB
+        lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(usb_icon, LV_OBJ_FLAG_HIDDEN);
+#endif
         lv_obj_set_style_text_color(wifi_icon, lv_color_hex(COL_MUTED), 0);
     } else if (panel_kind == ZOOM) {
         if (lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN))

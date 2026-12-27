@@ -110,7 +110,6 @@
   </defs>
 
   <g id="scene">
-    <rect width="680" height="644" fill="#000000"/>
     <g transform="rotate(14.9875 362.10667 301.80895)" filter="url(#rearEdge)">
       <use href="#rearTile" fill="url(#gMain)"/>
       <use href="#rearTile" filter="url(#rearRimLight)" mask="url(#rimMaskRear)"/>

@@ -484,6 +484,9 @@ static void read_connection(void)
         lv_obj_add_flag(server_warning, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(usb_icon, LV_OBJ_FLAG_HIDDEN);
         if (!round_is_usb())
             ui_open_usb();
         return;
@@ -1891,7 +1894,8 @@ static void release_clicked(lv_event_t *event)
 
 static void install_clicked(lv_event_t *event)
 {
-    (void)event;
+    lv_obj_t *btn = (lv_obj_t *)lv_event_get_current_target(event);
+    lv_obj_add_state(btn, LV_STATE_DISABLED);
     updates_backend_install(updates_release_index);
     updates_release_index = -1;
     updates_redraw = true;
@@ -2087,8 +2091,11 @@ static void render_updates(void)
         lv_obj_set_style_shadow_width(row, 0, 0);
         lv_obj_set_style_bg_color(row, lv_color_hex(r->available ? COL_ACCENT : COL_CARD), 0);
         lv_obj_set_style_bg_color(row, lv_color_hex(r->available ? COL_ACCENT_HI : COL_CARD_HI), LV_STATE_PRESSED);
-        if (r->available)
+        lv_obj_set_style_bg_color(row, lv_color_hex(COL_CARD_HI), LV_STATE_DISABLED);
+        if (r->available && !u->busy)
             lv_obj_add_event_cb(row, install_clicked, LV_EVENT_CLICKED, NULL);
+        else if (u->busy)
+            lv_obj_add_state(row, LV_STATE_DISABLED);
         lv_obj_t *label = lv_label_create(row);
         lv_label_set_text(label, r->available ? (localization_language() == LANG_RU ? "Установить" : "Install") : r->tag);
         lv_obj_set_style_text_font(label, font_body, 0);
@@ -2565,7 +2572,7 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 void ui_preview_usb(bool connected)
 {
     wifi_suspended_by_usb = connected;
-    if (connected) lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+    if (connected && !round_is_usb()) lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
     update_connection();
 }
