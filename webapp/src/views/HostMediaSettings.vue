@@ -6,7 +6,8 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import FolderPickerDialog from './FolderPickerDialog.vue'
-import { hostState, updateHostSettings } from '../stores/hostState'
+import { hostState, normalizeMirrorUrl, updateHostSettings } from '../stores/hostState'
+import { probeInvidiousMirror, type MirrorProbeResult } from '../lib/invidious'
 import {
   localAiApiSource,
   localAiAvailability,
@@ -52,7 +53,26 @@ const movieImportFolder = ref(hostState.settings.movieImportFolder)
 const seriesImportFolder = ref(hostState.settings.seriesImportFolder)
 const photoImportFolder = ref(hostState.settings.photoImportFolder)
 const autoSaveOnlineMedia = ref(hostState.settings.autoSaveOnlineMedia)
+const invidiousMirrors = ref([...hostState.settings.invidiousMirrors])
+const invidiousQuality = ref<'m4a' | 'highest-wav'>(hostState.settings.invidiousQuality)
+const mirrorProbe = ref<Record<string, MirrorProbeResult | 'testing'>>({})
 const savedNote = ref('')
+
+function addMirrorRow(): void {
+  invidiousMirrors.value.push('')
+}
+
+function removeMirrorRow(idx: number): void {
+  invidiousMirrors.value.splice(idx, 1)
+}
+
+async function testMirror(idx: number): Promise<void> {
+  const raw = invidiousMirrors.value[idx] ?? ''
+  const key = String(idx)
+  mirrorProbe.value = { ...mirrorProbe.value, [key]: 'testing' }
+  const res = await probeInvidiousMirror(raw)
+  mirrorProbe.value = { ...mirrorProbe.value, [key]: res }
+}
 
 type SingleField =
   | 'musicImportFolder'
@@ -130,6 +150,8 @@ watch(
     seriesImportFolder.value = hostState.settings.seriesImportFolder
     photoImportFolder.value = hostState.settings.photoImportFolder
     autoSaveOnlineMedia.value = hostState.settings.autoSaveOnlineMedia
+    invidiousMirrors.value = [...hostState.settings.invidiousMirrors]
+    invidiousQuality.value = hostState.settings.invidiousQuality
   },
 )
 
@@ -152,6 +174,8 @@ async function save(): Promise<void> {
     seriesImportFolder: seriesImportFolder.value,
     photoImportFolder: photoImportFolder.value,
     autoSaveOnlineMedia: autoSaveOnlineMedia.value,
+    invidiousMirrors: invidiousMirrors.value.map(normalizeMirrorUrl).filter(Boolean),
+    invidiousQuality: invidiousQuality.value,
   })
   savedNote.value = 'Saved to player'
   setTimeout(() => (savedNote.value = ''), 2500)
@@ -486,6 +510,75 @@ async function save(): Promise<void> {
             </ol>
           </details>
         </span>
+      </label>
+    </div>
+
+    <div class="grid gap-14 rounded-12 border border-line bg-raised p-18">
+      <h3 class="m-0 text-callout font-semibold">YouTube (Invidious)</h3>
+      <p class="m-0 -mt-8 text-caption text-muted">
+        Optional. Add one or more Invidious mirror URLs (including a local server like
+        <code>http://192.168.1.158:3000</code>). While empty, the YouTube section stays completely hidden.
+      </p>
+      <div class="grid gap-8">
+        <span class="text-footnote text-muted">Invidious mirrors (tried in order)</span>
+        <div v-for="(_, idx) in invidiousMirrors" :key="idx" class="grid gap-4">
+          <div class="flex gap-8">
+            <input
+              v-model="invidiousMirrors[idx]"
+              type="url"
+              class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-8 text-body text-ink"
+              placeholder="http://192.168.1.158:3000"
+            />
+            <button
+              type="button"
+              class="shrink-0 rounded-8 border border-line bg-surface px-12 text-footnote text-ink hover:bg-hover disabled:opacity-50"
+              :disabled="!invidiousMirrors[idx]?.trim() || mirrorProbe[String(idx)] === 'testing'"
+              @click="testMirror(idx)"
+            >
+              {{ mirrorProbe[String(idx)] === 'testing' ? 'Testing…' : 'Test' }}
+            </button>
+            <button
+              type="button"
+              class="grid w-36 shrink-0 place-items-center rounded-8 border border-line bg-surface text-muted hover:bg-hover hover:text-accent"
+              aria-label="Remove mirror"
+              @click="removeMirrorRow(idx)"
+            >
+              <UiIcon name="close" class="size-14" />
+            </button>
+          </div>
+          <span
+            v-if="mirrorProbe[String(idx)] && mirrorProbe[String(idx)] !== 'testing'"
+            class="text-caption"
+            :class="(mirrorProbe[String(idx)] as MirrorProbeResult).ok ? 'text-green-500' : 'text-accent'"
+          >
+            <template v-if="(mirrorProbe[String(idx)] as MirrorProbeResult).ok">
+              Online · {{ (mirrorProbe[String(idx)] as MirrorProbeResult).latencyMs }} ms
+              <template v-if="(mirrorProbe[String(idx)] as MirrorProbeResult).version">
+                · v{{ (mirrorProbe[String(idx)] as MirrorProbeResult).version }}
+              </template>
+            </template>
+            <template v-else>
+              Offline · {{ (mirrorProbe[String(idx)] as MirrorProbeResult).error }}
+            </template>
+          </span>
+        </div>
+        <button
+          type="button"
+          class="inline-flex w-fit items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote text-ink hover:bg-hover"
+          @click="addMirrorRow"
+        >
+          <span>+ Add mirror</span>
+        </button>
+      </div>
+      <label class="grid max-w-360 gap-6 text-footnote text-muted">
+        Download quality &amp; format
+        <select
+          v-model="invidiousQuality"
+          class="rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+        >
+          <option value="m4a">Best compatible (M4A / AAC)</option>
+          <option value="highest-wav">Highest bitrate (convert to WAV in browser)</option>
+        </select>
       </label>
     </div>
 

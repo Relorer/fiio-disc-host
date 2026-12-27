@@ -16,12 +16,15 @@ import { runFlag } from '../stores/runFlag'
 import { railShown } from '../stores/sidebar'
 import { openDialog } from '../stores/ui'
 import { activeUploadCount, hasActiveUploads } from '../stores/uploads'
+import { activeYouTubeCount, youtubeConfigured } from '../stores/youtube'
 import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
 
 const route = useRoute()
-/** The Host keeps no favorites or playlists: its navigation shows neither. */
-const sections = computed(() => visibleSections(connection.mediaServer))
+/** Hide YouTube until at least one Invidious mirror is configured so unconfigured UI is unchanged. */
+const sections = computed(() =>
+  visibleSections(connection.mediaServer).filter((section) => section.name !== 'youtube' || youtubeConfigured.value),
+)
 /**
  * Music on its way to the card or being scanned (it left the top bar, 2026-09-30), or the library's enrichment
  * going (2026-10-02): a dot on Card.
@@ -84,6 +87,13 @@ async function connectFromCard(): Promise<void> {
             class="text-secondary group-aria-[current=page]:text-accent phone:size-19 phone:text-current"
           />
           <span>{{ t(section.title) }}</span>
+          <template v-if="section.name === 'youtube' && activeYouTubeCount">
+            <span
+              class="ml-auto rounded-full bg-accent px-7 py-2 text-[10px] leading-none font-bold text-white tabular-nums slim:hidden"
+            >
+              {{ activeYouTubeCount }}
+            </span>
+          </template>
           <template v-if="section.name === 'uploads' && hasActiveUploads">
             <span
               class="ml-auto rounded-full bg-accent px-7 py-2 text-[10px] leading-none font-bold text-white tabular-nums slim:hidden"

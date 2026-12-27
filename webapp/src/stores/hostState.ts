@@ -31,6 +31,8 @@ export interface HostMediaSettings {
   seriesImportFolder: string
   photoImportFolder: string
   autoSaveOnlineMedia: boolean
+  invidiousMirrors: string[]
+  invidiousQuality: 'm4a' | 'highest-wav'
 }
 
 export interface HostPlaylist {
@@ -117,6 +119,8 @@ export const DEFAULT_HOST_SETTINGS: HostMediaSettings = {
   seriesImportFolder: '/Series',
   photoImportFolder: '/Photos',
   autoSaveOnlineMedia: true,
+  invidiousMirrors: [],
+  invidiousQuality: 'm4a',
 }
 
 const initialBrowserPrefs: Record<string, string> = {}
@@ -148,6 +152,18 @@ export function normalizeFolder(path: string): string {
   return clean
 }
 
+export function normalizeMirrorUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (!trimmed) return ''
+  if (!/^https?:\/\//i.test(trimmed)) return ''
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '')
+  } catch {
+    return ''
+  }
+}
+
 function normalizeList(items: unknown, fallback: string[], asFolders: boolean): string[] {
   if (!Array.isArray(items)) return [...fallback]
   const out = items
@@ -166,6 +182,7 @@ function payload(): HostStatePayload {
       movieFolders: [...state.settings.movieFolders],
       seriesFolders: [...state.settings.seriesFolders],
       photoFolders: [...state.settings.photoFolders],
+      invidiousMirrors: [...state.settings.invidiousMirrors],
     },
     likes: [...state.likes],
     playlists: state.playlists.map((p) => ({ ...p, paths: [...p.paths] })),
@@ -208,6 +225,10 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
           : DEFAULT_HOST_SETTINGS.photoImportFolder,
       autoSaveOnlineMedia:
         typeof s.autoSaveOnlineMedia === 'boolean' ? s.autoSaveOnlineMedia : DEFAULT_HOST_SETTINGS.autoSaveOnlineMedia,
+      invidiousMirrors: Array.isArray(s.invidiousMirrors)
+        ? [...new Set(s.invidiousMirrors.map((x) => (typeof x === 'string' ? normalizeMirrorUrl(x) : '')).filter(Boolean))]
+        : [],
+      invidiousQuality: s.invidiousQuality === 'highest-wav' ? 'highest-wav' : 'm4a',
     }
   }
   if (Array.isArray(raw.likes)) {

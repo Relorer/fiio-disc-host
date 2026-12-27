@@ -11,7 +11,7 @@
  * settings, and the last selected profile is restored on reload and used by
  * My Wave and k-means playlists.
  */
-import { computed, reactive, ref, shallowRef } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { t } from '../i18n'
 import { ClapAudioReader, ClapConnectionError } from './clapAudio'
 import {
@@ -84,7 +84,20 @@ interface StoredClapBlobV1 {
 
 const IDB_KEY_V2 = 'clap-index-v2'
 const IDB_KEY_V1 = 'clap-index-v1'
+const AUTO_INDEX_KEY = 'fiio-disc-host.clap-auto-index-new.v1'
 const DEFAULT_TRANSFORMERS_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.2'
+
+function readAutoIndexPref(): boolean {
+  try {
+    return localStorage.getItem(AUTO_INDEX_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function isClapAutoIndexEnabled(): boolean {
+  return clapState.autoIndexNew
+}
 
 interface TransformersModule {
   AutoProcessor: {
@@ -135,6 +148,8 @@ interface ClapState {
   lastError: string
   sessionProcessed: number
   avgSecondsPerTrack: number
+  /** Per-client setting: automatically index newly appearing unindexed tracks. */
+  autoIndexNew: boolean
 }
 
 export const clapState = reactive<ClapState>({
@@ -157,6 +172,7 @@ export const clapState = reactive<ClapState>({
   lastError: '',
   sessionProcessed: 0,
   avgSecondsPerTrack: 0,
+  autoIndexNew: readAutoIndexPref(),
 })
 
 let processorRef: ClapProcessor | null = null
@@ -167,7 +183,64 @@ let audioReader: ClapAudioReader | null = null
 const paused = () => stopRequested
 let loopRunning = false
 let persistTimer: ReturnType<typeof setTimeout> | null = null
+let autoIndexTimer: ReturnType<typeof setTimeout> | null = null
+let autoIndexWatcherReady = false
 let inferQueue: Promise<void> = Promise.resolve()
+
+function hasPendingUnindexedTrack(): boolean {
+  const map = activeEntries.value
+  const failed = activeFailed.value
+  for (const track of playableMusicTracks.value) {
+    const p = track.path
+    if (!p || failed.has(p)) continue
+    const existing = map.get(p)
+    if (!existing || existing.sig !== trackSignature(track)) return true
+  }
+  return false
+}
+
+function scheduleAutoIndexCheck(delayMs = 2000): void {
+  if (autoIndexTimer) {
+    clearTimeout(autoIndexTimer)
+    autoIndexTimer = null
+  }
+  if (!clapState.autoIndexNew || loopRunning || stopRequested || clapState.status === 'paused') return
+  autoIndexTimer = setTimeout(() => {
+    autoIndexTimer = null
+    if (!clapState.autoIndexNew || loopRunning || stopRequested || clapState.status === 'paused') return
+    if (hasPendingUnindexedTrack()) {
+      void startClapIndexing()
+    }
+  }, delayMs)
+}
+
+function ensureAutoIndexWatcher(): void {
+  if (autoIndexWatcherReady) return
+  autoIndexWatcherReady = true
+  watch(
+    () => playableMusicTracks.value.length,
+    () => {
+      scheduleAutoIndexCheck(2000)
+    },
+  )
+}
+
+export function setClapAutoIndexNew(enabled: boolean): void {
+  clapState.autoIndexNew = enabled
+  try {
+    localStorage.setItem(AUTO_INDEX_KEY, enabled ? '1' : '0')
+  } catch {
+    // Ignore storage errors.
+  }
+  if (enabled) {
+    stopRequested = false
+    ensureAutoIndexWatcher()
+    void hydrateClapIndex().then(() => scheduleAutoIndexCheck(500))
+  } else if (autoIndexTimer) {
+    clearTimeout(autoIndexTimer)
+    autoIndexTimer = null
+  }
+}
 
 /** Serialize only the ONNX forward pass so WebGPU/WASM never collide while fetch/decode run in parallel. */
 function withInferLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -316,6 +389,7 @@ function hydrateEntries(raw: Record<string, Partial<StoredClapEntry> | null> | u
 export async function hydrateClapIndex(): Promise<void> {
   if (hydrated.value) return
   hydrated.value = true
+  if (clapState.autoIndexNew) ensureAutoIndexWatcher()
 
   // Previously saved buckets can be incomplete. Validate before restoring.
   const rawV2 = await cacheGet<{
@@ -352,6 +426,7 @@ export async function hydrateClapIndex(): Promise<void> {
       clapState.dtype = restored.dtype
       clapState.windowsPerTrack = restored.windows
     }
+    if (clapState.autoIndexNew) scheduleAutoIndexCheck(2500)
     return
   }
 

@@ -27,6 +27,7 @@ import {
   playableMusicTracks,
   retryFailedClapTracks,
   selectClapProfile,
+  setClapAutoIndexNew,
   startClapIndexing,
   storedProfiles,
 } from '../stores/clap'
@@ -272,6 +273,19 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
           Computes audio embeddings locally in this browser (<code>Xenova/clap-htsat-unfused</code>) so
           <strong>My Wave</strong> can match tracks by sound. Everything runs manually and gently one track at a time.
         </p>
+
+        <label class="mt-12 flex items-start gap-8 text-footnote text-ink">
+          <input
+            type="checkbox"
+            :checked="clapState.autoIndexNew"
+            class="mt-3 accent-progress-fill"
+            @change="setClapAutoIndexNew(($event.target as HTMLInputElement).checked)"
+          />
+          <span>
+            <strong class="font-medium">{{ t('clap_auto_index_new') }}</strong>
+            <small class="mt-2 block text-caption text-muted">{{ t('clap_auto_index_new_note') }}</small>
+          </span>
+        </label>
       </div>
 
       <div class="flex flex-wrap items-center gap-8">

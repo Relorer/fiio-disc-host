@@ -1,0 +1,525 @@
+/**
+ * Invidious REST API client with multi-mirror failover and client-side audio
+ * format conversion (WebM/Opus -> 16-bit PCM WAV via Web Audio API).
+ *
+ * Uses `local=true` stream endpoints so the browser can preview and download
+ * audio without CORS blocks from `googlevideo.com`.
+ */
+import { normalizeMirrorUrl } from '../stores/hostState'
+
+export type InvidiousSearchType = 'video' | 'playlist' | 'all'
+export type InvidiousQualityMode = 'm4a' | 'highest-wav'
+
+export interface InvidiousThumbnail {
+  quality?: string
+  url: string
+  width?: number
+  height?: number
+}
+
+export interface InvidiousSearchItem {
+  type: 'video' | 'playlist'
+  id: string
+  title: string
+  author: string
+  lengthSeconds: number
+  videoCount: number
+  thumbnailUrl: string
+  youtubeUrl: string
+  liveNow: boolean
+}
+
+export interface InvidiousAudioFormat {
+  itag: string
+  mimeType: string
+  container: string
+  encoding: string
+  bitrate: number
+  contentLength: number
+  streamUrl: string
+  isM4a: boolean
+}
+
+export interface InvidiousVideoDetails {
+  videoId: string
+  title: string
+  author: string
+  lengthSeconds: number
+  thumbnailUrl: string
+  youtubeUrl: string
+  mirror: string
+  audioFormats: InvidiousAudioFormat[]
+  bestAudio: InvidiousAudioFormat | null
+  bestM4a: InvidiousAudioFormat | null
+}
+
+export interface InvidiousPlaylistDetails {
+  playlistId: string
+  title: string
+  author: string
+  videoCount: number
+  thumbnailUrl: string
+  youtubeUrl: string
+  mirror: string
+  videos: InvidiousSearchItem[]
+}
+
+export interface MirrorProbeResult {
+  mirror: string
+  ok: boolean
+  latencyMs: number
+  version?: string
+  error?: string
+}
+
+const REQUEST_TIMEOUT_MS = 12_000
+const PROBE_TIMEOUT_MS = 6_000
+
+export function youtubeVideoUrl(videoId: string): string {
+  return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
+}
+
+export function youtubePlaylistUrl(playlistId: string): string {
+  return `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`
+}
+
+export function sanitizeFilename(raw: string, fallback = 'track'): string {
+  const cleaned = raw
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '')
+  if (!cleaned) return fallback
+  return cleaned.slice(0, 120)
+}
+
+export function pickThumbnailUrl(mirror: string, thumbs: unknown): string {
+  if (!Array.isArray(thumbs) || thumbs.length === 0) return ''
+  const list = thumbs.filter(
+    (item): item is InvidiousThumbnail =>
+      Boolean(item) && typeof item === 'object' && typeof (item as InvidiousThumbnail).url === 'string',
+  )
+  if (!list.length) return ''
+  const preferred =
+    list.find((t) => t.quality === 'maxresdefault' || t.quality === 'maxres') ??
+    list.find((t) => t.quality === 'sddefault') ??
+    list.find((t) => t.quality === 'high' || (t.width ?? 0) >= 400) ??
+    list[0]
+  if (!preferred?.url) return ''
+  if (/^https?:\/\//i.test(preferred.url)) return preferred.url
+  if (preferred.url.startsWith('//')) return `https:${preferred.url}`
+  const base = normalizeMirrorUrl(mirror)
+  return preferred.url.startsWith('/') ? `${base}${preferred.url}` : `${base}/${preferred.url}`
+}
+
+export function parseYouTubeTarget(raw: string): { kind: 'video' | 'playlist'; id: string } | null {
+  const text = raw.trim()
+  if (!text) return null
+  try {
+    if (/^https?:\/\//i.test(text)) {
+      const url = new URL(text)
+      const host = url.hostname.replace(/^www\.|^m\.|^music\./i, '').toLowerCase()
+      if (host === 'youtu.be') {
+        const id = url.pathname.replace(/^\/+/, '').split('/')[0] ?? ''
+        if (/^[A-Za-z0-9_-]{11}$/.test(id)) return { kind: 'video', id }
+      }
+      if (host === 'youtube.com' || host === 'youtube-nocookie.com' || url.searchParams.has('v')) {
+        const v = url.searchParams.get('v') ?? ''
+        const list = url.searchParams.get('list') ?? ''
+        if (url.pathname.startsWith('/playlist') && list) return { kind: 'playlist', id: list }
+        if (/^[A-Za-z0-9_-]{11}$/.test(v)) return { kind: 'video', id: v }
+        if (list) return { kind: 'playlist', id: list }
+        const parts = url.pathname.split('/').filter(Boolean)
+        if ((parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') && /^[A-Za-z0-9_-]{11}$/.test(parts[1] ?? '')) {
+          return { kind: 'video', id: parts[1] as string }
+        }
+      }
+    }
+  } catch {
+    // Fall through to bare id checks.
+  }
+  if (/^[A-Za-z0-9_-]{11}$/.test(text)) return { kind: 'video', id: text }
+  if (/^(PL|OLAK|UU|FL|RD)[A-Za-z0-9_-]{10,}$/.test(text)) return { kind: 'playlist', id: text }
+  return null
+}
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onParentAbort = () => controller.abort()
+  signal?.addEventListener('abort', onParentAbort, { once: true })
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+    return (await response.json()) as T
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onParentAbort)
+  }
+}
+
+export async function probeInvidiousMirror(rawUrl: string): Promise<MirrorProbeResult> {
+  const mirror = normalizeMirrorUrl(rawUrl)
+  if (!mirror) {
+    return { mirror: rawUrl.trim(), ok: false, latencyMs: 0, error: 'Invalid URL' }
+  }
+  const start = performance.now()
+  try {
+    const data = await fetchJsonWithTimeout<{ software?: { name?: string; version?: string } }>(
+      `${mirror}/api/v1/stats`,
+      PROBE_TIMEOUT_MS,
+    )
+    const latencyMs = Math.round(performance.now() - start)
+    return {
+      mirror,
+      ok: true,
+      latencyMs,
+      version: data.software?.version ?? undefined,
+    }
+  } catch (err) {
+    return {
+      mirror,
+      ok: false,
+      latencyMs: Math.round(performance.now() - start),
+      error: err instanceof Error ? err.message : 'Unreachable',
+    }
+  }
+}
+
+async function withMirrorFailover<T>(
+  mirrors: readonly string[],
+  task: (mirror: string) => Promise<T>,
+): Promise<{ mirror: string; data: T }> {
+  const clean = mirrors.map(normalizeMirrorUrl).filter(Boolean)
+  if (!clean.length) throw new Error('No Invidious mirrors configured')
+  const errors: string[] = []
+  for (const mirror of clean) {
+    try {
+      const data = await task(mirror)
+      return { mirror, data }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      errors.push(`${mirror}: ${msg}`)
+    }
+  }
+  throw new Error(errors.join(' · ') || 'All Invidious mirrors failed')
+}
+
+interface RawSearchItem {
+  type?: string
+  videoId?: string
+  playlistId?: string
+  title?: string
+  author?: string
+  lengthSeconds?: number
+  videoCount?: number
+  videoThumbnails?: unknown
+  playlistThumbnail?: string
+  liveNow?: boolean
+}
+
+function mapSearchItem(mirror: string, item: RawSearchItem): InvidiousSearchItem | null {
+  if (item.type === 'playlist' && item.playlistId) {
+    const thumb = item.playlistThumbnail
+      ? /^https?:\/\//i.test(item.playlistThumbnail)
+        ? item.playlistThumbnail
+        : `${mirror}${item.playlistThumbnail.startsWith('/') ? '' : '/'}${item.playlistThumbnail}`
+      : pickThumbnailUrl(mirror, item.videoThumbnails)
+    return {
+      type: 'playlist',
+      id: item.playlistId,
+      title: item.title?.trim() || item.playlistId,
+      author: item.author?.trim() || '',
+      lengthSeconds: 0,
+      videoCount: typeof item.videoCount === 'number' ? item.videoCount : 0,
+      thumbnailUrl: thumb,
+      youtubeUrl: youtubePlaylistUrl(item.playlistId),
+      liveNow: false,
+    }
+  }
+  if (item.videoId) {
+    return {
+      type: 'video',
+      id: item.videoId,
+      title: item.title?.trim() || item.videoId,
+      author: item.author?.trim() || '',
+      lengthSeconds: typeof item.lengthSeconds === 'number' ? item.lengthSeconds : 0,
+      videoCount: 0,
+      thumbnailUrl: pickThumbnailUrl(mirror, item.videoThumbnails),
+      youtubeUrl: youtubeVideoUrl(item.videoId),
+      liveNow: Boolean(item.liveNow),
+    }
+  }
+  return null
+}
+
+export async function searchInvidious(
+  mirrors: readonly string[],
+  query: string,
+  type: InvidiousSearchType = 'video',
+  signal?: AbortSignal,
+): Promise<{ mirror: string; items: InvidiousSearchItem[] }> {
+  const q = query.trim()
+  if (!q) return { mirror: '', items: [] }
+  const { mirror, data } = await withMirrorFailover(mirrors, (base) => {
+    const params = new URLSearchParams({ q })
+    if (type !== 'all') params.set('type', type)
+    return fetchJsonWithTimeout<RawSearchItem[]>(`${base}/api/v1/search?${params.toString()}`, REQUEST_TIMEOUT_MS, signal)
+  })
+  const items: InvidiousSearchItem[] = []
+  if (Array.isArray(data)) {
+    for (const raw of data) {
+      if (!raw || typeof raw !== 'object') continue
+      if (type !== 'all' && raw.type && raw.type !== type) continue
+      const mapped = mapSearchItem(mirror, raw)
+      if (mapped) items.push(mapped)
+    }
+  }
+  return { mirror, items }
+}
+
+interface RawAdaptiveFormat {
+  itag?: string
+  type?: string
+  container?: string
+  encoding?: string
+  bitrate?: string | number
+  clen?: string | number
+  url?: string
+}
+
+interface RawVideoResponse {
+  videoId?: string
+  title?: string
+  author?: string
+  lengthSeconds?: number
+  videoThumbnails?: unknown
+  adaptiveFormats?: RawAdaptiveFormat[]
+}
+
+export async function fetchInvidiousVideo(
+  mirrors: readonly string[],
+  videoId: string,
+  signal?: AbortSignal,
+): Promise<InvidiousVideoDetails> {
+  const { mirror, data } = await withMirrorFailover(mirrors, (base) =>
+    fetchJsonWithTimeout<RawVideoResponse>(
+      `${base}/api/v1/videos/${encodeURIComponent(videoId)}`,
+      REQUEST_TIMEOUT_MS,
+      signal,
+    ),
+  )
+
+  const formats: InvidiousAudioFormat[] = []
+  for (const raw of data.adaptiveFormats ?? []) {
+    const mimeType = typeof raw.type === 'string' ? raw.type : ''
+    if (!mimeType.startsWith('audio/')) continue
+    const itag = String(raw.itag ?? '').trim()
+    if (!itag) continue
+    const container = (raw.container ?? (mimeType.includes('mp4') ? 'm4a' : 'webm')).toLowerCase()
+    const encoding = (raw.encoding ?? '').toLowerCase()
+    const bitrate = Number(raw.bitrate ?? 0) || 0
+    const contentLength = Number(raw.clen ?? 0) || 0
+    const isM4a = container === 'm4a' || container === 'mp4' || mimeType.startsWith('audio/mp4')
+    const streamUrl = `${mirror}/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(itag)}&local=true`
+    formats.push({
+      itag,
+      mimeType,
+      container,
+      encoding,
+      bitrate,
+      contentLength,
+      streamUrl,
+      isM4a,
+    })
+  }
+  formats.sort((a, b) => b.bitrate - a.bitrate)
+
+  const bestAudio = formats[0] ?? null
+  const bestM4a = formats.find((f) => f.isM4a) ?? null
+
+  return {
+    videoId: data.videoId ?? videoId,
+    title: data.title?.trim() || videoId,
+    author: data.author?.trim() || '',
+    lengthSeconds: typeof data.lengthSeconds === 'number' ? data.lengthSeconds : 0,
+    thumbnailUrl: pickThumbnailUrl(mirror, data.videoThumbnails),
+    youtubeUrl: youtubeVideoUrl(videoId),
+    mirror,
+    audioFormats: formats,
+    bestAudio,
+    bestM4a,
+  }
+}
+
+interface RawPlaylistResponse {
+  playlistId?: string
+  title?: string
+  author?: string
+  videoCount?: number
+  playlistThumbnail?: string
+  videos?: RawSearchItem[]
+}
+
+export async function fetchInvidiousPlaylist(
+  mirrors: readonly string[],
+  playlistId: string,
+  signal?: AbortSignal,
+): Promise<InvidiousPlaylistDetails> {
+  const { mirror, data } = await withMirrorFailover(mirrors, (base) =>
+    fetchJsonWithTimeout<RawPlaylistResponse>(
+      `${base}/api/v1/playlists/${encodeURIComponent(playlistId)}`,
+      REQUEST_TIMEOUT_MS,
+      signal,
+    ),
+  )
+  const videos: InvidiousSearchItem[] = []
+  for (const raw of data.videos ?? []) {
+    if (!raw?.videoId) continue
+    const mapped = mapSearchItem(mirror, { ...raw, type: 'video' })
+    if (mapped) videos.push(mapped)
+  }
+  const thumbnailUrl = data.playlistThumbnail
+    ? /^https?:\/\//i.test(data.playlistThumbnail)
+      ? data.playlistThumbnail
+      : `${mirror}${data.playlistThumbnail.startsWith('/') ? '' : '/'}${data.playlistThumbnail}`
+    : videos[0]?.thumbnailUrl ?? ''
+  return {
+    playlistId: data.playlistId ?? playlistId,
+    title: data.title?.trim() || playlistId,
+    author: data.author?.trim() || '',
+    videoCount: typeof data.videoCount === 'number' ? data.videoCount : videos.length,
+    thumbnailUrl,
+    youtubeUrl: youtubePlaylistUrl(playlistId),
+    mirror,
+    videos,
+  }
+}
+
+/**
+ * Download a stream URL with progress reporting via Fetch ReadableStream.
+ */
+export async function downloadStreamBytes(
+  url: string,
+  onProgress?: (loaded: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<{ bytes: Uint8Array<ArrayBuffer>; contentType: string }> {
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`)
+  const contentType = response.headers.get('content-type') || 'application/octet-stream'
+  const total = Number(response.headers.get('content-length') ?? 0) || 0
+
+  if (!response.body) {
+    const ab = await response.arrayBuffer()
+    const bytes = new Uint8Array(ab)
+    onProgress?.(bytes.byteLength, total || bytes.byteLength)
+    return { bytes, contentType }
+  }
+
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let loaded = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (value) {
+      chunks.push(value)
+      loaded += value.byteLength
+      onProgress?.(loaded, total)
+    }
+  }
+  const out = new Uint8Array(new ArrayBuffer(loaded))
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return { bytes: out, contentType }
+}
+
+/**
+ * Encode a decoded Web Audio API AudioBuffer into a standard 16-bit PCM WAV Blob.
+ * Zero external dependencies and universally supported by the FiiO Snowsky Disc.
+ */
+export function encodeAudioBufferToWav(buffer: AudioBuffer): Blob {
+  const numChannels = Math.min(2, Math.max(1, buffer.numberOfChannels))
+  const sampleRate = buffer.sampleRate
+  const length = buffer.length
+  const bytesPerSample = 2
+  const blockAlign = numChannels * bytesPerSample
+  const dataSize = length * blockAlign
+  const out = new ArrayBuffer(44 + dataSize)
+  const view = new DataView(out)
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i))
+  }
+
+  writeStr(0, 'RIFF')
+  view.setUint32(4, 36 + dataSize, true)
+  writeStr(8, 'WAVE')
+  writeStr(12, 'fmt ')
+  view.setUint32(16, 16, true) // PCM chunk size
+  view.setUint16(20, 1, true) // PCM format
+  view.setUint16(22, numChannels, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * blockAlign, true)
+  view.setUint16(32, blockAlign, true)
+  view.setUint16(34, 16, true) // 16-bit
+  writeStr(36, 'data')
+  view.setUint32(40, dataSize, true)
+
+  const channels: Float32Array[] = []
+  for (let ch = 0; ch < numChannels; ch++) channels.push(buffer.getChannelData(ch))
+
+  let offset = 44
+  for (let i = 0; i < length; i++) {
+    for (let ch = 0; ch < numChannels; ch++) {
+      const sample = Math.max(-1, Math.min(1, channels[ch]?.[i] ?? 0))
+      const int16 = sample < 0 ? sample * 0x8000 : sample * 0x7fff
+      view.setInt16(offset, int16, true)
+      offset += 2
+    }
+  }
+  return new Blob([out], { type: 'audio/wav' })
+}
+
+/**
+ * Transcode downloaded audio bytes (e.g. WebM/Opus) to a player-compatible
+ * 16-bit PCM WAV File right in the browser using Web Audio API.
+ */
+export async function convertAudioToWavInBrowser(rawBytes: Uint8Array, baseName: string): Promise<File> {
+  const win = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }
+  const AudioCtx = win.AudioContext ?? win.webkitAudioContext
+  if (!AudioCtx) throw new Error('Web Audio API unavailable for client-side conversion')
+  const ctx = new AudioCtx()
+  try {
+    const copy = rawBytes.slice().buffer
+    const decoded = await ctx.decodeAudioData(copy)
+    const wavBlob = encodeAudioBufferToWav(decoded)
+    return new File([wavBlob], `${baseName}.wav`, { type: 'audio/wav' })
+  } finally {
+    void ctx.close().catch(() => undefined)
+  }
+}
+
+export function formatBitrate(bps: number): string {
+  if (!bps || bps <= 0) return ''
+  return `${Math.round(bps / 1000)} kbps`
+}
+
+export function formatDuration(seconds: number): string {
+  if (!seconds || seconds <= 0) return ''
+  const s = Math.floor(seconds)
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const sec = s % 60
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+  return `${m}:${String(sec).padStart(2, '0')}`
+}

@@ -39,6 +39,12 @@ export const ru: Messages = {
   clap_imported: 'Импортировано CLAP-векторов: {count}',
   clap_import_failed: 'Не удалось импортировать индекс CLAP: {error}',
   clap_playlist_saved: 'Сохранён плейлист «{name}» ({count} треков)',
+  youtube: 'YouTube',
+  youtube_queued: 'В очереди: {title}',
+  youtube_playlist_queued: 'Добавлено в очередь треков: {count}',
+  clap_auto_index_new: 'Автоматически индексировать новые файлы в фоне',
+  clap_auto_index_new_note:
+    'Когда на этом клиенте появляются новые непроиндексированные треки, автоматически индексировать их с текущими настройками CLAP.',
   document_title: 'DISC — ваша музыка',
   document_title_track: '{track} — DISC',
   skip_to_content: 'К содержимому',

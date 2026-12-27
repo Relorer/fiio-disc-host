@@ -31,6 +31,7 @@ import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
 import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
 import { startStatsTracker } from './stores/stats'
 import { autoResumeInterruptedUploads } from './stores/uploads'
+import { hydrateClapIndex, isClapAutoIndexEnabled } from './stores/clap'
 import { loadArtistPictures } from './stores/artistPictures'
 import { loadCollection, loadLibraryFacts, loadSavedCollection } from './stores/library'
 import { output, setSide } from './stores/output'
@@ -114,6 +115,7 @@ onMounted(async () => {
   void loadHostState()
   startStatsTracker()
   void autoResumeInterruptedUploads()
+  if (isClapAutoIndexEnabled()) void hydrateClapIndex()
   void loadEnrichment()
   void loadArtistPictures()
   // Stale-while-revalidate: show saved collection immediately before network probe finishes.

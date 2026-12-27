@@ -39,6 +39,12 @@ export const en = {
   clap_imported: 'Imported {count} CLAP embeddings',
   clap_import_failed: 'Failed to import CLAP index: {error}',
   clap_playlist_saved: 'Saved "{name}" ({count} tracks)',
+  youtube: 'YouTube',
+  youtube_queued: 'Queued: {title}',
+  youtube_playlist_queued: 'Queued {count} tracks',
+  clap_auto_index_new: 'Auto-index new files in background',
+  clap_auto_index_new_note:
+    'When new unindexed tracks appear on this client, index them automatically using the current CLAP settings.',
   document_title: 'DISC — your music',
   document_title_track: '{track} — DISC',
   skip_to_content: 'Skip to content',
