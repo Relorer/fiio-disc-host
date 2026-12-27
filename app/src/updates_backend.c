@@ -92,6 +92,9 @@ static void update_log(const char *fmt, ...)
 #define UPDATE_STATUS_INSTALLED "Installed. Close and reopen Host."
 #define UPDATE_STATUS_FAILED "Update failed. Check Wi-Fi and card space."
 #define UPDATE_STATUS_NO_CURL "Cannot start update."
+#define UPDATE_STATUS_CLOCK_ERROR "Check date/time on player (TLS error)."
+#define UPDATE_STATUS_CA_MISSING "CA certificates missing. Reinstall app."
+#define UPDATE_STATUS_RATE_LIMIT "GitHub rate limit. Try again later."
 
 /* Only the UI thread publishes updates. The worker fills pending or
  * installs the selected release and reports progress independently. */
@@ -99,6 +102,7 @@ static updates_t updates;
 static int download_percent;
 static updates_t pending;
 static int release_index = -1;
+static const char *last_check_error;
 
 /* ------------------------------------------------------------------ */
 /* Minimal JSON reader (enough for the GitHub releases payload)        */
@@ -518,8 +522,67 @@ static size_t file_write(void *ptr, size_t size, size_t nmemb, void *userdata)
     return fwrite(ptr, size, nmemb, (FILE *)userdata);
 }
 
-static bool curl_fetch(const char *url, sink_t *body, FILE *file, unsigned total,
-                       volatile int *percent)
+static size_t date_header_cb(char *buffer, size_t size, size_t nitems, void *userdata)
+{
+    size_t total = size * nitems;
+    time_t *out = userdata;
+    if (total > 6 && strncasecmp(buffer, "Date:", 5) == 0) {
+        const char *val = buffer + 5;
+        while (*val == ' ' || *val == '\t')
+            ++val;
+        time_t parsed = curl_getdate(val, NULL);
+        /* Sanity-check range: 2024-01-01 .. 2038-01-19 (32-bit time_t safe) */
+        if (parsed >= 1704067200L && parsed < 2147483640L)
+            *out = parsed;
+    }
+    return total;
+}
+
+/* Best-effort clock recovery when the player's RTC resets (e.g. to 2020-03-01),
+ * which breaks TLS certificate validation against GitHub. Keeps strict TLS
+ * verification enabled on the actual GitHub request. */
+static bool sync_clock_from_http(void)
+{
+#ifdef _WIN32
+    return false;
+#else
+    static const char *const urls[] = {
+        "http://www.google.com/generate_204",
+        "http://github.com/",
+        NULL
+    };
+    for (int i = 0; urls[i]; ++i) {
+        CURL *curl = curl_easy_init();
+        if (!curl)
+            return false;
+        time_t net_time = 0;
+        curl_easy_setopt(curl, CURLOPT_URL, urls[i]);
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, date_header_cb);
+        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &net_time);
+        CURLcode code = curl_easy_perform(curl);
+        curl_easy_cleanup(curl);
+        if (code == CURLE_OK && net_time >= 1704067200L && net_time < 2147483640L) {
+            struct timeval tv = {.tv_sec = net_time, .tv_usec = 0};
+            if (settimeofday(&tv, NULL) == 0) {
+                update_log("clock: synced from %s to %ld", urls[i], (long)net_time);
+                return true;
+            }
+            update_log("clock: settimeofday failed for %ld", (long)net_time);
+            return false;
+        }
+    }
+    update_log("clock: failed to obtain HTTP Date");
+    return false;
+#endif
+}
+
+static bool curl_fetch_once(const char *url, sink_t *body, FILE *file, unsigned total,
+                            volatile int *percent, int *out_curl_code, long *out_http_code)
 {
     CURL *curl = curl_easy_init();
     if (!curl)
@@ -558,15 +621,50 @@ static bool curl_fetch(const char *url, sink_t *body, FILE *file, unsigned total
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
     }
     CURLcode code = curl_easy_perform(curl);
+    long http = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+    if (out_curl_code)
+        *out_curl_code = (int)code;
+    if (out_http_code)
+        *out_http_code = http;
     ok = code == CURLE_OK;
     if (!ok) {
-        long http = 0;
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
         update_log("fetch failed: %s %s (curl=%d http=%ld)", url,
                    curl_easy_strerror(code), (int)code, http);
     }
     curl_easy_cleanup(curl);
     return ok;
+}
+
+static bool curl_fetch(const char *url, sink_t *body, FILE *file, unsigned total,
+                       volatile int *percent)
+{
+    int code = 0;
+    long http = 0;
+    if (curl_fetch_once(url, body, file, total, percent, &code, &http))
+        return true;
+
+    /* On TLS verification failure with a clearly wrong clock (e.g. reset to 2020),
+     * auto-sync system time from HTTP Date and retry once. */
+    if (code == CURLE_PEER_FAILED_VERIFICATION && time(NULL) < 1704067200L) {
+        if (sync_clock_from_http()) {
+            if (body)
+                body->used = 0;
+            if (file)
+                rewind(file);
+            if (curl_fetch_once(url, body, file, total, percent, &code, &http))
+                return true;
+        }
+    }
+
+    if (code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CACERT_BADFILE)
+        last_check_error = code == CURLE_SSL_CACERT_BADFILE ? UPDATE_STATUS_CA_MISSING
+                                                            : UPDATE_STATUS_CLOCK_ERROR;
+    else if (http == 403 || http == 429)
+        last_check_error = UPDATE_STATUS_RATE_LIMIT;
+    else
+        last_check_error = UPDATE_STATUS_CHECK_FAILED;
+    return false;
 }
 #endif /* UPDATES_HAVE_CURL */
 
@@ -652,9 +750,10 @@ static void fill_releases(const json_val *root)
 
 static bool list_releases(void)
 {
+    last_check_error = NULL;
     char url[256];
     snprintf(url, sizeof(url),
-             "https://api.github.com/repos/%s/releases?per_page=30", repo_name());
+             "https://api.github.com/repos/%s/releases?per_page=5", repo_name());
     sink_t sink = {0};
     bool ok = curl_fetch(url, &sink, NULL, 0, NULL);
     if (!ok || !sink.used) {
@@ -981,7 +1080,7 @@ static void finish_job(void)
     if (job_kind == JOB_CHECK) {
         if (job_ok)
             updates = pending;
-        updates.status = !job_ok ? UPDATE_STATUS_CHECK_FAILED :
+        updates.status = !job_ok ? (last_check_error ? last_check_error : UPDATE_STATUS_CHECK_FAILED) :
                          updates.count ? NULL : UPDATE_STATUS_NO_RELEASES;
     } else {
         updates.installed = job_ok;

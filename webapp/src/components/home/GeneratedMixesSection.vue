@@ -63,7 +63,39 @@ function mixArtists(mix: GeneratedMix): string {
   return names.join(', ') || mix.subtitle
 }
 
+let dragging = false
+let dragged = false
+let dragStartX = 0
+let dragStartScroll = 0
+
+function onPointerDown(event: PointerEvent): void {
+  const el = scroller.value
+  if (!el || event.pointerType !== 'mouse' || event.button !== 0) return
+  if (el.scrollWidth <= el.clientWidth + 2) return
+  dragging = true
+  dragged = false
+  dragStartX = event.clientX
+  dragStartScroll = el.scrollLeft
+}
+
+function onPointerMove(event: PointerEvent): void {
+  const el = scroller.value
+  if (!dragging || !el) return
+  const dx = event.clientX - dragStartX
+  if (Math.abs(dx) > 6) dragged = true
+  if (dragged) {
+    event.preventDefault()
+    el.scrollLeft = dragStartScroll - dx
+  }
+}
+
+function onPointerUp(): void {
+  dragging = false
+  if (dragged) setTimeout(() => { dragged = false }, 0)
+}
+
 function openMixPage(mix: GeneratedMix): void {
+  if (dragged) return
   void router.push({ name: 'mix', params: { id: mix.id } })
 }
 
@@ -71,12 +103,6 @@ function playMix(mix: GeneratedMix): void {
   const list = mixTracks(mix)
   if (!list.length) return
   playInBrowser(list, 0)
-}
-
-function scrollByCards(dir: -1 | 1): void {
-  const el = scroller.value
-  if (!el) return
-  el.scrollBy({ left: dir * Math.max(260, el.clientWidth * 0.78), behavior: 'smooth' })
 }
 </script>
 
@@ -96,10 +122,6 @@ function scrollByCards(dir: -1 | 1): void {
         <UiTextButton icon="arrow" @click="router.push('/playlists')">
           {{ isRu ? 'Ещё' : 'More' }}
         </UiTextButton>
-        <div class="flex items-center gap-4">
-          <UiTextButton aria-label="Scroll left" @click="scrollByCards(-1)">‹</UiTextButton>
-          <UiTextButton aria-label="Scroll right" @click="scrollByCards(1)">›</UiTextButton>
-        </div>
       </div>
     </SectionHeading>
 
@@ -119,17 +141,21 @@ function scrollByCards(dir: -1 | 1): void {
       </div>
     </div>
 
-    <!-- Horizontal square carousel: 5 cards per row on desktop -->
+    <!-- Horizontal square carousel: 5 cards per row on desktop, mouse drag-to-scroll -->
     <div
       ref="scroller"
-      class="flex snap-x snap-mandatory gap-14 overflow-x-auto pb-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      class="flex cursor-grab snap-x snap-mandatory gap-14 overflow-x-auto pb-8 select-none [scrollbar-width:none] active:cursor-grabbing [&::-webkit-scrollbar]:hidden"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointerleave="onPointerUp"
     >
       <article
         v-for="mix in generatedMixes"
         :key="mix.id"
         class="group w-[calc((100%-56px)/5)] shrink-0 snap-start compact:w-[calc((100%-42px)/4)] rail:w-[calc((100%-28px)/3)] phone:w-[calc((100%-14px)/2)]"
       >
-        <div class="relative aspect-square w-full overflow-hidden rounded-10 bg-soft shadow-[0_8px_22px_rgba(0,0,0,0.14)]">
+        <div class="relative aspect-square w-full overflow-hidden rounded-10 bg-soft">
           <button
             type="button"
             class="block size-full border-0 bg-transparent p-0"
