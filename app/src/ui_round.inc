@@ -4,7 +4,6 @@ enum round_action {
     SETTINGS,
     EXIT_APP,
     NETWORK,
-    USB_MODE,
     CLIENTS,
     MODES,
     MENU,
@@ -17,7 +16,8 @@ enum round_action {
     NEXT,
     CONFIRM,
     RETRY,
-    RESTART
+    RESTART,
+    USB_MODE
 };
 static int panel_kind, selection, client_page;
 static lv_obj_t *rate_value, *rate_unit, *volume_text, *progress_arc, *history_bars[31];
@@ -421,6 +421,11 @@ void ui_key(int delta)
 }
 
 static bool round_is_usb(void) { return panel_kind == USB_MODE; }
+static void round_close_usb(void)
+{
+    if (panel_kind == USB_MODE)
+        round_close();
+}
 static void round_sync(void)
 {
     if (panel_kind == USB_MODE) {

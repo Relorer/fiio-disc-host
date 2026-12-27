@@ -437,6 +437,7 @@ static void update_cred_label(void)
 }
 
 static bool round_is_usb(void);
+static void round_close_usb(void);
 static void read_connection(void);
 static void round_sync(void);
 static void update_connection(void)
@@ -476,23 +477,18 @@ static void read_connection(void)
     if (wifi_suspended_by_idle || (wifi_suspended_by_usb && servers.mode == SERVER_MODE_HTTP)) {
         shown_has_ip = false;
         current_ip[0] = 0;
-        lv_obj_add_flag(wifi_icon, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(wifi_text, wifi_suspended_by_idle ? "Idle" : "USB Web");
-        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_OK), 0);
-        lv_label_set_text(usb_icon, wifi_suspended_by_idle ? LV_SYMBOL_WIFI : LV_SYMBOL_USB);
-        lv_obj_clear_flag(usb_icon, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text_fmt(wifi_resume_label, "%s Wi-Fi", T(ROUND_ENABLE));
-        int up = wlan0_up();
-        lv_label_set_text(usb_wifi_label, up == 0 ? T(WIFI_DISABLED) : up == 1 ? "Wi-Fi ON" : "Wi-Fi ?");
-        lv_obj_set_style_text_color(usb_wifi_label, lv_color_hex(up == 0 ? COL_OK : COL_WARN), 0);
-        lv_obj_clear_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(server_warning, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
+        if (!round_is_usb())
+            ui_open_usb();
         return;
     }
+    round_close_usb();
 #endif
     if (has_ip && !shown_has_ip && servers.mode == SERVER_MODE_DLNA && !servers.dlna_running) {
         servers_set_mode(SERVER_MODE_DLNA);
