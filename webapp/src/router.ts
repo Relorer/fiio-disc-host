@@ -17,7 +17,7 @@ export const SECTIONS = [
   { name: 'tracks', path: '/tracks', icon: 'music', title: 'tracks' },
   { name: 'podcasts', path: '/podcasts', icon: 'karaoke', title: 'podcasts' },
   { name: 'torrents', path: '/torrents', icon: 'download', title: 'torrents' },
-  { name: 'youtube', path: '/youtube', icon: 'download', title: 'youtube', phone: false },
+  { name: 'youtube', path: '/youtube', icon: 'youtube', title: 'youtube', phone: false },
   { name: 'movies', path: '/movies', icon: 'film', title: 'movies', phone: false },
   { name: 'series', path: '/series', icon: 'tv', title: 'series', phone: false },
   { name: 'photos', path: '/photos', icon: 'image', title: 'photos', phone: false },
