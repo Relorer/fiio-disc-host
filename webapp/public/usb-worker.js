@@ -3,10 +3,11 @@
 const shell = null
 const prefix = 'disc-usb-shell-'
 const cacheName = prefix + shell?.version
+const shellUrls = shell ? shell.files.map((name) => new URL(name, self.registration.scope).href) : []
 async function install() {
   if (shell) {
     const cache = await caches.open(cacheName)
-    await cache.addAll(shell.files.map((path) => new Request(path, { cache: 'reload' })))
+    await cache.addAll(shellUrls.map((url) => new Request(url, { cache: 'reload' })))
   }
   await self.skipWaiting()
 }
@@ -41,9 +42,12 @@ async function staticResponse(request, path) {
 self.addEventListener('fetch', (event) => {
   const request = event.request
   const url = new URL(request.url)
-  const path = url.pathname === '/' ? '/index.html' : url.pathname
-  if (shell && url.origin === self.location.origin && request.method === 'GET' && shell.files.includes(path)) {
-    event.respondWith(staticResponse(request, path))
+  const matchUrl =
+    url.pathname === '/'
+      ? new URL('index.html', self.registration.scope).href
+      : new URL(url.pathname, self.location.origin).href
+  if (shell && url.origin === self.location.origin && request.method === 'GET' && shellUrls.includes(matchUrl)) {
+    event.respondWith(staticResponse(request, matchUrl))
     return
   }
   if (

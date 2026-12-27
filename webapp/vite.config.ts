@@ -49,7 +49,7 @@ export default defineConfig(({ mode }) => {
           ]
           const hash = createHash('sha256')
           for (const file of files) hash.update(file).update(readFileSync(join(dir, file)))
-          const shell = { version: hash.digest('hex'), files: files.map((name) => '/' + name) }
+          const shell = { version: hash.digest('hex'), files }
           writeFileSync(
             worker,
             readFileSync(worker, 'utf8').replace('const shell = null', 'const shell = ' + JSON.stringify(shell)),
