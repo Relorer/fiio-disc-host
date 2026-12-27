@@ -52,6 +52,21 @@ bool stock_db_playlists_json(stock_db_json_t *out)
     return set_json(out, "{\"playlists\":[]}");
 }
 
+bool stock_db_upsert_playlist(const char *name, const char *const *paths,
+                              size_t count, stock_db_json_t *out)
+{
+    (void)name;
+    (void)paths;
+    (void)count;
+    return set_json(out, "{\"ok\":false,\"error\":\"unsupported on Windows\"}");
+}
+
+bool stock_db_delete_playlist(const char *name, stock_db_json_t *out)
+{
+    (void)name;
+    return set_json(out, "{\"ok\":false,\"error\":\"unsupported on Windows\"}");
+}
+
 #else /* !_WIN32 */
 
 #include <dlfcn.h>
@@ -559,6 +574,299 @@ bool stock_db_playlists_json(stock_db_json_t *out)
     jb_str(&b, "]}");
     sq.close(db);
     pthread_mutex_unlock(&db_lock);
+    jb_finish(&b, out);
+    return out->data != NULL;
+}
+
+static bool exec_simple(sqlite3 *db, const char *sql)
+{
+    sqlite3_stmt *stmt = NULL;
+    if (sq.prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+        return false;
+    bool ok = sq.step(stmt) == SQLITE_DONE;
+    sq.finalize(stmt);
+    return ok;
+}
+
+static bool clone_playlist_table(sqlite3 *db, const char *target_name)
+{
+    /* Copy DDL from an existing CUSTOM_PLAYLIST_* table, falling back to MY_LOVE. */
+    sqlite3_stmt *stmt = NULL;
+    char template_name[128] = {0};
+    char template_sql[4096] = {0};
+    if (sq.prepare_v2(db,
+                      "SELECT name, sql FROM sqlite_master WHERE type='table' "
+                      "AND (name LIKE 'CUSTOM_PLAYLIST_%' OR name='MY_LOVE') "
+                      "AND name != 'CUSTOM_PLAYLIST_INDEX' "
+                      "ORDER BY CASE WHEN name='MY_LOVE' THEN 1 ELSE 0 END LIMIT 1",
+                      -1, &stmt, NULL) == SQLITE_OK) {
+        if (sq.step(stmt) == SQLITE_ROW) {
+            const unsigned char *nm = sq.column_text(stmt, 0);
+            const unsigned char *sql = sq.column_text(stmt, 1);
+            if (nm && sql) {
+                snprintf(template_name, sizeof(template_name), "%s", (const char *)nm);
+                snprintf(template_sql, sizeof(template_sql), "%s", (const char *)sql);
+            }
+        }
+        sq.finalize(stmt);
+    }
+    if (!template_name[0] || !template_sql[0])
+        return false;
+
+    const char *hit = strstr(template_sql, template_name);
+    if (!hit)
+        return false;
+    jbuf create_sql = {0};
+    size_t prefix = (size_t)(hit - template_sql);
+    jb_append(&create_sql, template_sql, prefix);
+    jb_str(&create_sql, target_name);
+    jb_str(&create_sql, hit + strlen(template_name));
+    if (create_sql.failed || !create_sql.data) {
+        free(create_sql.data);
+        return false;
+    }
+    bool ok = exec_simple(db, create_sql.data);
+    free(create_sql.data);
+    return ok;
+}
+
+bool stock_db_upsert_playlist(const char *name, const char *const *paths,
+                              size_t count, stock_db_json_t *out)
+{
+    if (!out)
+        return false;
+    jbuf b = {0};
+    if (!name || !name[0]) {
+        jb_str(&b, "{\"ok\":false,\"error\":\"invalid name\"}");
+        jb_finish(&b, out);
+        return out->data != NULL;
+    }
+
+    pthread_mutex_lock(&db_lock);
+    if (!load_sqlite_locked()) {
+        pthread_mutex_unlock(&db_lock);
+        jb_str(&b, "{\"ok\":false,\"error\":\"libsqlite3 unavailable\"}");
+        jb_finish(&b, out);
+        return out->data != NULL;
+    }
+    const char *db_path = find_db_path();
+    sqlite3 *db = NULL;
+    if (!db_path || sq.open_v2(db_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+        if (db)
+            sq.close(db);
+        pthread_mutex_unlock(&db_lock);
+        jb_str(&b, "{\"ok\":false,\"error\":\"cannot open song.db read-write\"}");
+        jb_finish(&b, out);
+        return out->data != NULL;
+    }
+    sq.busy_timeout(db, 1500);
+
+    if (!table_exists(db, "CUSTOM_PLAYLIST_INDEX")) {
+        sq.close(db);
+        pthread_mutex_unlock(&db_lock);
+        jb_str(&b, "{\"ok\":false,\"error\":\"CUSTOM_PLAYLIST_INDEX table missing\"}");
+        jb_finish(&b, out);
+        return out->data != NULL;
+    }
+
+    long long list_id = -1;
+    sqlite3_stmt *stmt = NULL;
+    if (sq.prepare_v2(db, "SELECT LIST_ID FROM CUSTOM_PLAYLIST_INDEX WHERE LIST_NAME=? LIMIT 1",
+                      -1, &stmt, NULL) == SQLITE_OK) {
+        sq.bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+        if (sq.step(stmt) == SQLITE_ROW)
+            list_id = sq.column_int64(stmt, 0);
+        sq.finalize(stmt);
+    }
+
+    char member_table[128] = {0};
+    if (list_id < 0) {
+        long long next_id = 0;
+        if (sq.prepare_v2(db, "SELECT COALESCE(MAX(LIST_ID) + 1, 0) FROM CUSTOM_PLAYLIST_INDEX",
+                          -1, &stmt, NULL) == SQLITE_OK) {
+            if (sq.step(stmt) == SQLITE_ROW)
+                next_id = sq.column_int64(stmt, 0);
+            sq.finalize(stmt);
+        }
+        snprintf(member_table, sizeof(member_table), "CUSTOM_PLAYLIST_%lld", next_id);
+        if (!table_exists(db, member_table) && !clone_playlist_table(db, member_table)) {
+            sq.close(db);
+            pthread_mutex_unlock(&db_lock);
+            jb_str(&b, "{\"ok\":false,\"error\":\"cannot create playlist table\"}");
+            jb_finish(&b, out);
+            return out->data != NULL;
+        }
+        bool added = false;
+        if (sq.prepare_v2(db, "INSERT INTO CUSTOM_PLAYLIST_INDEX (LIST_ID, LIST_NAME) VALUES (?, ?)",
+                          -1, &stmt, NULL) == SQLITE_OK) {
+            sq.bind_int64(stmt, 1, next_id);
+            sq.bind_text(stmt, 2, name, -1, SQLITE_STATIC);
+            added = sq.step(stmt) == SQLITE_DONE;
+            sq.finalize(stmt);
+        }
+        if (!added) {
+            sq.close(db);
+            pthread_mutex_unlock(&db_lock);
+            jb_str(&b, "{\"ok\":false,\"error\":\"cannot insert playlist index\"}");
+            jb_finish(&b, out);
+            return out->data != NULL;
+        }
+        list_id = next_id;
+    } else if (!find_list_members_table(db, list_id, member_table, sizeof(member_table))) {
+        snprintf(member_table, sizeof(member_table), "CUSTOM_PLAYLIST_%lld", list_id);
+        if (!clone_playlist_table(db, member_table)) {
+            sq.close(db);
+            pthread_mutex_unlock(&db_lock);
+            jb_str(&b, "{\"ok\":false,\"error\":\"cannot create missing member table\"}");
+            jb_finish(&b, out);
+            return out->data != NULL;
+        }
+    }
+
+    char clear_sql[256];
+    snprintf(clear_sql, sizeof(clear_sql), "DELETE FROM \"%s\"", member_table);
+    (void)exec_simple(db, clear_sql);
+
+    /* Collect intersecting columns (excluding ID) between SONG and member_table. */
+    char mem_cols[64][64];
+    int mem_count = 0;
+    char pragma_sql[256];
+    snprintf(pragma_sql, sizeof(pragma_sql), "PRAGMA table_info(\"%s\")", member_table);
+    if (sq.prepare_v2(db, pragma_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        while (sq.step(stmt) == SQLITE_ROW && mem_count < 64) {
+            const unsigned char *cn = sq.column_text(stmt, 1);
+            if (!cn || strcasecmp((const char *)cn, "ID") == 0)
+                continue;
+            snprintf(mem_cols[mem_count++], 64, "%s", (const char *)cn);
+        }
+        sq.finalize(stmt);
+    }
+
+    jbuf col_list = {0};
+    int matched = 0;
+    if (sq.prepare_v2(db, "PRAGMA table_info(SONG)", -1, &stmt, NULL) == SQLITE_OK) {
+        while (sq.step(stmt) == SQLITE_ROW) {
+            const unsigned char *cn = sq.column_text(stmt, 1);
+            if (!cn)
+                continue;
+            for (int i = 0; i < mem_count; ++i) {
+                if (strcasecmp((const char *)cn, mem_cols[i]) == 0) {
+                    if (matched++)
+                        jb_str(&col_list, ",");
+                    jb_printf(&col_list, "\"%s\"", mem_cols[i]);
+                    break;
+                }
+            }
+        }
+        sq.finalize(stmt);
+    }
+
+    size_t inserted = 0;
+    if (matched > 0 && col_list.data && !col_list.failed) {
+        jbuf ins_sql = {0};
+        jb_printf(&ins_sql,
+                  "INSERT INTO \"%s\" (%s) SELECT %s FROM SONG WHERE PATH=? OR PATH=? LIMIT 1",
+                  member_table, col_list.data, col_list.data);
+        if (!ins_sql.failed && ins_sql.data &&
+            sq.prepare_v2(db, ins_sql.data, -1, &stmt, NULL) == SQLITE_OK) {
+            (void)exec_simple(db, "BEGIN");
+            for (size_t i = 0; i < count; ++i) {
+                const char *vp = paths ? paths[i] : NULL;
+                if (!vp || vp[0] != '/')
+                    continue;
+                char full_path[1536];
+                snprintf(full_path, sizeof(full_path), "%s%s", APP_TF_ROOT, vp);
+                sq.bind_text(stmt, 1, full_path, -1, SQLITE_STATIC);
+                sq.bind_text(stmt, 2, vp, -1, SQLITE_STATIC);
+                if (sq.step(stmt) == SQLITE_DONE)
+                    inserted++;
+                sq.finalize(stmt);
+                if (sq.prepare_v2(db, ins_sql.data, -1, &stmt, NULL) != SQLITE_OK) {
+                    stmt = NULL;
+                    break;
+                }
+            }
+            if (stmt)
+                sq.finalize(stmt);
+            (void)exec_simple(db, "COMMIT");
+        }
+        free(ins_sql.data);
+    }
+    free(col_list.data);
+    sq.close(db);
+    pthread_mutex_unlock(&db_lock);
+
+    jb_printf(&b, "{\"ok\":true,\"id\":\"stock-%lld\",\"inserted\":%lu}",
+              list_id, (unsigned long)inserted);
+    jb_finish(&b, out);
+    return out->data != NULL;
+}
+
+bool stock_db_delete_playlist(const char *name, stock_db_json_t *out)
+{
+    if (!out)
+        return false;
+    jbuf b = {0};
+    if (!name || !name[0]) {
+        jb_str(&b, "{\"ok\":false,\"error\":\"invalid name\"}");
+        jb_finish(&b, out);
+        return out->data != NULL;
+    }
+    pthread_mutex_lock(&db_lock);
+    if (!load_sqlite_locked()) {
+        pthread_mutex_unlock(&db_lock);
+        jb_str(&b, "{\"ok\":false,\"error\":\"libsqlite3 unavailable\"}");
+        jb_finish(&b, out);
+        return out->data != NULL;
+    }
+    const char *db_path = find_db_path();
+    sqlite3 *db = NULL;
+    if (!db_path || sq.open_v2(db_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+        if (db)
+            sq.close(db);
+        pthread_mutex_unlock(&db_lock);
+        jb_str(&b, "{\"ok\":false,\"error\":\"cannot open song.db read-write\"}");
+        jb_finish(&b, out);
+        return out->data != NULL;
+    }
+    sq.busy_timeout(db, 1500);
+
+    if (!table_exists(db, "CUSTOM_PLAYLIST_INDEX")) {
+        sq.close(db);
+        pthread_mutex_unlock(&db_lock);
+        jb_str(&b, "{\"ok\":true,\"deleted\":false}");
+        jb_finish(&b, out);
+        return out->data != NULL;
+    }
+
+    long long list_id = -1;
+    sqlite3_stmt *stmt = NULL;
+    if (sq.prepare_v2(db, "SELECT LIST_ID FROM CUSTOM_PLAYLIST_INDEX WHERE LIST_NAME=? LIMIT 1",
+                      -1, &stmt, NULL) == SQLITE_OK) {
+        sq.bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+        if (sq.step(stmt) == SQLITE_ROW)
+            list_id = sq.column_int64(stmt, 0);
+        sq.finalize(stmt);
+    }
+
+    bool deleted = false;
+    if (list_id >= 0) {
+        char member_table[128] = {0};
+        if (find_list_members_table(db, list_id, member_table, sizeof(member_table))) {
+            char drop_sql[256];
+            snprintf(drop_sql, sizeof(drop_sql), "DROP TABLE IF EXISTS \"%s\"", member_table);
+            (void)exec_simple(db, drop_sql);
+        }
+        if (sq.prepare_v2(db, "DELETE FROM CUSTOM_PLAYLIST_INDEX WHERE LIST_ID=?",
+                          -1, &stmt, NULL) == SQLITE_OK) {
+            sq.bind_int64(stmt, 1, list_id);
+            deleted = sq.step(stmt) == SQLITE_DONE;
+            sq.finalize(stmt);
+        }
+    }
+    sq.close(db);
+    pthread_mutex_unlock(&db_lock);
+    jb_printf(&b, "{\"ok\":true,\"deleted\":%s}", deleted ? "true" : "false");
     jb_finish(&b, out);
     return out->data != NULL;
 }

@@ -308,10 +308,7 @@ async function syncFromStockDb(): Promise<void> {
         playlists?: Array<{ id?: string; name?: string; paths?: string[] }>
       }
       if (Array.isArray(data.playlists)) {
-        // Show playlists from the player's own database, preserving the local Disliked playlist if present.
-        const existingDisliked = state.playlists.find(
-          (p) => p.name.toLowerCase() === DISLIKED_PLAYLIST_NAME.toLowerCase(),
-        )
+        // Merge playlists from the player's own database with local custom, generated, and Disliked playlists.
         const stockPlaylists = data.playlists
           .filter((pl): pl is { id: string; name: string; paths: string[] } =>
             Boolean(pl.id && pl.name && Array.isArray(pl.paths)),
@@ -322,13 +319,15 @@ async function syncFromStockDb(): Promise<void> {
             paths: pl.paths.filter((x): x is string => typeof x === 'string'),
             updatedAt: Date.now(),
           }))
-        if (
-          existingDisliked &&
-          !stockPlaylists.some((p) => p.name.toLowerCase() === DISLIKED_PLAYLIST_NAME.toLowerCase())
-        ) {
-          stockPlaylists.push(existingDisliked)
-        }
-        state.playlists = stockPlaylists
+        const stockIds = new Set(stockPlaylists.map((p) => p.id))
+        const stockNames = new Set(stockPlaylists.map((p) => p.name.toLowerCase()))
+        const keptLocal = state.playlists.filter(
+          (p) =>
+            !p.id.startsWith('stock-') &&
+            !stockIds.has(p.id) &&
+            (p.generated || !stockNames.has(p.name.toLowerCase())),
+        )
+        state.playlists = [...stockPlaylists, ...keptLocal]
         changed = true
       }
     }
@@ -610,6 +609,25 @@ async function ensureDir(folder: string, known?: Set<string>): Promise<void> {
   }
 }
 
+async function deletePlaylistM3u8(name: string): Promise<void> {
+  try {
+    await fetch(`/files/Playlists/${encodeURIComponent(safePlaylistFilename(name))}`, {
+      method: 'DELETE',
+    })
+  } catch {
+    // Non-fatal: file may not exist.
+  }
+  try {
+    await fetch('/api/stock-db/playlists/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    })
+  } catch {
+    // Stock DB write bridge may be unavailable.
+  }
+}
+
 async function exportPlaylistM3u8(playlist: HostPlaylist): Promise<void> {
   try {
     await ensureDir('/Playlists')
@@ -622,6 +640,15 @@ async function exportPlaylistM3u8(playlist: HostPlaylist): Promise<void> {
     })
   } catch {
     // Non-fatal: JSON state stays authoritative.
+  }
+  try {
+    await fetch('/api/stock-db/playlists/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: playlist.name, paths: playlist.paths }),
+    })
+  } catch {
+    // Stock DB write bridge may be unavailable.
   }
 }
 
@@ -644,17 +671,22 @@ export async function renameHostPlaylist(id: string, name: string): Promise<void
   const trimmed = name.trim()
   const pl = state.playlists.find((p) => p.id === id)
   if (!pl || !trimmed) return
+  const oldName = pl.name
   pl.name = trimmed
   pl.updatedAt = Date.now()
   await saveHostState()
+  if (safePlaylistFilename(oldName) !== safePlaylistFilename(trimmed)) {
+    void deletePlaylistM3u8(oldName)
+  }
   void exportPlaylistM3u8(pl)
 }
 
 export async function deleteHostPlaylist(id: string): Promise<void> {
   const idx = state.playlists.findIndex((p) => p.id === id)
   if (idx < 0) return
-  state.playlists.splice(idx, 1)
+  const [removed] = state.playlists.splice(idx, 1)
   await saveHostState()
+  if (removed) void deletePlaylistM3u8(removed.name)
 }
 
 /**
@@ -674,6 +706,7 @@ export async function syncGeneratedHostPlaylists(
     if (pl?.generated && pl.mixId && !wantedIds.has(pl.mixId)) {
       state.playlists.splice(i, 1)
       changed = true
+      void deletePlaylistM3u8(pl.name)
     }
   }
 
@@ -684,10 +717,14 @@ export async function syncGeneratedHostPlaylists(
       const samePaths =
         existing.paths.length === mix.paths.length && existing.paths.every((p, idx) => p === mix.paths[idx])
       if (existing.name !== mix.title || !samePaths) {
+        const oldName = existing.name
         existing.name = mix.title
         existing.paths = [...mix.paths]
         existing.updatedAt = now
         changed = true
+        if (safePlaylistFilename(oldName) !== safePlaylistFilename(mix.title)) {
+          void deletePlaylistM3u8(oldName)
+        }
         void exportPlaylistM3u8(existing)
       }
     } else {

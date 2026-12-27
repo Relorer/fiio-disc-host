@@ -30,4 +30,12 @@ bool stock_db_toggle_favorite(const char *vpath, stock_db_json_t *out);
 /* Returns JSON: {"playlists":[{"id":"stock-0","name":"...","paths":[...]}, ...]} */
 bool stock_db_playlists_json(stock_db_json_t *out);
 
+/* Creates or updates a playlist in CUSTOM_PLAYLIST_INDEX / CUSTOM_PLAYLIST_<id>
+ * matching tracks from SONG by virtual card paths. */
+bool stock_db_upsert_playlist(const char *name, const char *const *paths,
+                              size_t count, stock_db_json_t *out);
+
+/* Deletes a playlist by name from CUSTOM_PLAYLIST_INDEX and drops its table. */
+bool stock_db_delete_playlist(const char *name, stock_db_json_t *out);
+
 #endif

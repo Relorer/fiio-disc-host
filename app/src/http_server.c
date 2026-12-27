@@ -1896,6 +1896,185 @@ static bool extract_json_path_field(const char *body, size_t len, char *out, siz
     return used > 0 && out[0] == '/';
 }
 
+static bool read_request_body_buf(int fd, long long body_length, const char *buffered,
+                                  size_t buffered_length, size_t *consumed_body,
+                                  char *out, size_t out_cap)
+{
+    if (consumed_body)
+        *consumed_body = 0;
+    if (body_length <= 0 || (size_t)body_length >= out_cap)
+        return false;
+    size_t got_total = 0;
+    size_t take = buffered_length < (size_t)body_length ? buffered_length : (size_t)body_length;
+    if (take > 0) {
+        memcpy(out, buffered, take);
+        got_total = take;
+    }
+    if (consumed_body)
+        *consumed_body = take;
+    while (got_total < (size_t)body_length) {
+        ssize_t n = host_recv(fd, out + got_total, (size_t)body_length - got_total, 0);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (n == 0)
+            break;
+        got_total += (size_t)n;
+    }
+    out[got_total] = '\0';
+    return got_total == (size_t)body_length;
+}
+
+static bool extract_json_string_field(const char *json, const char *key,
+                                      char *out, size_t out_size)
+{
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p)
+        return false;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        ++p;
+    if (*p != ':')
+        return false;
+    ++p;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        ++p;
+    if (*p != '"')
+        return false;
+    ++p;
+    size_t n = 0;
+    while (*p && *p != '"' && n + 1 < out_size) {
+        if (*p == '\\' && p[1]) {
+            ++p;
+            out[n++] = *p++;
+        } else {
+            out[n++] = *p++;
+        }
+    }
+    out[n] = '\0';
+    return n > 0 && *p == '"';
+}
+
+static size_t extract_json_string_array(const char *json, const char *key,
+                                        char **items, size_t max_items)
+{
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p)
+        return 0;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        ++p;
+    if (*p != ':')
+        return 0;
+    ++p;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        ++p;
+    if (*p != '[')
+        return 0;
+    ++p;
+    size_t count = 0;
+    while (*p && count < max_items) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',')
+            ++p;
+        if (*p == ']' || !*p)
+            break;
+        if (*p != '"')
+            break;
+        ++p;
+        char buf[1024];
+        size_t n = 0;
+        while (*p && *p != '"' && n + 1 < sizeof(buf)) {
+            if (*p == '\\' && p[1]) {
+                ++p;
+                buf[n++] = *p++;
+            } else {
+                buf[n++] = *p++;
+            }
+        }
+        buf[n] = '\0';
+        if (*p != '"')
+            break;
+        ++p;
+        if (n > 0) {
+            char *copy = malloc(n + 1);
+            if (!copy)
+                break;
+            memcpy(copy, buf, n + 1);
+            items[count++] = copy;
+        }
+    }
+    return count;
+}
+
+static bool handle_stock_db_playlist_save(int fd, long long body_length, const char *buffered,
+                                          size_t buffered_length, size_t *consumed_body,
+                                          bool keep_alive)
+{
+    if (body_length <= 0 || body_length > 262144) {
+        if (consumed_body)
+            *consumed_body = 0;
+        send_simple_conn(fd, 400, "Bad Request", "Invalid body length.", false);
+        return false;
+    }
+    char *body = malloc((size_t)body_length + 1);
+    if (!body) {
+        send_simple_conn(fd, 500, "Internal Server Error", "Out of memory.", false);
+        return false;
+    }
+    if (!read_request_body_buf(fd, body_length, buffered, buffered_length, consumed_body,
+                               body, (size_t)body_length + 1)) {
+        free(body);
+        send_simple_conn(fd, 400, "Bad Request", "Incomplete body.", false);
+        return false;
+    }
+    char name[256] = {0};
+    if (!extract_json_string_field(body, "name", name, sizeof(name))) {
+        free(body);
+        send_simple_conn(fd, 400, "Bad Request", "Missing playlist name.", keep_alive);
+        return keep_alive;
+    }
+    char **paths = calloc(512, sizeof(char *));
+    size_t count = paths ? extract_json_string_array(body, "paths", paths, 512) : 0;
+    free(body);
+
+    stock_db_json_t out = {0};
+    stock_db_upsert_playlist(name, (const char *const *)paths, count, &out);
+    for (size_t i = 0; i < count; ++i)
+        free(paths[i]);
+    free(paths);
+    bool ok = send_json_response(fd, &out, false, keep_alive);
+    stock_db_json_free(&out);
+    return ok;
+}
+
+static bool handle_stock_db_playlist_delete(int fd, long long body_length, const char *buffered,
+                                            size_t buffered_length, size_t *consumed_body,
+                                            bool keep_alive)
+{
+    char body[2049];
+    if (!read_request_body_buf(fd, body_length, buffered, buffered_length, consumed_body,
+                               body, sizeof(body))) {
+        send_simple_conn(fd, 400, "Bad Request", "Invalid body length.", false);
+        return false;
+    }
+    char name[256] = {0};
+    if (!extract_json_string_field(body, "name", name, sizeof(name))) {
+        send_simple_conn(fd, 400, "Bad Request", "Missing playlist name.", keep_alive);
+        return keep_alive;
+    }
+    stock_db_json_t out = {0};
+    stock_db_delete_playlist(name, &out);
+    bool ok = send_json_response(fd, &out, false, keep_alive);
+    stock_db_json_free(&out);
+    return ok;
+}
+
 static bool handle_stock_db_toggle(int fd, long long body_length, const char *buffered,
                                    size_t buffered_length, size_t *consumed_body,
                                    bool keep_alive)
@@ -2512,6 +2691,26 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             return ok;
         }
         send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/stock-db/playlists/save") == 0) {
+        if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0) {
+            long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
+            return handle_stock_db_playlist_save(fd, body, buffered_body, buffered_body_length,
+                                                 consumed_body, keep_alive);
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", keep_alive);
+        return keep_alive;
+    }
+
+    if (strcmp(vpath, "/api/stock-db/playlists/delete") == 0) {
+        if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0) {
+            long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
+            return handle_stock_db_playlist_delete(fd, body, buffered_body, buffered_body_length,
+                                                   consumed_body, keep_alive);
+        }
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", keep_alive);
         return keep_alive;
     }
 
