@@ -116,7 +116,15 @@ async function handleDelete(pl: { readonly id: string }): Promise<void> {
           "
           @click="selectPlaylist(pl)"
         >
-          <span class="truncate">{{ pl.name }}</span>
+          <span class="flex min-w-0 items-center gap-6">
+            <span class="truncate">{{ pl.name }}</span>
+            <span
+              v-if="pl.generated"
+              class="shrink-0 rounded-full bg-soft px-6 py-1 text-[10px] font-semibold tracking-wide text-muted uppercase"
+            >
+              auto
+            </span>
+          </span>
           <span class="text-caption text-muted tabular-nums">{{ pl.paths.length }}</span>
         </button>
       </aside>

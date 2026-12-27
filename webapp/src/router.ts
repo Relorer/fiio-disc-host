@@ -44,7 +44,7 @@ export function sectionOf(name: unknown): SectionName | null {
   if (name === 'search') return null
   if (name === 'album') return 'albums'
   if (name === 'artist') return 'artists'
-  if (name === 'playlist' || name === 'list') return 'playlists'
+  if (name === 'playlist' || name === 'list' || name === 'mix') return 'playlists'
   if (name === 'genre') return 'genres'
   if (name === 'cardFiles' || name === 'cardTrash' || name === 'cardState') return 'card'
   if (name === 'disliked') return 'favorites'
@@ -84,6 +84,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/playlist/:id(\\d+)', name: 'playlist', component: () => import('./views/PlaylistView.vue') },
   // An automatic playlist (an M3U list of the page's, combined-009), by its name.
   { path: '/list/:name', name: 'list', component: () => import('./views/ListView.vue') },
+  { path: '/mix/:id', name: 'mix', component: () => import('./views/MixView.vue') },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 

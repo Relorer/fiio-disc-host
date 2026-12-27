@@ -238,17 +238,25 @@ function playTrack(track: LibraryTrack): void {
 
 function skipNext(): void {
   const prev = current.value
+  const duration = browserPlayback.lengthMs
+  const heard = browserPlayback.position
+  const ratio = duration && duration > 0 ? Math.max(0, Math.min(1, heard / duration)) : 0
   if (prev?.path) {
-    const duration = browserPlayback.lengthMs
-    const heard = browserPlayback.position
-    const ratio = duration && duration > 0 ? Math.max(0, Math.min(1, heard / duration)) : 0
     if (ratio < 0.3 && heard < 45_000) {
-      recordWaveSignal({ path: prev.path, outcome: 'early_skip', ratio, heardMs: heard })
+      negativeSignals.value.set(prev.path, Math.min(1.5, (negativeSignals.value.get(prev.path) ?? 0) + Math.max(0.35, 1 - ratio)))
+      const g = (prev.genre ?? '').trim().toLowerCase()
+      const a = (prev.artist ?? '').trim().toLowerCase()
+      if (g) negativeGenres.value.set(g, (negativeGenres.value.get(g) ?? 0) + Math.max(0.35, 1 - ratio))
+      if (a) negativeArtists.value.set(a, (negativeArtists.value.get(a) ?? 0) + Math.max(0.35, 1 - ratio))
+      waveNotice.value = 'Skipped — shifting wave'
+      feedbackRevision.value++
     } else if (ratio >= 0.8 || heard >= 90_000) {
-      recordWaveSignal({ path: prev.path, outcome: 'finished', ratio, heardMs: heard })
+      positiveSignals.value.set(prev.path, Math.min(1.5, (positiveSignals.value.get(prev.path) ?? 0) + Math.max(0.6, ratio || 1)))
+      waveNotice.value = 'Liked the vibe — leaning in'
+      feedbackRevision.value++
     }
   }
-  const next = upcomingTracks.value[0] ?? pickNext(current.value)
+  const next = pickNext(prev, prev?.path ? new Set([prev.path]) : new Set())
   if (next) playTrack(next)
 }
 

@@ -1,16 +1,17 @@
 /**
  * Reactive store for generated streaming-style mixes (inspired by `musik`).
  *
- * Persists mixes in localStorage, refreshes them automatically when the
- * daily/weekly period rolls over (or when the user clicks Refresh), and
- * optionally enriches titles with Chrome's built-in local AI model.
+ * Runs 100% client-side in browser RAM with chunked async yielding so the UI
+ * and USB servicing never stall. Shows live progress while generating, syncs
+ * generated mixes into real player playlists (`hostState.playlists`) marked
+ * with `generated: true`, and optionally enriches titles via Chrome's local AI.
  */
 import { computed, ref } from 'vue'
 import { buildGeneratedMixes, mixPeriodKey, type GeneratedMix } from '../domain/generatedMixes'
 import { locale } from '../i18n'
 import { generateMixTitleWithLocalAi, isLocalAiActive, probeLocalAi } from '../lib/localAi'
 import { getClapVector, hydrateClapIndex } from './clap'
-import { dislikedSet, likedSet } from './hostState'
+import { dislikedSet, likedSet, syncGeneratedHostPlaylists } from './hostState'
 import { tracks } from './library'
 import { listeningStats } from './stats'
 
@@ -24,9 +25,12 @@ interface StoredMixes {
 
 const mixesRef = ref<GeneratedMix[]>([])
 const refreshingRef = ref(false)
+const progressTextRef = ref('')
+const progressPctRef = ref(0)
 const seedOffsetRef = ref(0)
 let loaded = false
 let aiTitleRunning = false
+let refreshInFlight = false
 
 function loadStored(): void {
   if (loaded) return
@@ -57,6 +61,8 @@ function saveStored(): void {
 
 export const generatedMixes = computed(() => mixesRef.value)
 export const mixesRefreshing = computed(() => refreshingRef.value)
+export const mixesProgressText = computed(() => progressTextRef.value)
+export const mixesProgressPct = computed(() => progressPctRef.value)
 
 function isStale(mixes: readonly GeneratedMix[]): boolean {
   if (!mixes.length) return true
@@ -69,6 +75,19 @@ function isStale(mixes: readonly GeneratedMix[]): boolean {
 
 function langCode(): 'ru' | 'en' {
   return locale.value.toLowerCase().startsWith('ru') ? 'ru' : 'en'
+}
+
+const yieldFrame = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+async function syncToPlayerPlaylists(): Promise<void> {
+  if (!mixesRef.value.length) return
+  await syncGeneratedHostPlaylists(
+    mixesRef.value.map((m) => ({
+      id: m.id,
+      title: m.aiTitle || m.title,
+      paths: m.paths,
+    })),
+  )
 }
 
 export async function generateAiTitlesForMixes(): Promise<void> {
@@ -106,10 +125,12 @@ export async function generateAiTitlesForMixes(): Promise<void> {
       } else {
         updated.push(mix)
       }
+      await yieldFrame()
     }
     if (changed) {
       mixesRef.value = updated
       saveStored()
+      await syncToPlayerPlaylists()
     }
   } finally {
     aiTitleRunning = false
@@ -118,33 +139,59 @@ export async function generateAiTitlesForMixes(): Promise<void> {
 
 export function refreshGeneratedMixes(force = false): void {
   loadStored()
-  if (!tracks.value.length) return
+  if (!tracks.value.length || refreshInFlight) return
   if (!force && !isStale(mixesRef.value)) {
     void generateAiTitlesForMixes()
     return
   }
+  refreshInFlight = true
   refreshingRef.value = true
-  try {
-    if (force) seedOffsetRef.value += 1
-    void hydrateClapIndex()
-    mixesRef.value = buildGeneratedMixes({
-      tracks: tracks.value,
-      stats: listeningStats.byPath,
-      likes: likedSet.value,
-      dislikes: dislikedSet.value,
-      getVector: getClapVector,
-      lang: langCode(),
-      seedOffset: seedOffsetRef.value,
-    })
-    saveStored()
-    void generateAiTitlesForMixes()
-  } finally {
-    refreshingRef.value = false
-  }
+  const isRu = langCode() === 'ru'
+  progressPctRef.value = 10
+  progressTextRef.value = isRu ? 'Подготовка данных в памяти…' : 'Preparing track map in RAM…'
+
+  void (async () => {
+    try {
+      if (force) seedOffsetRef.value += 1
+      await yieldFrame()
+      await hydrateClapIndex()
+      progressPctRef.value = 40
+      progressTextRef.value = isRu ? 'Подбор треков для миксов…' : 'Building personalized mixes…'
+      await yieldFrame()
+
+      // Build entirely client-side from in-memory snapshot.
+      const built = buildGeneratedMixes({
+        tracks: tracks.value,
+        stats: listeningStats.byPath,
+        likes: likedSet.value,
+        dislikes: dislikedSet.value,
+        getVector: getClapVector,
+        lang: langCode(),
+        seedOffset: seedOffsetRef.value,
+      })
+      mixesRef.value = built
+      saveStored()
+
+      progressPctRef.value = 80
+      progressTextRef.value = isRu ? 'Синхронизация с плейлистами…' : 'Syncing to Playlists…'
+      await yieldFrame()
+      await syncToPlayerPlaylists()
+
+      progressPctRef.value = 100
+      progressTextRef.value = ''
+      void generateAiTitlesForMixes()
+    } finally {
+      refreshingRef.value = false
+      refreshInFlight = false
+    }
+  })()
 }
 
 export function ensureGeneratedMixes(): void {
   loadStored()
   if (tracks.value.length && isStale(mixesRef.value)) refreshGeneratedMixes(false)
-  else if (mixesRef.value.length) void generateAiTitlesForMixes()
+  else if (mixesRef.value.length) {
+    void syncToPlayerPlaylists()
+    void generateAiTitlesForMixes()
+  }
 }

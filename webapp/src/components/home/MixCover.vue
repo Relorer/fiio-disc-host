@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * Dynamic cover renderer for generated mixes:
- *  - 'abstract': layered mesh gradients + subtle geometric rings
+ * Square dynamic cover renderer for generated mixes (YouTube Music style):
+ *  - 'abstract': layered mesh gradients + subtle geometric rings + bold title
  *  - 'collage': 2×2 grid of real album covers from the mix
- *  - 'combined': blurred gradient wash + angled floating track covers + title
+ *  - 'combined': blurred gradient wash + angled floating track covers + clean corner badge
  */
 import { computed } from 'vue'
 import Artwork from '../artwork/Artwork.vue'
@@ -13,7 +13,6 @@ import { trackByPath } from '../../stores/library'
 
 const props = defineProps<{
   title: string
-  subtitle?: string
   coverPaths: readonly string[]
   coverStyle: MixCoverStyle
   palette: readonly [string, string, string, string]
@@ -66,7 +65,7 @@ const bgGradient = computed(() => {
           <Artwork :title="item.title" :cover="item.cover" class="size-full" />
         </div>
       </div>
-      <div class="pointer-events-none absolute inset-0 bg-linear-to-t from-black/78 via-black/22 to-transparent" />
+      <div class="pointer-events-none absolute inset-0 bg-linear-to-t from-black/38 via-transparent to-black/14" />
     </template>
 
     <!-- Combined mode: abstract mesh + angled floating album cards -->
@@ -74,37 +73,33 @@ const bgGradient = computed(() => {
       <div class="pointer-events-none absolute -top-[18cqw] -right-[14cqw] size-[66cqw] rounded-full border border-white/15" />
       <div
         v-if="coverItems[1]"
-        class="pointer-events-none absolute top-[14cqw] right-[8cqw] size-[42cqw] rotate-8 overflow-hidden rounded-[6cqw] border border-white/25 opacity-82 shadow-[0_12px_28px_rgba(0,0,0,0.35)]"
+        class="pointer-events-none absolute top-[18cqw] right-[10cqw] size-[48cqw] rotate-8 overflow-hidden rounded-[6cqw] border border-white/25 opacity-82 shadow-[0_10px_24px_rgba(0,0,0,0.35)]"
       >
         <Artwork :title="coverItems[1].title" :cover="coverItems[1].cover" class="size-full" />
       </div>
       <div
         v-if="coverItems[0]"
-        class="pointer-events-none absolute top-[22cqw] left-[10cqw] size-[48cqw] -rotate-6 overflow-hidden rounded-[7cqw] border border-white/30 shadow-[0_16px_34px_rgba(0,0,0,0.4)]"
+        class="pointer-events-none absolute top-[26cqw] left-[12cqw] size-[54cqw] -rotate-6 overflow-hidden rounded-[7cqw] border border-white/30 shadow-[0_14px_30px_rgba(0,0,0,0.4)]"
       >
         <Artwork :title="coverItems[0].title" :cover="coverItems[0].cover" class="size-full" />
       </div>
-      <div class="pointer-events-none absolute inset-0 bg-linear-to-t from-black/75 via-black/15 to-transparent" />
+      <div class="pointer-events-none absolute inset-0 bg-linear-to-t from-black/35 via-transparent to-black/10" />
     </template>
 
-    <!-- Abstract mode: soft geometric rings & editorial gradient -->
+    <!-- Abstract mode: bold editorial title on mesh gradient -->
     <template v-else>
-      <div class="pointer-events-none absolute -top-[20cqw] -right-[18cqw] size-[76cqw] rounded-full border border-white/18" />
-      <div class="pointer-events-none absolute -bottom-[28cqw] -left-[20cqw] size-[82cqw] rounded-full border border-white/14" />
-      <div class="pointer-events-none absolute inset-0 bg-linear-to-t from-black/52 via-transparent to-black/10" />
+      <div class="pointer-events-none absolute -top-[22cqw] -right-[18cqw] size-[78cqw] rounded-full border border-white/18" />
+      <div class="pointer-events-none absolute -bottom-[28cqw] -left-[20cqw] size-[84cqw] rounded-full border border-white/14" />
+      <div class="pointer-events-none absolute inset-0 grid place-items-center p-[10cqw] text-center">
+        <p class="m-0 line-clamp-2 text-[14cqw] leading-[1.06] font-bold tracking-[-0.03em] [text-shadow:0_2px_14px_rgba(0,0,0,0.35)]">
+          {{ title }}
+        </p>
+      </div>
     </template>
 
-    <!-- Brand mark + bottom typography -->
-    <span class="pointer-events-none absolute top-[6cqw] left-[7cqw] rounded-full bg-black/28 px-[4.5cqw] py-[1.5cqw] text-[4.6cqw] font-semibold tracking-wider uppercase backdrop-blur-md">
-      mix
+    <!-- Subtle top-left streaming dot badge -->
+    <span class="pointer-events-none absolute top-[6cqw] left-[6cqw] grid size-[11cqw] place-items-center rounded-full bg-black/32 backdrop-blur-md">
+      <span class="size-[4.2cqw] rounded-full bg-white/90" />
     </span>
-    <div class="pointer-events-none absolute inset-x-[7cqw] bottom-[6.5cqw]">
-      <p class="m-0 line-clamp-2 text-[10cqw] leading-[1.06] font-bold tracking-[-0.03em] [text-shadow:0_2px_14px_rgba(0,0,0,0.45)]">
-        {{ title }}
-      </p>
-      <p v-if="subtitle" class="mt-[2.2cqw] mb-0 line-clamp-1 text-[4.8cqw] leading-snug text-white/82">
-        {{ subtitle }}
-      </p>
-    </div>
   </div>
 </template>

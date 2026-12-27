@@ -145,6 +145,8 @@ interface BrowserState {
   origin: BrowserOrigin | null
   repeat: Repeat
   volume: number
+  crossfadeEnabled: boolean
+  crossfadeSeconds: number
 }
 
 const state = reactive<BrowserState>({
@@ -161,6 +163,8 @@ const state = reactive<BrowserState>({
   repeat: 'off',
   /** 0 to 100, as the player's volume. */
   volume: Number.isInteger(savedVolume) && savedVolume >= 0 && savedVolume <= 100 ? savedVolume : 100,
+  crossfadeEnabled: true,
+  crossfadeSeconds: 4,
 })
 export const browserPlayback = readonly(state)
 export const browserTrack = computed(() => state.queue[state.index] ?? null)
@@ -170,10 +174,100 @@ export const browserHasNext = computed(
 )
 
 let audio: HTMLAudioElement | null = null
+let prefetchAudio: HTMLAudioElement | null = null
+let prefetchedUrl = ''
 let context: AudioContext | null = null
 let analyser: AnalyserNode | null = null
 /** Rows of the current queue that failed to decode here. */
 let failed = new Set<number>()
+
+const CROSSFADE_KEY = 'fiio-disc-host.crossfade.v1'
+interface CrossfadePrefs {
+  enabled: boolean
+  seconds: number
+}
+function loadCrossfadePrefs(): CrossfadePrefs {
+  try {
+    const raw = localStorage.getItem(CROSSFADE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CrossfadePrefs>
+      return {
+        enabled: parsed.enabled !== false,
+        seconds: Number.isFinite(parsed.seconds) ? Math.min(8, Math.max(2, Math.round(Number(parsed.seconds)))) : 4,
+      }
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return { enabled: true, seconds: 4 }
+}
+const savedCrossfade = loadCrossfadePrefs()
+state.crossfadeEnabled = savedCrossfade.enabled
+state.crossfadeSeconds = savedCrossfade.seconds
+let fadeTimer: ReturnType<typeof setInterval> | null = null
+let fadingOut = false
+
+function stopFade(): void {
+  if (fadeTimer) {
+    clearInterval(fadeTimer)
+    fadeTimer = null
+  }
+  fadingOut = false
+}
+
+function fadeIn(player: HTMLAudioElement, durationMs: number): void {
+  stopFade()
+  const target = state.volume / 100
+  if (!state.crossfadeEnabled || target <= 0.02 || durationMs < 80) {
+    player.volume = target
+    return
+  }
+  const started = performance.now()
+  player.volume = Math.min(target, 0.05)
+  fadeTimer = setInterval(() => {
+    const progress = Math.min(1, (performance.now() - started) / durationMs)
+    const eased = progress * (2 - progress) // ease-out curve
+    player.volume = Math.min(target, 0.05 + (target - 0.05) * eased)
+    if (progress >= 1) stopFade()
+  }, 40)
+}
+
+function preloadNextTrack(): void {
+  const next = nextIndex(state.queue.length, state.index, state.repeat, playable, false)
+  const nextPath = next !== null ? state.queue[next]?.path : null
+  if (!nextPath) return
+  const url = audioUrl(nextPath)
+  if (url === prefetchedUrl) return
+  prefetchedUrl = url
+  if (!prefetchAudio) {
+    prefetchAudio = new Audio()
+    prefetchAudio.preload = 'metadata'
+  }
+  prefetchAudio.src = url
+}
+
+export function setCrossfadeEnabled(enabled: boolean): void {
+  state.crossfadeEnabled = enabled
+  try {
+    localStorage.setItem(CROSSFADE_KEY, JSON.stringify({ enabled, seconds: state.crossfadeSeconds }))
+  } catch {
+    // Ignore storage errors.
+  }
+  if (!enabled && audio) {
+    stopFade()
+    audio.volume = state.volume / 100
+  }
+}
+
+export function setCrossfadeSeconds(seconds: number): void {
+  const clamped = Math.min(8, Math.max(2, Math.round(seconds)))
+  state.crossfadeSeconds = clamped
+  try {
+    localStorage.setItem(CROSSFADE_KEY, JSON.stringify({ enabled: state.crossfadeEnabled, seconds: clamped }))
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 /* The sound heard of the current track since it started: advances of the playing element only, not seeks. */
 let heardMs = 0
@@ -240,6 +334,21 @@ function element(): HTMLAudioElement {
     state.positionAt = performance.now()
     listen()
     saveSession(false)
+    // Smooth fade-out transition near the end of the track (Apple Music-style).
+    const totalMs = current.durationMs ?? state.lengthMs
+    if (totalMs && totalMs > 12_000) {
+      const remainingSec = (totalMs - state.position) / 1000
+      if (remainingSec <= 12) preloadNextTrack()
+      if (state.crossfadeEnabled && state.repeat !== 'one' && remainingSec <= state.crossfadeSeconds && remainingSec > 0) {
+        fadingOut = true
+        const ratio = Math.max(0, Math.min(1, remainingSec / state.crossfadeSeconds))
+        const target = state.volume / 100
+        audio.volume = Math.max(target * 0.04, target * ratio * ratio)
+      } else if (fadingOut && remainingSec > state.crossfadeSeconds + 0.5) {
+        fadingOut = false
+        audio.volume = state.volume / 100
+      }
+    }
     // A CUE track ends where the next one starts.
     if (current.durationMs !== null && state.position >= current.durationMs) advance(false)
   })
@@ -300,6 +409,10 @@ export function setBrowserWaveFeedback(listener: WaveFeedbackListener | null): v
 export function rebuildWaveAhead(): void {
   if (!waveProvider || !isWaveMode || state.index < 0) return
   state.queue.splice(state.index + 1)
+  // Synchronously pull the very next track so rapid skips never hit an empty queue!
+  const existing = new Set(state.queue.map((t) => t.path).filter((p): p is string => Boolean(p)))
+  const immediate = waveProvider(state.queue.at(-1) ?? null, existing)
+  if (immediate) state.queue.push(toBrowserTrack(immediate))
   saveSession(true)
   topUpWaveIfNeeded()
 }
@@ -312,13 +425,13 @@ function classifyWaveOutcome(heard: number, duration: number | null, pressed: bo
   return { path: '', outcome, ratio, heardMs: heard }
 }
 
-function emitWaveFeedback(pressed: boolean): void {
+function snapshotWaveFeedback(pressed: boolean): WaveFeedback | null {
   const current = browserTrack.value
-  if (!isWaveMode || !waveFeedbackListener || !current?.path) return
-  if (heardMs < 500 && !pressed) return
+  if (!isWaveMode || !waveFeedbackListener || !current?.path) return null
+  if (heardMs < 500 && !pressed) return null
   const feedback = classifyWaveOutcome(heardMs, state.lengthMs, pressed)
   feedback.path = current.path
-  waveFeedbackListener(feedback)
+  return feedback
 }
 
 function toBrowserTrack(track: PlayableTrack | null): BrowserTrack {
@@ -351,7 +464,7 @@ function topUpWaveIfNeeded(): void {
 }
 
 /** Loads a row and plays it from a position within the track. */
-function load(index: number, positionMs = 0, play = true): void {
+function load(index: number, positionMs = 0, play = true, smoothMs = 0): void {
   const current = state.queue[index]
   if (!current?.path) return
   state.index = index
@@ -367,6 +480,7 @@ function load(index: number, positionMs = 0, play = true): void {
   state.lengthMs = current.durationMs ?? (Number.isFinite(player.duration) ? player.duration * 1000 : null)
   saveSession(true)
   if (!play) return
+  fadeIn(player, smoothMs)
   wakeGraph()
   const loadIndex = index
   void player.play().catch((err: unknown) => {
@@ -379,15 +493,34 @@ function load(index: number, positionMs = 0, play = true): void {
 
 /** The track ended by itself (`pressed` false) or Next was pressed. */
 function advance(pressed: boolean): void {
-  emitWaveFeedback(pressed)
+  // Capture feedback BEFORE advancing so rebuildWaveAhead() never empties the queue
+  // before nextIndex() picks the next track!
+  const feedback = snapshotWaveFeedback(pressed)
   const next = nextIndex(state.queue.length, state.index, state.repeat, playable, pressed)
   if (next === null) {
+    // In Wave mode, synchronously fetch one more track rather than stalling.
+    if (isWaveMode && waveProvider) {
+      const existing = new Set(state.queue.map((t) => t.path).filter((p): p is string => Boolean(p)))
+      const extra = waveProvider(state.queue.at(-1) ?? null, existing)
+      if (extra) {
+        state.queue.push(toBrowserTrack(extra))
+        load(state.queue.length - 1, 0, true, state.crossfadeEnabled ? (pressed ? 180 : Math.min(2400, state.crossfadeSeconds * 450)) : 0)
+        if (feedback && waveFeedbackListener) waveFeedbackListener(feedback)
+        return
+      }
+    }
     // The queue ended: its last track stays, paused at its start.
     audio?.pause()
     if (state.index >= 0) load(state.index, 0, false)
     return
   }
-  load(next)
+  const smoothMs = state.crossfadeEnabled
+    ? pressed
+      ? 180
+      : Math.min(2400, state.crossfadeSeconds * 450)
+    : 0
+  load(next, 0, true, smoothMs)
+  if (feedback && waveFeedbackListener) waveFeedbackListener(feedback)
 }
 
 /**
@@ -530,7 +663,7 @@ export function selectInBrowser(index: number): void {
 
 export function setBrowserVolume(value: number): void {
   state.volume = Math.max(0, Math.min(100, Math.round(value)))
-  if (audio) audio.volume = state.volume / 100
+  if (audio && !fadeTimer) audio.volume = state.volume / 100
   writePreference(VOLUME_KEY, state.volume === 100 ? null : String(state.volume))
 }
 

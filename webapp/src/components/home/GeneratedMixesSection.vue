@@ -1,27 +1,33 @@
 <script setup lang="ts">
 /**
- * Streaming-service generated mixes shelf for Home.
- * Shows dynamic covers (abstract / collage / combined), optional Chrome local AI titles,
- * hover Play button, manual Refresh, and an inline modal to preview or save a mix.
+ * Streaming-service generated mixes row for Home (YouTube Music style):
+ *  - Single horizontal scrolling carousel of 5–6 square cards per view
+ *  - Title & artists below each square cover
+ *  - Clicking a card opens its dedicated album-style page (/mix/:id)
+ *  - More pill button (opens /playlists) + < / > circular scroll buttons
+ *  - Live progress indicator while generating client-side in RAM
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import Artwork from '../artwork/Artwork.vue'
-import SectionHeading from '../common/SectionHeading.vue'
+import { useRouter } from 'vue-router'
 import MixCover from './MixCover.vue'
 import type { GeneratedMix } from '../../domain/generatedMixes'
-import { formatDuration, type LibraryTrack } from '../../domain/track'
+import type { LibraryTrack } from '../../domain/track'
 import { locale } from '../../i18n'
 import { playInBrowser } from '../../stores/browser'
-import { coverFor } from '../../stores/enrichment'
-import { ensureGeneratedMixes, generatedMixes, mixesRefreshing, refreshGeneratedMixes } from '../../stores/generatedMixes'
-import { addTrackToHostPlaylist, createHostPlaylist } from '../../stores/hostState'
+import {
+  ensureGeneratedMixes,
+  generatedMixes,
+  mixesProgressPct,
+  mixesProgressText,
+  mixesRefreshing,
+  refreshGeneratedMixes,
+} from '../../stores/generatedMixes'
 import { trackByPath, tracks } from '../../stores/library'
 import UiIcon from '../../ui/UiIcon.vue'
-import UiTextButton from '../../ui/UiTextButton.vue'
 
+const router = useRouter()
 const isRu = computed(() => locale.value.toLowerCase().startsWith('ru'))
-const openMix = ref<GeneratedMix | null>(null)
-const savedIds = ref<Set<string>>(new Set())
+const scroller = ref<HTMLElement | null>(null)
 
 onMounted(() => ensureGeneratedMixes())
 watch(
@@ -49,140 +55,139 @@ function mixArtists(mix: GeneratedMix): string {
     if (a && !seen.has(a)) {
       seen.add(a)
       names.push(a)
-      if (names.length >= 3) break
+      if (names.length >= 4) break
     }
   }
   return names.join(', ') || mix.subtitle
 }
 
-function playMix(mix: GeneratedMix, from = 0): void {
-  const list = mixTracks(mix)
-  if (!list.length) return
-  playInBrowser(list, from)
+function openMixPage(mix: GeneratedMix): void {
+  void router.push({ name: 'mix', params: { id: mix.id } })
 }
 
-async function saveMix(mix: GeneratedMix): Promise<void> {
+function playMix(mix: GeneratedMix): void {
   const list = mixTracks(mix)
   if (!list.length) return
-  const created = await createHostPlaylist(displayTitle(mix))
-  if (!created) return
-  for (const track of list) {
-    if (track.path) await addTrackToHostPlaylist(created.id, track.path)
-  }
-  savedIds.value = new Set([...savedIds.value, mix.id])
+  playInBrowser(list, 0)
+}
+
+function scrollByCards(dir: -1 | 1): void {
+  const el = scroller.value
+  if (!el) return
+  el.scrollBy({ left: dir * Math.max(260, el.clientWidth * 0.78), behavior: 'smooth' })
 }
 </script>
 
 <template>
-  <section v-if="generatedMixes.length" :aria-label="isRu ? 'Собрано для вас' : 'Made for you'">
-    <SectionHeading
-      :title="isRu ? 'Собрано для вас' : 'Made for you'"
-      :subtitle="isRu ? 'Обновляется автоматически по статистике прослушиваний' : 'Refreshes automatically from your listening stats'"
-    >
-      <UiTextButton :disabled="mixesRefreshing" @click="refreshGeneratedMixes(true)">
-        {{ isRu ? 'Обновить' : 'Refresh' }}
-      </UiTextButton>
-    </SectionHeading>
-
-    <div class="grid grid-cols-4 gap-14 compact:grid-cols-3 rail:grid-cols-2 phone:grid-cols-2 phone:gap-10">
-      <article v-for="mix in generatedMixes" :key="mix.id" class="group relative min-w-0">
-        <button
-          type="button"
-          class="block aspect-[3/4] w-full overflow-hidden rounded-14 border-0 bg-transparent p-0 text-left shadow-[0_12px_30px_rgba(0,0,0,0.16)]"
-          @click="openMix = mix"
+  <section
+    v-if="generatedMixes.length || mixesRefreshing"
+    :aria-label="isRu ? 'Собрано для вас' : 'Featured playlists for you'"
+  >
+    <!-- Header row matching reference screenshot -->
+    <div class="mb-14 flex flex-wrap items-center justify-between gap-12">
+      <div class="min-w-0">
+        <h2 class="m-0 text-[clamp(20px,2.2vw,26px)] leading-tight font-bold tracking-heading text-ink">
+          {{ isRu ? 'Подобранные плейлисты для вас' : 'Featured playlists for you' }}
+        </h2>
+        <div
+          v-if="mixesRefreshing"
+          class="mt-6 flex items-center gap-10 text-caption text-muted"
+          role="status"
+          aria-live="polite"
         >
-          <MixCover
-            :title="displayTitle(mix)"
-            :subtitle="mixArtists(mix)"
-            :cover-paths="mix.coverPaths"
-            :cover-style="mix.coverStyle"
-            :palette="mix.palette"
-            :seed="mix.seed"
-          />
-        </button>
-        <button
-          type="button"
-          :aria-label="displayTitle(mix)"
-          class="absolute right-12 bottom-12 grid size-40 translate-y-4 place-items-center rounded-full border border-white/30 bg-white/22 p-0 text-white opacity-0 shadow-[0_6px_18px_rgba(0,0,0,0.28)] backdrop-blur-md transition-[opacity,translate,scale,background-color] duration-200 group-hover:translate-y-0 group-hover:opacity-100 hover:scale-[1.06] hover:bg-white/34"
-          @click.stop="playMix(mix)"
-        >
-          <UiIcon name="play" filled class="size-16 translate-x-1" />
-        </button>
-      </article>
-    </div>
-
-    <!-- Mix preview dialog -->
-    <div
-      v-if="openMix"
-      class="fixed inset-0 z-50 grid place-items-center bg-black/55 p-16 backdrop-blur-xs"
-      @click.self="openMix = null"
-    >
-      <div class="flex max-h-[82vh] w-full max-w-620 flex-col overflow-hidden rounded-20 border border-line bg-raised shadow-2xl">
-        <div class="flex items-center justify-between gap-16 border-b border-line p-20">
-          <div class="flex min-w-0 items-center gap-14">
-            <div class="size-68 shrink-0 overflow-hidden rounded-12">
-              <MixCover
-                :title="displayTitle(openMix)"
-                :cover-paths="openMix.coverPaths"
-                :cover-style="openMix.coverStyle"
-                :palette="openMix.palette"
-                :seed="openMix.seed"
-              />
-            </div>
-            <div class="min-w-0">
-              <h3 class="m-0 truncate text-title3 font-bold">{{ displayTitle(openMix) }}</h3>
-              <p class="mt-4 mb-0 truncate text-footnote text-muted">
-                {{ openMix.subtitle }} · {{ mixTracks(openMix).length }}
-              </p>
-            </div>
+          <span class="size-12 shrink-0 animate-spin rounded-full border-2 border-line border-t-accent" />
+          <span>{{ mixesProgressText || (isRu ? 'Генерация плейлистов…' : 'Generating playlists…') }}</span>
+          <div class="h-4 w-88 overflow-hidden rounded-full bg-soft">
+            <div
+              class="h-full rounded-full bg-accent transition-[width] duration-300"
+              :style="{ width: `${Math.max(12, mixesProgressPct)}%` }"
+            />
           </div>
-          <div class="flex shrink-0 items-center gap-8">
-            <button
-              type="button"
-              class="inline-flex items-center gap-6 rounded-full bg-accent px-14 py-8 text-footnote font-semibold text-accent-ink hover:opacity-90"
-              @click="playMix(openMix)"
-            >
-              <UiIcon name="play" filled class="size-14" />
-              <span>{{ isRu ? 'Слушать' : 'Play' }}</span>
-            </button>
-            <button
-              type="button"
-              :disabled="savedIds.has(openMix.id)"
-              class="rounded-full border border-line bg-soft px-12 py-8 text-footnote text-ink hover:bg-hover disabled:opacity-55"
-              @click="saveMix(openMix)"
-            >
-              {{ savedIds.has(openMix.id) ? (isRu ? 'Сохранено' : 'Saved') : isRu ? 'Сохранить' : 'Save' }}
-            </button>
-            <button
-              type="button"
-              aria-label="Close"
-              class="grid size-32 place-items-center rounded-full bg-soft text-ink hover:bg-hover"
-              @click="openMix = null"
-            >
-              <UiIcon name="close" class="size-14" />
-            </button>
-          </div>
-        </div>
-        <div class="min-h-0 flex-1 overflow-y-auto p-12">
-          <button
-            v-for="(track, idx) in mixTracks(openMix)"
-            :key="track.path ?? idx"
-            type="button"
-            class="flex w-full items-center gap-12 rounded-10 border-0 bg-transparent px-10 py-8 text-left hover:bg-hover"
-            @click="playMix(openMix, idx)"
-          >
-            <span class="w-22 shrink-0 text-right text-caption text-muted tabular-nums">{{ idx + 1 }}</span>
-            <div class="size-38 shrink-0 overflow-hidden rounded-6 bg-soft">
-              <Artwork :title="track.title" :cover="coverFor(track)" class="size-full" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <p class="m-0 truncate text-body font-medium text-ink">{{ track.title }}</p>
-              <p class="m-0 truncate text-caption text-muted">{{ track.artist || '—' }}</p>
-            </div>
-            <span class="shrink-0 text-caption text-muted tabular-nums">{{ formatDuration(track.durationMs) }}</span>
-          </button>
         </div>
       </div>
+
+      <div class="flex shrink-0 items-center gap-8">
+        <button
+          type="button"
+          :disabled="mixesRefreshing"
+          class="rounded-full border border-line bg-transparent px-12 py-6 text-caption font-medium text-ink hover:bg-hover disabled:opacity-45"
+          @click="refreshGeneratedMixes(true)"
+        >
+          {{ isRu ? 'Обновить' : 'Refresh' }}
+        </button>
+        <button
+          type="button"
+          class="rounded-full border border-line bg-transparent px-12 py-6 text-caption font-medium text-ink hover:bg-hover"
+          @click="router.push('/playlists')"
+        >
+          {{ isRu ? 'Ещё' : 'More' }}
+        </button>
+        <button
+          type="button"
+          aria-label="Scroll left"
+          class="grid size-32 place-items-center rounded-full border border-line bg-transparent text-[18px] leading-none text-ink hover:bg-hover"
+          @click="scrollByCards(-1)"
+        >
+          ‹
+        </button>
+        <button
+          type="button"
+          aria-label="Scroll right"
+          class="grid size-32 place-items-center rounded-full border border-line bg-transparent text-[18px] leading-none text-ink hover:bg-hover"
+          @click="scrollByCards(1)"
+        >
+          ›
+        </button>
+      </div>
+    </div>
+
+    <!-- Horizontal square carousel: 5–6 cards per row on desktop -->
+    <div
+      ref="scroller"
+      class="flex snap-x snap-mandatory gap-14 overflow-x-auto pb-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    >
+      <article
+        v-for="mix in generatedMixes"
+        :key="mix.id"
+        class="group w-[calc((100%-56px)/5)] shrink-0 snap-start compact:w-[calc((100%-42px)/4)] rail:w-[calc((100%-28px)/3)] phone:w-[calc((100%-14px)/2)]"
+      >
+        <div class="relative aspect-square w-full overflow-hidden rounded-10 bg-soft shadow-[0_8px_22px_rgba(0,0,0,0.14)]">
+          <button
+            type="button"
+            class="block size-full border-0 bg-transparent p-0"
+            @click="openMixPage(mix)"
+          >
+            <MixCover
+              :title="displayTitle(mix)"
+              :cover-paths="mix.coverPaths"
+              :cover-style="mix.coverStyle"
+              :palette="mix.palette"
+              :seed="mix.seed"
+            />
+          </button>
+          <button
+            type="button"
+            :aria-label="displayTitle(mix)"
+            class="absolute right-10 bottom-10 grid size-36 translate-y-4 place-items-center rounded-full border border-white/30 bg-black/55 p-0 text-white opacity-0 backdrop-blur-md transition-[opacity,translate,scale,background-color] duration-200 group-hover:translate-y-0 group-hover:opacity-100 hover:scale-[1.06] hover:bg-black/75"
+            @click.stop="playMix(mix)"
+          >
+            <UiIcon name="play" filled class="size-14 translate-x-1" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="mt-8 block w-full border-0 bg-transparent p-0 text-left"
+          @click="openMixPage(mix)"
+        >
+          <p class="m-0 line-clamp-2 text-[14px] leading-snug font-semibold text-ink">
+            {{ displayTitle(mix) }}
+          </p>
+          <p class="mt-2 mb-0 line-clamp-2 text-[12px] leading-snug text-muted">
+            {{ mixArtists(mix) }}
+          </p>
+        </button>
+      </article>
     </div>
   </section>
 </template>

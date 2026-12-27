@@ -7,7 +7,17 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import FolderPickerDialog from './FolderPickerDialog.vue'
 import { hostState, updateHostSettings } from '../stores/hostState'
-import { localAiAvailability, localAiPref, probeLocalAi, setLocalAiPref } from '../lib/localAi'
+import {
+  localAiApiSource,
+  localAiAvailability,
+  localAiDetail,
+  localAiPref,
+  localAiRawStatus,
+  probeLocalAi,
+  setLocalAiPref,
+  triggerLocalAiDownload,
+} from '../lib/localAi'
+import { browserPlayback, setCrossfadeEnabled, setCrossfadeSeconds } from '../stores/browser'
 import { generateAiTitlesForMixes } from '../stores/generatedMixes'
 import UiIcon from '../ui/UiIcon.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
@@ -21,6 +31,14 @@ const localAiChecked = computed({
     setLocalAiPref(val ? 'on' : 'off')
     if (val) void generateAiTitlesForMixes()
   },
+})
+const crossfadeOn = computed({
+  get: () => browserPlayback.crossfadeEnabled,
+  set: (val: boolean) => setCrossfadeEnabled(val),
+})
+const crossfadeSec = computed({
+  get: () => browserPlayback.crossfadeSeconds,
+  set: (val: number) => setCrossfadeSeconds(val),
 })
 
 const podcastGenres = ref(hostState.settings.podcastGenres.join(', '))
@@ -379,16 +397,49 @@ async function save(): Promise<void> {
 
     <div class="rounded-12 border border-line bg-raised p-18">
       <label class="flex items-start gap-10 text-body text-ink">
+        <input v-model="crossfadeOn" type="checkbox" class="mt-4 accent-progress-fill" />
+        <span class="min-w-0 flex-1">
+          <strong>Smooth transitions between tracks (Crossfade)</strong>
+          <small class="mt-2 block text-caption text-muted">
+            Preloads the next track and fades smoothly out and in (Apple Music-style) so playback flows without harsh cuts.
+          </small>
+        </span>
+      </label>
+      <div v-if="crossfadeOn" class="mt-10 flex items-center gap-10 pl-24 text-footnote text-muted">
+        <label for="crossfade-sec">Fade duration:</label>
+        <select
+          id="crossfade-sec"
+          v-model.number="crossfadeSec"
+          class="rounded-8 border border-line bg-surface px-10 py-4 text-footnote text-ink"
+        >
+          <option :value="2">2 sec</option>
+          <option :value="3">3 sec</option>
+          <option :value="4">4 sec</option>
+          <option :value="6">6 sec</option>
+          <option :value="8">8 sec</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="rounded-12 border border-line bg-raised p-18">
+      <label class="flex items-start gap-10 text-body text-ink">
         <input
           v-model="localAiChecked"
           type="checkbox"
           :disabled="localAiAvailability === 'unavailable'"
           class="mt-4 accent-progress-fill disabled:opacity-40"
         />
-        <span>
+        <span class="min-w-0 flex-1">
           <strong>Use Chrome local AI for playlist titles</strong>
           <span
-            class="ml-8 inline-block rounded-full bg-soft px-8 py-1 text-[11px] font-medium text-muted"
+            class="ml-8 inline-block rounded-full bg-soft px-8 py-1 text-[11px] font-medium"
+            :class="
+              localAiAvailability === 'available'
+                ? 'text-green-500'
+                : localAiAvailability === 'downloadable' || localAiAvailability === 'downloading'
+                  ? 'text-amber-500'
+                  : 'text-muted'
+            "
           >
             {{
               localAiAvailability === 'available'
@@ -399,13 +450,41 @@ async function save(): Promise<void> {
                     ? 'Downloading…'
                     : localAiAvailability === 'checking'
                       ? 'Checking…'
-                      : 'Unavailable in this browser'
+                      : 'Unavailable'
             }}
           </span>
-          <small class="mt-2 block text-caption text-muted">
-            Generates short, evocative names for the Home mixes locally on your device using Chrome's built-in Gemini
-            Nano model (Prompt API). Enabled automatically when available.
+          <small class="mt-4 block text-caption text-muted">
+            API: <code>{{ localAiApiSource }}</code>
+            <template v-if="localAiRawStatus"> · status: <code>{{ localAiRawStatus }}</code></template>
+            <template v-if="localAiDetail"> — {{ localAiDetail }}</template>
           </small>
+          <div class="mt-8 flex flex-wrap items-center gap-8">
+            <button
+              type="button"
+              class="rounded-full border border-line bg-soft px-12 py-4 text-caption text-ink hover:bg-hover"
+              @click.prevent="probeLocalAi(true)"
+            >
+              Re-check status
+            </button>
+            <button
+              v-if="localAiAvailability === 'downloadable'"
+              type="button"
+              class="rounded-full bg-accent px-12 py-4 text-caption font-medium text-white hover:opacity-90"
+              @click.prevent="triggerLocalAiDownload()"
+            >
+              Download model in Chrome
+            </button>
+          </div>
+          <details class="mt-10 text-caption text-muted">
+            <summary class="cursor-pointer font-medium text-secondary">How to enable &amp; download in Chrome</summary>
+            <ol class="mt-6 mb-0 list-decimal space-y-4 pl-18">
+              <li>Use desktop Google Chrome 138+ over <code>https://</code> or <code>localhost</code>.</li>
+              <li>Open <code>chrome://flags/#prompt-api-for-gemini-nano</code> and set it to <strong>Enabled</strong>.</li>
+              <li>Open <code>chrome://flags/#optimization-guide-on-device-model</code> and set it to <strong>Enabled BypassPerfRequirement</strong>.</li>
+              <li>Relaunch Chrome, then open <code>chrome://components</code> and update <strong>Optimization Guide On Device Model</strong>.</li>
+              <li>Return here and click <strong>Re-check status</strong> (or <strong>Download model in Chrome</strong> if shown).</li>
+            </ol>
+          </details>
         </span>
       </label>
     </div>

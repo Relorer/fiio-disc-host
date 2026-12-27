@@ -38,6 +38,9 @@ export interface HostPlaylist {
   name: string
   paths: string[]
   updatedAt: number
+  /** True for auto-generated mixes synced from Home so updates/deletes stay isolated from user playlists. */
+  generated?: boolean
+  mixId?: string
 }
 
 export interface TrackMetaOverride {
@@ -652,6 +655,57 @@ export async function deleteHostPlaylist(id: string): Promise<void> {
   if (idx < 0) return
   state.playlists.splice(idx, 1)
   await saveHostState()
+}
+
+/**
+ * Synchronize generated Home mixes into real player playlists (`hostState.playlists`).
+ * Marks them with `generated: true` and `mixId` so they are updated/removed cleanly
+ * without ever modifying user-created playlists.
+ */
+export async function syncGeneratedHostPlaylists(
+  mixes: readonly { id: string; title: string; paths: string[] }[],
+): Promise<void> {
+  const wantedIds = new Set(mixes.map((m) => m.id))
+  let changed = false
+
+  // Remove stale generated playlists whose mix no longer exists.
+  for (let i = state.playlists.length - 1; i >= 0; i--) {
+    const pl = state.playlists[i]
+    if (pl?.generated && pl.mixId && !wantedIds.has(pl.mixId)) {
+      state.playlists.splice(i, 1)
+      changed = true
+    }
+  }
+
+  const now = Date.now()
+  for (const mix of mixes) {
+    const existing = state.playlists.find((p) => p.generated && p.mixId === mix.id)
+    if (existing) {
+      const samePaths =
+        existing.paths.length === mix.paths.length && existing.paths.every((p, idx) => p === mix.paths[idx])
+      if (existing.name !== mix.title || !samePaths) {
+        existing.name = mix.title
+        existing.paths = [...mix.paths]
+        existing.updatedAt = now
+        changed = true
+        void exportPlaylistM3u8(existing)
+      }
+    } else {
+      const created: HostPlaylist = {
+        id: `gen-${mix.id.replace(/[^a-z0-9_-]/gi, '-')}`,
+        name: mix.title,
+        paths: [...mix.paths],
+        updatedAt: now,
+        generated: true,
+        mixId: mix.id,
+      }
+      state.playlists.push(created)
+      changed = true
+      void exportPlaylistM3u8(created)
+    }
+  }
+
+  if (changed) await saveHostState()
 }
 
 export async function addTrackToHostPlaylist(id: string, path: string): Promise<void> {

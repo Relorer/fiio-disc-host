@@ -53,9 +53,15 @@ function loadPref(): LocalAiPref {
 
 const prefRef = ref<LocalAiPref>(loadPref())
 const availabilityRef = ref<LocalAiAvailability>('checking')
+const detailRef = ref('')
+const apiSourceRef = ref<'LanguageModel' | 'ai.languageModel' | 'none'>('none')
+const rawStatusRef = ref('')
 
 export const localAiPref = readonly(prefRef)
 export const localAiAvailability = readonly(availabilityRef)
+export const localAiDetail = readonly(detailRef)
+export const localAiApiSource = readonly(apiSourceRef)
+export const localAiRawStatus = readonly(rawStatusRef)
 
 export function setLocalAiPref(pref: LocalAiPref): void {
   prefRef.value = pref
@@ -88,26 +94,77 @@ let probed: Promise<LocalAiAvailability> | null = null
 export async function probeLocalAi(force = false): Promise<LocalAiAvailability> {
   if (probed && !force) return probed
   probed = (async () => {
+    const g = globalThis as unknown as {
+      LanguageModel?: ChromeLanguageModelApi
+      ai?: { languageModel?: ChromeLanguageModelApi }
+    }
+    const isSecure = typeof window !== 'undefined' ? window.isSecureContext : true
     const api = getApi()
+    apiSourceRef.value = g.LanguageModel && typeof g.LanguageModel.create === 'function'
+      ? 'LanguageModel'
+      : g.ai?.languageModel && typeof g.ai.languageModel.create === 'function'
+        ? 'ai.languageModel'
+        : 'none'
+    if (!isSecure) {
+      rawStatusRef.value = 'insecure-context'
+      detailRef.value = 'Requires HTTPS (or localhost) secure context.'
+      availabilityRef.value = 'unavailable'
+      return 'unavailable'
+    }
     if (!api) {
+      rawStatusRef.value = 'api-missing'
+      detailRef.value = 'Prompt API not exposed by this browser. Enable Gemini Nano flags in Chrome 138+.'
       availabilityRef.value = 'unavailable'
       return 'unavailable'
     }
     try {
       if (typeof api.availability === 'function') {
-        availabilityRef.value = normalizeAvailability(await api.availability())
+        const raw = await api.availability()
+        rawStatusRef.value = String(raw)
+        availabilityRef.value = normalizeAvailability(raw)
       } else if (typeof api.capabilities === 'function') {
         const cap = await api.capabilities()
+        rawStatusRef.value = String(cap?.available ?? '')
         availabilityRef.value = normalizeAvailability(cap?.available)
       } else {
+        rawStatusRef.value = 'present'
         availabilityRef.value = 'available'
       }
-    } catch {
+      detailRef.value =
+        availabilityRef.value === 'available'
+          ? 'Ready to generate playlist titles locally.'
+          : availabilityRef.value === 'downloadable'
+            ? 'Model is supported and needs to be downloaded in Chrome.'
+            : availabilityRef.value === 'downloading'
+              ? 'Chrome is currently downloading the local model.'
+              : `Chrome reported status: "${rawStatusRef.value || 'unavailable'}".`
+    } catch (err) {
+      rawStatusRef.value = 'error'
+      detailRef.value = err instanceof Error ? err.message : String(err)
       availabilityRef.value = 'unavailable'
     }
     return availabilityRef.value
   })()
   return probed
+}
+
+/** Trigger Chrome to download/initialize the local model when supported. */
+export async function triggerLocalAiDownload(): Promise<LocalAiAvailability> {
+  const api = getApi()
+  if (!api) return probeLocalAi(true)
+  availabilityRef.value = 'downloading'
+  detailRef.value = 'Requesting Chrome to download the local model…'
+  try {
+    const session = await api.create()
+    try {
+      session.destroy?.()
+    } catch {
+      // Ignore cleanup errors.
+    }
+  } catch (err) {
+    detailRef.value = err instanceof Error ? err.message : String(err)
+  }
+  return probeLocalAi(true)
 }
 
 function cleanTitle(raw: string): string | null {
