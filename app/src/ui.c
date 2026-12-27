@@ -207,6 +207,7 @@ static void build_main_screen(void)
     lv_obj_set_style_shadow_width(wifi_resume_btn, 0, 0);
     lv_obj_add_event_cb(wifi_resume_btn, wifi_resume_clicked, LV_EVENT_CLICKED, NULL);
     wifi_resume_label = lv_label_create(wifi_resume_btn);
+    lv_label_set_text(wifi_resume_label, "");
     lv_obj_set_style_text_font(wifi_resume_label, font_body, 0);
     lv_obj_set_style_pad_all(wifi_resume_btn, 0, 0);
     lv_obj_set_style_text_color(wifi_resume_label, lv_color_hex(0xFFFFFF), 0);
@@ -661,7 +662,8 @@ void ui_network_idle(bool due)
         wifi_suspended_by_idle = true;
         current_ip[0] = 0;
         update_connection();
-        lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+        if (!round_is_usb())
+            lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
     } else if (!due && wifi_suspended_by_idle) {
         if (!set_wlan0_up(true)) return;
         wifi_suspended_by_idle = false;
@@ -702,7 +704,7 @@ static void update_usb_wifi_auto_off(uint32_t now)
     }
     if (wifi_manual_override || wifi_suspended_by_usb) {
         if (wifi_resume_btn) {
-            if (wifi_suspended_by_usb)
+            if (wifi_suspended_by_usb && !round_is_usb())
                 lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
             else
                 lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
@@ -726,7 +728,7 @@ static void update_usb_wifi_auto_off(uint32_t now)
         wifi_suspended_by_usb = true;
         current_ip[0] = 0;
         update_connection();
-        if (wifi_resume_btn)
+        if (wifi_resume_btn && !round_is_usb())
             lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
     }
 }

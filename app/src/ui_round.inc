@@ -491,6 +491,13 @@ static void round_dispatch(int action)
         }
         break;
     case RETRY:
+#ifdef DISC_USB
+        if (wifi_suspended_by_usb || wifi_suspended_by_idle) {
+            wifi_resume_clicked(NULL);
+            round_close();
+            break;
+        }
+#endif
         radio_ui_retry();
         round_close();
         break;
