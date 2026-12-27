@@ -832,7 +832,6 @@ static lv_obj_t *drawer_require_card, *drawer_require_label;
 static lv_obj_t *drawer_pin_card, *drawer_pin_value, *drawer_pin_title_label,
               *drawer_pin_save_label;
 static lv_obj_t *drawer_pin_field, *drawer_pin_status, *drawer_pin_dots[6];
-static text_keyboard drawer_pin_keys;
 
 static void update_pin_dots(void)
 {
