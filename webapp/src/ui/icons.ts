@@ -71,6 +71,7 @@ export const ICON_PATHS = {
   film: 'M3 5h18v14H3Z M7 5v14 M17 5v14 M3 9.5h4 M3 14.5h4 M17 9.5h4 M17 14.5h4',
   tv: 'M3 7h18v12H3Z M8 21h8 M8 3l4 4 4-4',
   usb: 'M12 20V4.5 M8.5 8.5 12 4.5l3.5 4 M12 16 6.5 11.5V9 M12 13.5 17.5 9.5V7',
+  clap: 'M3 12h2.5l2-5 3 10 2.5-8 2 6 2-3H21',
 } as const
 
 export type IconName = keyof typeof ICON_PATHS

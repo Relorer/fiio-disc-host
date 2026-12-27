@@ -48,12 +48,14 @@ export function sectionOf(name: unknown): SectionName | null {
   if (name === 'genre') return 'genres'
   if (name === 'cardFiles' || name === 'cardTrash' || name === 'cardState') return 'card'
   if (name === 'disliked') return 'favorites'
+  if (name === 'clap') return 'wave'
   return SECTIONS.find((section) => section.name === name)?.name ?? 'home'
 }
 
 const routes: RouteRecordRaw[] = [
   { path: '/', name: 'home', component: () => import('./views/HomeView.vue') },
   { path: '/wave', name: 'wave', component: () => import('./views/WaveView.vue') },
+  { path: '/clap', name: 'clap', component: () => import('./views/ClapView.vue') },
   { path: '/new', name: 'new', component: () => import('./views/NewView.vue') },
   { path: '/albums', name: 'albums', component: () => import('./views/AlbumsView.vue') },
   { path: '/artists', name: 'artists', component: () => import('./views/ArtistsView.vue') },

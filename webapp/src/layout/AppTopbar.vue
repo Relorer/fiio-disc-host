@@ -10,9 +10,10 @@
  * The sidebar toggle sits on the sidebar's edge (SidebarToggle).
  */
 import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import BrandLogo from '../components/brand/BrandLogo.vue'
 import { t } from '../i18n'
+import { clapState, clapStats, hydrateClapIndex, isClapBusy } from '../stores/clap'
 import { connection } from '../stores/connection'
 import { openDialog, openPalette, pageCrumbs, toast, type Crumb } from '../stores/ui'
 import { connectUSB, usbState } from '../stores/usb'
@@ -20,6 +21,15 @@ import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
 
 const route = useRoute()
+const router = useRouter()
+void hydrateClapIndex()
+const clapTitle = computed(() => {
+  const s = clapStats.value
+  if (clapState.status === 'loading-model') return `CLAP: ${clapState.modelProgress}%`
+  if (clapState.status === 'indexing') return `CLAP: ${s.indexed}/${s.total}`
+  if (s.indexed > 0) return `CLAP: ${s.indexed}/${s.total}`
+  return 'CLAP'
+})
 const crumbs = computed<Crumb[]>(() => pageCrumbs(route.path) ?? [])
 const parent = computed(() => crumbs.value.at(-2) ?? null)
 /** ⌘ on Apple keyboards, Ctrl elsewhere. */
@@ -133,6 +143,30 @@ function onUsbClick(): void {
           @click="openDialog('connection')"
         />
       </span>
+      <button
+        type="button"
+        data-testid="clap-status"
+        :aria-label="clapTitle"
+        :title="clapTitle"
+        class="relative flex size-36 shrink-0 items-center justify-center rounded-full transition-colors duration-150 hover:bg-hover phone:size-28"
+        :class="
+          isClapBusy
+            ? 'text-accent'
+            : clapStats.waveReady
+              ? 'text-accent/85 hover:text-accent'
+              : clapState.status === 'error'
+                ? 'text-danger'
+                : 'text-muted hover:text-ink'
+        "
+        @click="router.push('/clap')"
+      >
+        <UiIcon name="clap" class="size-18 shrink-0" :class="{ 'animate-pulse': isClapBusy }" />
+        <span
+          v-if="isClapBusy || clapStats.waveReady"
+          aria-hidden="true"
+          class="absolute top-6 right-6 size-6 rounded-full bg-accent phone:top-4 phone:right-4 phone:size-5"
+        />
+      </button>
       <button
         v-if="usbVisible"
         type="button"

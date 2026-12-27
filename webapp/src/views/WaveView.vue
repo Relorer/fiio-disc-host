@@ -16,13 +16,17 @@
 import { computed, ref, watch } from 'vue'
 import Artwork from '../components/artwork/Artwork.vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
+import { clapSimilarityToWeight } from '../domain/clap'
 import { formatDuration, type LibraryTrack } from '../domain/track'
 import { browserIsWave, browserPlayback, browserTrack, playInBrowser, setBrowserWaveProvider } from '../stores/browser'
+import { clapStats, clapWaveScore, hydrateClapIndex } from '../stores/clap'
 import { coverFor } from '../stores/enrichment'
 import { dislikedSet, isLiked, likedSet, toggleDislike, toggleLike } from '../stores/hostState'
 import { tracks } from '../stores/library'
 import { openTrackMenu } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
+
+void hydrateClapIndex()
 
 const recentPaths = ref<string[]>([])
 const lastTrack = ref<LibraryTrack | null>(null)
@@ -49,6 +53,10 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
   const seedArtist = (seedTrack?.artist ?? '').trim().toLowerCase()
   const seedAlbum = (seedTrack?.album ?? '').trim().toLowerCase()
 
+  const useClap = clapStats.value.waveReady
+  const seedPath = seedTrack?.path ?? null
+  const liked = likedSet.value
+
   const scored = pool.map((track) => {
     let weight = 10
     const path = track.path ?? ''
@@ -58,8 +66,18 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
     const genre = (track.genre ?? '').trim().toLowerCase()
     if (seedArtist && artist === seedArtist) weight *= 0.25
     if (seedAlbum && album === seedAlbum) weight *= 0.2
-    if (seedGenre && genre === seedGenre) weight *= 1.8
-    if (path && likedSet.value.has(path)) weight *= 1.6
+
+    const sim = useClap && path ? clapWaveScore(path, seedPath, liked) : null
+    if (sim !== null) {
+      // CLAP audio similarity drives the mood flow; genre gives a gentle nudge.
+      weight *= clapSimilarityToWeight(sim)
+      if (seedGenre && genre === seedGenre) weight *= 1.15
+    } else if (seedGenre && genre === seedGenre) {
+      // Classic fallback when CLAP isn't indexed enough yet.
+      weight *= 1.8
+    }
+
+    if (path && liked.has(path)) weight *= 1.6
     weight *= 0.7 + Math.random() * 0.6
     return { track, weight }
   })
@@ -212,9 +230,19 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
       </div>
 
       <div class="min-w-0 flex-1">
-        <div class="inline-flex items-center gap-7 rounded-full border border-white/18 bg-white/10 px-10 py-3 text-[11px] font-semibold tracking-wider text-white/85 uppercase backdrop-blur-md">
-          <span class="size-6 rounded-full bg-[#38bdf8]" aria-hidden="true" />
-          <span>My Wave · Infinite</span>
+        <div class="flex flex-wrap items-center gap-8">
+          <div class="inline-flex items-center gap-7 rounded-full border border-white/18 bg-white/10 px-10 py-3 text-[11px] font-semibold tracking-wider text-white/85 uppercase backdrop-blur-md">
+            <span class="size-6 rounded-full bg-[#38bdf8]" aria-hidden="true" />
+            <span>My Wave · Infinite</span>
+          </div>
+          <RouterLink
+            to="/clap"
+            class="inline-flex items-center gap-6 rounded-full border border-white/18 bg-white/10 px-10 py-3 text-[11px] font-semibold tracking-wider text-white/85 uppercase backdrop-blur-md hover:bg-white/20"
+            :title="clapStats.waveReady ? 'Powered by local CLAP audio embeddings' : 'Click to open CLAP indexing'"
+          >
+            <UiIcon name="clap" class="size-12" />
+            <span>{{ clapStats.waveReady ? `CLAP · ${clapStats.indexed}` : 'Classic mode' }}</span>
+          </RouterLink>
         </div>
         <p class="mt-10 mb-0 truncate text-[clamp(26px,3.2vw,38px)] leading-[1.12] font-bold tracking-heading">
           {{ current ? current.title : 'Catch your vibe' }}
