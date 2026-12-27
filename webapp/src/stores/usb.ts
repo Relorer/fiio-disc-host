@@ -34,7 +34,7 @@ const table = Uint32Array.from({ length: 256 }, (_, c) => {
   return c
 })
 export function usbCRC(c: number, bytes: Uint8Array) {
-  for (let i = 0; i < bytes.length; i++) c = (table[(c ^ bytes[i]!) & 255] ?? 0) ^ (c >>> 8)
+  for (const byte of bytes) c = (table[(c ^ byte) & 255] ?? 0) ^ (c >>> 8)
   return c
 }
 export function usbFrame(op: number, pos: number, n: number, data?: Uint8Array) {
@@ -46,6 +46,68 @@ export function usbFrame(op: number, pos: number, n: number, data?: Uint8Array) 
 }
 let device: DiscDevice | undefined
 let serial = ''
+let proxyToken = ''
+let heartbeat: ReturnType<typeof setInterval> | undefined
+
+async function serveUsbRequest(
+  port: MessagePort,
+  request: { url: string; method: string; headers: [string, string][]; body: ArrayBuffer },
+) {
+  try {
+    const url = new URL(request.url)
+    const headers = new Headers(request.headers)
+    const method = request.method
+    if (url.origin !== location.origin) throw Error('Invalid origin')
+    const response =
+      method === 'GET' && url.pathname.startsWith('/files/') && !url.pathname.endsWith('/')
+        ? await readUSB(decodeURIComponent(url.pathname.slice(6)), headers.get('range'))
+        : await fetchUSB(url, { method, headers, body: request.body.byteLength ? request.body : undefined })
+    if (!response) throw Error('USB request failed')
+    const body = method === 'HEAD' ? null : response.body
+    const outgoing = new Headers(response.headers)
+    outgoing.set('X-Disc-Transport', 'usb')
+    port.postMessage({ body, status: response.status, headers: [...outgoing] }, body ? [body] : [])
+  } catch {
+    port.postMessage(null)
+  } finally {
+    port.close()
+  }
+}
+
+function handleUsbRequest(event: MessageEvent) {
+  const port = event.ports[0]
+  if (!port || event.data !== 'disc-usb-request' || event.source !== navigator.serviceWorker.controller) return
+  if (!isUsbConnected()) {
+    port.postMessage('offline')
+    return
+  }
+  port.onmessage = ({ data }: MessageEvent<Parameters<typeof serveUsbRequest>[1]>) => void serveUsbRequest(port, data)
+  port.postMessage('ready')
+}
+
+async function startUsbBridge(d: DiscDevice) {
+  const sw = navigator.serviceWorker
+  sw.addEventListener('message', handleUsbRequest)
+  await sw.register('/usb-worker.js')
+  await sw.ready
+  if (!sw.controller)
+    await new Promise<void>((resolve) => sw.addEventListener('controllerchange', () => resolve(), { once: true }))
+  const probe = await fetch('/api/shares', { cache: 'no-store' })
+  if (!probe.ok || probe.headers.get('X-Disc-Transport') !== 'usb') throw Error('USB probe failed')
+  const pulse = () =>
+    withUsbLock(async () => {
+      if (device === d) await commandRaw(d, 9, 0, 0)
+    })
+  await pulse()
+  if (device !== d) return
+  clearInterval(heartbeat)
+  const timer = setInterval(() => {
+    if (device !== d) clearInterval(timer)
+    else void pulse().catch(() => clearInterval(timer))
+  }, 20000)
+  heartbeat = timer
+}
+
 let epOut = 0,
   epIn = 0
 let listening = false
@@ -70,6 +132,8 @@ async function commandRaw(d: DiscDevice, op: number, pos: number, n: number, dat
     if (w.status !== 'ok' || w.bytesWritten !== bytes.length) throw Error('USB OUT')
     const r = await d.transferIn(epIn, 16)
     const u = (i: number) => r.data.getUint32(i * 4, true)
+    if (op === 5 && r.status === 'ok' && r.data.byteLength === 16 && u(0) === magic && u(3) === op && u(1) !== 0)
+      return -1
     if (r.status !== 'ok' || r.data.byteLength !== 16 || u(0) !== magic || u(1) !== 0 || u(3) !== op)
       throw Error('USB ACK')
     return u(2)
@@ -174,10 +238,11 @@ function parseHttpResponse(raw: Uint8Array): Response | null {
   const headers = new Headers()
   let isChunked = false
   for (let i = 1; i < lines.length; i++) {
-    const colon = lines[i]?.indexOf(':') ?? -1
+    const line = lines[i] ?? ''
+    const colon = line.indexOf(':')
     if (colon <= 0) continue
-    const k = lines[i]!.slice(0, colon).trim()
-    const v = lines[i]!.slice(colon + 1).trim()
+    const k = line.slice(0, colon).trim()
+    const v = line.slice(colon + 1).trim()
     if (k.toLowerCase() === 'transfer-encoding' && v.toLowerCase().includes('chunked')) isChunked = true
     else if (k.toLowerCase() !== 'content-length') headers.append(k, v)
   }
@@ -189,7 +254,7 @@ function parseHttpResponse(raw: Uint8Array): Response | null {
 
 export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Promise<Response | null> {
   if (!isUsbConnected()) return null
-  const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input)
+  const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : input
   const baseOrigin = typeof location !== 'undefined' ? location.origin : 'https://fiio-host.local'
   let url: URL
   try {
@@ -198,7 +263,6 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
     return null
   }
   if (url.origin !== baseOrigin) return null
-  if (!url.pathname.startsWith('/api/') && !url.pathname.startsWith('/files/')) return null
   if (url.pathname.startsWith('/api/usb')) return null
 
   const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
@@ -213,7 +277,8 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
     else if (init.body instanceof Blob) bodyBytes = new Uint8Array(await init.body.arrayBuffer())
     else return null
   }
-  if (bodyBytes.byteLength > 200000) return null
+  headers.set('X-Disc-USB', proxyToken)
+  headers.delete('accept-encoding')
 
   const path = url.pathname + url.search
   let reqHead = `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n`
@@ -222,10 +287,11 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
     if (lk === 'host' || lk === 'connection' || lk === 'content-length') return
     reqHead += `${k}: ${v}\r\n`
   })
-  if (bodyBytes.byteLength > 0) reqHead += `Content-Length: ${bodyBytes.byteLength}\r\n`
+  if (bodyBytes.byteLength > 0 || method === 'PUT' || method === 'POST')
+    reqHead += `Content-Length: ${bodyBytes.byteLength}\r\n`
   reqHead += '\r\n'
   const headBytes = new TextEncoder().encode(reqHead)
-  if (headBytes.byteLength + bodyBytes.byteLength > usbPayload) return null
+  if (headBytes.byteLength + bodyBytes.byteLength > 17 * 1024 * 1024) return null
 
   const reqBytes = new Uint8Array(headBytes.byteLength + bodyBytes.byteLength)
   reqBytes.set(headBytes, 0)
@@ -237,7 +303,15 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const exchange = async () => {
-        const respLen = await commandRaw(d, 8, reqBytes.byteLength, reqBytes.byteLength, reqBytes)
+        let sent = 0
+        while (reqBytes.length - sent > usbPayload) {
+          const prefix = reqBytes.subarray(sent, sent + usbPayload)
+          const accepted = await commandRaw(d, 10, sent, prefix.length, prefix)
+          sent += prefix.length
+          if (accepted !== sent) throw Error('USB request offset')
+        }
+        const tail = reqBytes.subarray(sent)
+        const respLen = await commandRaw(d, 8, reqBytes.byteLength, tail.byteLength, tail)
         if (respLen === 0) return null
         const out = new Uint8Array(respLen)
         let pos = 0
@@ -297,7 +371,9 @@ async function pair(d: DiscDevice) {
     openReadSize = 0
     await command(d, 1, 0, 64, new TextEncoder().encode(info.token))
     if (device === d) {
+      proxyToken = info.token
       usbState.value = 'connected'
+      if ('serviceWorker' in navigator) await startUsbBridge(d)
     }
   } catch {
     if (device === d) {
@@ -351,6 +427,8 @@ export async function initUSB() {
     bus.addEventListener('connect', (e) => void pair(e.device))
     bus.addEventListener('disconnect', (e) => {
       if (e.device === device) {
+        clearInterval(heartbeat)
+        proxyToken = ''
         device = undefined
         openReadPath = ''
         openReadSize = 0
@@ -407,6 +485,10 @@ export async function readUSB(path: string, range: string | null = null): Promis
     try {
       if (openReadPath !== path) {
         openReadSize = await commandRaw(d, 5, 0, name.length, name)
+        if (openReadSize < 0) {
+          openReadPath = ''
+          return new Response(null, { status: 404 })
+        }
         openReadPath = path
       }
       const total = openReadSize
@@ -414,24 +496,39 @@ export async function readUSB(path: string, range: string | null = null): Promis
       const start = parsed ? parsed.start : 0
       const end = parsed ? parsed.end : Math.max(0, total - 1)
       const length = total === 0 ? 0 : end - start + 1
-      const out = new Uint8Array(length)
+      if (range && !parsed)
+        return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + String(total) } })
+      // Release the device between chunks so playback does not block the rest of the UI.
       let pos = 0
-      while (pos < length) {
-        const want = Math.min(usbPayload, length - pos)
-        const chunk = await readChunk(d, start + pos, want)
-        if (!chunk.length) break
-        out.set(chunk, pos)
-        pos += chunk.length
-      }
-      const body = pos === out.length ? out : out.subarray(0, pos)
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (pos === length) {
+            controller.close()
+            return
+          }
+          const chunk = await withUsbLock(async () => {
+            if (device !== d) throw Error('USB disconnected')
+            if (openReadPath !== path) {
+              openReadPath = ''
+              openReadSize = await commandRaw(d, 5, 0, name.length, name)
+              if (openReadSize !== total) throw Error('USB file changed')
+              openReadPath = path
+            }
+            return readChunk(d, start + pos, Math.min(usbPayload, length - pos))
+          })
+          if (!chunk.byteLength) throw Error('USB short read')
+          pos += chunk.byteLength
+          controller.enqueue(chunk)
+        },
+      })
       const headers: Record<string, string> = {
         'Content-Type': guessContentType(path),
-        'Content-Length': String(body.byteLength),
+        'Content-Length': String(length),
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-cache',
       }
       if (parsed) {
-        headers['Content-Range'] = `bytes ${start}-${start + body.byteLength - 1}/${total}`
+        headers['Content-Range'] = `bytes ${start}-${start + length - 1}/${total}`
         return new Response(body, { status: 206, headers })
       }
       return new Response(body, { status: 200, headers })
@@ -509,6 +606,7 @@ export async function uploadUSB(
       }
       if (signal?.aborted) throw Error('Cancelled')
       await command(d, 4, pos >>> 0, ~crc)
+      if (openReadPath === path) openReadPath = ''
       if (device === d) usbState.value = 'connected'
       return true
     } catch {

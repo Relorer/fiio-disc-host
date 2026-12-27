@@ -13,7 +13,7 @@ export type Locale = keyof typeof LOCALES
 
 const STORAGE_KEY = 'disc-player.language'
 const loadedLocales: Partial<Record<Locale, LocaleMessages>> = { en }
-const activeMessages = shallowRef<LocaleMessages>(en)
+const activeMessages = shallowRef<Partial<LocaleMessages>>(en)
 
 function isLocale(value: unknown): value is Locale {
   return value === 'en' || value === 'ru'

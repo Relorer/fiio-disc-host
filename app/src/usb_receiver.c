@@ -22,10 +22,14 @@
 #define MAGIC 0x324f4946u
 #define BLOCK 16384
 #define USB_PAIRED_FLAG "/tmp/disc-usb-paired"
-#define HTTP_PROXY_MAX_RESP (8 * 1024 * 1024)
-#ifndef CARD
-#define CARD "/tmp/sdcard"
+#define HTTP_PROXY_MAX_RESP (17 * 1024 * 1024)
+#ifdef CARD
+static const char *card_root = CARD;
+#undef CARD
+#else
+static const char *card_root = "/tmp/sdcard";
 #endif
+#define CARD card_root
 static struct {
     uint32_t magic, op, offset, n;
     unsigned char data[16*BLOCK-16];
@@ -39,13 +43,16 @@ static char read_path[PATH_MAX];
 static char tmp[PATH_MAX], target[PATH_MAX];
 static const char *secret;
 static int paired;
+static int bridge_ready;
 static volatile sig_atomic_t stop;
 static void quit(int sig) { (void)sig; stop = 1; }
 
 static void write_paired_state(int on) {
+    if (on && bridge_ready && utimensat(AT_FDCWD, USB_PAIRED_FLAG, NULL, 0) == 0) return;
+    bridge_ready = on;
     int fd = open(USB_PAIRED_FLAG, O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd >= 0) {
-        ssize_t n = write(fd, on ? "1\n" : "0\n", 2);
+        ssize_t n = write(fd, on ? "1" : "0\n", on ? 1 : 2);
         (void)n;
         close(fd);
     }
@@ -57,7 +64,7 @@ static int proxy_http(const unsigned char *req, uint32_t req_len, int out) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(80);
+    addr.sin_port = htons(getenv("DISC_HTTP_PORT") ? atoi(getenv("DISC_HTTP_PORT")) : 80);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -75,7 +82,7 @@ static int proxy_http(const unsigned char *req, uint32_t req_len, int out) {
     if (!resp) { close(sock); return 4; }
     for (;;) {
         if (len + 16384 > cap) {
-            if (cap >= HTTP_PROXY_MAX_RESP) break;
+            if (cap >= HTTP_PROXY_MAX_RESP) { free(resp); close(sock); return 4; }
             size_t next_cap = cap * 2;
             if (next_cap > HTTP_PROXY_MAX_RESP) next_cap = HTTP_PROXY_MAX_RESP;
             unsigned char *grown = realloc(resp, next_cap);
@@ -86,7 +93,7 @@ static int proxy_http(const unsigned char *req, uint32_t req_len, int out) {
         ssize_t r = read(sock, resp + len, cap - len);
         if (r < 0) {
             if (errno == EINTR) continue;
-            break;
+            free(resp); close(sock); return 4;
         }
         if (r == 0) break;
         len += (size_t)r;
@@ -196,10 +203,11 @@ static int process(void) {
         cancel();
         close_read();
         paired = pkt.n == 64 && !memcmp(pkt.data,secret,64);
-        write_paired_state(paired);
+        write_paired_state(0);
         return paired ? 0 : 6;
     }
     if (!paired) return 6;
+    if (pkt.op == 9) { write_paired_state(1); return 0; }
     if (pkt.op == 5) return open_read();
     if (pkt.op == 2) return start();
     if (pkt.op == 7) return start64();
@@ -222,21 +230,49 @@ static int process(void) {
 }
 static void session(int in, int out) {
     paired = 0;
+    unsigned char *pending = NULL;
+    size_t pending_len = 0;
     while (!stop && !all(in,&pkt,BLOCK,0)) {
+        if (bridge_ready && pkt.op != 1 && pkt.op != 9)
+            utimensat(AT_FDCWD, USB_PAIRED_FLAG, NULL, 0);
         // Keep individual FunctionFS reads small for the 4.4 UDC. One browser
         // transfer carries up to 16 aligned blocks, with a single acknowledgement.
-        if (pkt.op == 3 || pkt.op == 8) {
+        if (pkt.op == 3 || pkt.op == 8 || pkt.op == 10) {
             if (pkt.n > sizeof(pkt.data)) break;
             for (size_t i=BLOCK; i<pkt.n+16; i+=BLOCK)
-                if (all(in,(unsigned char *)&pkt+i,BLOCK,0)) { cancel(); close_read(); write_paired_state(0); return; }
+                if (all(in,(unsigned char *)&pkt+i,BLOCK,0)) goto disconnected;
         }
+        /* Op 10 stages the prefix of a large request. Only op 8 submits it. */
+        if (pkt.op == 10) {
+            if (pkt.magic != MAGIC || !paired || !pkt.n || pending_len != pkt.offset ||
+                pending_len + pkt.n > HTTP_PROXY_MAX_RESP) break;
+            unsigned char *grown = realloc(pending, pending_len + pkt.n);
+            if (!grown) break;
+            pending = grown;
+            memcpy(pending + pending_len, pkt.data, pkt.n);
+            pending_len += pkt.n;
+            uint32_t ack[] = {MAGIC, 0, (uint32_t)pending_len, 10};
+            if (all(out, ack, sizeof(ack), 1)) break;
+            continue;
+        }
+        if (pending && pkt.op != 8) break;
         if (pkt.op == 8) {
             int pstatus = 0;
             if (pkt.magic != MAGIC) pstatus = 1;
             else if (!paired) pstatus = 6;
             else if (!pkt.n || pkt.n > sizeof(pkt.data)) pstatus = 1;
             else {
-                int prc = proxy_http(pkt.data, pkt.n, out);
+                if (pending) {
+                    if (pending_len + pkt.n != pkt.offset) break;
+                    unsigned char *grown = realloc(pending, pending_len + pkt.n);
+                    if (!grown) break;
+                    pending = grown;
+                    memcpy(pending + pending_len, pkt.data, pkt.n);
+                }
+                int prc = proxy_http(pending ? pending : pkt.data, pending_len + pkt.n, out);
+                free(pending);
+                pending = NULL;
+                pending_len = 0;
                 if (prc < 0) break;
                 if (prc == 0) continue;
                 pstatus = prc;
@@ -276,6 +312,8 @@ static void session(int in, int out) {
         if (status) { printf("error %d\n",status); if (pkt.op == 5) close_read(); else cancel(); }
         if (all(out,ack,sizeof(ack),1)) break;
     }
+disconnected:
+    free(pending);
     cancel();
     close_read();
     write_paired_state(0);
@@ -328,6 +366,8 @@ static int bulk(void) {
     while (!stop && read(ctrl,&event,sizeof(event)) == sizeof(event)) {
         printf("ffs event %d\n",event.type);
         if (event.type == FUNCTIONFS_ENABLE) session(in,out);
+        if (event.type == FUNCTIONFS_DISABLE || event.type == FUNCTIONFS_UNBIND)
+            write_paired_state(0);
         if (event.type == FUNCTIONFS_SETUP) {
             /* Opposite-direction I/O stalls an unsupported control request.
              * FunctionFS reports a successful stall as EL2HLT. */
@@ -350,6 +390,7 @@ static void init_crc(void) {
 int usb_receiver(const char *token) {
     /* Terminate on supervisor exit even if the UI process was interrupted. */
     if (prctl(PR_SET_PDEATHSIG,SIGTERM) || getppid()==1) return 1;
+    if (getenv("DISC_SHARE_ROOT")) card_root = getenv("DISC_SHARE_ROOT");
     secret = token;
     setvbuf(stdout,NULL,_IONBF,0);
     struct sigaction action = {0};

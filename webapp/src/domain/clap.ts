@@ -35,10 +35,7 @@ export interface ClapCluster {
  * Plan up to three fixed listening windows (start / middle / end) for a track.
  * For short tracks, returns a single window covering the full file (up to windowSec).
  */
-export function planClapWindows(
-  durationSec: number,
-  windowSec: number = CLAP_WINDOW_SEC,
-): SegmentWindow[] {
+export function planClapWindows(durationSec: number, windowSec: number = CLAP_WINDOW_SEC): SegmentWindow[] {
   if (!Number.isFinite(durationSec) || durationSec <= 0) return []
   if (durationSec <= windowSec + 0.05) {
     return [{ name: 'full', offsetSec: 0, durationSec: Math.min(durationSec, windowSec) }]
@@ -121,41 +118,37 @@ export function clusterEmbeddings(
   seed = 42,
 ): ClapCluster[] {
   const n = entries.length
-  if (n === 0) return []
+  const first = entries[0]
+  if (!first) return []
   const k = Math.max(1, Math.min(Math.floor(requestedK), n))
-  const dim = entries[0]!.vector.length
+  const dim = first.vector.length
   const rng = seededRandom(seed)
-
-  // Deterministic k-means++ initialization for balanced sound clusters.
   const centroids: Float32Array[] = []
   const chosen = new Set<number>()
   const firstIdx = Math.floor(rng() * n)
   chosen.add(firstIdx)
-  centroids.push(entries[firstIdx]!.vector.slice())
+  let latest = (entries[firstIdx] ?? first).vector.slice()
+  centroids.push(latest)
 
+  // Each added centroid can only reduce the nearest squared distance.
+  const dists = new Float32Array(n).fill(4)
   while (centroids.length < k) {
-    const dists = new Float32Array(n)
     let total = 0
-    for (let i = 0; i < n; i++) {
+    for (const [i, entry] of entries.entries()) {
       if (chosen.has(i)) {
         dists[i] = 0
         continue
       }
-      let bestSim = -1
-      const vec = entries[i]!.vector
-      for (const c of centroids) {
-        const s = dot(vec, c)
-        if (s > bestSim) bestSim = s
-      }
-      const d = Math.max(0, 1 - bestSim)
-      dists[i] = d * d
-      total += dists[i]!
+      const d = Math.max(0, 1 - dot(entry.vector, latest))
+      const weight = Math.fround(Math.min(dists[i] ?? 4, d * d))
+      dists[i] = weight
+      total += weight
     }
     let pick = -1
     if (total > 0) {
       let roll = rng() * total
       for (let i = 0; i < n; i++) {
-        roll -= dists[i]!
+        roll -= dists[i] ?? 0
         if (roll <= 0 && !chosen.has(i)) {
           pick = i
           break
@@ -172,18 +165,18 @@ export function clusterEmbeddings(
     }
     if (pick < 0) break
     chosen.add(pick)
-    centroids.push(entries[pick]!.vector.slice())
+    latest = (entries[pick] ?? first).vector.slice()
+    centroids.push(latest)
   }
 
   const labels = new Int32Array(n)
   for (let iter = 0; iter < maxIter; iter++) {
     let changed = false
-    for (let i = 0; i < n; i++) {
-      const vec = entries[i]!.vector
+    for (const [i, { vector: vec }] of entries.entries()) {
       let bestC = 0
       let bestSim = -Infinity
-      for (let c = 0; c < centroids.length; c++) {
-        const s = dot(vec, centroids[c]!)
+      for (const [c, centroid] of centroids.entries()) {
+        const s = dot(vec, centroid)
         if (s > bestSim) {
           bestSim = s
           bestC = c
@@ -196,46 +189,46 @@ export function clusterEmbeddings(
     }
     if (!changed && iter > 0) break
 
-    for (let c = 0; c < centroids.length; c++) {
-      const acc = new Float32Array(dim)
-      let count = 0
-      for (let i = 0; i < n; i++) {
-        if (labels[i] !== c) continue
-        const vec = entries[i]!.vector
-        for (let d = 0; d < dim; d++) acc[d] = (acc[d] ?? 0) + (vec[d] ?? 0)
-        count++
-      }
-      if (count > 0) {
-        centroids[c] = l2Normalize(acc)
-      } else {
-        centroids[c] = entries[Math.floor(rng() * n)]!.vector.slice()
-      }
+    const sums = centroids.map(() => new Float32Array(dim))
+    const occupied = new Set<number>()
+    for (const [i, entry] of entries.entries()) {
+      const c = labels[i] ?? 0
+      const acc = sums[c]
+      if (!acc) continue
+      occupied.add(c)
+      for (let d = 0; d < dim; d++) acc[d] = (acc[d] ?? 0) + (entry.vector[d] ?? 0)
+    }
+    for (const [c, sum] of sums.entries()) {
+      centroids[c] = occupied.has(c) ? l2Normalize(sum) : (entries[Math.floor(rng() * n)] ?? first).vector.slice()
     }
   }
 
   // Build final cluster summaries ordered by size (largest first).
   const groups = new Map<number, { path: string; sim: number }[]>()
-  for (let i = 0; i < n; i++) {
-    const c = labels[i]!
-    const sim = dot(entries[i]!.vector, centroids[c]!)
+  for (const [i, entry] of entries.entries()) {
+    const c = labels[i] ?? 0
+    const center = centroids[c]
+    if (!center) continue
+    const sim = dot(entry.vector, center)
     let list = groups.get(c)
     if (!list) {
       list = []
       groups.set(c, list)
     }
-    list.push({ path: entries[i]!.path, sim })
+    list.push({ path: entry.path, sim })
   }
 
   const result: ClapCluster[] = []
   for (const [c, members] of groups) {
-    if (!members.length) continue
     members.sort((a, b) => b.sim - a.sim)
+    const centroid = centroids[c]
+    if (!centroid || !members[0]) continue
     const cohesion = members.reduce((sum, m) => sum + m.sim, 0) / members.length
     result.push({
       id: c,
       paths: members.map((m) => m.path),
-      centroid: centroids[c]!,
-      representativePath: members[0]!.path,
+      centroid,
+      representativePath: members[0].path,
       cohesion,
     })
   }

@@ -76,13 +76,28 @@ const ID_TAGS = 0x1254c367
 const ID_CHAPTERS = 0x1043a770
 const ID_ATTACHMENTS = 0x1941a469
 
-const TOP_LEVEL_IDS = new Set([ID_SEEK_HEAD, ID_INFO, ID_TRACKS, ID_CUES, ID_CLUSTER, ID_TAGS, ID_CHAPTERS, ID_ATTACHMENTS])
+const TOP_LEVEL_IDS = new Set([
+  ID_SEEK_HEAD,
+  ID_INFO,
+  ID_TRACKS,
+  ID_CUES,
+  ID_CLUSTER,
+  ID_TAGS,
+  ID_CHAPTERS,
+  ID_ATTACHMENTS,
+])
 
 const textDecoder = new TextDecoder('utf-8')
 
+function byteAt(bytes: Uint8Array, offset: number): number {
+  const byte = bytes[offset]
+  if (byte === undefined) throw new RangeError('Truncated MKV element')
+  return byte
+}
+
 function readVintId(buf: Uint8Array, pos: number, end: number): { id: number; len: number } | null {
   if (pos >= end) return null
-  const first = buf[pos]!
+  const first = byteAt(buf, pos)
   if (first === 0) return null
   let mask = 0x80
   let len = 1
@@ -93,14 +108,18 @@ function readVintId(buf: Uint8Array, pos: number, end: number): { id: number; le
   if (len > 4 || pos + len > end) return null
   let id = first
   for (let i = 1; i < len; i++) {
-    id = id * 256 + buf[pos + i]!
+    id = id * 256 + byteAt(buf, pos + i)
   }
   return { id, len }
 }
 
-function readVintSize(buf: Uint8Array, pos: number, end: number): { size: number; len: number; unknown: boolean } | null {
+function readVintSize(
+  buf: Uint8Array,
+  pos: number,
+  end: number,
+): { size: number; len: number; unknown: boolean } | null {
   if (pos >= end) return null
-  const first = buf[pos]!
+  const first = byteAt(buf, pos)
   if (first === 0) return null
   let mask = 0x80
   let len = 1
@@ -112,7 +131,7 @@ function readVintSize(buf: Uint8Array, pos: number, end: number): { size: number
   let val = first & (mask - 1)
   let allOnes = val === mask - 1
   for (let i = 1; i < len; i++) {
-    const b = buf[pos + i]!
+    const b = byteAt(buf, pos + i)
     if (b !== 0xff) allOnes = false
     val = val * 256 + b
   }
@@ -121,7 +140,7 @@ function readVintSize(buf: Uint8Array, pos: number, end: number): { size: number
 
 function readUint(buf: Uint8Array, pos: number, len: number): number {
   let v = 0
-  for (let i = 0; i < len; i++) v = v * 256 + buf[pos + i]!
+  for (let i = 0; i < len; i++) v = v * 256 + byteAt(buf, pos + i)
   return v
 }
 
@@ -392,7 +411,7 @@ export async function probeMkv(url: string, signal?: AbortSignal): Promise<MkvIn
   let timecodeScaleNs = 1_000_000
   let tracks: MkvTrack[] = []
   let cues: MkvCue[] = []
-  let seekMap = new Map<number, number>()
+  const seekMap = new Map<number, number>()
   let firstClusterPos = -1
 
   let pos = segmentDataStart
@@ -423,8 +442,9 @@ export async function probeMkv(url: string, signal?: AbortSignal): Promise<MkvIn
   }
 
   // If Tracks wasn't in the first 512 KiB, follow SeekHead if available.
-  if (!tracks.length && seekMap.has(ID_TRACKS) && first.total > 0) {
-    const abs = segmentDataStart + seekMap.get(ID_TRACKS)!
+  const tracksOffset = seekMap.get(ID_TRACKS)
+  if (!tracks.length && tracksOffset !== undefined && first.total > 0) {
+    const abs = segmentDataStart + tracksOffset
     const chunk = await fetchRange(url, abs, Math.min(first.total - 1, abs + 262143), signal)
     const tid = readVintId(chunk.data, 0, chunk.data.length)
     const tsz = tid ? readVintSize(chunk.data, tid.len, chunk.data.length) : null
@@ -434,8 +454,9 @@ export async function probeMkv(url: string, signal?: AbortSignal): Promise<MkvIn
     }
   }
 
-  if (!cues.length && seekMap.has(ID_CUES) && first.total > 0) {
-    const abs = segmentDataStart + seekMap.get(ID_CUES)!
+  const cuesOffset = seekMap.get(ID_CUES)
+  if (!cues.length && cuesOffset !== undefined && first.total > 0) {
+    const abs = segmentDataStart + cuesOffset
     try {
       const head = await fetchRange(url, abs, Math.min(first.total - 1, abs + 512 * 1024 - 1), signal)
       const cid = readVintId(head.data, 0, head.data.length)
@@ -455,7 +476,7 @@ export async function probeMkv(url: string, signal?: AbortSignal): Promise<MkvIn
   }
 
   if (firstClusterPos < 0) {
-    firstClusterPos = cues.length ? segmentDataStart + cues[0]!.clusterPos : segmentDataStart
+    firstClusterPos = segmentDataStart + (cues[0]?.clusterPos ?? 0)
   }
 
   return {
@@ -473,17 +494,19 @@ export function findCueOffset(info: MkvInfo, targetTimeMs: number): number {
   if (!info.cues.length || targetTimeMs <= 0) return info.firstClusterPos
   let lo = 0
   let hi = info.cues.length - 1
-  let best = 0
+  let best = info.firstClusterPos
   while (lo <= hi) {
     const mid = (lo + hi) >> 1
-    if (info.cues[mid]!.timeMs <= targetTimeMs) {
-      best = mid
+    const cue = info.cues[mid]
+    if (!cue) break
+    if (cue.timeMs <= targetTimeMs) {
+      best = info.segmentDataStart + cue.clusterPos
       lo = mid + 1
     } else {
       hi = mid - 1
     }
   }
-  return info.segmentDataStart + info.cues[best]!.clusterPos
+  return best
 }
 
 /**
@@ -546,7 +569,7 @@ class RangeReader {
 
   async readElementHeader(): Promise<{ id: number; size: number; unknown: boolean; headerLen: number } | null> {
     if (!(await this.ensure(1))) return null
-    const first = this.buf[this.pos]!
+    const first = byteAt(this.buf, this.pos)
     if (first === 0) return null
     let mask = 0x80
     let idLen = 1
@@ -555,10 +578,10 @@ class RangeReader {
       idLen++
     }
     if (idLen > 4 || !(await this.ensure(idLen + 1))) return null
-    let id = this.buf[this.pos]!
-    for (let i = 1; i < idLen; i++) id = id * 256 + this.buf[this.pos + i]!
+    let id = byteAt(this.buf, this.pos)
+    for (let i = 1; i < idLen; i++) id = id * 256 + byteAt(this.buf, this.pos + i)
 
-    const sFirst = this.buf[this.pos + idLen]!
+    const sFirst = byteAt(this.buf, this.pos + idLen)
     if (sFirst === 0) return null
     let sMask = 0x80
     let sLen = 1
@@ -570,7 +593,7 @@ class RangeReader {
     let size = sFirst & (sMask - 1)
     let unknown = size === sMask - 1
     for (let i = 1; i < sLen; i++) {
-      const b = this.buf[this.pos + idLen + i]!
+      const b = byteAt(this.buf, this.pos + idLen + i)
       if (b !== 0xff) unknown = false
       size = size * 256 + b
     }
@@ -595,7 +618,7 @@ class RangeReader {
     return out
   }
 
-  async skip(len: number): Promise<void> {
+  skip(len: number): void {
     const avail = this.buf.length - this.pos
     if (len <= avail) {
       this.pos += len
@@ -628,11 +651,11 @@ export function extractBlockFrames(
   const tr = readVintSize(payload, 0, payload.length)
   if (!tr || payload.length < tr.len + 3) return null
   const trackNumber = tr.size
-  const hi = payload[tr.len]!
-  const lo = payload[tr.len + 1]!
+  const hi = byteAt(payload, tr.len)
+  const lo = byteAt(payload, tr.len + 1)
   let relativeTime = (hi << 8) | lo
   if (relativeTime & 0x8000) relativeTime -= 0x10000
-  const flags = payload[tr.len + 2]!
+  const flags = byteAt(payload, tr.len + 2)
   const lacing = (flags >> 1) & 0x03
   let p = tr.len + 3
 
@@ -640,7 +663,7 @@ export function extractBlockFrames(
     return { trackNumber, relativeTime, frames: [payload.subarray(p)] }
   }
   if (p >= payload.length) return null
-  const frameCount = payload[p++]! + 1
+  const frameCount = byteAt(payload, p++) + 1
   const frames: Uint8Array[] = []
 
   if (lacing === 1) {
@@ -650,7 +673,7 @@ export function extractBlockFrames(
     for (let i = 0; i < frameCount - 1; i++) {
       let sz = 0
       while (p < payload.length) {
-        const b = payload[p++]!
+        const b = byteAt(payload, p++)
         sz += b
         if (b !== 255) break
       }
@@ -709,6 +732,7 @@ export async function streamMkvAudio(
   signal: AbortSignal,
   onPacket: (pkt: MkvAudioPacket) => Promise<void> | void,
 ): Promise<void> {
+  const cancelled = () => signal.aborted
   const reader = new RangeReader(info.url, info.fileSize, startOffset, signal)
   const scaleMs = info.timecodeScaleNs / 1_000_000
   const prefix = info.tracks.find((t) => t.number === trackNumber)?.headerStripBytes
@@ -720,20 +744,20 @@ export async function streamMkvAudio(
     return out
   }
 
-  while (!signal.aborted) {
+  while (!cancelled()) {
     const hdr = await reader.readElementHeader()
     if (!hdr) break
 
     if (hdr.id !== ID_CLUSTER) {
       if (hdr.unknown || hdr.size < 0) break
-      await reader.skip(hdr.size)
+      reader.skip(hdr.size)
       continue
     }
 
     let clusterTime = 0
     let remaining = hdr.unknown ? -1 : hdr.size
 
-    while (!signal.aborted) {
+    while (!cancelled()) {
       if (remaining === 0) break
       if (remaining < 0) {
         const nextId = await reader.peekId()
@@ -755,7 +779,7 @@ export async function streamMkvAudio(
           const baseMs = (clusterTime + block.relativeTime) * scaleMs
           for (const frame of block.frames) {
             await onPacket({ timeMs: baseMs, data: restoreFrame(frame) })
-            if (signal.aborted) return
+            if (cancelled()) return
           }
         }
       } else if (child.id === ID_BLOCK_GROUP && child.size >= 0) {
@@ -774,14 +798,14 @@ export async function streamMkvAudio(
               const baseMs = (clusterTime + block.relativeTime) * scaleMs
               for (const frame of block.frames) {
                 await onPacket({ timeMs: baseMs, data: restoreFrame(frame) })
-                if (signal.aborted) return
+                if (cancelled()) return
               }
             }
           }
           gPos = gd + gsz.size
         }
       } else if (child.size >= 0) {
-        await reader.skip(child.size)
+        reader.skip(child.size)
       } else {
         break
       }

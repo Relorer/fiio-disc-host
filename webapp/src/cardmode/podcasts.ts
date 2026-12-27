@@ -82,7 +82,7 @@ export async function searchPodcasts(query: string): Promise<PodcastSearchResult
 function textOf(parent: Element, selectors: string[]): string {
   for (const sel of selectors) {
     const el = parent.getElementsByTagName(sel)[0]
-    if (el?.textContent?.trim()) return el.textContent.trim()
+    if (el?.textContent.trim()) return el.textContent.trim()
   }
   return ''
 }
@@ -95,7 +95,7 @@ function parseRssXml(xml: string, feedUrl: string): PodcastFeed {
   const title = textOf(channel, ['title']) || feedUrl
   const author = textOf(channel, ['itunes:author', 'author'])
   const itunesImg = channel.getElementsByTagName('itunes:image')[0]?.getAttribute('href') ?? ''
-  const rssImg = channel.getElementsByTagName('image')[0]?.getElementsByTagName('url')[0]?.textContent?.trim() ?? ''
+  const rssImg = channel.getElementsByTagName('image')[0]?.getElementsByTagName('url')[0]?.textContent.trim() ?? ''
   const imageUrl = itunesImg || rssImg
 
   const episodes: PodcastEpisodeItem[] = []

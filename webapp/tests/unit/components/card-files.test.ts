@@ -11,7 +11,7 @@ describe('CardFilesView in media server mode', () => {
   it('renders HostFileManager without throwing or calling stock listFolder', async () => {
     installCardTransport({
       fetch: vi.fn((input: RequestInfo | URL) => {
-        const url = String(input)
+        const url = input instanceof Request ? input.url : input.toString()
         if (url.includes('/api/health')) {
           return Promise.resolve(
             new Response(JSON.stringify(CARD_HEALTH), {

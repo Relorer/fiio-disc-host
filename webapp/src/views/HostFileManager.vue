@@ -7,8 +7,8 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { encodeCardPath, type ManifestEntry } from '../cardmode/scan'
+import { refreshCardAfterChange } from '../stores/hostState'
 import { getManifest, manifestSnapshot } from '../stores/manifestStore'
-import { manifestRevision } from '../stores/hostState'
 import { startUpload, type UploadItemWithHandle } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
 
@@ -157,7 +157,10 @@ function toggleSelectAll(): void {
 }
 
 async function createDir(): Promise<void> {
-  const name = newFolder.value.trim().replace(/[\\/:*?"<>|]+/g, ' ').trim()
+  const name = newFolder.value
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .trim()
   if (!name) return
   const target = currentPath.value === '/' ? `/${name}` : `${currentPath.value}/${name}`
   try {
@@ -179,20 +182,21 @@ async function deleteSelected(): Promise<void> {
   if (!targets.length) return
   const msg = targets.length === 1 ? `Delete "${targets[0]}"?` : `Delete ${targets.length} selected items?`
   if (!window.confirm(msg)) return
-  let ok = 0
+  const removed = new Set<string>()
   let fail = 0
   for (const path of targets) {
     try {
       const res = await fetch(fileUrl(path), { method: 'DELETE' })
-      if (res.ok) ok++
+      if (res.ok) removed.add(path)
       else fail++
     } catch {
       fail++
     }
   }
   selected.value = new Set()
+  const ok = removed.size
   note.value = fail ? `Deleted ${ok}, failed ${fail}` : `Deleted ${ok}`
-  await load(true)
+  if (ok) await refreshCardAfterChange(removed)
 }
 
 async function deleteSingle(entry: ManifestEntry): Promise<void> {
@@ -201,7 +205,7 @@ async function deleteSingle(entry: ManifestEntry): Promise<void> {
     const res = await fetch(fileUrl(entry.path), { method: 'DELETE' })
     if (res.ok) {
       note.value = `Deleted ${entry.name}`
-      await load(true)
+      await refreshCardAfterChange(new Set([entry.path]))
     } else {
       error.value = `Delete failed (HTTP ${res.status})`
     }
@@ -212,9 +216,7 @@ async function deleteSingle(entry: ManifestEntry): Promise<void> {
 
 async function collectDroppedEntry(entry: FileSystemEntry, prefix = ''): Promise<{ relPath: string; file: File }[]> {
   if (entry.isFile) {
-    const file = await new Promise<File>((resolve, reject) =>
-      (entry as FileSystemFileEntry).file(resolve, reject),
-    )
+    const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject))
     return [{ relPath: prefix ? `${prefix}/${file.name}` : file.name, file }]
   }
   if (entry.isDirectory) {
@@ -222,9 +224,7 @@ async function collectDroppedEntry(entry: FileSystemEntry, prefix = ''): Promise
     const sub: { relPath: string; file: File }[] = []
     const dirPrefix = prefix ? `${prefix}/${entry.name}` : entry.name
     for (;;) {
-      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
-        reader.readEntries(resolve, reject),
-      )
+      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject))
       if (!batch.length) break
       for (const child of batch) {
         sub.push(...(await collectDroppedEntry(child, dirPrefix)))
@@ -240,40 +240,36 @@ async function onDrop(event: DragEvent): Promise<void> {
   const dt = event.dataTransfer
   if (!dt) return
   const uploadItems: UploadItemWithHandle[] = []
-  if (dt.items?.length) {
-    for (const item of Array.from(dt.items)) {
-      const getHandle = (
-        item as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }
-      ).getAsFileSystemHandle
-      if (getHandle) {
-        try {
-          const handle = await getHandle.call(item)
-          if (handle?.kind === 'file') {
-            const fileHandle = handle as FileSystemFileHandle
-            const f = await fileHandle.getFile()
-            uploadItems.push({ relPath: f.name, file: f, handle: fileHandle })
-            continue
-          }
-        } catch {
-          // Fall through to webkitGetAsEntry.
-        }
+  // The drop data store is readable only during the synchronous event.
+  // Capture every handle, entry and fallback File before the first await.
+  const destination = currentPath.value
+  const files = Array.from(dt.files)
+  const sources = Array.from(dt.items)
+    .filter((item) => item.kind === 'file')
+    .map((item) => {
+      const source = item as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }
+      return {
+        handle: source.getAsFileSystemHandle?.().catch(() => null),
+        entry: 'webkitGetAsEntry' in item ? item.webkitGetAsEntry() : null,
+        file: item.getAsFile(),
       }
-      const fsEntry = item.webkitGetAsEntry?.()
-      if (fsEntry) {
-        uploadItems.push(...(await collectDroppedEntry(fsEntry)))
-      } else {
-        const f = item.getAsFile()
-        if (f) uploadItems.push({ relPath: f.name, file: f })
-      }
+    })
+  for (const source of sources) {
+    const handle = await source.handle
+    if (handle?.kind === 'file' && source.file) {
+      uploadItems.push({ relPath: source.file.name, file: source.file, handle: handle as FileSystemFileHandle })
+    } else if (source.entry) {
+      uploadItems.push(...(await collectDroppedEntry(source.entry)))
+    } else if (source.file) {
+      uploadItems.push({ relPath: source.file.name, file: source.file })
     }
-  } else if (dt.files?.length) {
-    for (const f of Array.from(dt.files)) {
-      uploadItems.push({ relPath: f.name, file: f })
-    }
+  }
+  if (!sources.length) {
+    for (const file of files) uploadItems.push({ relPath: file.name, file })
   }
   if (!uploadItems.length) return
   note.value = `Queued ${uploadItems.length} file(s) for upload (see Uploads tab)`
-  void startUpload(currentPath.value, uploadItems).then(() => load(true))
+  void startUpload(destination, uploadItems)
 }
 
 function onPickedFiles(files: FileList | null): void {
@@ -285,23 +281,27 @@ function onPickedFiles(files: FileList | null): void {
   if (fileInput.value) fileInput.value.value = ''
   if (dirInput.value) dirInput.value.value = ''
   note.value = `Queued ${items.length} file(s) for upload (see Uploads tab)`
-  void startUpload(currentPath.value, items).then(() => load(true))
+  void startUpload(currentPath.value, items)
 }
 
 function onWindowDragOver(event: DragEvent): void {
-  if (event.dataTransfer?.types?.includes('Files')) event.preventDefault()
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
 }
 
-watch(manifestRevision, () => void load(true))
+function handleDrop(event: DragEvent) {
+  void onDrop(event).catch(() => {
+    error.value = 'Could not read the dropped files.'
+  })
+}
 
 onMounted(() => {
   void load(false)
   window.addEventListener('dragover', onWindowDragOver)
-  window.addEventListener('drop', onDrop)
+  window.addEventListener('drop', handleDrop)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('dragover', onWindowDragOver)
-  window.removeEventListener('drop', onDrop)
+  window.removeEventListener('drop', handleDrop)
 })
 </script>
 
@@ -416,8 +416,10 @@ onBeforeUnmount(() => {
         :key="entry.path"
         role="button"
         tabindex="0"
-        class="group relative flex cursor-pointer select-none flex-col overflow-hidden rounded-12 border bg-raised transition-colors"
-        :class="selected.has(entry.path) ? 'border-accent bg-accent/10 ring-1 ring-accent/40' : 'border-line hover:bg-soft'"
+        class="group relative flex cursor-pointer flex-col overflow-hidden rounded-12 border bg-raised transition-colors select-none"
+        :class="
+          selected.has(entry.path) ? 'border-accent bg-accent/10 ring-1 ring-accent/40' : 'border-line hover:bg-soft'
+        "
         @click="handleItemClick(entry, $event)"
         @dblclick="handleItemDblClick(entry)"
       >
@@ -461,7 +463,9 @@ onBeforeUnmount(() => {
             @click.stop="handleItemDblClick(entry)"
           >
             <span class="block truncate text-[12px] font-medium text-ink">{{ entry.name }}</span>
-            <span class="block text-[10px] text-muted tabular-nums">{{ entry.is_dir ? 'Folder' : formatBytes(entry.size) }}</span>
+            <span class="block text-[10px] text-muted tabular-nums">{{
+              entry.is_dir ? 'Folder' : formatBytes(entry.size)
+            }}</span>
           </button>
         </div>
       </div>
@@ -476,7 +480,9 @@ onBeforeUnmount(() => {
         class="fixed inset-0 z-100 grid place-items-center bg-black/75 p-20 backdrop-blur-xs"
         @click.self="previewItem = null"
       >
-        <div class="max-h-[90dvh] w-full max-w-820 overflow-hidden rounded-14 border border-line bg-paper p-14 text-ink">
+        <div
+          class="max-h-[90dvh] w-full max-w-820 overflow-hidden rounded-14 border border-line bg-paper p-14 text-ink"
+        >
           <div class="mb-10 flex items-center justify-between gap-10">
             <strong class="truncate text-body">{{ previewItem.name }}</strong>
             <div class="flex items-center gap-8">

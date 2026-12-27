@@ -105,7 +105,7 @@ onMounted(async () => {
     lastRefreshPhase = next.phase
     cardScan.value = next
     // Refresh the library view once a background card-mode scan finishes updating tags.
-    if (prev === 'scanning' && next.phase === 'ready' && next.total > 0 && next.revision !== lastRefreshedRev) {
+    if (prev === 'scanning' && next.phase === 'ready' && next.revision !== lastRefreshedRev) {
       lastRefreshedRev = next.revision
       void loadCollection(true)
     }

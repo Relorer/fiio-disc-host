@@ -7,7 +7,7 @@
 import type { MessageKey } from '../i18n'
 
 export interface SettingsPart {
-  id: 'appearance' | 'media' | 'sources'
+  id: 'appearance' | 'media' | 'sources' | 'modes'
   title: MessageKey
   note: MessageKey
 }
@@ -21,7 +21,10 @@ export const SETTINGS_PARTS: readonly SettingsPart[] = [
 /** The parts a page offers, in tab order. */
 export function settingsParts(mediaServer: boolean): SettingsPart[] {
   return mediaServer
-    ? SETTINGS_PARTS.filter((part) => part.id === 'appearance' || part.id === 'media')
+    ? [
+        ...SETTINGS_PARTS.filter((part) => part.id !== 'sources'),
+        { id: 'modes', title: 'server_modes', note: 'server_modes_note' },
+      ]
     : [...SETTINGS_PARTS]
 }
 

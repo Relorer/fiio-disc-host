@@ -20,6 +20,9 @@ void ui_add_back_arrow(lv_obj_t *screen);
 void ui_create(void);
 void ui_destroy(void);
 void ui_poll(uint32_t dt_ms);
+#ifdef DISC_USB
+bool ui_poll_usb_wifi(uint32_t now);
+#endif
 void ui_on_wake(void);
 bool ui_has_active_work(void);
 

@@ -99,26 +99,26 @@ function scheduleSave(immediate = false): void {
 
 function mergeRemoteStats(remote: ListeningStatsPayload): void {
   let changed = false
-  for (const [k, v] of Object.entries(remote.byPath)) {
+  for (const [k, v] of Object.entries<TrackStat | null>(remote.byPath)) {
     if (!v || typeof v !== 'object') continue
     const local = state.byPath[k]
     if (!local || v.totalMs > local.totalMs || v.plays > local.plays || v.lastPlayedAt > local.lastPlayedAt) {
       state.byPath[k] = {
         ...v,
-        plays: Math.max(local?.plays ?? 0, v.plays ?? 0),
-        totalMs: Math.max(local?.totalMs ?? 0, v.totalMs ?? 0),
-        lastPlayedAt: Math.max(local?.lastPlayedAt ?? 0, v.lastPlayedAt ?? 0),
+        plays: Math.max(local?.plays ?? 0, Number.isFinite(v.plays) ? v.plays : 0),
+        totalMs: Math.max(local?.totalMs ?? 0, Number.isFinite(v.totalMs) ? v.totalMs : 0),
+        lastPlayedAt: Math.max(local?.lastPlayedAt ?? 0, Number.isFinite(v.lastPlayedAt) ? v.lastPlayedAt : 0),
       }
       changed = true
     }
   }
-  for (const [k, v] of Object.entries(remote.byDay)) {
+  for (const [k, v] of Object.entries<DayStat | null>(remote.byDay)) {
     if (!v || typeof v !== 'object') continue
     const local = state.byDay[k]
     if (!local || v.ms > local.ms || v.plays > local.plays) {
       state.byDay[k] = {
-        plays: Math.max(local?.plays ?? 0, v.plays ?? 0),
-        ms: Math.max(local?.ms ?? 0, v.ms ?? 0),
+        plays: Math.max(local?.plays ?? 0, Number.isFinite(v.plays) ? v.plays : 0),
+        ms: Math.max(local?.ms ?? 0, Number.isFinite(v.ms) ? v.ms : 0),
       }
       changed = true
     }
@@ -219,16 +219,10 @@ export function resetListeningStats(): void {
   scheduleSave(true)
 }
 
-export const totalListeningMs = computed(() =>
-  Object.values(state.byPath).reduce((sum, item) => sum + item.totalMs, 0),
-)
-export const totalPlays = computed(() =>
-  Object.values(state.byPath).reduce((sum, item) => sum + item.plays, 0),
-)
+export const totalListeningMs = computed(() => Object.values(state.byPath).reduce((sum, item) => sum + item.totalMs, 0))
+export const totalPlays = computed(() => Object.values(state.byPath).reduce((sum, item) => sum + item.plays, 0))
 export const uniqueTracksPlayed = computed(() => Object.keys(state.byPath).length)
-export const activeDaysCount = computed(
-  () => Object.values(state.byDay).filter((d) => d.ms > 0 || d.plays > 0).length,
-)
+export const activeDaysCount = computed(() => Object.values(state.byDay).filter((d) => d.ms > 0 || d.plays > 0).length)
 
 export function formatListenTime(ms: number): string {
   const totalSec = Math.floor(ms / 1000)

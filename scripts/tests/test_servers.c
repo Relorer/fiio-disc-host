@@ -22,6 +22,7 @@ int main(int argc, char **argv)
 
     signal(SIGPIPE, SIG_IGN);
     link_settings_init();
+    share_set_base(argv[1]);
 
     char error[256];
     http_server *http = http_server_start(argv[1], atoi(argv[2]), error, sizeof(error));

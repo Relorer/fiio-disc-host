@@ -139,7 +139,7 @@ static bool is_playable_audio(const char *name)
     if (!dot)
         return false;
     static const char *exts[] = {
-        ".mp3", ".flac", ".m4a", ".aac", ".mp4", ".ogg", ".oga", ".opus", ".wav", NULL
+        ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", NULL
     };
     for (int i = 0; exts[i]; ++i) {
         if (strcasecmp(dot, exts[i]) == 0)
@@ -242,7 +242,7 @@ static void walk_dir(mc_buffer *entries, const char *full_dir, const char *vdir,
                 (int)sizeof(vpath))
             continue;
         struct stat info;
-        if (stat(full, &info) != 0)
+        if (lstat(full, &info) != 0 || (!S_ISREG(info.st_mode) && !S_ISDIR(info.st_mode)))
             continue;
         if (*entry_count >= MANIFEST_LIMIT) {
             *truncated = true;

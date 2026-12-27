@@ -2,8 +2,7 @@
 /**
  * Reusable file/folder import button for Music, Podcasts, Movies and Series.
  * Delegates uploads to the persistent background store (stores/uploads.ts)
- * so switching pages never interrupts an active upload, and skips triggering
- * a full card rescan when a batch finishes.
+ * so switching pages never interrupts the upload or its library refresh.
  */
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'

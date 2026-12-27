@@ -94,18 +94,19 @@ async function createDecoder(codecId: string): Promise<WasmDecoder> {
  * to stereo with balanced center dialogue gain and soft clipping protection.
  */
 function downmixToStereo(channels: Float32Array[]): [Float32Array, Float32Array] {
-  const first = channels[0]!
+  const [first, second] = channels
+  if (!first) throw new Error('Empty PCM frame')
   const len = first.length
-  if (channels.length === 1) {
+  if (!second) {
     return [first, first]
   }
   if (channels.length === 2) {
-    return [channels[0]!, channels[1]!]
+    return [first, second]
   }
   const left = new Float32Array(len)
   const right = new Float32Array(len)
-  const fl = channels[0]!
-  const fr = channels[1]!
+  const fl = first
+  const fr = second
   const fc = channels[2]
   // channels[3] is LFE; omit heavy sub-bass or mix gently
   const lfe = channels[3]
@@ -119,12 +120,12 @@ function downmixToStereo(channels: Float32Array[]): [Float32Array, Float32Array]
   const norm = channels.length >= 6 ? 0.65 : 0.75
 
   for (let i = 0; i < len; i++) {
-    let l = fl[i]! + (fc ? fc[i]! * cGain : 0) + (lfe ? lfe[i]! * lfeGain : 0)
-    let r = fr[i]! + (fc ? fc[i]! * cGain : 0) + (lfe ? lfe[i]! * lfeGain : 0)
-    if (bl) l += bl[i]! * sGain
-    if (br) r += br[i]! * sGain
-    if (sl) l += sl[i]! * sGain
-    if (sr) r += sr[i]! * sGain
+    let l = (fl[i] ?? 0) + (fc ? (fc[i] ?? 0) * cGain : 0) + (lfe ? (lfe[i] ?? 0) * lfeGain : 0)
+    let r = (fr[i] ?? 0) + (fc ? (fc[i] ?? 0) * cGain : 0) + (lfe ? (lfe[i] ?? 0) * lfeGain : 0)
+    if (bl) l += (bl[i] ?? 0) * sGain
+    if (br) r += (br[i] ?? 0) * sGain
+    if (sl) l += (sl[i] ?? 0) * sGain
+    if (sr) r += (sr[i] ?? 0) * sGain
     l *= norm
     r *= norm
     left[i] = l > 1 ? 1 : l < -1 ? -1 : l
@@ -181,11 +182,7 @@ export class MkvAudioController {
   private streamGen = 0
   private lastError: string | null = null
 
-  constructor(
-    video: HTMLVideoElement,
-    url: string,
-    onState?: MkvAudioController['onState'],
-  ) {
+  constructor(video: HTMLVideoElement, url: string, onState?: MkvAudioController['onState']) {
     this.video = video
     this.url = url
     this.onState = onState
@@ -233,13 +230,13 @@ export class MkvAudioController {
       this.info = info
       const audioTracks = info.tracks.filter((t) => t.type === 2).map(toTrackOption)
       this.tracks = audioTracks
-      if (!audioTracks.length) {
+      if (!audioTracks[0]) {
         this.emit(false)
         return
       }
       // Prefer first track. If it requires WASM (e.g. DTS/AC3), activate our decoder.
       // Even if a native track exists, expose the list so users can switch.
-      this.activeTrack = audioTracks[0]!
+      this.activeTrack = audioTracks[0]
       this.emit(false)
       if (this.activeTrack.needsWasm) {
         await this.activateWasmTrack(this.activeTrack)
@@ -370,7 +367,9 @@ export class MkvAudioController {
     const trackNumber = this.activeTrack.number
     const decoder = this.decoder
     const ctx = this.ensureAudioContext()
-    const gain = this.gain!
+    const gain = this.gain
+    if (!gain) return
+    const cancelled = () => abort.signal.aborted || gen !== this.streamGen || this.disposed
 
     this.anchorMediaTime = startTimeSec
     this.anchorCtxTime = ctx.currentTime + 0.08
@@ -387,7 +386,7 @@ export class MkvAudioController {
     let anchored = false
 
     const flushBatch = () => {
-      if (!batchLen || abort.signal.aborted || gen !== this.streamGen || this.disposed) {
+      if (!batchLen || cancelled()) {
         batchL = []
         batchR = []
         batchLen = 0
@@ -396,10 +395,10 @@ export class MkvAudioController {
       const left = new Float32Array(batchLen)
       const right = new Float32Array(batchLen)
       let offset = 0
-      for (let i = 0; i < batchL.length; i++) {
-        left.set(batchL[i]!, offset)
-        right.set(batchR[i]!, offset)
-        offset += batchL[i]!.length
+      for (const [i, samples] of batchL.entries()) {
+        left.set(samples, offset)
+        right.set(batchR[i] ?? samples, offset)
+        offset += samples.length
       }
       batchL = []
       batchR = []
@@ -449,22 +448,17 @@ export class MkvAudioController {
     void (async () => {
       try {
         await streamMkvAudio(info, startOffset, trackNumber, abort.signal, async (pkt) => {
-          if (abort.signal.aborted || gen !== this.streamGen || this.disposed) return
+          if (cancelled()) return
           const pktSec = pkt.timeMs / 1000
           const decoded = decoder.decode(pkt.data)
-          if (!decoded.channelData.length || !decoded.channelData[0]!.length) return
+          if (!decoded.channelData[0]?.length) return
           if (pktSec < startTimeSec - 0.12) return
 
           // Backpressure while paused or buffered well ahead.
-          while (
-            !abort.signal.aborted &&
-            gen === this.streamGen &&
-            !this.disposed &&
-            (this.video.paused || this.nextCtxTime - ctx.currentTime > BUFFER_AHEAD_S)
-          ) {
+          while (!cancelled() && (this.video.paused || this.nextCtxTime - ctx.currentTime > BUFFER_AHEAD_S)) {
             await sleep(80, abort.signal)
           }
-          if (abort.signal.aborted || gen !== this.streamGen || this.disposed) return
+          if (cancelled()) return
 
           const [l, r] = downmixToStereo(decoded.channelData)
           if (batchStartMediaSec < 0) batchStartMediaSec = pktSec

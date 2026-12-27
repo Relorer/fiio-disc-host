@@ -1,5 +1,6 @@
 #ifdef DISC_USB
 #include "secure_usb.h"
+#include <stdlib.h>
 #include "openssl11.h"
 #include "app.h"
 #include "http_server.h"
@@ -9,6 +10,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -175,7 +177,20 @@ bool secure_usb_status(char *out, size_t size, bool secure)
     return enabled;
 }
 
-void secure_usb_enable(bool on)
+bool secure_usb_authorized(int fd, const char *value)
+{
+    struct sockaddr_in peer;
+    socklen_t len = sizeof(peer);
+    if (getpeername(fd, (struct sockaddr *)&peer, &len) ||
+        peer.sin_family != AF_INET || peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
+        return false;
+    pthread_mutex_lock(&guard);
+    bool ok = launcher > 0 && token[0] && !strcmp(token, value);
+    pthread_mutex_unlock(&guard);
+    return ok;
+}
+
+void secure_usb_enable(bool on, const char *root, int port)
 {
     pthread_mutex_lock(&guard);
     if (!on) {
@@ -189,14 +204,20 @@ void secure_usb_enable(bool on)
             kill(pid,SIGTERM);
             while (waitpid(pid,NULL,0)<0 && errno==EINTR) {}
         }
+        unlink("/tmp/disc-usb-paired");
         http_server_stop(stop);
         return;
     }
     unsigned char random[32];
     if (!https && init_tls() && RAND_bytes(random,sizeof(random))==1) {
+        unlink("/tmp/disc-usb-paired");
         hex(token,random,sizeof(random));
-        https = http_server_start_secure(APP_SHARE_ROOT);
+        https = http_server_start_secure(root);
         if (https) {
+            char port_text[16];
+            snprintf(port_text, sizeof(port_text), "%d", port);
+            setenv("DISC_HTTP_PORT", port_text, 1);
+            setenv("DISC_SHARE_ROOT", root, 1);
             char path[64];
             snprintf(path,sizeof(path),"/proc/%ld/exe",(long)getpid());
             int auth[2];

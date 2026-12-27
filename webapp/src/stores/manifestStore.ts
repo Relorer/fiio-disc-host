@@ -54,10 +54,12 @@ async function readIdb(): Promise<StoredSnapshot | null> {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readonly')
+      tx.oncomplete = tx.onabort = () => db.close()
       const req = tx.objectStore(STORE_NAME).get(KEY)
       req.onsuccess = () => resolve((req.result as StoredSnapshot | undefined) ?? null)
       req.onerror = () => resolve(null)
     } catch {
+      db.close()
       resolve(null)
     }
   })
@@ -70,9 +72,12 @@ async function writeIdb(snap: StoredSnapshot): Promise<void> {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite')
       tx.objectStore(STORE_NAME).put(snap, KEY)
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => resolve()
+      tx.oncomplete = tx.onabort = () => {
+        db.close()
+        resolve()
+      }
     } catch {
+      db.close()
       resolve()
     }
   })
@@ -83,7 +88,12 @@ function hydrateFromIdb(): Promise<void> {
   if (idbPromise) return idbPromise
   idbPromise = readIdb()
     .then((stored) => {
-      if (stored && stored.manifest?.entries?.length && !manifestSnapshot.value) {
+      if (
+        stored &&
+        Array.isArray(stored.manifest.entries) &&
+        stored.manifest.entries.length &&
+        !manifestSnapshot.value
+      ) {
         manifestSnapshot.value = stored.manifest
         currentEtag = stored.etag ?? null
         lastFetchedAt = 0 // Always revalidate silently in background after reload.
@@ -110,7 +120,7 @@ async function fetchManifest(force: boolean): Promise<Manifest | null> {
       lastFetchedAt = Date.now()
       return manifestSnapshot.value
     }
-    if (!res.ok) return manifestSnapshot.value
+    if (!res.ok) return force ? null : manifestSnapshot.value
     const next = (await res.json()) as Manifest
     const etag = res.headers.get('etag')
     currentEtag = etag
@@ -119,7 +129,7 @@ async function fetchManifest(force: boolean): Promise<Manifest | null> {
     void writeIdb({ manifest: next, etag, savedAt: lastFetchedAt })
     return next
   } catch {
-    return manifestSnapshot.value
+    return force ? null : manifestSnapshot.value
   } finally {
     manifestRefreshing.value = false
     inflight = null

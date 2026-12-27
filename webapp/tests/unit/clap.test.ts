@@ -13,9 +13,9 @@ describe('CLAP domain helpers', () => {
     const windows = planClapWindows(180)
     expect(windows).toHaveLength(3)
     expect(windows.map((w) => w.name)).toEqual(['start', 'middle', 'end'])
-    expect(windows[0]!.offsetSec).toBe(0)
-    expect(windows[1]!.offsetSec).toBe(85)
-    expect(windows[2]!.offsetSec).toBe(170)
+    expect(windows[0]?.offsetSec).toBe(0)
+    expect(windows[1]?.offsetSec).toBe(85)
+    expect(windows[2]?.offsetSec).toBe(170)
   })
 
   it('plans a single full window for short tracks', () => {
@@ -37,10 +37,10 @@ describe('CLAP domain helpers', () => {
       [1, 0, 0],
       [0, 1, 0],
     ])
-    expect(centroid).not.toBeNull()
-    expect(dot(centroid!, centroid!)).toBeCloseTo(1, 5)
-    expect(centroid![0]).toBeCloseTo(Math.SQRT1_2, 5)
-    expect(centroid![1]).toBeCloseTo(Math.SQRT1_2, 5)
+    if (!centroid) throw Error('Expected a centroid')
+    expect(dot(centroid, centroid)).toBeCloseTo(1, 5)
+    expect(centroid[0]).toBeCloseTo(Math.SQRT1_2, 5)
+    expect(centroid[1]).toBeCloseTo(Math.SQRT1_2, 5)
   })
 
   it('clusters well-separated vectors into distinct groups', () => {

@@ -75,6 +75,21 @@ fi
 
 H="http://127.0.0.1:$HTTP_PORT"
 
+echo "== mode settings =="
+save_shares() {
+    curl -s -o /dev/null -w '%{http_code}' -X PUT "$H/api/shares" \
+        -H "X-Ports: $1" -H "X-Folder-0: /" -H "X-Folder-1: $2" \
+        -H "X-Folder-2: /Music" -H "X-Folder-3: /Music/Sub"
+}
+[ "$(save_shares 8201,2222 %2FMusic)" = 200 ] && ok "save mode roots" || bad "save mode roots"
+[ "$(save_shares 0,22 /)" = 400 ] && ok "reject invalid port" || bad "invalid port"
+[ "$(save_shares 8200,22 /missing)" = 400 ] && ok "reject missing root" || bad "missing root"
+[ "$(save_shares 8200,22 /../Music)" = 400 ] && ok "reject ambiguous root" || bad "ambiguous root"
+curl -fsS "$H/api/shares" | python3 -c 'import json,sys
+s=json.load(sys.stdin)
+assert s["folders"] == ["/","/Music","/Music","/Music/Sub"]
+assert s["dlna"] == 8201 and s["sftp"] == 2222' && ok "read saved settings" || bad "read saved settings"
+
 echo "== http: web UI at the root =="
 BODY=$(curl -s "$H/")
 echo "$BODY" | grep -q "Disc Player"      && ok "GET / serves the SPA"           || bad "GET / serves the SPA"

@@ -28,6 +28,7 @@ typedef struct {
 } servers_status;
 
 void servers_configure(bool http_enabled);
+void servers_sync_usb(void);
 void servers_start(const char *root, int http_port);
 void servers_stop(void);
 void servers_set_http_enabled(bool enabled);

@@ -2217,7 +2217,13 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
     if (access_required()) {
         char authorization[256] = {0};
         header_value(request_headers, "Authorization", authorization, sizeof(authorization));
-        if (!basic_auth_ok(authorization)) {
+        bool authorized = basic_auth_ok(authorization);
+#ifdef DISC_USB
+        char usb_token[96] = {0};
+        if (!authorized && header_value(request_headers, "X-Disc-USB", usb_token, sizeof(usb_token)))
+            authorized = secure_usb_authorized(fd, usb_token);
+#endif
+        if (!authorized) {
             send_status_conn(fd, 401, "Unauthorized", "text/plain", 0,
                              "WWW-Authenticate: Basic realm=\"FiiO Host\"\r\n", keep_alive);
             return keep_alive;
@@ -2231,6 +2237,47 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return send_json_buf(fd, 200, "OK", status, false, keep_alive);
     }
 #endif
+    if (!strcmp(vpath, "/api/shares")) {
+        share_settings cfg;
+        share_load(&cfg);
+        if (!strcmp(method, "PUT")) {
+            char encoded[1024], key[32], ports[32], tail;
+            bool valid = header_value(request_headers, "X-Ports", ports, sizeof(ports)) &&
+                         sscanf(ports, "%5d,%5d%c", &cfg.dlna_port, &cfg.sftp_port, &tail) == 2;
+            for (int i = 0; valid && i < 4; ++i) {
+                snprintf(key, sizeof(key), "X-Folder-%d", i);
+                valid = header_value(request_headers, key, encoded, sizeof(encoded)) &&
+                        !strstr(encoded, "%00") &&
+                        url_decode(encoded, cfg.folder[i], sizeof(cfg.folder[i]));
+            }
+            if (!valid || !share_save(&cfg)) {
+                send_simple_conn(fd, 400, "Bad Request", "Check folders and ports.", false);
+                return false;
+            }
+#ifdef DISC_USB
+            char off[4];
+            if (header_value(request_headers, "X-USB-Wifi-Off", off, sizeof(off)) &&
+                (!strcmp(off, "1") || !strcmp(off, "0")))
+                link_settings_set(LINK_USB_WIFI_OFF, off[0] == '1');
+#endif
+        } else if (strcmp(method, "GET")) {
+            send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", false);
+            return false;
+        }
+        char json[1280];
+        const char *off = "null";
+#ifdef DISC_USB
+        off = link_settings_enabled(LINK_USB_WIFI_OFF) ? "true" : "false";
+#endif
+        for (int i = 0; i < 4; ++i)
+            for (char *p = cfg.folder[i]; *p; ++p)
+                if ((unsigned char)*p < 32 || *p == '"' || *p == '\\') *p = '?';
+        snprintf(json, sizeof(json),
+                 "{\"folders\":[\"%s\",\"%s\",\"%s\",\"%s\"],\"dlna\":%d,\"sftp\":%d,\"pin\":%s,\"wifiOff\":%s}",
+                 cfg.folder[0], cfg.folder[1], cfg.folder[2], cfg.folder[3],
+                 cfg.dlna_port, cfg.sftp_port, access_required() ? "true" : "false", off);
+        return send_json_buf(fd, 200, "OK", json, false, keep_alive);
+    }
     if (strcmp(vpath, "/__zip") == 0) {
         if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
             handle_zip(fd, root, query, strcmp(method, "HEAD") == 0);

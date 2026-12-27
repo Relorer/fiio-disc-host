@@ -73,7 +73,7 @@ const qualityLabelText = computed(() => {
   const bd = q?.bitDepth ?? facts?.bitDepth
   const br = q?.bitRate ?? facts?.bitRate
   if (sr && sr > 0) {
-    const khz = sr % 1000 === 0 ? `${sr / 1000}` : `${(sr / 1000).toFixed(1)}`
+    const khz = sr % 1000 === 0 ? `${sr / 1000}` : (sr / 1000).toFixed(1)
     parts.push(bd && bd > 0 ? `${khz} kHz / ${bd}-bit` : `${khz} kHz`)
   } else if (br && br > 0) {
     parts.push(`${Math.round(br / 1000)} kbps`)

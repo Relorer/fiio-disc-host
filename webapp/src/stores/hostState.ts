@@ -11,9 +11,11 @@
  *  - Playlists synced across browsers via the player card and exported as
  *    standard UTF-8 .m3u8 files under /Playlists/
  */
-import { isUsbConnected, uploadUSB, usbFallbackReason } from './usb'
+import { ensureScan } from '../cardmode/client'
+import { formatFromName, PLAYABLE } from '../cardmode/tags'
+import { uploadUSB, usbFallbackReason } from './usb'
 import { computed, reactive, readonly, ref } from 'vue'
-import { encodeCardPath, fileStem, type Manifest } from '../cardmode/scan'
+import { encodeCardPath, fileStem } from '../cardmode/scan'
 import { getManifest } from './manifestStore'
 import { applySyncedPreferences, collectLocalPreferences, onPreferenceWrite } from '../lib/storage'
 
@@ -114,6 +116,7 @@ export const DEFAULT_HOST_SETTINGS: HostMediaSettings = {
   autoSaveOnlineMedia: true,
 }
 
+const initialBrowserPrefs: Record<string, string> = {}
 const initialOverrides: Record<string, TrackMetaOverride> = {}
 const state = reactive({
   loaded: false,
@@ -123,7 +126,7 @@ const state = reactive({
   playlists: [] as HostPlaylist[],
   trackOverrides: initialOverrides,
   podcastSubscriptions: [] as PodcastSubscription[],
-  browserPrefs: {} as Record<string, string>,
+  browserPrefs: initialBrowserPrefs,
   listeningStats: null as ListeningStatsPayload | null,
   updatedAt: 0,
 })
@@ -250,7 +253,7 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
     state.browserPrefs = clean
   }
   if (raw.listeningStats && typeof raw.listeningStats === 'object') {
-    const rs = raw.listeningStats
+    const rs: Partial<ListeningStatsPayload> = raw.listeningStats
     if (rs.byPath && typeof rs.byPath === 'object' && rs.byDay && typeof rs.byDay === 'object') {
       state.listeningStats = { byPath: { ...rs.byPath }, byDay: { ...rs.byDay } }
     }
@@ -362,7 +365,7 @@ export function pushHostStats(data: ListeningStatsPayload, immediate = false): v
 let prefSaveTimer: ReturnType<typeof setTimeout> | null = null
 
 onPreferenceWrite((key, value) => {
-  if (value === null) delete state.browserPrefs[key]
+  if (value === null) Reflect.deleteProperty(state.browserPrefs, key)
   else state.browserPrefs[key] = value
   if (prefSaveTimer) clearTimeout(prefSaveTimer)
   prefSaveTimer = setTimeout(() => {
@@ -587,15 +590,17 @@ function safePlaylistFilename(name: string): string {
   return `${cleaned || 'playlist'}.m3u8`
 }
 
-async function ensureDir(folder: string): Promise<void> {
+async function ensureDir(folder: string, known?: Set<string>): Promise<void> {
   const clean = normalizeFolder(folder)
   if (clean === '/') return
   const parts = clean.split('/').filter(Boolean)
   let acc = ''
   for (const part of parts) {
     acc += `/${part}`
+    if (known?.has(acc)) continue
     try {
-      await fetch(`/files${encodeCardPath(acc)}/`, { method: 'MKCOL' })
+      const response = await fetch('/files' + encodeCardPath(acc) + '/', { method: 'MKCOL' })
+      if (response.ok || response.status === 405) known?.add(acc)
     } catch {
       // Directory may already exist.
     }
@@ -744,7 +749,8 @@ export async function uploadFilesToCard(
     })
   }
 
-  if (!isUsbConnected()) await ensureDir(base)
+  const directories = new Set<string>()
+  const changedAudio = new Set<string>()
   for (let i = 0; i < items.length; ++i) {
     if (signal?.aborted) {
       cancelled = true
@@ -755,7 +761,6 @@ export async function uploadFilesToCard(
     const rel = item.relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/\.\//g, '/')
     const fullPath = base === '/' ? `/${rel}` : `${base}/${rel}`
     const dir = fullPath.slice(0, fullPath.lastIndexOf('/'))
-    if (!isUsbConnected() && dir && dir !== base) await ensureDir(dir)
 
     const fallback = usbFallbackReason(fullPath, item.file)
     currentTransport = fallback ? 'wifi' : 'usb'
@@ -773,11 +778,14 @@ export async function uploadFilesToCard(
       currentTransport = 'usb'
       currentFallback = undefined
       ok = true
+    } else if (usbResult === false) {
+      // The final ACK may have been lost after the player committed the file.
+      // Never replay this write over another transport.
+      ok = false
     } else {
-      // Seamless fallback to Wi-Fi if USB wasn't available OR disconnected mid-file.
       currentTransport = 'wifi'
-      currentFallback = usbResult === null ? (usbFallbackReason(fullPath, item.file) ?? currentFallback) : 'usb-disconnected'
-      if (dir) await ensureDir(dir)
+      currentFallback = usbFallbackReason(fullPath, item.file) ?? currentFallback
+      if (dir) await ensureDir(dir, directories)
       ok = await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, report, signal)
       if (signal?.aborted) {
         cancelled = true
@@ -786,23 +794,16 @@ export async function uploadFilesToCard(
     }
     if (ok) {
       uploaded++
+      const format = formatFromName(rel)
+      if (format && PLAYABLE.has(format)) changedAudio.add(fullPath)
       options?.onFileDone?.(item.relPath)
     } else failed++
     doneBytes += item.file.size
-    emit(i + 1, item.file.size, item.file.size, item.file.name)
   }
 
   emit(cancelled ? uploaded + failed : items.length, 0, 0, '')
 
-  // Force manifest cache rebuild so new files appear immediately.
-  if (uploaded > 0) {
-    try {
-      await fetch('/api/manifest?refresh=1', { cache: 'no-store' })
-    } catch {
-      // Ignore refresh error.
-    }
-    manifestRevision.value++
-  }
+  if (uploaded > 0) await refreshCardAfterChange(changedAudio)
 
   return { uploaded, failed, cancelled }
 }
@@ -813,6 +814,13 @@ function isVideoName(name: string): boolean {
 }
 
 /** Delete an audio/video file from the TF card and remove it from likes/playlists. */
+// One walk of the card feeds every mounted view and the background music index.
+export async function refreshCardAfterChange(changedAudio: ReadonlySet<string>) {
+  const manifest = await getManifest(true)
+  if (changedAudio.size) void ensureScan(true, manifest ?? undefined, changedAudio)
+  manifestRevision.value++
+}
+
 export async function deleteCardFile(path: string): Promise<boolean> {
   if (!path) return false
   try {
@@ -827,6 +835,8 @@ export async function deleteCardFile(path: string): Promise<boolean> {
       }
     }
     await saveHostState()
+    const format = formatFromName(path)
+    await refreshCardAfterChange(new Set(format && PLAYABLE.has(format) ? [path] : []))
     return true
   } catch {
     return false

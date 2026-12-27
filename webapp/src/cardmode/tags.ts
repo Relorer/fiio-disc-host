@@ -120,7 +120,7 @@ function alignEven(bytes: Uint8Array): Uint8Array {
 /** Remove NUL/control bytes, lone surrogates, and replacement chars (U+FFFD). */
 export function cleanTagText(text: string): string {
   return text
-    .replace(/[\u0000-\u001f\u007f]+/g, '')
+    .replace(/[^ -~\u0080-\uffff]+/g, '')
     .replace(/\uFFFD+/g, '')
     .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
     .trim()

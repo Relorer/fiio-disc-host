@@ -5,6 +5,8 @@
 #include "link_settings.h"
 
 #include "app.h"
+#include "pathutil.h"
+#include <pthread.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +23,7 @@ static const char *keys[LINK_COUNT] = {"http", "mdns"
     , "usb_https", "usb_wifi_off"
 #endif
 };
-static bool enabled[LINK_COUNT] = {true, true
+static _Atomic bool enabled[LINK_COUNT] = {true, true
 #ifdef DISC_USB
     , true, false
 #endif
@@ -160,4 +162,64 @@ bool access_set_secret(const char *value)
     snprintf(secret, sizeof(secret), "%s", value);
     save_settings();
     return true;
+}
+
+#define SHARES_FILE APP_DATA_ROOT "/shares"
+static pthread_mutex_t shares_lock = PTHREAD_MUTEX_INITIALIZER;
+
+bool share_root(const char *base, const char *path, char *out, unsigned size)
+{
+    struct stat st;
+    return path[0] == '/' && !strpbrk(path, "\r\n\"\\") &&
+           !strstr(path, "/.") && !strstr(path, "//") &&
+           pathutil_resolve(base, path, out, size) &&
+           stat(out, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+void share_load(share_settings *cfg)
+{
+    *cfg = (share_settings){{"/", "/", "/", "/"}, 8200, 22};
+    pthread_mutex_lock(&shares_lock);
+    FILE *file = fopen(SHARES_FILE, "r");
+    if (file) {
+        share_settings saved;
+        if (fscanf(file, "%d %d\n%255[^\n]\n%255[^\n]\n%255[^\n]\n%255[^\n]",
+                   &saved.dlna_port, &saved.sftp_port, saved.folder[0], saved.folder[1],
+                   saved.folder[2], saved.folder[3]) == 6)
+            *cfg = saved;
+        else
+            memset(cfg->folder, 0, sizeof(cfg->folder));
+        fclose(file);
+    }
+    pthread_mutex_unlock(&shares_lock);
+}
+
+/* Set before any listener starts, including when --root overrides the card. */
+static char share_base[4096] = APP_SHARE_ROOT;
+
+void share_set_base(const char *root)
+{
+    snprintf(share_base, sizeof(share_base), "%s", root);
+}
+
+bool share_save(const share_settings *cfg)
+{
+    if (cfg->dlna_port < 1 || cfg->dlna_port > 65535 ||
+        cfg->sftp_port < 1 || cfg->sftp_port > 65535)
+        return false;
+    char resolved[4096];
+    for (int i = 0; i < 4; ++i)
+        if (!share_root(share_base, cfg->folder[i], resolved, sizeof(resolved)))
+            return false;
+    pthread_mutex_lock(&shares_lock);
+    mkdir(APP_DATA_ROOT, 0755);
+    FILE *file = fopen(SHARES_FILE ".new", "w");
+    bool ok = false;
+    if (file) {
+        int n = fprintf(file, "%d %d\n%s\n%s\n%s\n%s\n", cfg->dlna_port, cfg->sftp_port,
+                        cfg->folder[0], cfg->folder[1], cfg->folder[2], cfg->folder[3]);
+        ok = fclose(file) == 0 && n > 0 && rename(SHARES_FILE ".new", SHARES_FILE) == 0;
+    }
+    pthread_mutex_unlock(&shares_lock);
+    return ok;
 }

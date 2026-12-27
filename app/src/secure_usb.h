@@ -4,7 +4,8 @@
 #include <sys/types.h>
 
 #ifdef DISC_USB
-void secure_usb_enable(bool on);
+bool secure_usb_authorized(int fd, const char *value);
+void secure_usb_enable(bool on, const char *root, int port);
 const char *secure_usb_display(void);
 bool secure_usb_status(char *out, size_t size, bool secure);
 int secure_usb_cert(const unsigned char **data);

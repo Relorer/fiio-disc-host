@@ -40,7 +40,7 @@ function loadMetaCache(): void {
   try {
     const raw = localStorage.getItem(META_STORAGE_KEY)
     if (!raw) return
-    const parsed = JSON.parse(raw) as Record<string, PhotoMeta>
+    const parsed = JSON.parse(raw) as Record<string, PhotoMeta | null>
     for (const [k, v] of Object.entries(parsed)) {
       if (v && typeof v === 'object') metaCache.set(k, v)
     }
@@ -105,7 +105,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { encodeCardPath, type Manifest } from '../cardmode/scan'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { locale, t } from '../i18n'
-import { deleteCardFile, hostState, manifestRevision, normalizeFolder } from '../stores/hostState'
+import { deleteCardFile, hostState, normalizeFolder } from '../stores/hostState'
 import { getManifest, manifestSnapshot } from '../stores/manifestStore'
 import UiIcon from '../ui/UiIcon.vue'
 import MediaImportButton from './MediaImportButton.vue'
@@ -173,7 +173,7 @@ const items = ref<PhotoItem[]>([])
 const loading = ref(false)
 const activeIndex = ref<number | null>(null)
 const showInfo = ref(false)
-const metaCount = ref(0)
+let hydrationTimer: number | undefined
 
 const folders = computed(() => hostState.settings.photoFolders)
 const importFolder = computed(() => hostState.settings.photoImportFolder)
@@ -254,7 +254,7 @@ async function hydrateMetadataBatch(list: PhotoItem[]): Promise<void> {
         if (meta.lng) it.lng = meta.lng
       }),
     )
-    metaCount.value++
+    if (items.value !== list) return
   }
 }
 
@@ -317,7 +317,8 @@ function applyManifest(manifest: Manifest): void {
   found.sort((a, b) => b.takenAt - a.takenAt)
   items.value = found
   // Defer JSON sidecar hydration slightly so visible thumbnails win the network first.
-  window.setTimeout(() => void hydrateMetadataBatch(found), 300)
+  clearTimeout(hydrationTimer)
+  hydrationTimer = window.setTimeout(() => void hydrateMetadataBatch(items.value), 300)
 }
 
 async function load(force = false): Promise<void> {
@@ -339,7 +340,6 @@ watch(manifestSnapshot, (next) => {
 })
 
 const visibleItems = computed(() => {
-  void metaCount.value
   if (tab.value === 'trash') return items.value.filter((i) => i.trashed)
   if (tab.value === 'favorites') return items.value.filter((i) => !i.trashed && i.favorited)
   if (selectedAlbum.value) return items.value.filter((i) => i.album === selectedAlbum.value)
@@ -347,44 +347,6 @@ const visibleItems = computed(() => {
 })
 
 const pagedVisibleItems = computed(() => visibleItems.value.slice(0, renderLimit.value))
-
-const allTimelineGroups = computed(() => {
-  const curYear = new Date().getFullYear()
-  const dayFmtThisYear = new Intl.DateTimeFormat(locale.value, { weekday: 'short', day: 'numeric', month: 'short' })
-  const dayFmtOtherYear = new Intl.DateTimeFormat(locale.value, {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  })
-  const shortFmt = new Intl.DateTimeFormat(locale.value, { month: 'short', year: 'numeric' })
-  const groups = new Map<
-    string,
-    { key: string; year: number; label: string; shortLabel: string; count: number; endIndex: number }
-  >()
-  const sorted = [...visibleItems.value].sort((a, b) => b.takenAt - a.takenAt)
-  for (let i = 0; i < sorted.length; i++) {
-    const item = sorted[i]!
-    const d = new Date(item.takenAt)
-    const year = d.getFullYear()
-    const key = `${year}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    let g = groups.get(key)
-    if (!g) {
-      g = {
-        key,
-        year,
-        label: (year === curYear ? dayFmtThisYear : dayFmtOtherYear).format(d),
-        shortLabel: shortFmt.format(d),
-        count: 0,
-        endIndex: i + 1,
-      }
-      groups.set(key, g)
-    }
-    g.count++
-    g.endIndex = i + 1
-  }
-  return Array.from(groups.values()).sort((a, b) => b.key.localeCompare(a.key))
-})
 
 const groupedTimeline = computed(() => {
   const curYear = new Date().getFullYear()
@@ -433,7 +395,7 @@ function findMonthAtRatio(ratio: number) {
   for (const m of list) {
     if (ratio >= m.startRatio && ratio <= m.endRatio) return m
   }
-  return ratio <= 0 ? list[0]! : list[list.length - 1]!
+  return (ratio <= 0 ? list[0] : list[list.length - 1]) ?? null
 }
 
 function onWindowScroll(): void {
@@ -475,8 +437,7 @@ const timelineMonths = computed(() => {
   >()
   const sorted = [...visibleItems.value].sort((a, b) => b.takenAt - a.takenAt)
   const total = Math.max(1, sorted.length)
-  for (let i = 0; i < sorted.length; i++) {
-    const item = sorted[i]!
+  for (const [i, item] of sorted.entries()) {
     const d = new Date(item.takenAt)
     const year = d.getFullYear()
     const month = d.getMonth() + 1
@@ -556,7 +517,7 @@ function scrubToClientY(clientY: number, scroll: boolean): void {
 
 function onScrubPointerDown(event: PointerEvent): void {
   scrubberDragging.value = true
-  ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.setPointerCapture(event.pointerId)
   scrubToClientY(event.clientY, true)
 }
 function onScrubPointerMove(event: PointerEvent): void {
@@ -565,22 +526,22 @@ function onScrubPointerMove(event: PointerEvent): void {
 function onScrubPointerUp(event: PointerEvent): void {
   if (!scrubberDragging.value) return
   scrubberDragging.value = false
-  ;(event.currentTarget as HTMLElement)?.releasePointerCapture?.(event.pointerId)
+  if (event.currentTarget instanceof HTMLElement && event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
 }
 
 const albums = computed(() => {
-  const map = new Map<string, PhotoItem[]>()
+  const map = new Map<string, [PhotoItem, ...PhotoItem[]]>()
   for (const item of items.value) {
     if (SKIP_ALBUMS.has(item.album.toLowerCase()) && tab.value !== 'trash') continue
-    const list = map.get(item.album) ?? []
-    list.push(item)
-    map.set(item.album, list)
+    const list = map.get(item.album)
+    if (list) list.push(item)
+    else map.set(item.album, [item])
   }
   return Array.from(map.entries())
     .map(([name, list]) => ({
       name,
       count: list.length,
-      cover: list.find((i) => !i.isVideo) ?? list[0]!,
+      cover: list.find((i) => !i.isVideo) ?? list[0],
     }))
     .sort((a, b) => a.name.localeCompare(b.name))
 })
@@ -648,7 +609,7 @@ function onViewerPointerDown(event: PointerEvent): void {
   panStartY = event.clientY
   panOrigX = panX.value
   panOrigY = panY.value
-  ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.setPointerCapture(event.pointerId)
 }
 
 function onViewerPointerMove(event: PointerEvent): void {
@@ -660,7 +621,7 @@ function onViewerPointerMove(event: PointerEvent): void {
 function onViewerPointerUp(event: PointerEvent): void {
   if (!isPanning.value) return
   isPanning.value = false
-  ;(event.currentTarget as HTMLElement)?.releasePointerCapture?.(event.pointerId)
+  if (event.currentTarget instanceof HTMLElement && event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
 }
 
 function stepViewer(delta: number): void {
@@ -692,7 +653,6 @@ async function removeActive(): Promise<void> {
 }
 
 watch(folders, () => void load(false))
-watch(manifestRevision, () => void load(true))
 watch([tab, selectedAlbum], () => {
   renderLimit.value = PAGE_STEP
 })
@@ -716,6 +676,7 @@ onMounted(() => {
   window.addEventListener('scroll', onWindowScroll, { passive: true })
 })
 onBeforeUnmount(() => {
+  clearTimeout(hydrationTimer)
   document.documentElement.classList.remove('photos-hide-scrollbar')
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('scroll', onWindowScroll)
@@ -755,7 +716,6 @@ onBeforeUnmount(() => {
         :target-folder="importFolder"
         accept="image/*,video/*,.json"
         label="Import photos"
-        @done="load(true)"
       />
     </div>
   </ViewHeading>

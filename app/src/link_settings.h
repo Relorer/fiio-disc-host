@@ -3,6 +3,16 @@
 
 #include <stdbool.h>
 
+typedef struct {
+    char folder[4][256]; /* HTTP, DLNA, SMB, SFTP */
+    int dlna_port, sftp_port;
+} share_settings;
+
+void share_load(share_settings *cfg);
+void share_set_base(const char *root);
+bool share_save(const share_settings *cfg);
+bool share_root(const char *base, const char *path, char *out, unsigned size);
+
 /* Persisted connection and access settings. Everything lives in one plain
  * "key=value" file under APP_DATA_ROOT; when the TF card is not mounted the
  * defaults apply (HTTP and mDNS on, generated PIN required). Keys of

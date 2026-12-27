@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <time.h>
 
 #include "app.h"
 #include "link_settings.h"
@@ -88,6 +90,7 @@ static lv_obj_t *mode_pill_btn;
 static lv_obj_t *mode_pill_label;
 static void mode_pill_clicked(lv_event_t *e);
 #ifdef DISC_USB
+static bool wifi_suspended_by_usb;
 static lv_obj_t *wifi_resume_btn;
 static void wifi_resume_clicked(lv_event_t *e);
 #endif
@@ -106,7 +109,7 @@ static lv_obj_t *exit_no_label;
 
 /* The QR sits straight on the white backdrop, so the backdrop itself acts
  * as the quiet zone; only a thin module-wide margin is drawn. */
-enum { QR_QUIET = 2, QR_BOX = 224, QR_TOP = 68 };
+enum { QR_QUIET = 2, QR_BOX = 178, QR_TOP = 66 };
 
 static lv_img_dsc_t qr_descriptor;
 static lv_color_t *qr_buffer;
@@ -163,6 +166,9 @@ static void wifi_row_clicked(lv_event_t *event)
     /* The Wi-Fi settings page is gone on purpose: while nothing is linked
      * the row retries the helper; once linked it switches the shown address
      * between the mDNS name and the raw IP. */
+#ifdef DISC_USB
+    if (wifi_suspended_by_usb) return;
+#endif
     if (!radio_ui_linked()) {
         radio_ui_retry();
         return;
@@ -234,8 +240,9 @@ static void build_main_screen(void)
     lv_label_set_text(wifi_text, "...");
     lv_obj_set_style_text_font(wifi_text, font_body, 0);
     lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
-    lv_obj_set_size(wifi_text, 270, LV_SIZE_CONTENT);
-    lv_label_set_long_mode(wifi_text, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(wifi_text, 242, 24);
+    lv_obj_set_style_text_font(wifi_text, font_small, 0);
+    lv_label_set_long_mode(wifi_text, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(wifi_text, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(wifi_text);
 
@@ -256,10 +263,10 @@ static void build_main_screen(void)
     lv_label_set_text(pin_label, "");
     lv_obj_set_style_text_font(pin_label, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(pin_label, lv_color_hex(COL_MUTED), 0);
-    lv_obj_set_width(pin_label, 280);
-    lv_label_set_long_mode(pin_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(pin_label, 264, 18);
+    lv_label_set_long_mode(pin_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(pin_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(pin_label, LV_ALIGN_TOP_MID, 0, 290);
+    lv_obj_align(pin_label, LV_ALIGN_TOP_MID, 0, 246);
     lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
 
     /* Sad grey creature: shown in the QR spot while a server is down. */
@@ -276,13 +283,13 @@ static void build_main_screen(void)
     lv_obj_set_size(speed_label, 320, LV_SIZE_CONTENT);
     lv_label_set_long_mode(speed_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(speed_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 309);
+    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 267);
     lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
 
 #ifdef DISC_USB
     wifi_resume_btn = lv_btn_create(main_screen);
     lv_obj_set_size(wifi_resume_btn, 180, 38);
-    lv_obj_align(wifi_resume_btn, LV_ALIGN_BOTTOM_MID, 0, -72);
+    lv_obj_align(wifi_resume_btn, LV_ALIGN_CENTER, 0, 16);
     lv_obj_set_style_radius(wifi_resume_btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(wifi_resume_btn, lv_color_hex(COL_OK), 0);
     lv_obj_set_style_shadow_width(wifi_resume_btn, 0, 0);
@@ -344,7 +351,7 @@ static void build_main_screen(void)
     lv_obj_set_size(servers_note, 320, LV_SIZE_CONTENT);
     lv_label_set_long_mode(servers_note, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(servers_note, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(servers_note, LV_ALIGN_TOP_MID, 0, 296);
+    lv_obj_align(servers_note, LV_ALIGN_TOP_MID, 0, 261);
     lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -505,7 +512,7 @@ static void refresh_qr(void)
     }
     servers_status servers;
     servers_get_status(&servers);
-    if (servers.http_running) {
+    if (servers.http_running || servers.smb_running || servers.dlna_running || servers.sftp_running) {
         sad_hide();
         const char *url = qr_http_url;
         if (shown_qr_url[0] && !strcmp(shown_qr_url, url) &&
@@ -529,20 +536,20 @@ static void update_link_label(void)
     if (servers.mode == SERVER_MODE_DLNA) {
         char line[256];
         if (servers.dlna_running)
-            snprintf(line, sizeof(line), "DLNA :%d", servers.dlna_port);
+            snprintf(line, sizeof(line), "http://%s:%d/dlna/desc.xml", current_ip, servers.dlna_port);
         else
             snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "DLNA failed");
-        lv_label_set_text(wifi_text, line);
+        if (strcmp(lv_label_get_text(wifi_text), line)) lv_label_set_text(wifi_text, line);
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(servers.dlna_running ? COL_TEXT : COL_WARN), 0);
         return;
     }
     if (servers.mode == SERVER_MODE_SMB) {
         char line[256];
         if (servers.smb_running)
-            snprintf(line, sizeof(line), "\\\\%s\\", current_ip[0] ? current_ip : "fiio-host.local");
+            snprintf(line, sizeof(line), "\\\\%s\\Music", current_ip[0] ? current_ip : "fiio-host.local");
         else
             snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "SMB failed");
-        lv_label_set_text(wifi_text, line);
+        if (strcmp(lv_label_get_text(wifi_text), line)) lv_label_set_text(wifi_text, line);
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(servers.smb_running ? COL_TEXT : COL_WARN), 0);
         return;
     }
@@ -552,7 +559,7 @@ static void update_link_label(void)
             snprintf(line, sizeof(line), "sftp://%s:%d", current_ip[0] ? current_ip : "fiio-host.local", servers.sftp_port);
         else
             snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "SFTP failed");
-        lv_label_set_text(wifi_text, line);
+        if (strcmp(lv_label_get_text(wifi_text), line)) lv_label_set_text(wifi_text, line);
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(servers.sftp_running ? COL_TEXT : COL_WARN), 0);
         return;
     }
@@ -562,14 +569,10 @@ static void update_link_label(void)
         return;
     }
     if (servers.http_running) {
-#ifdef DISC_USB
-        lv_label_set_text(wifi_text, link_settings_enabled(LINK_USB) ? "https://fiio-host.local" : http_url);
-#else
         lv_label_set_text(wifi_text, http_url);
-#endif
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_TEXT), 0);
     } else {
-        lv_label_set_text(wifi_text, T(HTTP_START_FAILED));
+        lv_label_set_text(wifi_text, servers.error[0] ? servers.error : T(HTTP_START_FAILED));
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_WARN), 0);
     }
 }
@@ -599,13 +602,21 @@ static void update_cred_label(void)
     const char *secret = access_secret();
     text[0] = '\0';
     bool show = current_ip[0] != '\0';
-    if (access_required() && *secret)
-        snprintf(text, sizeof(text), "%s", secret);
+    servers_status s;
+    servers_get_status(&s);
+    if (s.dlna_running)
+        snprintf(text, sizeof(text), "DLNA  /  FiiO Disc Host");
+    else if (s.http_running || s.sftp_running || s.smb_running) {
+        if ((s.sftp_running || access_required()) && *secret)
+            snprintf(text, sizeof(text), "Login: pin    Password: %s", secret);
+        else if (s.smb_running)
+            snprintf(text, sizeof(text), "Guest");
+    }
     if (!show || !text[0]) {
         lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    lv_label_set_text(pin_label, text);
+    if (strcmp(lv_label_get_text(pin_label), text)) lv_label_set_text(pin_label, text);
     lv_obj_clear_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -618,10 +629,26 @@ static void update_connection(void)
     servers_status servers;
     servers_get_status(&servers);
 
+#ifdef DISC_USB
+    if (wifi_suspended_by_usb && servers.mode == SERVER_MODE_HTTP) {
+        shown_has_ip = false;
+        lv_label_set_text(wifi_text, "USB connected");
+        lv_obj_add_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
+        sad_hide();
+        return;
+    }
+#endif
+    if (has_ip && !shown_has_ip && servers.mode == SERVER_MODE_DLNA && !servers.dlna_running) {
+        servers_set_mode(SERVER_MODE_DLNA);
+        servers_get_status(&servers);
+    }
     shown_has_ip = has_ip;
     shown_http_running = servers.http_running;
     /* A server the user switched off is not a failure. */
-    servers_failed = servers.http_enabled && !servers.http_running;
+    servers_failed = servers.error[0] != 0;
 
     snprintf(current_ip, sizeof(current_ip), "%s", has_ip ? ip : "");
     if (has_ip) {
@@ -631,20 +658,22 @@ static void update_connection(void)
                                ? "fiio-host.local"
                                : ip;
         int http_port = servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT;
-        /* The QR embeds the access credentials as pin:SECRET@ (Basic-auth
-         * userinfo) so a scan signs in without a password prompt; the server
-         * checks the password half of the header. A standard port (80) is
-         * implicit for every client, so it stays out of the URLs. */
-        const char *secret = access_secret();
-        char creds[96] = "";
-        if (access_required() && *secret)
-            snprintf(creds, sizeof(creds), "pin:%s@", secret);
         char http_suffix[12];
         url_port(http_suffix, sizeof(http_suffix), http_port, 80);
         snprintf(http_url, sizeof(http_url), "http://%s%s", host, http_suffix);
-        snprintf(qr_http_url, sizeof(qr_http_url), "http://%s%s%s", creds, host,
-                 http_suffix);
+#ifdef DISC_USB
+        char usb_status[160];
+        if (link_settings_enabled(LINK_USB) && secure_usb_status(usb_status, sizeof(usb_status), false))
+            snprintf(http_url, sizeof(http_url), "https://fiio-host.local");
+#endif
+        snprintf(qr_http_url, sizeof(qr_http_url), "%s", http_url);
     }
+    if (servers.smb_running)
+        snprintf(qr_http_url, sizeof(qr_http_url), "smb://%s/Music", ip);
+    else if (servers.sftp_running)
+        snprintf(qr_http_url, sizeof(qr_http_url), "sftp://pin@%s:%d", ip, servers.sftp_port);
+    else if (servers.dlna_running)
+        snprintf(qr_http_url, sizeof(qr_http_url), "http://%s:%d/dlna/desc.xml", ip, servers.dlna_port);
     update_cred_label();
     shown_http_port = servers.http_port;
 
@@ -677,10 +706,12 @@ static void update_connection(void)
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
         sad_hide();
         char note[224];
-        if (!servers.http_enabled)
+        if (servers.mode == SERVER_MODE_HTTP && !servers.http_enabled)
             snprintf(note, sizeof(note), "%s", T(SERVERS_STOPPED));
         else if (servers.error[0])
             snprintf(note, sizeof(note), "%s", servers.error);
+        else if (servers.mode != SERVER_MODE_HTTP)
+            snprintf(note, sizeof(note), "%s", servers_mode_name(servers.mode));
         else if (servers.http_running)
             snprintf(note, sizeof(note), T(SERVERS_READY_HTTP), servers.http_port);
         else
@@ -693,25 +724,50 @@ static void update_connection(void)
 
 #ifdef DISC_USB
 #define USB_PAIRED_FLAG "/tmp/disc-usb-paired"
-#define USB_WIFI_OFF_DELAY_MS 180000u
-static bool wifi_suspended_by_usb;
+#define USB_WIFI_OFF_DELAY_MS 5000u
 static bool wifi_manual_override;
 static uint32_t usb_paired_since_ms;
 
-static void set_wlan0_up(bool up)
+static bool set_wlan0_up(bool up)
 {
 #ifdef _WIN32
     (void)up;
+    return false;
 #else
-    if (up)
-        (void)system("(ip link set wlan0 up || ifconfig wlan0 up) >/dev/null 2>&1; wpa_cli -i wlan0 reconnect >/dev/null 2>&1 &");
-    else
-        (void)system("(ip link set wlan0 down || ifconfig wlan0 down) >/dev/null 2>&1");
+    if (up) {
+        int rc = system("(rfkill unblock wifi; ip link set wlan0 up || ifconfig wlan0 up) >/dev/null 2>&1");
+        if (rc == 0)
+            (void)system("wpa_cli -i wlan0 reconnect >/dev/null 2>&1 &");
+        radio_ui_restore_wifi();
+        return rc == 0;
+    }
+    radio_ui_close();
+    if (system("(rfkill block wifi || ip link set wlan0 down || ifconfig wlan0 down) >/dev/null 2>&1") == 0)
+        return true;
+    radio_ui_restore_wifi();
+    return false;
 #endif
 }
 
 static bool read_usb_paired_flag(void)
 {
+    struct stat st;
+    if (servers_get_mode() != SERVER_MODE_HTTP || !link_settings_enabled(LINK_USB) ||
+        stat(USB_PAIRED_FLAG, &st) || time(NULL) - st.st_mtime > 90)
+        return false;
+    /* An endpoint read can stay blocked after unplug on the vendor kernel.
+     * Check the controller too. Suspend is still a connected cable. */
+    FILE *udc = fopen("/sys/class/udc/13500000.otg_new/state", "r");
+    if (udc) {
+        char state[48] = {0};
+        if (fgets(state, sizeof(state), udc))
+            state[strcspn(state, "\r\n")] = 0;
+        fclose(udc);
+        if (!strcmp(state, "not attached") || !strcmp(state, "disconnected")) {
+            unlink(USB_PAIRED_FLAG);
+            return false;
+        }
+    }
     FILE *f = fopen(USB_PAIRED_FLAG, "r");
     if (!f)
         return false;
@@ -725,7 +781,7 @@ static void wifi_resume_clicked(lv_event_t *e)
     (void)e;
     wifi_manual_override = true;
     if (wifi_suspended_by_usb) {
-        set_wlan0_up(true);
+        if (!set_wlan0_up(true)) return;
         wifi_suspended_by_usb = false;
         current_ip[0] = '\0';
         update_connection();
@@ -734,36 +790,18 @@ static void wifi_resume_clicked(lv_event_t *e)
         lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void update_usb_wifi_auto_off(void)
+static void update_usb_wifi_auto_off(uint32_t now)
 {
-    static uint32_t last_check_ms;
-    if (last_check_ms && lv_tick_elaps(last_check_ms) < 1000)
-        return;
-    last_check_ms = lv_tick_get();
-
     bool paired = read_usb_paired_flag();
     bool auto_off = link_settings_enabled(LINK_USB_WIFI_OFF);
 
-    if (!paired) {
+    if (!paired || !auto_off) {
         usb_paired_since_ms = 0;
         wifi_manual_override = false;
         if (wifi_suspended_by_usb) {
-            set_wlan0_up(true);
+            if (!set_wlan0_up(true)) return;
             wifi_suspended_by_usb = false;
-            current_ip[0] = '\0';
-            update_connection();
-        }
-        if (wifi_resume_btn)
-            lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-
-    if (!auto_off) {
-        usb_paired_since_ms = 0;
-        if (wifi_suspended_by_usb) {
-            set_wlan0_up(true);
-            wifi_suspended_by_usb = false;
-            current_ip[0] = '\0';
+            current_ip[0] = 0;
             update_connection();
         }
         if (wifi_resume_btn)
@@ -782,16 +820,30 @@ static void update_usb_wifi_auto_off(void)
     }
 
     if (!usb_paired_since_ms) {
-        usb_paired_since_ms = lv_tick_get();
+        usb_paired_since_ms = now;
         return;
     }
 
-    if (lv_tick_elaps(usb_paired_since_ms) >= USB_WIFI_OFF_DELAY_MS) {
-        set_wlan0_up(false);
+    if (now - usb_paired_since_ms >= USB_WIFI_OFF_DELAY_MS) {
+        if (!set_wlan0_up(false)) return;
         wifi_suspended_by_usb = true;
+        current_ip[0] = 0;
+        update_connection();
         if (wifi_resume_btn)
             lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+bool ui_poll_usb_wifi(uint32_t now)
+{
+    static uint32_t last_check;
+    bool watch = wifi_suspended_by_usb || usb_paired_since_ms ||
+                 (link_settings_enabled(LINK_USB_WIFI_OFF) && link_settings_enabled(LINK_USB));
+    if (watch && (!last_check || now - last_check >= 450)) {
+        last_check = now;
+        update_usb_wifi_auto_off(now);
+    }
+    return watch;
 }
 #endif
 
@@ -821,9 +873,6 @@ static void mode_pill_clicked(lv_event_t *e)
 static void update_speed(void)
 {
     update_mode_pill();
-#ifdef DISC_USB
-    update_usb_wifi_auto_off();
-#endif
     static uint64_t previous_down;
     static uint64_t previous_up;
     static uint32_t previous_ms;
@@ -1134,7 +1183,7 @@ static void update_drawer_links(void)
             else if (i == LINK_USB)
                 snprintf(desc, sizeof(desc), "%s", on ? "https://fiio-host.local" : "OFF");
             else if (i == LINK_USB_WIFI_OFF)
-                snprintf(desc, sizeof(desc), "%s", on ? "Off after 3m on USB" : "Keep Wi-Fi on");
+                snprintf(desc, sizeof(desc), "%s", on ? "Off after 5s on USB" : "Keep Wi-Fi on");
 #endif
             else
                 snprintf(desc, sizeof(desc), "%s", T(LAN_DISCOVERY_DESC));
@@ -1394,14 +1443,13 @@ static void drawer_link_clicked(lv_event_t *e)
     case LINK_HTTP:
         servers_set_http_enabled(on);
 #ifdef DISC_USB
-        secure_usb_enable(on && link_settings_enabled(LINK_USB));
         break;
     case LINK_USB:
-        secure_usb_enable(on && link_settings_enabled(LINK_HTTP));
+        servers_sync_usb();
         break;
     case LINK_USB_WIFI_OFF:
         if (!on && wifi_suspended_by_usb) {
-            set_wlan0_up(true);
+            if (!set_wlan0_up(true)) break;
             wifi_suspended_by_usb = false;
             if (wifi_resume_btn)
                 lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
@@ -2403,6 +2451,12 @@ void ui_create(void)
 
 void ui_destroy(void)
 {
+#ifdef DISC_USB
+    if (wifi_suspended_by_usb) {
+        set_wlan0_up(true);
+        radio_ui_close();
+    }
+#endif
     free(qr_buffer);
     qr_buffer = NULL;
     qr_buffer_px = 0;

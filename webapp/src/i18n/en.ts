@@ -1082,6 +1082,8 @@ export const en = {
   movies: 'Movies',
   series: 'Series',
   photos: 'Photos',
+  server_modes: 'Server modes',
+  server_modes_note: 'Tap the mode button on the player to switch servers. Leaving HTTP disconnects the web app. Each mode uses the saved settings the next time it starts.',
   media_settings: 'Media & folders',
   media_settings_note: 'Configure podcast genres/folders, video folders, import paths and online lyrics/cover saving.',
 } as const

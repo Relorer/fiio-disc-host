@@ -27,6 +27,7 @@ export interface UploadJob {
   fileTotalBytes: number
   speedBps: number
   currentName: string
+  currentPath?: string
   transport?: 'usb' | 'wifi'
   fallbackReason?: string
   uploaded: number
@@ -104,8 +105,8 @@ async function deleteJobHandles(jobId: string): Promise<void> {
   try {
     const tx = db.transaction(HANDLE_STORE, 'readwrite')
     const store = tx.objectStore(HANDLE_STORE)
-    const req = store.openCursor()
     const prefix = `${jobId}::`
+    const req = store.openCursor(IDBKeyRange.bound(prefix, prefix + '\uffff'))
     req.onsuccess = () => {
       const cursor = req.result
       if (!cursor) return
@@ -122,10 +123,10 @@ function loadPersistedJobs(): UploadJob[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return []
-    const parsed = JSON.parse(raw) as UploadJob[]
+    const parsed = JSON.parse(raw) as (UploadJob | null)[]
     if (!Array.isArray(parsed)) return []
     return parsed
-      .filter((j) => j && typeof j.id === 'string' && typeof j.targetFolder === 'string')
+      .filter((j): j is UploadJob => j !== null && typeof j.id === 'string' && typeof j.targetFolder === 'string')
       .map((j) => (j.status === 'uploading' ? { ...j, status: 'interrupted' as const, speedBps: 0 } : j))
   } catch {
     return []
@@ -140,9 +141,30 @@ function persistJobs(): void {
   try {
     const unfinished = state.jobs.filter((j) => j.status === 'uploading' || j.status === 'interrupted')
     if (!unfinished.length) localStorage.removeItem(STORAGE_KEY)
-    else localStorage.setItem(STORAGE_KEY, JSON.stringify(unfinished.slice(0, 10)))
+    else localStorage.setItem(STORAGE_KEY, JSON.stringify(unfinished))
   } catch {
     // Ignore storage errors.
+  }
+}
+
+// Avoid serializing the whole queue for every short track in a folder.
+let checkpoint: ReturnType<typeof setTimeout> | undefined
+function checkpointProgress() {
+  if (checkpoint !== undefined) return
+  checkpoint = setTimeout(() => {
+    checkpoint = undefined
+    persistJobs()
+  }, 1000)
+}
+if (typeof window !== 'undefined') window.addEventListener('pagehide', persistJobs)
+
+export function uploadLocation(job: Pick<UploadJob, 'targetFolder' | 'currentPath' | 'currentName'>) {
+  const relative = (job.currentPath || job.currentName).replace(/\\/g, '/').replace(/^\/+/, '')
+  const split = relative.lastIndexOf('/')
+  const base = job.targetFolder.replace(/\/+$/, '')
+  return {
+    name: relative.slice(split + 1),
+    folder: (split < 0 ? base : base + '/' + relative.slice(0, split)) || '/',
   }
 }
 
@@ -222,6 +244,7 @@ export async function startUpload(
     fileTotalBytes: 0,
     speedBps: 0,
     currentName: items[0]?.file.name ?? '',
+    currentPath: items[0]?.relPath,
     uploaded: 0,
     failed: 0,
     startedAt: Date.now(),
@@ -229,7 +252,11 @@ export async function startUpload(
     files: jobFiles,
   })
   state.jobs.unshift(job)
-  if (state.jobs.length > 30) state.jobs.splice(30)
+  if (state.jobs.length > 30)
+    state.jobs = state.jobs.filter(
+      (item, index) => index < 30 || item.status === 'uploading' || item.status === 'interrupted',
+    )
+  const byPath = new Map(job.files?.map((file) => [file.relPath, file]))
   persistJobs()
 
   try {
@@ -244,16 +271,20 @@ export async function startUpload(
         job.fileLoadedBytes = p.fileLoadedBytes
         job.fileTotalBytes = p.fileTotalBytes
         job.speedBps = p.speedBps
-        job.currentName = p.currentName
+        if (p.currentName) {
+          job.currentName = p.currentName
+          job.currentPath = items[p.doneFiles]?.relPath
+        }
         if (p.transport) job.transport = p.transport
         job.fallbackReason = p.fallbackReason
       },
       {
         signal: controller.signal,
         onFileDone: (relPath) => {
-          const entry = job.files?.find((f) => f.relPath === relPath)
+          const entry = byPath.get(relPath)
           if (entry) entry.done = true
-          persistJobs()
+          job.uploaded++
+          checkpointProgress()
         },
       },
     )
@@ -311,7 +342,7 @@ export async function autoResumeInterruptedUploads(): Promise<void> {
         // File moved, deleted, or permission denied — leave interrupted for manual Resume/Cancel.
       }
     }
-    if (items.length > 0) {
+    if (items.length === remaining.length && job.status === 'interrupted') {
       state.jobs = state.jobs.filter((j) => j.id !== job.id)
       void deleteJobHandles(job.id)
       persistJobs()
@@ -350,7 +381,8 @@ export async function resumeUploadFromHandles(jobId: string): Promise<boolean> {
       // Handle invalid or file moved/deleted.
     }
   }
-  if (!items.length) return false
+  if (items.length !== remaining.length || !state.jobs.some((j) => j.id === jobId && j.status === 'interrupted'))
+    return false
   state.jobs = state.jobs.filter((j) => j.id !== job.id)
   void deleteJobHandles(job.id)
   persistJobs()
@@ -363,21 +395,36 @@ export async function resumeUpload(jobId: string, pickedFiles: FileList | File[]
   const job = state.jobs.find((j) => j.id === jobId)
   if (!job || job.status !== 'interrupted') return
   const list = Array.from(pickedFiles)
-  const pending = new Set((job.files ?? []).filter((f) => !f.done).map((f) => `${f.name}\0${f.size}`))
-  const items: UploadItem[] = list
-    .filter((f) => !pending.size || pending.has(`${f.name}\0${f.size}`))
-    .map((file) => {
-      const match = job.files?.find((jf) => !jf.done && jf.name === file.name && jf.size === file.size)
-      return { relPath: match?.relPath || file.name, file }
-    })
+  const pending = new Map((job.files ?? []).filter((f) => !f.done).map((f) => [f.relPath, f]))
+  const items: UploadItem[] = []
+  for (const file of list) {
+    const path = file.webkitRelativePath || file.name
+    let match = pending.get(path)
+    if (!match && !file.webkitRelativePath) {
+      const candidates = [...pending.values()].filter((f) => f.name === file.name && f.size === file.size)
+      if (candidates.length === 1) match = candidates[0]
+    }
+    if (!match || match.size !== file.size) continue
+    items.push({ relPath: match.relPath, file })
+    pending.delete(match.relPath)
+  }
   if (!items.length) return
-  state.jobs = state.jobs.filter((j) => j.id !== jobId)
-  void deleteJobHandles(jobId)
+  if (pending.size) {
+    job.files = [...pending.values()]
+    job.totalFiles = pending.size
+    job.totalBytes = job.files.reduce((sum, f) => sum + f.size, 0)
+    job.loadedBytes = job.doneFiles = job.uploaded = 0
+    job.currentPath = job.files[0]?.relPath
+    job.currentName = job.files[0]?.name ?? ''
+  } else {
+    state.jobs = state.jobs.filter((j) => j.id !== jobId)
+    void deleteJobHandles(jobId)
+  }
   persistJobs()
   await startUpload(job.targetFolder, items)
 }
 
 export function clearFinishedUploads(): void {
-  state.jobs = state.jobs.filter((j) => j.status === 'uploading')
+  state.jobs = state.jobs.filter((j) => j.status === 'uploading' || j.status === 'interrupted')
   persistJobs()
 }

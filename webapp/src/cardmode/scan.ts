@@ -101,6 +101,8 @@ export interface ScanOptions {
   fetchImpl?: typeof fetch
   signal?: AbortSignal
   forceRefresh?: boolean
+  manifest?: Manifest
+  changedAudio?: ReadonlySet<string>
   onProgress?: (progress: ScanProgress) => void
   /** Override minimum batch interval in ms (default 300). */
   progressIntervalMs?: number
@@ -386,10 +388,7 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
   try {
     const headEnd = Math.min(entry.size > 0 ? entry.size - 1 : 0, INITIAL_BYTES - 1)
     let head = await fetchRange(url, 0, headEnd, fetchImpl, signal)
-    if (!head) {
-      await cacheSet(fileKey(entry.path, entry.mtime, entry.size), file)
-      return file
-    }
+    if (!head) return file
 
     let tail: Uint8Array | null = null
     let tags = await parseTagsOffThread(format, head, null, { skipCover: true })
@@ -419,8 +418,7 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
             const after = await fetchRange(url, probeStart, probeEnd, fetchImpl, signal)
             if (after) {
               const dv = new DataView(after.buffer, after.byteOffset, after.byteLength)
-              const txt = (pos: number, len: number) =>
-                String.fromCharCode(...after.subarray(pos, pos + len))
+              const txt = (pos: number, len: number) => String.fromCharCode(...after.subarray(pos, pos + len))
               // Scan aligned frame headers near the end of the tag.
               for (let pos = 0; pos + 10 <= after.length; ++pos) {
                 const id = txt(pos, 4)
@@ -570,9 +568,10 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
     file.lyrics = tags.lyrics
     file.hasCover = Boolean(tags.hasCover || tags.cover)
   } catch {
-    // Unreachable or unreadable: the fallback record keeps the row.
+    // A transient failure must not permanently cache an empty tag record.
+    return file
   }
-  await cacheSet(fileKey(entry.path, entry.mtime, entry.size), file)
+  if (!signal?.aborted) await cacheSet(fileKey(entry.path, entry.mtime, entry.size), file)
   return file
 }
 
@@ -626,8 +625,7 @@ export async function fetchEmbeddedCover(
  * when the original is not JPEG/PNG (e.g. BMP/GIF/WebP) or exceeds 512px/400KB.
  */
 async function normalizeCoverBlob(blob: Blob): Promise<Blob> {
-  const needsTranscode =
-    (blob.type !== 'image/jpeg' && blob.type !== 'image/png') || blob.size > 400 * 1024
+  const needsTranscode = (blob.type !== 'image/jpeg' && blob.type !== 'image/png') || blob.size > 400 * 1024
   if (!needsTranscode || typeof createImageBitmap !== 'function' || typeof document === 'undefined') return blob
   try {
     const bitmap = await createImageBitmap(blob)
@@ -750,14 +748,15 @@ export async function scanLibrary(
   const fetchImpl: typeof fetch = options.fetchImpl ?? ((input, init) => fetch(input, init))
   const { signal, forceRefresh = false, onProgress, progressIntervalMs = 300, useSharedIndex = true } = options
 
-  const snapshot = forceRefresh ? null : await loadLibrarySnapshot()
-  const status = await fetchLibraryStatus(fetchImpl, signal)
+  const snapshot = forceRefresh && !options.changedAudio ? null : await loadLibrarySnapshot()
+  const status = options.manifest ? null : await fetchLibraryStatus(fetchImpl, signal)
 
   // Fast path: status endpoint confirms our IndexedDB snapshot is up to date (zero manifest walk!).
   if (
     !forceRefresh &&
     snapshot &&
     status &&
+    !status.dirty &&
     status.revision !== '0' &&
     snapshot.deviceId === status.deviceId &&
     snapshot.cardId === status.cardId &&
@@ -778,9 +777,9 @@ export async function scanLibrary(
   const headers: Record<string, string> = {}
   if (!forceRefresh && snapshot?.etag) headers['If-None-Match'] = snapshot.etag
   const manifestUrl = forceRefresh ? '/api/manifest?refresh=1' : '/api/manifest'
-  const response = await fetchImpl(manifestUrl, { cache: 'no-cache', headers, signal })
+  const response = options.manifest ? null : await fetchImpl(manifestUrl, { cache: 'no-cache', headers, signal })
 
-  if (response.status === 304 && snapshot) {
+  if (response?.status === 304 && snapshot) {
     return {
       tracks: snapshot.tracks,
       paths: new Set(snapshot.paths),
@@ -790,21 +789,35 @@ export async function scanLibrary(
       etag: snapshot.etag,
     }
   }
-  if (!response.ok) throw new Error(`Manifest read failed: HTTP ${String(response.status)}`)
+  if (response && !response.ok) throw new Error(`Manifest read failed: HTTP ${String(response.status)}`)
 
-  const manifest = (await response.json()) as Manifest
+  const manifest = options.manifest ?? ((await response?.json()) as Manifest)
   const entries = playableEntries(manifest)
   const paths = new Set(manifest.entries.map((entry) => entry.path))
   const signature = manifestSignature(manifest.entries)
   const deviceId = manifest.deviceId ?? status?.deviceId ?? ''
   const cardId = manifest.cardId ?? status?.cardId ?? ''
   const revision = manifest.revision ?? status?.revision ?? signature
-  const etag = response.headers.get('ETag') ?? status?.etag ?? null
+  const etag = response?.headers.get('ETag') ?? status?.etag ?? null
 
-  // Check snapshot / legacy cache by signature when card/device match.
-  if (!forceRefresh && snapshot && snapshot.signature === signature && snapshot.cardId === cardId) {
+  // Same count and newest mtime do not rule out renames or replacements.
+  const matches = (rows: TrackRecord[]) =>
+    rows.length === entries.length &&
+    rows.every((row, i) => {
+      const entry = entries[i]
+      return entry && row.path === entry.path && row.size === entry.size && row.mtime === entry.mtime
+    })
+  if (
+    !forceRefresh &&
+    snapshot &&
+    snapshot.signature === signature &&
+    snapshot.cardId === cardId &&
+    snapshot.deviceId === deviceId &&
+    matches(snapshot.tracks)
+  ) {
     await saveLibrarySnapshot({
       ...snapshot,
+      paths: [...paths],
       deviceId,
       cardId,
       revision,
@@ -815,7 +828,7 @@ export async function scanLibrary(
   }
   if (!forceRefresh && !snapshot) {
     const legacy = await cacheGet<CachedScan>(LEGACY_SIGNATURE_KEY)
-    if (legacy && legacy.signature === signature) {
+    if (legacy && legacy.signature === signature && matches(legacy.tracks)) {
       await saveLibrarySnapshot({
         schemaVersion: SNAPSHOT_SCHEMA_VERSION,
         deviceId,
@@ -834,7 +847,7 @@ export async function scanLibrary(
   // Optional shared server index: reuse another device's completed scan in one request.
   if (useSharedIndex && !forceRefresh && cardId && revision) {
     const shared = await tryLoadSharedIndex(cardId, revision, fetchImpl, signal)
-    if (shared && shared.length === entries.length) {
+    if (shared && matches(shared)) {
       await saveLibrarySnapshot({
         schemaVersion: SNAPSHOT_SCHEMA_VERSION,
         deviceId,
@@ -851,6 +864,10 @@ export async function scanLibrary(
   }
 
   // Emit instant filename-based tracks so the UI is usable immediately!
+  const previous =
+    options.changedAudio && snapshot?.cardId === cardId && snapshot.deviceId === deviceId
+      ? new Map(snapshot.tracks.map((track) => [track.path, track]))
+      : undefined
   const tracks = stubTracksFromEntries(entries)
   if (onProgress && entries.length > 0) {
     onProgress({ done: 0, total: entries.length, tracks: [...tracks], paths })
@@ -869,9 +886,19 @@ export async function scanLibrary(
       next = index + 1
       const entry = entries[index]
       if (!entry) return
-      const record = await scanFile(entry, fetchImpl, signal)
-      record.id = index + 1
-      tracks[index] = record
+      const prior = previous?.get(entry.path)
+      if (options.changedAudio?.has(entry.path)) {
+        const file = await networkScheduler.schedule(
+          RequestPriority.BackgroundScan,
+          () => parseFile(entry, fetchImpl, signal),
+          signal,
+        )
+        tracks[index] = { ...trackFromScan(entry, file), id: index + 1 }
+      } else if (prior && prior.mtime === entry.mtime && prior.size === entry.size) {
+        tracks[index] = { ...prior, id: index + 1 }
+      } else {
+        tracks[index] = { ...(await scanFile(entry, fetchImpl, signal)), id: index + 1 }
+      }
       done++
       if (onProgress && (done === entries.length || Date.now() - lastEmit >= progressIntervalMs)) {
         lastEmit = Date.now()
@@ -899,7 +926,7 @@ export async function scanLibrary(
   await cacheSet(LEGACY_SIGNATURE_KEY, { signature, tracks })
 
   // Best-effort upload to shared card index when a real card/revision is present.
-  if (useSharedIndex && cardId && revision && entries.length > 0) {
+  if (!signal?.aborted && useSharedIndex && cardId && revision && entries.length > 0) {
     void trySaveSharedIndex(cardId, revision, tracks, fetchImpl)
   }
 

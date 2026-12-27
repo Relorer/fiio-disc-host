@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 
 #include "net_info.h"
 #include "pathutil.h"
@@ -29,11 +30,11 @@
 
 struct dlna_server {
     char root[PATH_MAX];
-    char folders[1024];
     int port;
     int http_fd;
     int ssdp_fd;
-    volatile int stop;
+    _Atomic int stop;
+    int client;
     pthread_mutex_t lock;
     pthread_t http_thread;
     pthread_t ssdp_thread;
@@ -139,18 +140,19 @@ static const char *media_mime(const char *name, const char **upnp_class)
     return NULL;
 }
 
-static void send_all_dlna(int fd, const void *data, size_t len)
+static bool send_all_dlna(int fd, const void *data, size_t len)
 {
     const char *p = (const char *)data;
     while (len > 0) {
         ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
-            break;
+            return false;
         }
         p += n;
         len -= (size_t)n;
     }
+    return true;
 }
 
 static void send_xml_resp(int fd, int status, const char *reason, const char *ctype, const char *body, size_t len)
@@ -207,7 +209,8 @@ static void get_local_ip(char *out, size_t cap)
 }
 
 static void build_didl_browse(struct dlna_server *srv, const char *object_id,
-                              const char *local_ip, dbuf *didl, int *out_count, int *out_total)
+                              const char *local_ip, dbuf *didl, int *out_count, int *out_total,
+                              bool metadata, unsigned long start, unsigned long limit)
 {
     *out_count = 0;
     *out_total = 0;
@@ -215,16 +218,36 @@ static void build_didl_browse(struct dlna_server *srv, const char *object_id,
                  "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
                  "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">");
 
-    char rel[PATH_MAX];
+    char rel[PATH_MAX], selected[256] = "";
     if (!object_id || !*object_id || strcmp(object_id, "0") == 0) {
         rel[0] = '\0';
     } else if (strncmp(object_id, "dir:", 4) == 0) {
-        snprintf(rel, sizeof(rel), "%s", object_id + 4);
+        url_decode_dlna(object_id + 4, rel, sizeof(rel));
+    } else if (metadata && !strncmp(object_id, "file:", 5)) {
+        url_decode_dlna(object_id + 5, rel, sizeof(rel));
     } else {
         db_str(didl, "</DIDL-Lite>");
         return;
     }
 
+    if (metadata) {
+        if (!rel[0]) {
+            db_str(didl, "<container id=\"0\" parentID=\"-1\" restricted=\"1\">"
+                         "<dc:title>FiiO Disc Host</dc:title>"
+                         "<upnp:class>object.container</upnp:class></container></DIDL-Lite>");
+            *out_count = *out_total = 1;
+            return;
+        }
+        char *slash = strrchr(rel, '/');
+        const char *leaf = slash ? slash + 1 : rel;
+        if (strlen(leaf) >= sizeof(selected)) {
+            db_str(didl, "</DIDL-Lite>");
+            return;
+        }
+        strcpy(selected, leaf);
+        if (slash) *slash = 0;
+        else rel[0] = 0;
+    }
     char full_dir[PATH_MAX];
     if (!pathutil_resolve(srv->root, rel[0] ? rel : "/", full_dir, sizeof(full_dir))) {
         db_str(didl, "</DIDL-Lite>");
@@ -237,9 +260,13 @@ static void build_didl_browse(struct dlna_server *srv, const char *object_id,
         return;
     }
 
-    const char *parent_id = rel[0] ? object_id : "0";
+    dbuf parent = {0};
+    db_str(&parent, rel[0] ? "dir:" : "0");
+    if (rel[0]) db_url(&parent, rel);
+    const char *parent_id = parent.data ? parent.data : "0";
     struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
+    while (!srv->stop && (de = readdir(d)) != NULL) {
+        if (metadata && strcmp(selected, de->d_name)) continue;
         if (de->d_name[0] == '.') continue;
         if (strcmp(de->d_name, "System Volume Information") == 0) continue;
         char entry_rel[PATH_MAX + 256];
@@ -249,24 +276,29 @@ static void build_didl_browse(struct dlna_server *srv, const char *object_id,
         char entry_full[PATH_MAX + 256];
         snprintf(entry_full, sizeof(entry_full), "%s/%s", full_dir, de->d_name);
         struct stat st;
-        if (stat(entry_full, &st) != 0) continue;
+        if (lstat(entry_full, &st) != 0) continue;
+        const char *uclass = NULL;
+        const char *mime = S_ISREG(st.st_mode) ? media_mime(de->d_name, &uclass) : NULL;
+        if (!S_ISDIR(st.st_mode) && !mime) continue;
+        unsigned long index = (unsigned long)(*out_total)++;
+        if (!metadata && (index < start || (limit && index - start >= limit))) continue;
 
         if (S_ISDIR(st.st_mode)) {
             db_str(didl, "<container id=\"dir:");
-            db_xml(didl, entry_rel);
-            db_printf(didl, "\" parentID=\"%s\" restricted=\"1\">", parent_id);
+            db_url(didl, entry_rel);
+            db_str(didl, "\" parentID=\"");
+            db_xml(didl, parent_id);
+            db_str(didl, "\" restricted=\"1\">");
             db_str(didl, "<dc:title>");
             db_xml(didl, de->d_name);
             db_str(didl, "</dc:title><upnp:class>object.container.storageFolder</upnp:class></container>");
             (*out_count)++;
-            (*out_total)++;
         } else if (S_ISREG(st.st_mode)) {
-            const char *uclass = NULL;
-            const char *mime = media_mime(de->d_name, &uclass);
-            if (!mime) continue;
             db_str(didl, "<item id=\"file:");
-            db_xml(didl, entry_rel);
-            db_printf(didl, "\" parentID=\"%s\" restricted=\"1\">", parent_id);
+            db_url(didl, entry_rel);
+            db_str(didl, "\" parentID=\"");
+            db_xml(didl, parent_id);
+            db_str(didl, "\" restricted=\"1\">");
             db_str(didl, "<dc:title>");
             db_xml(didl, de->d_name);
             db_printf(didl, "</dc:title><upnp:class>%s</upnp:class>", uclass);
@@ -275,9 +307,9 @@ static void build_didl_browse(struct dlna_server *srv, const char *object_id,
             db_url(didl, entry_rel);
             db_str(didl, "</res></item>");
             (*out_count)++;
-            (*out_total)++;
         }
     }
+    free(parent.data);
     closedir(d);
     db_str(didl, "</DIDL-Lite>");
 }
@@ -285,9 +317,18 @@ static void build_didl_browse(struct dlna_server *srv, const char *object_id,
 static void handle_dlna_client(struct dlna_server *srv, int fd)
 {
     char req[8192];
-    ssize_t got = recv(fd, req, sizeof(req) - 1, 0);
-    if (got <= 0) return;
-    req[got] = '\0';
+    size_t got = 0;
+    for (;;) {
+        ssize_t n = recv(fd, req + got, sizeof(req) - 1 - got, 0);
+        if (n <= 0) return;
+        got += (size_t)n;
+        req[got] = '\0';
+        char *end = strstr(req, "\r\n\r\n");
+        if (!end) continue;
+        const char *cl = strcasestr(req, "\r\nContent-Length:");
+        if (!cl || cl >= end || strtoul(cl + 17, NULL, 10) <= got - (size_t)(end + 4 - req))
+            break;
+    }
 
     char method[16] = {0}, target[1024] = {0};
     if (sscanf(req, "%15s %1023s", method, target) != 2) return;
@@ -356,11 +397,18 @@ static void handle_dlna_client(struct dlna_server *srv, int fd)
 
     if (strcmp(target, "/dlna/control/cds") == 0 && strcmp(method, "POST") == 0) {
         const char *body = strstr(req, "\r\n\r\n");
-        char obj_id[512] = "0";
-        if (body) extract_xml_tag(body + 4, "ObjectID", obj_id, sizeof(obj_id));
+        char obj_id[4096] = "0", flag[32] = "", start[24] = "", limit[24] = "";
+        if (body) {
+            extract_xml_tag(body + 4, "ObjectID", obj_id, sizeof(obj_id));
+            extract_xml_tag(body + 4, "BrowseFlag", flag, sizeof(flag));
+            extract_xml_tag(body + 4, "StartingIndex", start, sizeof(start));
+            extract_xml_tag(body + 4, "RequestedCount", limit, sizeof(limit));
+        }
         dbuf didl = {0}, soap = {0};
         int cnt = 0, total = 0;
-        build_didl_browse(srv, obj_id, ip, &didl, &cnt, &total);
+        build_didl_browse(srv, obj_id, ip, &didl, &cnt, &total,
+                          !strcmp(flag, "BrowseMetadata"), strtoul(start, NULL, 10),
+                          strtoul(limit, NULL, 10));
         db_str(&soap,
                "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
                "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
@@ -395,7 +443,9 @@ static void handle_dlna_client(struct dlna_server *srv, int fd)
         (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0)) {
         char decoded[PATH_MAX], full[PATH_MAX];
         url_decode_dlna(target + 12, decoded, sizeof(decoded));
-        if (!pathutil_resolve(srv->root, decoded, full, sizeof(full))) {
+        const char *media_class;
+        if (!media_mime(decoded, &media_class) || decoded[0] == '.' || strstr(decoded, "/.") ||
+            !pathutil_resolve(srv->root, decoded, full, sizeof(full))) {
             send_xml_resp(fd, 403, "Forbidden", "text/plain", "Forbidden", 9);
             return;
         }
@@ -415,7 +465,7 @@ static void handle_dlna_client(struct dlna_server *srv, int fd)
         bool partial = false;
         const char *rh = strcasestr(req, "\r\nRange: bytes=");
         if (rh) {
-            rh += 15;
+            rh += strlen("\r\nRange: bytes=");
             long long r0 = 0, r1 = -1;
             if (sscanf(rh, "%lld-%lld", &r0, &r1) >= 1 && r0 >= 0 && r0 < total) {
                 start = r0;
@@ -456,7 +506,7 @@ static void handle_dlna_client(struct dlna_server *srv, int fd)
                 size_t want = rem > (long long)sizeof(buf) ? sizeof(buf) : (size_t)rem;
                 ssize_t n = read(f, buf, want);
                 if (n <= 0) break;
-                send_all_dlna(fd, buf, (size_t)n);
+                if (!send_all_dlna(fd, buf, (size_t)n)) break;
                 transfer_stats_add_download((uint64_t)n);
                 rem -= n;
             }
@@ -476,7 +526,16 @@ static void *dlna_http_loop(void *arg)
         if (poll(&pfd, 1, 500) <= 0) continue;
         int cfd = accept(srv->http_fd, NULL, NULL);
         if (cfd < 0) continue;
-        handle_dlna_client(srv, cfd);
+        struct timeval timeout = { .tv_sec = 5 };
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        pthread_mutex_lock(&srv->lock);
+        srv->client = cfd;
+        pthread_mutex_unlock(&srv->lock);
+        if (!srv->stop) handle_dlna_client(srv, cfd);
+        pthread_mutex_lock(&srv->lock);
+        srv->client = -1;
+        pthread_mutex_unlock(&srv->lock);
         close(cfd);
     }
     return NULL;
@@ -492,38 +551,61 @@ static void *dlna_ssdp_loop(void *arg)
     mcast.sin_port = htons(DLNA_SSDP_PORT);
     inet_pton(AF_INET, DLNA_SSDP_ADDR, &mcast.sin_addr);
 
-    while (!srv->stop) {
-        struct pollfd pfd = {.fd = srv->ssdp_fd, .events = POLLIN};
-        if (poll(&pfd, 1, 1000) <= 0) continue;
-        struct sockaddr_in from;
-        socklen_t flen = sizeof(from);
-        ssize_t n = recvfrom(srv->ssdp_fd, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &flen);
-        if (n <= 0) continue;
-        buf[n] = '\0';
-        if (strncmp(buf, "M-SEARCH", 8) != 0) continue;
+    static const char *targets[] = {
+        "upnp:rootdevice", DLNA_UUID, "urn:schemas-upnp-org:device:MediaServer:1",
+        "urn:schemas-upnp-org:service:ContentDirectory:1",
+        "urn:schemas-upnp-org:service:ConnectionManager:1"
+    };
+    time_t next_announce = 0;
+    for (;;) {
+        bool goodbye = srv->stop;
+        bool announce = goodbye || time(NULL) >= next_announce;
+        struct sockaddr_in dest = mcast;
+        const char *search = "ssdp:all";
+        if (!announce) {
+            struct pollfd pfd = {.fd = srv->ssdp_fd, .events = POLLIN};
+            if (poll(&pfd, 1, 500) <= 0) continue;
+            socklen_t len = sizeof(dest);
+            ssize_t n = recvfrom(srv->ssdp_fd, buf, sizeof(buf)-1, 0, (struct sockaddr *)&dest, &len);
+            if (n <= 0) continue;
+            buf[n] = 0;
+            if (strncmp(buf, "M-SEARCH", 8)) continue;
+            search = strcasestr(buf, "\r\nST:");
+            if (!search) continue;
+            search += 5;
+            while (*search == ' ' || *search == '\t') search++;
+            buf[(search - buf) + strcspn(search, "\r\n")] = 0;
+        } else {
+            next_announce = time(NULL) + 60;
+        }
         get_local_ip(ip, sizeof(ip));
-        char resp[512];
-        int rlen = snprintf(resp, sizeof(resp),
-                            "HTTP/1.1 200 OK\r\n"
-                            "CACHE-CONTROL: max-age=1800\r\n"
-                            "EXT:\r\n"
-                            "LOCATION: http://%s:%d/dlna/desc.xml\r\n"
-                            "SERVER: Linux/4.4 UPnP/1.0 DiscHost/1.0\r\n"
-                            "ST: urn:schemas-upnp-org:device:MediaServer:1\r\n"
-                            "USN: %s::urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n",
-                            ip, srv->port, DLNA_UUID);
-        if (rlen > 0) (void)sendto(srv->ssdp_fd, resp, (size_t)rlen, 0, (struct sockaddr *)&from, flen);
+        for (size_t i = 0; i < sizeof(targets)/sizeof(targets[0]); ++i) {
+            const char *target = targets[i];
+            if (strcasecmp(search, "ssdp:all") && strcasecmp(search, target)) continue;
+            char response[768];
+            int len = snprintf(response, sizeof(response),
+                "%s%sCACHE-CONTROL: max-age=120\r\n"
+                "LOCATION: http://%s:%d/dlna/desc.xml\r\n"
+                "SERVER: Linux/4.4 UPnP/1.0 DiscHost/1.0\r\n"
+                "%s: %s\r\nUSN: " DLNA_UUID "%s%s\r\n\r\n",
+                announce ? "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n" : "HTTP/1.1 200 OK\r\nEXT:\r\n",
+                !announce ? "" : goodbye ? "NTS: ssdp:byebye\r\n" : "NTS: ssdp:alive\r\n",
+                ip, srv->port, announce ? "NT" : "ST", target,
+                i == 1 ? "" : "::", i == 1 ? "" : target);
+            if (len > 0 && (size_t)len < sizeof(response))
+                (void)sendto(srv->ssdp_fd, response, (size_t)len, 0, (struct sockaddr *)&dest, sizeof(dest));
+        }
+        if (goodbye) break;
     }
     return NULL;
 }
 
-dlna_server *dlna_server_start(const char *root, int http_port, const char *folders_csv, char *error, size_t error_size)
+dlna_server *dlna_server_start(const char *root, int http_port, char *error, size_t error_size)
 {
     if (error && error_size) error[0] = '\0';
     struct dlna_server *srv = calloc(1, sizeof(*srv));
     if (!srv) return NULL;
     snprintf(srv->root, sizeof(srv->root), "%s", root);
-    snprintf(srv->folders, sizeof(srv->folders), "%s", folders_csv ? folders_csv : "/");
     srv->port = http_port > 0 ? http_port : 8200;
     pthread_mutex_init(&srv->lock, NULL);
 
@@ -560,31 +642,41 @@ dlna_server *dlna_server_start(const char *root, int http_port, const char *fold
             memset(&mreq, 0, sizeof(mreq));
             inet_pton(AF_INET, DLNA_SSDP_ADDR, &mreq.imr_multiaddr);
             mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-            setsockopt(srv->ssdp_fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+            if (setsockopt(srv->ssdp_fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq))) {
+                close(srv->ssdp_fd);
+                srv->ssdp_fd = -1;
+            }
         } else {
             close(srv->ssdp_fd);
             srv->ssdp_fd = -1;
         }
     }
 
-    pthread_create(&srv->http_thread, NULL, dlna_http_loop, srv);
-    if (srv->ssdp_fd >= 0)
-        pthread_create(&srv->ssdp_thread, NULL, dlna_ssdp_loop, srv);
+    srv->client = -1;
+    if (srv->ssdp_fd < 0 || pthread_create(&srv->http_thread, NULL, dlna_http_loop, srv)) {
+        if (error && error_size) snprintf(error, error_size, "DLNA discovery unavailable");
+        if (srv->ssdp_fd >= 0) close(srv->ssdp_fd);
+        close(srv->http_fd);
+        pthread_mutex_destroy(&srv->lock);
+        free(srv);
+        return NULL;
+    }
+    if (pthread_create(&srv->ssdp_thread, NULL, dlna_ssdp_loop, srv)) {
+        close(srv->ssdp_fd);
+        srv->ssdp_fd = -1;
+        dlna_server_stop(srv);
+        return NULL;
+    }
     return srv;
-}
-
-void dlna_server_set_folders(dlna_server *srv, const char *folders_csv)
-{
-    if (!srv) return;
-    pthread_mutex_lock(&srv->lock);
-    snprintf(srv->folders, sizeof(srv->folders), "%s", folders_csv ? folders_csv : "/");
-    pthread_mutex_unlock(&srv->lock);
 }
 
 void dlna_server_stop(dlna_server *srv)
 {
     if (!srv) return;
+    pthread_mutex_lock(&srv->lock);
     srv->stop = 1;
+    if (srv->client >= 0) shutdown(srv->client, SHUT_RDWR);
+    pthread_mutex_unlock(&srv->lock);
     pthread_join(srv->http_thread, NULL);
     if (srv->ssdp_fd >= 0) {
         pthread_join(srv->ssdp_thread, NULL);

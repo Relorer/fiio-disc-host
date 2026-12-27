@@ -71,14 +71,8 @@ async function copyStreamUrl(item: VideoEntry): Promise<void> {
   try {
     await navigator.clipboard.writeText(url)
   } catch {
-    const ta = document.createElement('textarea')
-    ta.value = url
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    ta.remove()
+    window.prompt('Copy URL', url)
+    return
   }
   copiedUrl.value = true
   window.setTimeout(() => {
@@ -240,7 +234,7 @@ async function refresh(force = false): Promise<void> {
   }
   loading.value = true
   try {
-    const items = await loadVideosFromFolders(props.folders, mustFetch)
+    const items = await loadVideosFromFolders(props.folders, force)
     listCache.set(key, items)
     videos.value = items
     hydrateThumbs(items)
@@ -336,7 +330,7 @@ watch(active, (item) => void attachMkvAudio(item))
 watch(cacheKey, () => void refresh(false))
 watch(manifestRevision, () => {
   listCache.clear()
-  void refresh(true)
+  void refresh(false)
 })
 </script>
 
@@ -361,7 +355,6 @@ watch(manifestRevision, () => {
         :target-folder="importFolder"
         accept="video/*,.mkv,.avi,.mov,.webm,.mp4,.m4v"
         :label="`Import ${title.toLowerCase()}`"
-        @done="refresh(true)"
       />
     </div>
   </ViewHeading>

@@ -19,6 +19,7 @@ import {
   fileKey,
   lyricsSidecarPath,
   scanLibrary,
+  type Manifest,
   type ScannedFile,
 } from './scan'
 
@@ -35,6 +36,7 @@ const library = new CardLibrary()
 /** Every manifest path: sidecar covers and lyrics exist only when listed. */
 let cardPaths = new Set<string>()
 let scanPromise: Promise<void> | null = null
+const pendingAudio = new Set<string>()
 let hydrated = false
 let scanning = false
 let lastScanCompletedAt = 0
@@ -98,7 +100,7 @@ async function hydrateFromSnapshot(): Promise<boolean> {
   hydrated = true
   try {
     const snap = await loadLibrarySnapshot()
-    if (snap && snap.tracks.length > 0) {
+    if (!library.isReady && snap && snap.tracks.length > 0) {
       library.setTracks(snap.tracks)
       cardPaths = new Set(snap.paths)
       updateScanState({
@@ -121,24 +123,30 @@ async function hydrateFromSnapshot(): Promise<boolean> {
  * Ensure a scan has been started. If a cached snapshot is available, it is
  * loaded immediately while revalidation runs in the background.
  */
-export function ensureScan(forceRefresh = false): Promise<void> {
+export function ensureScan(forceRefresh = false, manifest?: Manifest, changedAudio?: ReadonlySet<string>): Promise<void> {
   if (!scanPromise || forceRefresh) {
     if (forceRefresh && scanController) scanController.abort()
+    if (changedAudio) for (const path of changedAudio) pendingAudio.add(path)
+    const changes = pendingAudio.size ? new Set(pendingAudio) : undefined
     const controller = new AbortController()
     scanController = controller
     scanning = true
     updateScanState({ phase: 'scanning' })
     scanPromise = (async () => {
       if (!forceRefresh) await hydrateFromSnapshot()
+      if (scanController !== controller) return
       try {
         const scanned = await scanLibrary({
           signal: controller.signal,
           forceRefresh,
+          manifest,
+          changedAudio: changes,
           onProgress: (progress) => {
-            library.setTracks(progress.tracks)
+            if (controller.signal.aborted || progress.done === progress.total) return
+            if (!library.isReady || !changes) library.setTracks(progress.tracks)
             cardPaths = progress.paths
             updateScanState({
-              phase: progress.done >= progress.total ? 'ready' : 'scanning',
+              phase: 'scanning',
               done: progress.done,
               total: progress.total,
             })
@@ -147,6 +155,7 @@ export function ensureScan(forceRefresh = false): Promise<void> {
         if (!controller.signal.aborted) {
           library.setTracks(scanned.tracks)
           cardPaths = scanned.paths
+          pendingAudio.clear()
           lastScanCompletedAt = Date.now()
           updateScanState({
             phase: 'ready',

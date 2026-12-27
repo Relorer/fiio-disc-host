@@ -87,7 +87,9 @@ static void read_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 /* mDNS callbacks: the current address/interface and the live HTTP port. */
 static bool mdns_get_address(char *ip, size_t ip_size, char *iface, size_t iface_size)
 {
-    return net_info_ipv4(ip, ip_size, iface, iface_size);
+    servers_status s;
+    servers_get_status(&s);
+    return s.http_running && net_info_ipv4(ip, ip_size, iface, iface_size);
 }
 
 static int mdns_get_http_port(void)
@@ -128,9 +130,6 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
     updates_backend_boot();
     servers_configure(link_settings_enabled(LINK_HTTP));
     servers_start(root, http_port);
-#ifdef DISC_USB
-    secure_usb_enable(link_settings_enabled(LINK_USB) && link_settings_enabled(LINK_HTTP));
-#endif
     /* Announce the HTTP service on the LAN (Bonjour/mDNS). The responder
      * always registers its callbacks so the settings drawer can switch it
      * back on; when the user keeps it off it is stopped again right away. */
@@ -182,6 +181,10 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
 
         key_input_poll();
         radio_ui_poll();
+#ifdef DISC_USB
+        /* Cable removal must restore networking even while the panel sleeps. */
+        bool watch_usb = ui_poll_usb_wifi(now);
+#endif
 
         bool off = screen_control_is_off();
         if (!off && power_manager_idle_ms() >= 60000U) {
@@ -191,7 +194,6 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
         }
         if (was_screen_off && !off) {
             /* Just woke up: refresh all visible widgets once immediately. */
-            lv_tick_inc(elapsed);
             power_manager_notify_input();
             status_bar_force_update();
             ui_on_wake();
@@ -215,6 +217,9 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
                 delay = 5;
         }
 
+#ifdef DISC_USB
+        if (watch_usb && delay > 500) delay = 500;
+#endif
         /* Never sleep past an active Wi-Fi helper timeout. */
         uint32_t radio_timeout = radio_ui_next_timeout_ms();
         if (radio_timeout < delay)
@@ -257,9 +262,6 @@ cleanup:
     key_input_close();
     ui_destroy();
     mdns_stop();
-#ifdef DISC_USB
-    secure_usb_enable(false);
-#endif
     servers_stop();
     evdev_close();
     fbdev_exit();

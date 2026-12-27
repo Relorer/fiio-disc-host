@@ -44,7 +44,7 @@ function openSinglePicker(field: SingleField, title: string, initial: string): v
     else if (field === 'podcastImportFolder') podcastImportFolder.value = path
     else if (field === 'movieImportFolder') movieImportFolder.value = path
     else if (field === 'seriesImportFolder') seriesImportFolder.value = path
-    else if (field === 'photoImportFolder') photoImportFolder.value = path
+    else photoImportFolder.value = path
   }
   pickerOpen.value = true
 }

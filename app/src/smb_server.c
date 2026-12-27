@@ -567,8 +567,11 @@ static uint64_t filetime_of(const struct stat *st, int which)
 
 struct smb_server {
     int listen_fd;
-    volatile bool stopping;
+    _Atomic bool stopping;
     pthread_t accept_thread;
+    pthread_mutex_t lock;
+    pthread_cond_t empty;
+    struct smb_conn *clients;
     char root[PATH_MAX];
 };
 
@@ -583,7 +586,9 @@ typedef struct {
     bool delete_on_close;
 } smb_handle;
 
-typedef struct {
+typedef struct smb_conn {
+    smb_server *server;
+    struct smb_conn *next;
     int fd;
     char root[PATH_MAX];
     uint64_t message_id;
@@ -976,7 +981,7 @@ static void build_negotiate(out_buf *ob, uint64_t message_id)
     unsigned char *p = ob->buf + 64;
     memset(p, 0, 64);
     wr16(p + 0, 65);  /* structure size */
-    wr16(p + 2, 0);   /* security mode: signing not required */
+    wr16(p + 2, 1);   /* SMB2_NEGOTIATE_SIGNING_ENABLED */
     wr16(p + 4, 0x0202); /* dialect: SMB 2.0.2 */
     wr16(p + 6, 0);   /* negotiate context count */
     memcpy(p + 8, server_guid, 16);
@@ -986,7 +991,16 @@ static void build_negotiate(out_buf *ob, uint64_t message_id)
     wr32(p + 36, 1048576); /* max write */
     wr64(p + 40, 0);   /* system time */
     wr64(p + 48, 0);   /* server start time */
-    ob->len = 64 + 64;
+    /* SPNEGO NegTokenInit advertising NTLMSSP. */
+    static const unsigned char mechanisms[] = {
+        0x60, 0x1c, 0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02,
+        0xa0, 0x12, 0x30, 0x10, 0xa0, 0x0e, 0x30, 0x0c, 0x06, 0x0a,
+        0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a
+    };
+    wr16(p + 56, 128);
+    wr16(p + 58, sizeof(mechanisms));
+    ob->len = 128;
+    ob_append(ob, mechanisms, sizeof(mechanisms));
 }
 
 /* Looks a handle up by its volatile file id; returns NULL when invalid. */
@@ -1774,7 +1788,7 @@ static uint32_t handle_ioctl(smb_conn *conn, const unsigned char *msg, size_t ms
     unsigned char *q = ob->buf + 112;
     wr32(q + 0, 0);    /* Capabilities */
     memcpy(q + 4, server_guid, 16);
-    wr16(q + 20, 0);   /* SecurityMode */
+    wr16(q + 20, 1);   /* SecurityMode */
     wr16(q + 22, 0x0202); /* Dialect */
     ob->len = 64 + 48 + 24;
     return NT_OK;
@@ -1802,19 +1816,31 @@ static void smb_dbg(const char *fmt, ...)
 static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_len,
                            out_buf *ob)
 {
-    if (msg_len < 64)
+    /* Multi-protocol clients can start with an SMB1 envelope listing SMB2. */
+    if (msg_len >= 35 && !memcmp(msg, "\xffSMB\x72", 5)) {
+        if (memmem(msg + 35, msg_len - 35, "SMB 2.002", 9) ||
+            memmem(msg + 35, msg_len - 35, "SMB 2.???", 9))
+            build_negotiate(ob, 0);
+        return;
+    }
+    if (msg_len < 64 || memcmp(msg, "\xfeSMB", 4))
         return;
     uint16_t command = rd16(msg + 12);
     conn->message_id = rd64(msg + 24);
-    conn->session_id = rd64(msg + 40);
+    uint32_t status = NT_OK;
+    if (command != CMD_NEGOTIATE && command != CMD_SESSION_SETUP && command != CMD_ECHO &&
+        (!conn->session_ok || conn->session_id != rd64(msg + 40))) {
+        status = NT_ACCESS_DENIED;
+        goto error_response;
+    }
     smb_dbg("recv cmd=0x%04x msg_len=%zu session_id=0x%llx tree_id=0x%x",
             command, msg_len, (unsigned long long)conn->session_id, rd32(msg + 36));
-    uint32_t status = NT_OK;
     switch (command) {
     case CMD_NEGOTIATE:
         build_negotiate(ob, conn->message_id);
         return;
     case CMD_SESSION_SETUP: {
+        conn->session_ok = false;
         if (msg_len < 88) {
             status = NT_INVALID_PARAMETER;
             break;
@@ -1853,7 +1879,8 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
              * multi-step, so the intermediate reply carries
              * STATUS_MORE_PROCESSING_REQUIRED (what Samba's smbd returns and
              * smbclient waits for before sending the AUTHENTICATE token). */
-            ob_header(ob, CMD_SESSION_SETUP, NT_MORE_PROCESSING, conn->message_id, 0, 0);
+            conn->session_id = 0x1234abcd;
+            ob_header(ob, CMD_SESSION_SETUP, NT_MORE_PROCESSING, conn->message_id, conn->session_id, 0);
             ob_reserve(ob, 8 + 128);
             if (!ob->oom) {
                 unsigned char *p = ob->buf + 64;
@@ -2057,6 +2084,7 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
     case CMD_FLUSH:
     case CMD_LOGOFF:
     case CMD_TREE_DISCONNECT:
+        if (command == CMD_LOGOFF) conn->session_ok = false;
         ob_header(ob, command, NT_OK, conn->message_id, conn->session_id, conn->tree_id);
         ob_reserve(ob, 4);
         if (!ob->oom) {
@@ -2078,6 +2106,7 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
         }
         return;
     }
+error_response:
     /* Generic error response for the cases that fell through. */
     ob_header(ob, command, status, conn->message_id, conn->session_id, conn->tree_id);
     ob_reserve(ob, 9);
@@ -2100,6 +2129,21 @@ static void sign_response(smb_conn *conn, out_buf *ob)
     memcpy(ob->buf + 48, digest, 16);
 }
 
+static void release_client(smb_conn *conn)
+{
+    smb_server *srv = conn->server;
+    pthread_mutex_lock(&srv->lock);
+    smb_conn **link = &srv->clients;
+    while (*link != conn)
+        link = &(*link)->next;
+    *link = conn->next;
+    close(conn->fd);
+    if (!srv->clients)
+        pthread_cond_signal(&srv->empty);
+    pthread_mutex_unlock(&srv->lock);
+    free(conn);
+}
+
 static void *connection_thread(void *arg)
 {
     smb_conn *conn = (smb_conn *)arg;
@@ -2108,7 +2152,7 @@ static void *connection_thread(void *arg)
     if (!hdr || !msg) {
         free(hdr);
         free(msg);
-        free(conn);
+        release_client(conn);
         return NULL;
     }
     out_buf ob;
@@ -2126,7 +2170,7 @@ static void *connection_thread(void *arg)
         bool request_signed = len >= 64 && (rd32(msg + 16) & 0x00000008u);
         ob.len = 0;
         handle_message(conn, msg, len, &ob);
-        if (ob.oom)
+        if (ob.oom || !ob.len)
             break;
         if (request_signed && conn->has_session_key)
             sign_response(conn, &ob);
@@ -2146,8 +2190,7 @@ static void *connection_thread(void *arg)
     free(hdr);
     free(msg);
     ob_free(&ob);
-    close(conn->fd);
-    free(conn);
+    release_client(conn);
     return NULL;
 }
 
@@ -2180,11 +2223,15 @@ static void *accept_thread(void *arg)
             continue;
         }
         conn->fd = fd;
+        conn->server = srv;
+        pthread_mutex_lock(&srv->lock);
+        conn->next = srv->clients;
+        srv->clients = conn;
+        pthread_mutex_unlock(&srv->lock);
         snprintf(conn->root, sizeof(conn->root), "%s", srv->root);
         pthread_t tid;
         if (pthread_create(&tid, NULL, connection_thread, conn) != 0) {
-            close(fd);
-            free(conn);
+            release_client(conn);
             continue;
         }
         pthread_detach(tid);
@@ -2216,7 +2263,11 @@ smb_server *smb_server_start(const char *root, int port)
         free(srv);
         return NULL;
     }
+    pthread_mutex_init(&srv->lock, NULL);
+    pthread_cond_init(&srv->empty, NULL);
     if (pthread_create(&srv->accept_thread, NULL, accept_thread, srv) != 0) {
+        pthread_mutex_destroy(&srv->lock);
+        pthread_cond_destroy(&srv->empty);
         shutdown(srv->listen_fd, SHUT_RDWR);
         close(srv->listen_fd);
         free(srv);
@@ -2230,12 +2281,17 @@ void smb_server_stop(smb_server *srv)
     if (!srv)
         return;
     srv->stopping = true;
-    /* Wakes poll() in the accept loop; join before closing the socket so
-     * the accept thread never touches freed memory. Connection threads
-     * finish on their own (their reads fail once the peer closes) and now
-     * own their copy of the share root. */
+    /* Stop accepting before shutting down and draining every client. */
     shutdown(srv->listen_fd, SHUT_RDWR);
     pthread_join(srv->accept_thread, NULL);
     close(srv->listen_fd);
+    pthread_mutex_lock(&srv->lock);
+    for (smb_conn *c = srv->clients; c; c = c->next)
+        shutdown(c->fd, SHUT_RDWR);
+    while (srv->clients)
+        pthread_cond_wait(&srv->empty, &srv->lock);
+    pthread_mutex_unlock(&srv->lock);
+    pthread_mutex_destroy(&srv->lock);
+    pthread_cond_destroy(&srv->empty);
     free(srv);
 }

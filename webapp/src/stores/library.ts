@@ -23,8 +23,8 @@ import { http } from './connection'
 import { albumCoverState, enrichment, wantDurations } from './enrichment'
 import { hostState, isPodcastTrack } from './hostState'
 
-/** Same bound as the reference Library synchronization. */
-export const MAX_TRACKS = 10_000
+/** Match the host manifest limit so the last files in path order are visible. */
+export const MAX_TRACKS = 20_000
 const PAGE = 500
 const SNAPSHOT = 'collection:v1'
 
@@ -184,8 +184,30 @@ function apply(snapshot: Omit<Snapshot, 'signature'>, source: 'player' | 'saved'
  * Tracks, favorites and playlists. Uses the cached snapshot when the library
  * signature is unchanged unless `force` (the refresh button, a finished scan).
  */
-export async function loadCollection(force = false): Promise<void> {
-  if (state.status === 'loading') return
+let collectionLoad: Promise<void> | null = null
+let refreshRequested = 0
+
+export function loadCollection(force = false): Promise<void> {
+  if (collectionLoad) {
+    if (force) refreshRequested++
+    return collectionLoad
+  }
+  collectionLoad = (async () => {
+    try {
+      let startedAtRevision
+      do {
+        startedAtRevision = refreshRequested
+        await readCollection(force)
+        force = true
+      } while (startedAtRevision !== refreshRequested)
+    } finally {
+      collectionLoad = null
+    }
+  })()
+  return collectionLoad
+}
+
+async function readCollection(force: boolean): Promise<void> {
   state.status = state.tracks.length ? state.status : 'loading'
   if (force) await loadLibraryFacts()
   const signature = state.summary ? librarySignature(state.summary) : null

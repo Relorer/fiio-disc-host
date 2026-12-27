@@ -79,20 +79,36 @@ const embeddings = shallowRef<Map<string, StoredClapEntry>>(new Map())
 const failedPaths = shallowRef<Set<string>>(new Set())
 const hydrated = ref(false)
 
-export const clapState = reactive({
-  status: 'idle' as ClapStatus,
-  backend: null as ClapBackend | null,
-  dtype: 'q8' as ClapDtype,
+interface ClapState {
+  status: ClapStatus
+  backend: ClapBackend | null
+  dtype: ClapDtype
+  modelId: string
+  pacingMs: number
+  windowsPerTrack: 1 | 3
+  modelProgress: number
+  modelStatusText: string
+  currentPath: string
+  currentTitle: string
+  lastError: string
+  sessionProcessed: number
+  avgSecondsPerTrack: number
+}
+
+export const clapState = reactive<ClapState>({
+  status: 'idle',
+  backend: null,
+  dtype: 'q8',
   modelId: CLAP_MODEL_ID,
   /** Delay between tracks so the FiiO Disc Wi-Fi & UI stay responsive. */
   pacingMs: 800,
   /** Number of 10s windows per track (1 = fast middle, 3 = start/middle/end like musik). */
-  windowsPerTrack: 3 as 1 | 3,
+  windowsPerTrack: 3,
   modelProgress: 0,
   modelStatusText: '',
-  currentPath: '' as string,
-  currentTitle: '' as string,
-  lastError: '' as string,
+  currentPath: '',
+  currentTitle: '',
+  lastError: '',
   sessionProcessed: 0,
   avgSecondsPerTrack: 0,
 })
@@ -101,6 +117,7 @@ let processorRef: ClapProcessor | null = null
 let modelRef: ClapAudioModel | null = null
 let loadedKey = ''
 let stopRequested = false
+const paused = () => stopRequested
 let loopRunning = false
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let totalElapsedMs = 0
@@ -140,15 +157,17 @@ export const clapStats = computed(() => {
   }
 })
 
-export const isClapBusy = computed(
-  () => clapState.status === 'loading-model' || clapState.status === 'indexing',
-)
+export const isClapBusy = computed(() => clapState.status === 'loading-model' || clapState.status === 'indexing')
 
 /** Load cached embeddings from IndexedDB once. Safe to call multiple times. */
 export async function hydrateClapIndex(): Promise<void> {
   if (hydrated.value) return
   hydrated.value = true
-  const raw = await cacheGet<StoredClapBlob>(IDB_KEY)
+  const raw = await cacheGet<{
+    version: number
+    entries?: Record<string, Partial<StoredClapEntry> | null>
+    failed?: string[]
+  }>(IDB_KEY)
   if (!raw || typeof raw !== 'object' || raw.version !== 1) return
   const next = new Map<string, StoredClapEntry>()
   for (const [path, entry] of Object.entries(raw.entries ?? {})) {
@@ -162,7 +181,7 @@ export async function hydrateClapIndex(): Promise<void> {
   failedPaths.value = new Set(Array.isArray(raw.failed) ? raw.failed : [])
 }
 
-function schedulePersist(immediate = false): void {
+function schedulePersist(immediate = false): Promise<void> | void {
   if (persistTimer) {
     clearTimeout(persistTimer)
     persistTimer = null
@@ -185,7 +204,7 @@ function schedulePersist(immediate = false): void {
     await cacheSet(IDB_KEY, payload)
   }
   if (immediate) {
-    void write()
+    return write()
   } else {
     persistTimer = setTimeout(() => {
       persistTimer = null
@@ -207,7 +226,7 @@ export function hasClapEmbedding(path: string | null | undefined): boolean {
 /** Check if the browser supports WebGPU adapter acquisition. */
 async function detectBackend(): Promise<ClapBackend> {
   try {
-    const nav = navigator as Navigator & { gpu?: { requestAdapter: () => Promise<unknown> } }
+    const nav = navigator as unknown as { gpu?: { requestAdapter: () => Promise<unknown> } }
     if (nav.gpu) {
       const adapter = await nav.gpu.requestAdapter()
       if (adapter) return 'webgpu'
@@ -236,7 +255,13 @@ async function ensureModelLoaded(): Promise<void> {
   }
 
   const progressMap = new Map<string, { loaded: number; total: number }>()
-  const progress_callback = (info: { status?: string; file?: string; loaded?: number; total?: number; progress?: number }) => {
+  const progress_callback = (info: {
+    status?: string
+    file?: string
+    loaded?: number
+    total?: number
+    progress?: number
+  }) => {
     if (info.status === 'progress' && info.file && typeof info.total === 'number' && info.total > 0) {
       progressMap.set(info.file, { loaded: info.loaded ?? 0, total: info.total })
       let loadedSum = 0
@@ -279,7 +304,9 @@ async function decodeTrackWindows(path: string, maxWindows: 1 | 3): Promise<Floa
   if (!response.ok) throw new Error(`HTTP ${response.status} reading ${path}`)
   const buffer = await response.arrayBuffer()
 
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+  const audio = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }
+  const AudioCtx = audio.AudioContext ?? audio.webkitAudioContext
+  if (!AudioCtx) throw new Error('Web Audio unavailable')
   const ctx = new AudioCtx()
   let decoded: AudioBuffer
   try {
@@ -292,7 +319,8 @@ async function decodeTrackWindows(path: string, maxWindows: 1 | 3): Promise<Floa
   let windows = planClapWindows(durationSec)
   if (!windows.length) throw new Error('Track has zero duration')
   if (maxWindows === 1 && windows.length > 1) {
-    windows = [windows[Math.floor(windows.length / 2)]!]
+    const mid = Math.floor(windows.length / 2)
+    windows = windows.slice(mid, mid + 1)
   }
 
   const channels = decoded.numberOfChannels
@@ -303,15 +331,11 @@ async function decodeTrackWindows(path: string, maxWindows: 1 | 3): Promise<Floa
   const chunks: Float32Array[] = []
   for (const win of windows) {
     const startSample = Math.max(0, Math.floor(win.offsetSec * srcRate))
-    const sampleCount = Math.min(
-      decoded.length - startSample,
-      Math.max(1, Math.floor(win.durationSec * srcRate)),
-    )
+    const sampleCount = Math.min(decoded.length - startSample, Math.max(1, Math.floor(win.durationSec * srcRate)))
     if (sampleCount <= 0) continue
 
     const mono = new Float32Array(sampleCount)
-    for (let ch = 0; ch < channels; ch++) {
-      const data = channelData[ch]!
+    for (const data of channelData) {
       for (let i = 0; i < sampleCount; i++) {
         mono[i] = (mono[i] ?? 0) + (data[startSample + i] ?? 0)
       }
@@ -375,13 +399,13 @@ export async function startClapIndexing(): Promise<void> {
 
   try {
     await ensureModelLoaded()
-    if (stopRequested) {
+    if (paused()) {
       clapState.status = 'paused'
       return
     }
 
     clapState.status = 'indexing'
-    while (!stopRequested) {
+    while (!paused()) {
       const next = playableMusicTracks.value.find((t) => {
         const p = t.path
         if (!p) return false
@@ -405,6 +429,7 @@ export async function startClapIndexing(): Promise<void> {
       const t0 = performance.now()
       try {
         const vector = await computeTrackEmbedding(path)
+        if (paused()) break
         const updated = new Map(embeddings.value)
         updated.set(path, { sig: trackSignature(next), vector, at: Date.now() })
         embeddings.value = updated
@@ -413,23 +438,24 @@ export async function startClapIndexing(): Promise<void> {
         totalElapsedMs += dt
         clapState.sessionProcessed++
         clapState.avgSecondsPerTrack = Number((totalElapsedMs / clapState.sessionProcessed / 1000).toFixed(1))
-        schedulePersist(false)
+        void schedulePersist(false)
       } catch (err) {
+        if (paused()) break
         const msg = err instanceof Error ? err.message : String(err)
         clapState.lastError = `${next.title}: ${msg}`
         const failed = new Set(failedPaths.value)
         failed.add(path)
         failedPaths.value = failed
-        schedulePersist(false)
+        void schedulePersist(false)
       }
 
-      if (stopRequested) break
+      if (paused()) break
       if (clapState.pacingMs > 0) {
         await sleep(clapState.pacingMs)
       }
     }
 
-    if (stopRequested) {
+    if (paused()) {
       clapState.status = 'paused'
     }
   } catch (err) {
@@ -439,7 +465,7 @@ export async function startClapIndexing(): Promise<void> {
     loopRunning = false
     clapState.currentPath = ''
     clapState.currentTitle = ''
-    schedulePersist(true)
+    await schedulePersist(true)
   }
 }
 
@@ -452,7 +478,7 @@ export function pauseClapIndexing(): void {
 
 export async function retryFailedClapTracks(): Promise<void> {
   failedPaths.value = new Set()
-  schedulePersist(true)
+  await schedulePersist(true)
 }
 
 export async function clearClapIndex(): Promise<void> {
@@ -464,7 +490,7 @@ export async function clearClapIndex(): Promise<void> {
   clapState.lastError = ''
   clapState.status = 'idle'
   totalElapsedMs = 0
-  schedulePersist(true)
+  await schedulePersist(true)
 }
 
 /**
@@ -527,15 +553,15 @@ export async function importClapIndexJson(text: string): Promise<number> {
   await hydrateClapIndex()
   const parsed = JSON.parse(text) as {
     version?: number
-    entries?: Record<string, { sig?: string; v?: number[]; at?: number }>
-  }
-  if (!parsed || typeof parsed.entries !== 'object' || !parsed.entries) {
+    entries?: Record<string, { sig?: string; v?: number[]; at?: number } | null> | null
+  } | null
+  if (!parsed || typeof parsed.entries !== 'object' || !parsed.entries || Array.isArray(parsed.entries)) {
     throw new Error('Invalid CLAP index JSON format')
   }
   const next = new Map(embeddings.value)
   let imported = 0
   for (const [path, item] of Object.entries(parsed.entries)) {
-    if (!Array.isArray(item.v) || item.v.length < 32) continue
+    if (!item || !Array.isArray(item.v) || item.v.length < 32 || !item.v.every(Number.isFinite)) continue
     next.set(path, {
       sig: item.sig ?? '',
       vector: l2Normalize(item.v),
@@ -544,6 +570,6 @@ export async function importClapIndexJson(text: string): Promise<number> {
     imported++
   }
   embeddings.value = next
-  schedulePersist(true)
+  await schedulePersist(true)
   return imported
 }
