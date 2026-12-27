@@ -99,6 +99,7 @@ static lv_obj_t *wifi_resume_btn, *usb_icon, *wifi_resume_label;
 static lv_obj_t *usb_wifi_label;
 static int usb_link_state;
 static void wifi_resume_clicked(lv_event_t *e);
+static int read_usb_paired_flag(void);
 #endif
 
 static lv_obj_t *no_ip_group;
