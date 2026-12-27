@@ -275,7 +275,9 @@ function startOverlappingCrossfade(remainingSec: number): void {
 
   const outgoing = audio
   const incoming = ensureCrossfadeDeck()
-  const nextUrl = audioUrl(nextTrack.path)
+const trackAudioUrl = (path: string) => (/^https?:\/\//i.test(path) ? path : audioUrl(path))
+
+  const nextUrl = trackAudioUrl(nextTrack.path)
   if (!incoming.src.endsWith(nextUrl)) incoming.src = nextUrl
   incoming.currentTime = nextTrack.offsetMs / 1000
   incoming.volume = 0
@@ -346,7 +348,7 @@ function preloadNextTrack(): void {
   const next = nextIndex(state.queue.length, state.index, state.repeat, playable, false)
   const nextPath = next !== null ? state.queue[next]?.path : null
   if (!nextPath) return
-  const url = audioUrl(nextPath)
+  const url = /^https?:\/\//i.test(nextPath) ? nextPath : audioUrl(nextPath)
   if (url === prefetchedUrl) return
   prefetchedUrl = url
   if (!prefetchAudio) {
@@ -593,7 +595,7 @@ function load(index: number, positionMs = 0, play = true, smoothMs = 0): void {
   state.index = index
   topUpWaveIfNeeded()
   const player = element()
-  const url = audioUrl(current.path)
+  const url = /^https?:\/\//i.test(current.path) ? current.path : audioUrl(current.path)
   if (player.error || !player.src.endsWith(url)) player.src = url
   player.currentTime = (current.offsetMs + Math.max(0, positionMs)) / 1000
   heardMs = 0
@@ -691,7 +693,7 @@ export function primeBrowser(path: string | null): void {
   wakeGraph()
   if (!path) return
   player.muted = true
-  player.src = audioUrl(path)
+  player.src = /^https?:\/\//i.test(path) ? path : audioUrl(path)
   void player.play().catch(() => undefined)
 }
 

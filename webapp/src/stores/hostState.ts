@@ -120,7 +120,7 @@ export const DEFAULT_HOST_SETTINGS: HostMediaSettings = {
   photoImportFolder: '/Photos',
   autoSaveOnlineMedia: true,
   invidiousMirrors: [],
-  invidiousQuality: 'm4a',
+  invidiousQuality: 'highest-wav',
 }
 
 const initialBrowserPrefs: Record<string, string> = {}
@@ -228,7 +228,7 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
       invidiousMirrors: Array.isArray(s.invidiousMirrors)
         ? [...new Set(s.invidiousMirrors.map((x) => (typeof x === 'string' ? normalizeMirrorUrl(x) : '')).filter(Boolean))]
         : [],
-      invidiousQuality: s.invidiousQuality === 'highest-wav' ? 'highest-wav' : 'm4a',
+      invidiousQuality: s.invidiousQuality === 'm4a' ? 'm4a' : 'highest-wav',
     }
   }
   if (Array.isArray(raw.likes)) {

@@ -327,7 +327,9 @@ export async function fetchInvidiousVideo(
     const bitrate = Number(raw.bitrate ?? 0) || 0
     const contentLength = Number(raw.clen ?? 0) || 0
     const isM4a = container === 'm4a' || container === 'mp4' || mimeType.startsWith('audio/mp4')
-    const streamUrl = `${mirror}/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(itag)}&local=true`
+    // Use /companion/latest_version directly: Invidious's /latest_version 302 omits
+    // Access-Control-Allow-Origin, which causes browser fetch() to fail with CORS.
+    const streamUrl = `${mirror}/companion/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(itag)}&local=true`
     formats.push({
       itag,
       mimeType,

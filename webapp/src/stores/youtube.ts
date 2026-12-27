@@ -26,6 +26,7 @@ export type YouTubeJobStatus =
   | 'converting'
   | 'uploading'
   | 'waiting'
+  | 'cancelled'
   | 'done'
   | 'error'
 
@@ -81,6 +82,8 @@ export const failedYouTubeCount = computed(() => state.jobs.filter((j) => j.stat
 let jobSeq = 1
 let queuePaused = false
 const savedCoverFolders = new Set<string>()
+const jobControllers = new Map<string, AbortController>()
+const cancelledJobIds = new Set<string>()
 
 /** Pure helper: decides whether an error is worth retrying with backoff. */
 export function isRetryableYouTubeError(message: string): boolean {
@@ -123,7 +126,7 @@ function sleep(ms: number): Promise<void> {
 function trimFinishedHistory(): void {
   let finished = 0
   state.jobs = state.jobs.filter((j) => {
-    if (j.status !== 'done' && j.status !== 'error') return true
+    if (j.status !== 'done' && j.status !== 'error' && j.status !== 'cancelled') return true
     finished++
     return finished <= MAX_FINISHED_JOBS
   })
@@ -189,8 +192,24 @@ export function enqueueYouTubePlaylist(
   return count
 }
 
+function isJobCancelled(id: string): boolean {
+  return cancelledJobIds.has(id)
+}
+
+export function cancelYouTubeJob(id: string): void {
+  const job = state.jobs.find((j) => j.id === id)
+  if (!job) return
+  if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') return
+  cancelledJobIds.add(id)
+  jobControllers.get(id)?.abort()
+  jobControllers.delete(id)
+  job.status = 'cancelled'
+  job.retryInSec = 0
+  job.error = 'Cancelled'
+}
+
 export function clearFinishedYouTubeJobs(): void {
-  state.jobs = state.jobs.filter((j) => j.status !== 'done' && j.status !== 'error')
+  state.jobs = state.jobs.filter((j) => j.status !== 'done' && j.status !== 'error' && j.status !== 'cancelled')
 }
 
 export function retryFailedYouTubeJobs(): number {
@@ -229,7 +248,7 @@ async function tryUploadSidecarCover(folder: string, thumbnailUrl: string): Prom
   }
 }
 
-async function processJobOnce(job: YouTubeDownloadJob): Promise<void> {
+async function processJobOnce(job: YouTubeDownloadJob, signal: AbortSignal): Promise<void> {
   const mirrors = hostState.settings.invidiousMirrors
   if (!mirrors.length) {
     throw new Error('No Invidious mirrors configured')
@@ -239,7 +258,7 @@ async function processJobOnce(job: YouTubeDownloadJob): Promise<void> {
   job.error = ''
   job.downloadedBytes = 0
   job.uploadPercent = 0
-  const details = await fetchInvidiousVideo(mirrors, job.videoId)
+  const details = await fetchInvidiousVideo(mirrors, job.videoId, signal)
   if (!details.bestAudio && !details.bestM4a) {
     throw new Error('No audio-only streams available for this video')
   }
@@ -260,37 +279,52 @@ async function processJobOnce(job: YouTubeDownloadJob): Promise<void> {
     job.formatLabel = `M4A · ${formatBitrate(primaryFormat.bitrate)}`.trim()
     job.status = 'downloading'
     job.totalBytes = primaryFormat.contentLength
-    const { bytes } = await downloadStreamBytes(primaryFormat.streamUrl, (loaded, total) => {
-      job.downloadedBytes = loaded
-      if (total > 0) job.totalBytes = total
-    })
+    const { bytes } = await downloadStreamBytes(
+      primaryFormat.streamUrl,
+      (loaded, total) => {
+        job.downloadedBytes = loaded
+        if (total > 0) job.totalBytes = total
+      },
+      signal,
+    )
     finalFile = new File([bytes], `${baseName}.m4a`, { type: 'audio/mp4' })
   } else {
     job.formatLabel = `${primaryFormat.encoding.toUpperCase() || 'AUDIO'} ${formatBitrate(primaryFormat.bitrate)} → WAV`.trim()
     job.status = 'downloading'
     job.totalBytes = primaryFormat.contentLength
-    const { bytes } = await downloadStreamBytes(primaryFormat.streamUrl, (loaded, total) => {
-      job.downloadedBytes = loaded
-      if (total > 0) job.totalBytes = total
-    })
+    const { bytes } = await downloadStreamBytes(
+      primaryFormat.streamUrl,
+      (loaded, total) => {
+        job.downloadedBytes = loaded
+        if (total > 0) job.totalBytes = total
+      },
+      signal,
+    )
+    if (signal.aborted) throw new Error('Cancelled')
     job.status = 'converting'
     try {
       finalFile = await convertAudioToWavInBrowser(bytes, baseName)
     } catch {
+      if (signal.aborted) throw new Error('Cancelled')
       // Fallback to native M4A/AAC if browser cannot decode the stream format.
       if (!details.bestM4a) throw new Error('Client-side audio conversion failed')
       job.formatLabel = `M4A · ${formatBitrate(details.bestM4a.bitrate)} (fallback)`.trim()
       job.status = 'downloading'
       job.downloadedBytes = 0
       job.totalBytes = details.bestM4a.contentLength
-      const fallback = await downloadStreamBytes(details.bestM4a.streamUrl, (loaded, total) => {
-        job.downloadedBytes = loaded
-        if (total > 0) job.totalBytes = total
-      })
+      const fallback = await downloadStreamBytes(
+        details.bestM4a.streamUrl,
+        (loaded, total) => {
+          job.downloadedBytes = loaded
+          if (total > 0) job.totalBytes = total
+        },
+        signal,
+      )
       finalFile = new File([fallback.bytes], `${baseName}.m4a`, { type: 'audio/mp4' })
     }
   }
 
+  if (signal.aborted) throw new Error('Cancelled')
   job.status = 'uploading'
   job.uploadPercent = 0
   const uploadResult = await uploadFilesToCard(
@@ -301,7 +335,9 @@ async function processJobOnce(job: YouTubeDownloadJob): Promise<void> {
         job.uploadPercent = Math.min(100, Math.round((progress.fileLoadedBytes / progress.fileTotalBytes) * 100))
       }
     },
+    { signal },
   )
+  if (signal.aborted || uploadResult.cancelled) throw new Error('Cancelled')
   if (uploadResult.uploaded < 1) {
     throw new Error('Failed to upload converted audio to player')
   }
@@ -317,31 +353,53 @@ async function processJobOnce(job: YouTubeDownloadJob): Promise<void> {
 }
 
 async function processJobWithRetry(job: YouTubeDownloadJob): Promise<void> {
-  for (let attempt = 1; attempt <= job.maxAttempts; attempt++) {
-    job.attempt = attempt
-    try {
-      await processJobOnce(job)
-      return
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      job.error = msg
-      const canRetry = attempt < job.maxAttempts && isRetryableYouTubeError(msg)
-      if (!canRetry) {
-        job.status = 'error'
+  const controller = new AbortController()
+  jobControllers.set(job.id, controller)
+  try {
+    for (let attempt = 1; attempt <= job.maxAttempts; attempt++) {
+      if (isJobCancelled(job.id) || controller.signal.aborted) {
+        job.status = 'cancelled'
         job.retryInSec = 0
         return
       }
-      const waitMs = computeBackoffMs(attempt)
-      job.status = 'waiting'
-      let remainingMs = waitMs
-      while (remainingMs > 0) {
-        job.retryInSec = Math.ceil(remainingMs / 1000)
-        const step = Math.min(1000, remainingMs)
-        await sleep(step)
-        remainingMs -= step
+      job.attempt = attempt
+      try {
+        await processJobOnce(job, controller.signal)
+        return
+      } catch (err) {
+        if (isJobCancelled(job.id) || controller.signal.aborted) {
+          job.status = 'cancelled'
+          job.retryInSec = 0
+          return
+        }
+        const msg = err instanceof Error ? err.message : String(err)
+        job.error = msg
+        const canRetry = attempt < job.maxAttempts && isRetryableYouTubeError(msg)
+        if (!canRetry) {
+          job.status = 'error'
+          job.retryInSec = 0
+          return
+        }
+        const waitMs = computeBackoffMs(attempt)
+        job.status = 'waiting'
+        let remainingMs = waitMs
+        while (remainingMs > 0) {
+          if (isJobCancelled(job.id) || controller.signal.aborted) {
+            job.status = 'cancelled'
+            job.retryInSec = 0
+            return
+          }
+          job.retryInSec = Math.ceil(remainingMs / 1000)
+          const step = Math.min(1000, remainingMs)
+          await sleep(step)
+          remainingMs -= step
+        }
+        job.retryInSec = 0
       }
-      job.retryInSec = 0
     }
+  } finally {
+    jobControllers.delete(job.id)
+    cancelledJobIds.delete(job.id)
   }
 }
 

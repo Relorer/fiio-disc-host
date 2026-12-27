@@ -4,24 +4,23 @@
  * by configured Invidious mirrors. Hidden from the sidebar until at least one
  * mirror is configured in Settings -> Media & folders.
  */
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, ref } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import {
   fetchInvidiousPlaylist,
   fetchInvidiousVideo,
-  formatBitrate,
   formatDuration,
   parseYouTubeTarget,
   searchInvidious,
   type InvidiousPlaylistDetails,
-  type InvidiousQualityMode,
   type InvidiousSearchItem,
-  type InvidiousSearchType,
 } from '../lib/invidious'
-import { hostState, updateHostSettings } from '../stores/hostState'
+import { browserPlayback, browserTrack, playInBrowser, toggleBrowser } from '../stores/browser'
+import { hostState } from '../stores/hostState'
 import { toast } from '../stores/ui'
 import {
   activeYouTubeCount,
+  cancelYouTubeJob,
   clearFinishedYouTubeJobs,
   enqueueYouTubeDownload,
   enqueueYouTubePlaylist,
@@ -35,98 +34,53 @@ import UiIcon from '../ui/UiIcon.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 
 const query = ref('')
-const searchType = ref<InvidiousSearchType>('video')
 const searching = ref(false)
 const searchError = ref('')
 const activeMirror = ref('')
 const results = ref<InvidiousSearchItem[]>([])
 const openPlaylist = ref<InvidiousPlaylistDetails | null>(null)
 const playlistLoading = ref(false)
+const previewLoadingId = ref('')
+const lastPreviewVideoId = ref('')
 
-const quality = computed<InvidiousQualityMode>({
-  get: () => hostState.settings.invidiousQuality,
-  set: (val) => {
-    void updateHostSettings({ invidiousQuality: val })
-  },
-})
+const quality = computed(() => hostState.settings.invidiousQuality)
 
-/* --- Inline audio preview player --- */
-const previewAudioRef = ref<HTMLAudioElement | null>(null)
-const previewId = ref('')
-const previewTitle = ref('')
-const previewAuthor = ref('')
-const previewUrl = ref('')
-const previewFormatLabel = ref('')
-const previewYouTubeUrl = ref('')
-const previewLoading = ref(false)
-const previewPlaying = ref(false)
-const previewTime = ref(0)
-const previewDuration = ref(0)
-
-function stopPreview(): void {
-  const el = previewAudioRef.value
-  if (el) {
-    el.pause()
-    el.removeAttribute('src')
-    el.load()
-  }
-  previewId.value = ''
-  previewTitle.value = ''
-  previewAuthor.value = ''
-  previewUrl.value = ''
-  previewFormatLabel.value = ''
-  previewYouTubeUrl.value = ''
-  previewLoading.value = false
-  previewPlaying.value = false
-  previewTime.value = 0
-  previewDuration.value = 0
+function isItemPlaying(id: string): boolean {
+  return Boolean(lastPreviewVideoId.value === id && browserPlayback.playing && browserTrack.value?.path?.includes(id))
 }
 
 async function togglePreview(item: InvidiousSearchItem): Promise<void> {
   if (item.type !== 'video' || item.liveNow) return
-  const el = previewAudioRef.value
-  if (previewId.value === item.id && el) {
-    if (previewPlaying.value) {
-      el.pause()
-    } else {
-      await el.play().catch(() => undefined)
-    }
+  if (lastPreviewVideoId.value === item.id && browserTrack.value?.path?.includes(item.id)) {
+    toggleBrowser()
     return
   }
 
-  stopPreview()
-  previewId.value = item.id
-  previewTitle.value = item.title
-  previewAuthor.value = item.author
-  previewYouTubeUrl.value = item.youtubeUrl
-  previewLoading.value = true
-
+  previewLoadingId.value = item.id
+  searchError.value = ''
   try {
     const details = await fetchInvidiousVideo(hostState.settings.invidiousMirrors, item.id)
     const fmt = details.bestM4a ?? details.bestAudio
     if (!fmt) throw new Error('No playable audio stream found')
-    previewUrl.value = fmt.streamUrl
-    previewFormatLabel.value = `${fmt.container.toUpperCase()} · ${formatBitrate(fmt.bitrate)}`
-    if (el) {
-      el.src = fmt.streamUrl
-      await el.play()
-    }
+    lastPreviewVideoId.value = item.id
+    playInBrowser(
+      [
+        {
+          path: fmt.streamUrl,
+          title: details.title || item.title,
+          artist: details.author || item.author || null,
+          album: 'YouTube',
+          durationMs: details.lengthSeconds ? details.lengthSeconds * 1000 : null,
+        },
+      ],
+      0,
+    )
   } catch (err) {
-    previewLoading.value = false
-    stopPreview()
     searchError.value = err instanceof Error ? err.message : 'Preview unavailable'
+  } finally {
+    previewLoadingId.value = ''
   }
 }
-
-function onPreviewSeek(event: Event): void {
-  const el = previewAudioRef.value
-  const input = event.target as HTMLInputElement
-  if (el) el.currentTime = Number(input.value) || 0
-}
-
-onBeforeUnmount(() => {
-  stopPreview()
-})
 
 /* --- Search & playlist loading --- */
 async function runSearch(): Promise<void> {
@@ -169,7 +123,7 @@ async function runSearch(): Promise<void> {
 
   searching.value = true
   try {
-    const res = await searchInvidious(hostState.settings.invidiousMirrors, q, searchType.value)
+    const res = await searchInvidious(hostState.settings.invidiousMirrors, q, 'all')
     activeMirror.value = res.mirror
     results.value = res.items
   } catch (err) {
@@ -229,6 +183,8 @@ function jobStatusText(job: YouTubeDownloadJob): string {
         return `Retrying in ${job.retryInSec}s (attempt ${job.attempt + 1}/${job.maxAttempts}) · ${job.error}`
       }
       return job.retryInSec > 0 ? `Next track in ${job.retryInSec}s…` : 'Waiting…'
+    case 'cancelled':
+      return 'Cancelled'
     case 'done':
       return `Saved: ${job.savedPath}`
     case 'error':
@@ -268,23 +224,6 @@ function jobStatusText(job: YouTubeDownloadJob): string {
           class="w-full rounded-10 border border-line bg-raised py-10 pr-14 pl-38 text-body text-ink outline-offset-2 focus:border-secondary"
         />
       </div>
-      <select
-        v-model="searchType"
-        class="rounded-10 border border-line bg-raised px-12 py-10 text-footnote text-ink"
-        aria-label="Search type"
-      >
-        <option value="video">Tracks / Videos</option>
-        <option value="playlist">Playlists</option>
-        <option value="all">All</option>
-      </select>
-      <select
-        v-model="quality"
-        class="rounded-10 border border-line bg-raised px-12 py-10 text-footnote text-ink"
-        aria-label="Download quality"
-      >
-        <option value="m4a">Best compatible (M4A / AAC)</option>
-        <option value="highest-wav">Highest bitrate (convert to WAV)</option>
-      </select>
       <UiPillButton type="submit" :disabled="searching || !query.trim()">
         {{ searching ? 'Searching…' : 'Search' }}
       </UiPillButton>
@@ -293,76 +232,6 @@ function jobStatusText(job: YouTubeDownloadJob): string {
     <div v-if="activeMirror || searchError" class="flex flex-wrap items-center gap-12 text-caption">
       <span v-if="activeMirror" class="text-muted">Mirror: <code>{{ activeMirror }}</code></span>
       <span v-if="searchError" class="text-accent">{{ searchError }}</span>
-    </div>
-
-    <!-- Inline Preview Player -->
-    <div
-      v-show="previewId"
-      class="flex flex-wrap items-center gap-12 rounded-12 border border-line bg-raised px-16 py-12"
-    >
-      <audio
-        ref="previewAudioRef"
-        preload="none"
-        @playing="
-          previewLoading = false;
-          previewPlaying = true
-        "
-        @pause="previewPlaying = false"
-        @ended="previewPlaying = false"
-        @timeupdate="previewTime = previewAudioRef?.currentTime ?? 0"
-        @durationchange="previewDuration = previewAudioRef?.duration || 0"
-        @error="
-          previewLoading = false;
-          previewPlaying = false
-        "
-      />
-      <button
-        type="button"
-        class="grid size-36 shrink-0 place-items-center rounded-full bg-accent text-white hover:opacity-90"
-        :aria-label="previewPlaying ? 'Pause preview' : 'Play preview'"
-        @click="previewPlaying ? previewAudioRef?.pause() : previewAudioRef?.play()"
-      >
-        <UiIcon :name="previewPlaying ? 'pause' : 'play'" class="size-16" />
-      </button>
-      <div class="min-w-160 flex-1">
-        <div class="truncate text-footnote font-semibold text-ink">{{ previewTitle }}</div>
-        <div class="truncate text-caption text-muted">
-          {{ previewAuthor }}
-          <template v-if="previewFormatLabel"> · {{ previewFormatLabel }}</template>
-          <template v-if="previewLoading"> · Loading preview…</template>
-        </div>
-        <input
-          type="range"
-          min="0"
-          :max="previewDuration || 1"
-          step="0.5"
-          :value="previewTime"
-          class="mt-4 w-full accent-progress-fill"
-          @input="onPreviewSeek"
-        />
-      </div>
-      <div class="flex shrink-0 items-center gap-8 text-caption text-muted tabular-nums">
-        <span>{{ formatDuration(previewTime) || '0:00' }}</span>
-        <span>/</span>
-        <span>{{ formatDuration(previewDuration) || '0:00' }}</span>
-      </div>
-      <a
-        v-if="previewYouTubeUrl"
-        :href="previewYouTubeUrl"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="rounded-full border border-line bg-surface px-10 py-5 text-caption text-ink hover:bg-hover"
-      >
-        YouTube ↗
-      </a>
-      <button
-        type="button"
-        class="grid size-30 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
-        aria-label="Close preview"
-        @click="stopPreview"
-      >
-        <UiIcon name="close" class="size-14" />
-      </button>
     </div>
 
     <!-- Playlist detail view -->
@@ -416,10 +285,11 @@ function jobStatusText(job: YouTubeDownloadJob): string {
           <button
             type="button"
             class="grid size-32 shrink-0 place-items-center rounded-full border border-line bg-raised text-ink hover:bg-hover"
-            :aria-label="previewId === item.id && previewPlaying ? 'Pause' : 'Preview'"
+            :aria-label="isItemPlaying(item.id) ? 'Pause' : 'Preview'"
+            :disabled="previewLoadingId === item.id"
             @click="togglePreview(item)"
           >
-            <UiIcon :name="previewId === item.id && previewPlaying ? 'pause' : 'play'" class="size-14" />
+            <UiIcon :name="isItemPlaying(item.id) ? 'pause' : 'play'" class="size-14" />
           </button>
           <a
             :href="item.youtubeUrl"
@@ -481,18 +351,20 @@ function jobStatusText(job: YouTubeDownloadJob): string {
           <button
             type="button"
             class="grid size-34 shrink-0 place-items-center rounded-full border border-line bg-surface text-ink hover:bg-hover"
-            :aria-label="previewId === item.id && previewPlaying ? 'Pause' : 'Preview'"
+            :aria-label="isItemPlaying(item.id) ? 'Pause' : 'Preview'"
+            :disabled="previewLoadingId === item.id"
             @click="togglePreview(item)"
           >
-            <UiIcon :name="previewId === item.id && previewPlaying ? 'pause' : 'play'" class="size-14" />
+            <UiIcon :name="isItemPlaying(item.id) ? 'pause' : 'play'" class="size-14" />
           </button>
           <button
             type="button"
-            class="inline-flex shrink-0 items-center gap-6 rounded-full bg-accent px-14 py-7 text-caption font-medium text-white hover:opacity-90"
+            class="grid size-34 shrink-0 place-items-center rounded-full bg-accent text-white hover:opacity-90"
+            aria-label="Download"
+            title="Download"
             @click="downloadTrack(item)"
           >
-            <UiIcon name="download" class="size-13" />
-            <span>Download</span>
+            <UiIcon name="download" class="size-15" />
           </button>
         </template>
       </div>
@@ -540,14 +412,24 @@ function jobStatusText(job: YouTubeDownloadJob): string {
               </span>
             </div>
           </div>
-          <a
-            :href="job.youtubeUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="text-caption text-muted underline-offset-2 hover:text-ink hover:underline"
-          >
-            Original ↗
-          </a>
+          <div class="flex items-center gap-10">
+            <button
+              v-if="job.status !== 'done' && job.status !== 'error' && job.status !== 'cancelled'"
+              type="button"
+              class="rounded-full border border-line bg-raised px-10 py-4 text-caption text-muted hover:text-accent"
+              @click="cancelYouTubeJob(job.id)"
+            >
+              Cancel
+            </button>
+            <a
+              :href="job.youtubeUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-caption text-muted underline-offset-2 hover:text-ink hover:underline"
+            >
+              Original ↗
+            </a>
+          </div>
         </div>
       </div>
     </section>
