@@ -12,7 +12,8 @@
  * My Wave and k-means playlists.
  */
 import { computed, reactive, ref, shallowRef } from 'vue'
-import { cardAudioUrl } from '../cardmode/client'
+import { t } from '../i18n'
+import { ClapAudioReader, ClapConnectionError } from './clapAudio'
 import {
   AdaptiveConcurrencyController,
   CLAP_DIM,
@@ -75,7 +76,7 @@ interface StoredClapBlobV2 {
 }
 
 interface StoredClapBlobV1 {
-  version: 1
+  version?: number
   model?: string
   entries?: Record<string, Partial<StoredClapEntry> | null>
   failed?: string[]
@@ -162,6 +163,7 @@ let processorRef: ClapProcessor | null = null
 let modelRef: ClapAudioModel | null = null
 let loadedKey = ''
 let stopRequested = false
+let audioReader: ClapAudioReader | null = null
 const paused = () => stopRequested
 let loopRunning = false
 let persistTimer: ReturnType<typeof setTimeout> | null = null
@@ -315,7 +317,12 @@ export async function hydrateClapIndex(): Promise<void> {
   if (hydrated.value) return
   hydrated.value = true
 
-  const rawV2 = await cacheGet<StoredClapBlobV2>(IDB_KEY_V2)
+  // Previously saved buckets can be incomplete. Validate before restoring.
+  const rawV2 = await cacheGet<{
+    version?: number
+    activeProfileKey?: string
+    profiles?: Record<string, Partial<SerializedProfileBucket> | null>
+  }>(IDB_KEY_V2)
   if (rawV2 && typeof rawV2 === 'object' && rawV2.version === 2) {
     const next = new Map<string, ProfileBucket>()
     for (const [key, item] of Object.entries(rawV2.profiles ?? {})) {
@@ -512,10 +519,9 @@ async function ensureModelLoaded(profile: ClapProfile): Promise<void> {
  * return fixed 10-second windows ready for CLAP's audio processor.
  */
 async function decodeTrackWindows(path: string, maxWindows: ClapWindowCount): Promise<Float32Array[]> {
-  const url = cardAudioUrl(path)
-  const response = await fetch(url, { cache: 'no-cache' })
-  if (!response.ok) throw new Error(`HTTP ${response.status} reading ${path}`)
-  const buffer = await response.arrayBuffer()
+  if (!audioReader || paused()) throw Error('Paused')
+  const buffer = await audioReader.read(path)
+  if (paused()) throw Error('Paused')
 
   const audio = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }
   const AudioCtx = audio.AudioContext ?? audio.webkitAudioContext
@@ -523,7 +529,7 @@ async function decodeTrackWindows(path: string, maxWindows: ClapWindowCount): Pr
   const ctx = new AudioCtx()
   let decoded: AudioBuffer
   try {
-    decoded = await ctx.decodeAudioData(buffer.slice(0))
+    decoded = await ctx.decodeAudioData(buffer)
   } finally {
     void ctx.close().catch(() => undefined)
   }
@@ -629,6 +635,7 @@ export async function startClapIndexing(): Promise<void> {
   if (loopRunning) return
   stopRequested = false
   loopRunning = true
+  audioReader = new ClapAudioReader()
   clapState.lastError = ''
 
   // Lock the profile for the entire indexing run so all written vectors match.
@@ -716,6 +723,11 @@ export async function startClapIndexing(): Promise<void> {
         void schedulePersist(false)
       } catch (err) {
         if (paused()) return
+        if (err instanceof ClapConnectionError) {
+          clapState.lastError = t('clap_usb_paused')
+          pauseClapIndexing()
+          return
+        }
         const msg = err instanceof Error ? err.message : String(err)
         clapState.lastError = `${track.title}: ${msg}`
         const current = ensureBucket(runProfile)
@@ -785,6 +797,7 @@ export async function startClapIndexing(): Promise<void> {
     clapState.lastError = err instanceof Error ? err.message : String(err)
   } finally {
     loopRunning = false
+    audioReader = null
     clapState.inFlightCount = 0
     clapState.currentPath = ''
     clapState.currentTitle = ''
@@ -794,6 +807,7 @@ export async function startClapIndexing(): Promise<void> {
 
 export function pauseClapIndexing(): void {
   stopRequested = true
+  audioReader?.cancel()
   if (clapState.status === 'indexing' || clapState.status === 'loading-model') {
     clapState.status = 'paused'
   }

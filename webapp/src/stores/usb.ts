@@ -61,7 +61,9 @@ let bridgeAttempt: AbortController | undefined
 const bridgeProbe = '/api/shares?usb-check=1'
 export const certificatePath = '/api/usb/certificate.cer'
 
+let generation = 0
 function releaseUsb() {
+  generation++
   bridgeAttempt?.abort()
   bridgeAttempt = undefined
   clearInterval(heartbeat)
@@ -153,16 +155,17 @@ async function startUsbBridge(d: DiscDevice, signal: AbortSignal) {
   usbConnectError.value = false
   usbLastError.value = ''
   clearInterval(heartbeat)
+  let checking = false
   const timer = setInterval(() => {
-    if (device !== d) clearInterval(timer)
-    else
-      void pulse().catch(() => {
-        clearInterval(timer)
-        if (device === d) {
-          usbWebReady.value = false
-          usbWebError.value = true
-        }
-      })
+    if (device !== d || heartbeat !== timer) clearInterval(timer)
+    else if (!checking) {
+      checking = true
+      void pulse()
+        .catch((error: unknown) => recoverUsb(d, 'heartbeat', error))
+        .finally(() => {
+          checking = false
+        })
+    }
   }, 20000)
   heartbeat = timer
 }
@@ -223,6 +226,8 @@ async function commandRaw(d: DiscDevice, op: number, pos: number, n: number, dat
     const u = (i: number) => r.data.getUint32(i * 4, true)
     if (r.status !== 'ok' || r.data.byteLength !== 16 || u(0) !== magic || u(3) !== op) throw Error('USB ACK')
     if (u(1) !== 0) {
+      // Receiver status 6 means the session was lost, even on file open.
+      if (u(1) === 6) throw Error('USB session lost')
       if (op === 5) return -1
       if (op === 8) return 0
       throw Error('USB ACK')
@@ -420,12 +425,7 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
         }),
       ])
     } catch (err) {
-      if (device === d) {
-        recordUsbError('proxy', err)
-        releaseUsb()
-        usbState.value = 'error'
-      }
-      await d.close().catch(() => {})
+      await recoverUsb(d, 'proxy', err)
       return null
     } finally {
       clearTimeout(timer)
@@ -474,6 +474,33 @@ async function status(): Promise<UsbStatus> {
   if (!response.ok) throw Error('USB unavailable')
   return (await response.json()) as UsbStatus
 }
+// A failed transfer can leave a late ACK in the bulk endpoint. Drop this
+// session before opening a new one. Never replay the failed request.
+async function recoverUsb(d: DiscDevice, stage: string, error: unknown) {
+  if (device !== d) return
+  const restore = usbWebReady.value
+  const info = { enabled: true, serial, token: proxyToken }
+  recordUsbError(stage, error)
+  releaseUsb()
+  const closed = generation
+  usbState.value = 'error'
+  await d.close().catch(() => {})
+  if (!restore || !bus) return
+  // Return the USB lock before pairing, since the bridge probe needs it.
+  setTimeout(() => {
+    void bus
+      .getDevices()
+      .then((devices) => {
+        if (closed !== generation || device || usbState.value !== 'error') return
+        const match = devices.find((item) => item.serialNumber === info.serial && item.productName === d.productName)
+        if (match) return pair(match, info)
+      })
+      .catch(() => {
+        /* The USB button still allows an explicit retry. */
+      })
+  }, 500)
+}
+
 async function pair(d: DiscDevice, initial?: UsbStatus) {
   if (device || d.serialNumber !== serial || d.productName !== 'Disc Host USB') return
   device = d
@@ -524,7 +551,7 @@ export async function connectUSB() {
     const d = await bus.requestDevice({ filters: [{ vendorId: 0x1d6b, productId: 0x0105, serialNumber: serial }] })
     await pair(d)
   } catch {
-    usbState.value = 'ready'
+    if (!isUsbConnected() && usbState.value !== 'pairing') usbState.value = 'ready'
   }
 }
 export async function initUSB() {
@@ -606,13 +633,19 @@ function parseRange(range: string | null, total: number): { start: number; end: 
 }
 
 // Read a file or byte range over USB when paired; returns null to allow HTTP fallback.
-export async function readUSB(path: string, range: string | null = null): Promise<Response | null> {
+export async function readUSB(
+  path: string,
+  range: string | null = null,
+  signal?: AbortSignal,
+): Promise<Response | null> {
   if (!isUsbConnected() || /^\/apps\//i.test(path) || path.includes('/.') || path.includes('//')) return null
+  const session = generation
   const name = new TextEncoder().encode(path)
   if (!name.length || name.length >= 4096) return null
   return withUsbLock(async () => {
     const d = device
-    if (!d || (usbState.value !== 'connected' && usbState.value !== 'sending')) return null
+    signal?.throwIfAborted()
+    if (!d || session !== generation || !isUsbConnected()) return null
     try {
       if (openReadPath !== path) {
         openReadSize = await commandRaw(d, 5, 0, name.length, name)
@@ -638,15 +671,22 @@ export async function readUSB(path: string, range: string | null = null): Promis
             return
           }
           const chunk = await withUsbLock(async () => {
-            if (device !== d) throw Error('USB disconnected')
-            if (openReadPath !== path) {
-              openReadPath = ''
-              openReadSize = await commandRaw(d, 5, 0, name.length, name)
-              if (openReadSize !== total) throw Error('USB file changed')
-              openReadPath = path
+            signal?.throwIfAborted()
+            if (device !== d || session !== generation) throw Error('USB disconnected')
+            try {
+              if (openReadPath !== path) {
+                openReadPath = ''
+                openReadSize = await commandRaw(d, 5, 0, name.length, name)
+                if (openReadSize !== total) return null
+                openReadPath = path
+              }
+              return await readChunk(d, start + pos, Math.min(usbPayload, length - pos))
+            } catch (error) {
+              await recoverUsb(d, 'read', error)
+              throw error
             }
-            return readChunk(d, start + pos, Math.min(usbPayload, length - pos))
           })
+          if (!chunk) throw Error('USB file changed')
           if (!chunk.byteLength) throw Error('USB short read')
           pos += chunk.byteLength
           controller.enqueue(chunk)
@@ -664,12 +704,7 @@ export async function readUSB(path: string, range: string | null = null): Promis
       }
       return new Response(body, { status: 200, headers })
     } catch (err) {
-      if (device === d) {
-        recordUsbError('read', err)
-        releaseUsb()
-        usbState.value = 'error'
-      }
-      await d.close().catch(() => {})
+      await recoverUsb(d, 'read', err)
       return null
     }
   })

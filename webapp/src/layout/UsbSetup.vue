@@ -33,9 +33,7 @@ const isConnected = computed(() => usbState.value === 'connected' || usbState.va
 const isCertError = computed(() => usbWebError.value && /ssl|certificate/i.test(usbLastError.value))
 const showErrorBanner = computed(
   () =>
-    !usbWebReady.value &&
-    !dismissedError.value &&
-    ((!isConnected.value && usbConnectError.value) || (isConnected.value && isCertError.value)),
+    !usbWebReady.value && !dismissedError.value && (isCertError.value || (!isConnected.value && usbConnectError.value)),
 )
 const visible = computed(() => showSetup.value || showErrorBanner.value)
 

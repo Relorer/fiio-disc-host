@@ -109,6 +109,7 @@ test('certificate setup is opt-in and offers only the public certificate', async
   await expect(cert).toBeVisible()
   await expect(cert).toHaveAttribute('href', '/api/usb/certificate.cer')
   await expect(page.getByText(/SHA-1/)).toBeVisible()
+  await expect(page.getByText(/automatic store selection|автоматический выбор хранилища/)).toBeVisible()
 })
 
 test('HTTPS offers USB pairing directly without certificate setup', async ({ page, baseURL }) => {
@@ -129,4 +130,83 @@ test('HTTPS offers USB pairing directly without certificate setup', async ({ pag
   await expect(page).toHaveURL('https://fiio-host.local/#/music')
   await expect(page.getByRole('button', { name: /Connect USB|Подключить USB/ })).toBeVisible()
   await expect(page.locator('a[download="Disc-Host.cer"]')).toHaveCount(0)
+})
+
+test('unindexed photo opens ahead of pending thumbnails and retries a failed image', async ({ page }, testInfo) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock Host only')
+  const desktop = testInfo.project.name === 'desktop'
+  const entries = Array.from({ length: 12000 }, (_, i) => ({
+    name: `img_${i}.png`,
+    path: `/Photos/img_${i}.png`,
+    is_dir: false,
+    size: 100,
+    mtime: 1700000000 - i * 3600,
+  }))
+  await page.route(/\/$/, async (route) => {
+    const response = await route.fetch()
+    // Disc Host renders locally generated thumbnails as blob URLs.
+    // The test gateway normally models the separate stock player.
+    const headers = response.headers()
+    headers['content-security-policy'] = headers['content-security-policy'].replace(
+      "img-src 'self'",
+      "img-src 'self' blob:",
+    )
+    await route.fulfill({ response, headers: { ...headers, 'x-fio-disc-host': '1' } })
+  })
+  await page.route('**/api/usb', (route) => route.fulfill({ json: { enabled: false } }))
+  await page.route('**/api/manifest*', (route) => route.fulfill({ json: { entries, root: '/', truncated: false } }))
+  let release!: () => void
+  const pause = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let thumbs = 0
+  await page.route('**/files/.fiio-disc-host/thumbs/**', async (route) => {
+    thumbs++
+    await pause
+    await route.fulfill({ status: 404 })
+  })
+  let attempts = 0
+  await page.route('**/files/Photos/**', async (route) => {
+    attempts++
+    if (attempts === 1) return route.fulfill({ status: 503 })
+    if (attempts === 3) await pause
+    await route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    })
+  })
+  try {
+    await page.goto('/#/photos')
+    const grid = page.locator('button[data-thumb-key]')
+    await expect(grid.first()).toBeVisible()
+    await expect.poll(() => thumbs).toBe(2)
+    if (desktop) {
+      await page.getByLabel('Timeline scrubber').click()
+      await expect.poll(() => grid.first().getAttribute('aria-label')).not.toBe('img_0.png')
+      expect(await grid.count()).toBeLessThanOrEqual(180)
+    }
+    const index = desktop ? 62 : 2
+    await grid.nth(index).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: /Try again|Повторить/ }).click()
+    await expect.poll(() => dialog.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1)
+    expect(thumbs).toBe(2)
+    expect(attempts).toBe(2)
+    await page.keyboard.press('ArrowRight')
+    await expect.poll(() => attempts).toBe(3)
+    await page.keyboard.press('ArrowRight')
+    await expect(dialog.locator('img')).toHaveAttribute(
+      'alt',
+      (await grid.nth(index + 2).getAttribute('aria-label')) ?? '',
+    )
+    release()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(grid.locator('img').first()).toBeVisible()
+  } finally {
+    release()
+  }
 })

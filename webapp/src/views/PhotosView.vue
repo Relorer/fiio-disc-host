@@ -108,10 +108,12 @@ import { locale, t } from '../i18n'
 import { deleteCardFile, hostState, normalizeFolder } from '../stores/hostState'
 import { getManifest, manifestSnapshot } from '../stores/manifestStore'
 import UiIcon from '../ui/UiIcon.vue'
+import { isUsbConnected, usbWebReady } from '../stores/usb'
 import MediaImportButton from './MediaImportButton.vue'
 import {
   getCachedAspect,
   getCachedThumbUrl,
+  loadPhoto,
   resolvePhotoThumb,
   resolveVideoThumb,
   setCachedAspect,
@@ -119,50 +121,78 @@ import {
 } from './photoThumbs'
 
 const PAGE_STEP = 60
+const renderStart = ref(0)
 const renderLimit = ref(PAGE_STEP)
 const sentinel = ref<HTMLElement | null>(null)
 let sentinelObserver: IntersectionObserver | null = null
 let thumbObserver: IntersectionObserver | null = null
-const itemByKey = new Map<string, PhotoItem>()
+// Keep only nearby cells queued. Vue calls function refs again on every
+// render, so observing an in-flight cell again would multiply its callbacks.
+const cells = new WeakMap<Element, PhotoItem>()
+const mountedCells = new Map<string, Element>()
+const nearby = new Set<Element>()
+const running = new Set<string>()
+let disposed = false
 
-function ensureThumbObserver(): IntersectionObserver | null {
-  if (typeof IntersectionObserver === 'undefined') return null
-  thumbObserver ??= new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue
-        const el = entry.target as HTMLElement
-        const key = el.dataset.thumbKey
-        if (!key) continue
-        thumbObserver?.unobserve(el)
-        const item = itemByKey.get(key)
-        if (!item || item.thumbUrl) continue
-        const resolver = item.isVideo ? resolveVideoThumb : resolvePhotoThumb
-        void resolver(item.thumbKey, fileUrl(item.path), (aspect) => {
-          item.aspect = aspect
-        }).then((url) => {
-          if (url) item.thumbUrl = url
-        })
-      }
-    },
-    { rootMargin: '500px 0px' },
-  )
-  return thumbObserver
+function pumpThumbs(): void {
+  if (disposed || activeItem.value) return
+  const limit = isUsbConnected() ? 1 : 2
+  for (const el of nearby) {
+    if (running.size >= limit) break
+    const item = cells.get(el)
+    if (!item || !el.isConnected || item.thumbUrl) {
+      nearby.delete(el)
+      continue
+    }
+    const key = item.thumbKey
+    if (running.has(key)) continue
+    nearby.delete(el)
+    running.add(key)
+    const resolve = item.isVideo ? resolveVideoThumb : resolvePhotoThumb
+    void resolve(key, fileUrl(item.path), (aspect) => {
+      if (!disposed) item.aspect = aspect
+    })
+      .then((url) => {
+        if (!disposed && url) item.thumbUrl = url
+      })
+      .finally(() => {
+        running.delete(key)
+        if (!disposed) requestAnimationFrame(pumpThumbs)
+      })
+  }
 }
 
 function observeThumb(el: Element | null, item: PhotoItem): void {
-  if (!el || item.thumbUrl) return
-  itemByKey.set(item.thumbKey, item)
-  const obs = ensureThumbObserver()
-  if (obs) obs.observe(el)
-  else {
-    const resolver = item.isVideo ? resolveVideoThumb : resolvePhotoThumb
-    void resolver(item.thumbKey, fileUrl(item.path), (aspect) => {
-      item.aspect = aspect
-    }).then((url) => {
-      if (url) item.thumbUrl = url
-    })
+  if (!el) {
+    const old = mountedCells.get(item.thumbKey)
+    if (old) {
+      nearby.delete(old)
+      thumbObserver?.unobserve(old)
+      mountedCells.delete(item.thumbKey)
+      cells.delete(old)
+    }
+    return
   }
+  if (cells.get(el) === item) return
+  mountedCells.set(item.thumbKey, el)
+  cells.set(el, item)
+  if (item.thumbUrl) return
+  if (typeof IntersectionObserver === 'undefined') {
+    nearby.add(el)
+    pumpThumbs()
+    return
+  }
+  thumbObserver ??= new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) nearby.add(entry.target)
+        else nearby.delete(entry.target)
+      }
+      pumpThumbs()
+    },
+    { rootMargin: '180px 0px' },
+  )
+  thumbObserver.observe(el)
 }
 
 type Tab = 'timeline' | 'albums' | 'favorites' | 'trash'
@@ -171,7 +201,7 @@ const tab = ref<Tab>('timeline')
 const selectedAlbum = ref<string | null>(null)
 const items = ref<PhotoItem[]>([])
 const loading = ref(false)
-const activeIndex = ref<number | null>(null)
+const activePath = ref<string | null>(null)
 const showInfo = ref(false)
 let hydrationTimer: number | undefined
 
@@ -201,7 +231,7 @@ async function fetchMeta(metaPath: string): Promise<PhotoMeta> {
   const cached = metaCache.get(metaPath)
   if (cached) return cached
   try {
-    const res = await fetch(fileUrl(metaPath), { cache: 'force-cache' })
+    const res = await fetch(fileUrl(metaPath), { cache: 'force-cache', signal: AbortSignal.timeout(15000) })
     if (!res.ok) return {}
     const raw = (await res.json()) as {
       title?: string
@@ -216,8 +246,7 @@ async function fetchMeta(metaPath: string): Promise<PhotoMeta> {
     }
     const tsRaw = raw.photoTakenTime?.timestamp ?? raw.creationTime?.timestamp
     const tsNum = tsRaw !== undefined ? Number(tsRaw) : NaN
-    const geo =
-      raw.geoData && (raw.geoData.latitude || raw.geoData.longitude) ? raw.geoData : raw.geoDataExif
+    const geo = raw.geoData && (raw.geoData.latitude || raw.geoData.longitude) ? raw.geoData : raw.geoDataExif
     const parsed: PhotoMeta = {
       title: typeof raw.title === 'string' ? raw.title : undefined,
       description: typeof raw.description === 'string' ? raw.description : '',
@@ -236,29 +265,41 @@ async function fetchMeta(metaPath: string): Promise<PhotoMeta> {
   }
 }
 
+let hydrationRun = 0
+
 async function hydrateMetadataBatch(list: PhotoItem[]): Promise<void> {
+  const run = ++hydrationRun
+  const cancelled = () => disposed || activePath.value !== null || items.value !== list || run !== hydrationRun
+  if (cancelled()) return
   const queue = list.filter((it) => it.metaPath && !it.metaLoaded).slice(0, 120)
-  for (let i = 0; i < queue.length; i += 3) {
-    const slice = queue.slice(i, i + 3)
+  const batch = isUsbConnected() ? 1 : 3
+  const results = new Map<PhotoItem, PhotoMeta>()
+  for (let i = 0; i < queue.length; i += batch) {
     await Promise.all(
-      slice.map(async (it) => {
-        if (!it.metaPath) return
-        const meta = await fetchMeta(it.metaPath)
-        it.metaLoaded = true
-        if (meta.takenAt) it.takenAt = meta.takenAt
-        if (meta.description) it.description = meta.description
-        if (meta.favorited) it.favorited = true
-        if (meta.archived) it.archived = true
-        if (meta.trashed) it.trashed = true
-        if (meta.lat) it.lat = meta.lat
-        if (meta.lng) it.lng = meta.lng
+      queue.slice(i, i + batch).map(async (item) => {
+        if (item.metaPath) results.set(item, await fetchMeta(item.metaPath))
       }),
     )
-    if (items.value !== list) return
+    if (cancelled()) return
+    // Each date change invalidates the entire timeline. Commit groups of
+    // dates together instead of sorting the library after every USB read.
+    if (results.size < 12 && i + batch < queue.length) continue
+    for (const [it, meta] of results) {
+      it.metaLoaded = true
+      if (meta.takenAt) it.takenAt = meta.takenAt
+      if (meta.description) it.description = meta.description
+      if (meta.favorited) it.favorited = true
+      if (meta.archived) it.archived = true
+      if (meta.trashed) it.trashed = true
+      if (meta.lat) it.lat = meta.lat
+      if (meta.lng) it.lng = meta.lng
+    }
+    results.clear()
   }
 }
 
 function applyManifest(manifest: Manifest): void {
+  if (disposed) return
   const prevByPath = new Map(items.value.map((it) => [it.path, it]))
   const pathSet = new Set(manifest.entries.map((e) => e.path.toLowerCase()))
   const sidecarByLower = new Map<string, string>()
@@ -289,7 +330,10 @@ function applyManifest(manifest: Manifest): void {
     const low = entry.path.toLowerCase()
     const supKey = `${low}.supplemental-metadata.json`
     const jsonKey = `${low}.json`
-    const metaPath = sidecarByLower.get(supKey) ?? sidecarByLower.get(jsonKey) ?? (pathSet.has(supKey) ? `${entry.path}.supplemental-metadata.json` : null)
+    const metaPath =
+      sidecarByLower.get(supKey) ??
+      sidecarByLower.get(jsonKey) ??
+      (pathSet.has(supKey) ? `${entry.path}.supplemental-metadata.json` : null)
     const cached = metaPath ? metaCache.get(metaPath) : undefined
     const albumLow = album.toLowerCase()
     const key = makeThumbKey(entry.path, entry.size, entry.mtime)
@@ -315,6 +359,10 @@ function applyManifest(manifest: Manifest): void {
     })
   }
   found.sort((a, b) => b.takenAt - a.takenAt)
+  if (renderStart.value >= found.length) {
+    renderStart.value = 0
+    renderLimit.value = PAGE_STEP
+  }
   items.value = found
   // Defer JSON sidecar hydration slightly so visible thumbnails win the network first.
   clearTimeout(hydrationTimer)
@@ -328,7 +376,7 @@ async function load(force = false): Promise<void> {
   loading.value = !items.value.length
   try {
     const manifest = await getManifest(force)
-    if (!manifest) return
+    if (!manifest || (manifest === manifestSnapshot.value && items.value.length && !force)) return
     applyManifest(manifest)
   } finally {
     loading.value = false
@@ -346,7 +394,8 @@ const visibleItems = computed(() => {
   return items.value.filter((i) => !i.trashed && !i.archived)
 })
 
-const pagedVisibleItems = computed(() => visibleItems.value.slice(0, renderLimit.value))
+const orderedItems = computed(() => [...visibleItems.value].sort((a, b) => b.takenAt - a.takenAt))
+const pagedVisibleItems = computed(() => orderedItems.value.slice(renderStart.value, renderLimit.value))
 
 const groupedTimeline = computed(() => {
   const curYear = new Date().getFullYear()
@@ -359,7 +408,7 @@ const groupedTimeline = computed(() => {
   })
   const shortFmt = new Intl.DateTimeFormat(locale.value, { month: 'short', year: 'numeric' })
   const groups = new Map<string, { key: string; year: number; label: string; shortLabel: string; items: PhotoItem[] }>()
-  for (const item of [...pagedVisibleItems.value].sort((a, b) => b.takenAt - a.takenAt)) {
+  for (const item of pagedVisibleItems.value) {
     const d = new Date(item.takenAt)
     const year = d.getFullYear()
     const key = `${year}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -404,8 +453,8 @@ function onWindowScroll(): void {
   if (scrubberDragging.value || scrubberHover.value || Date.now() < ignoreScrollUntil) return
   const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
   const rawRatio = Math.max(0, Math.min(1, window.scrollY / maxScroll))
-  const loadedFrac = visibleItems.value.length > 0 ? Math.min(1, renderLimit.value / visibleItems.value.length) : 1
-  const ratio = Math.max(0, Math.min(1, rawRatio * loadedFrac))
+  const total = Math.max(1, visibleItems.value.length)
+  const ratio = (renderStart.value + rawRatio * pagedVisibleItems.value.length) / total
   hoverRatio.value = ratio
   hoverLabel.value = findMonthAtRatio(ratio)?.label ?? ''
   scrubberScrolling.value = true
@@ -435,7 +484,7 @@ const timelineMonths = computed(() => {
       endRatio: number
     }
   >()
-  const sorted = [...visibleItems.value].sort((a, b) => b.takenAt - a.takenAt)
+  const sorted = orderedItems.value
   const total = Math.max(1, sorted.length)
   for (const [i, item] of sorted.entries()) {
     const d = new Date(item.takenAt)
@@ -504,13 +553,19 @@ function scrubToClientY(clientY: number, scroll: boolean): void {
   hoverLabel.value = target.label
   if (scroll) {
     ignoreScrollUntil = Date.now() + 250
-    if (target.endIndex > renderLimit.value) {
-      renderLimit.value = Math.min(visibleItems.value.length, target.endIndex + PAGE_STEP)
+    if (target.startIndex < renderStart.value || target.startIndex >= renderLimit.value) {
+      // Jump directly to this month instead of mounting the entire preceding library.
+      renderStart.value = Math.max(0, target.startIndex - PAGE_STEP)
+      renderLimit.value = Math.min(visibleItems.value.length, target.startIndex + PAGE_STEP)
       void nextTick(() => {
-        document.getElementById(`photo-month-${target.targetGroupKey}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
+        document
+          .getElementById(`photo-month-${target.targetGroupKey}`)
+          ?.scrollIntoView({ behavior: 'auto', block: 'start' })
       })
     } else {
-      document.getElementById(`photo-month-${target.targetGroupKey}`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
+      document
+        .getElementById(`photo-month-${target.targetGroupKey}`)
+        ?.scrollIntoView({ behavior: 'auto', block: 'start' })
     }
   }
 }
@@ -526,7 +581,8 @@ function onScrubPointerMove(event: PointerEvent): void {
 function onScrubPointerUp(event: PointerEvent): void {
   if (!scrubberDragging.value) return
   scrubberDragging.value = false
-  if (event.currentTarget instanceof HTMLElement && event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+  if (event.currentTarget instanceof HTMLElement && event.currentTarget.hasPointerCapture(event.pointerId))
+    event.currentTarget.releasePointerCapture(event.pointerId)
 }
 
 const albums = computed(() => {
@@ -546,12 +602,52 @@ const albums = computed(() => {
     .sort((a, b) => a.name.localeCompare(b.name))
 })
 
-const activeList = computed(() =>
-  selectedAlbum.value || tab.value !== 'albums' ? visibleItems.value : [],
+const activeList = computed(() => (selectedAlbum.value || tab.value !== 'albums' ? orderedItems.value : []))
+const activeIndex = computed(() =>
+  activePath.value === null ? -1 : activeList.value.findIndex((i) => i.path === activePath.value),
 )
-const activeItem = computed(() =>
-  activeIndex.value !== null ? (activeList.value[activeIndex.value] ?? null) : null,
-)
+const activeItem = computed(() => activeList.value[activeIndex.value] ?? null)
+const viewerUrl = ref('')
+const viewerFailed = ref(false)
+const retry = ref(0)
+
+watch([activeItem, retry], ([item], _, cleanup) => {
+  viewerUrl.value = ''
+  viewerFailed.value = false
+  if (!item) {
+    pumpThumbs()
+    clearTimeout(hydrationTimer)
+    hydrationTimer = window.setTimeout(() => void hydrateMetadataBatch(items.value), 300)
+    return
+  }
+  hydrationRun++
+  if (item.isVideo) return
+  const request = new AbortController()
+  let url = ''
+  cleanup(() => {
+    request.abort()
+    if (url) URL.revokeObjectURL(url)
+  })
+  void loadPhoto(fileUrl(item.path), request.signal)
+    .then((blob) => {
+      if (request.signal.aborted) return
+      url = URL.createObjectURL(blob)
+      viewerUrl.value = url
+    })
+    .catch(() => {
+      if (!request.signal.aborted) viewerFailed.value = true
+    })
+})
+watch(usbWebReady, (ready) => {
+  if (!ready) return
+  if (viewerFailed.value) retry.value++
+  // Revisit cells that were waiting on the interrupted transfer.
+  for (const el of mountedCells.values()) {
+    if (cells.get(el)?.thumbUrl) continue
+    thumbObserver?.unobserve(el)
+    thumbObserver?.observe(el)
+  }
+})
 
 function onImgLoad(item: PhotoItem, event: Event): void {
   const img = event.target as HTMLImageElement | null
@@ -562,14 +658,18 @@ function onImgLoad(item: PhotoItem, event: Event): void {
   }
 }
 
+function selectTab(id: Tab): void {
+  tab.value = id
+  selectedAlbum.value = null
+}
+
 function openPhoto(item: PhotoItem): void {
-  const idx = activeList.value.findIndex((i) => i.path === item.path)
-  if (idx >= 0) activeIndex.value = idx
+  activePath.value = item.path
 }
 
 function closeViewer(): void {
   resetZoom()
-  activeIndex.value = null
+  activePath.value = null
   showInfo.value = false
 }
 
@@ -621,18 +721,19 @@ function onViewerPointerMove(event: PointerEvent): void {
 function onViewerPointerUp(event: PointerEvent): void {
   if (!isPanning.value) return
   isPanning.value = false
-  if (event.currentTarget instanceof HTMLElement && event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+  if (event.currentTarget instanceof HTMLElement && event.currentTarget.hasPointerCapture(event.pointerId))
+    event.currentTarget.releasePointerCapture(event.pointerId)
 }
 
 function stepViewer(delta: number): void {
-  if (activeIndex.value === null || !activeList.value.length) return
+  if (activeIndex.value < 0 || !activeList.value.length) return
   resetZoom()
   const len = activeList.value.length
-  activeIndex.value = (activeIndex.value + delta + len) % len
+  activePath.value = activeList.value[(activeIndex.value + delta + len) % len]?.path ?? null
 }
 
 function onKeydown(e: KeyboardEvent): void {
-  if (activeIndex.value === null) return
+  if (activeIndex.value < 0) return
   if (e.key === 'Escape') closeViewer()
   else if (e.key === 'ArrowRight') stepViewer(1)
   else if (e.key === 'ArrowLeft') stepViewer(-1)
@@ -644,16 +745,19 @@ async function removeActive(): Promise<void> {
   if (!item) return
   if (!confirm(`Delete "${item.name}" from the card?`)) return
   if (await deleteCardFile(item.path)) {
+    const index = activeIndex.value
     items.value = items.value.filter((i) => i.path !== item.path)
     if (!activeList.value.length) closeViewer()
-    else if (activeIndex.value !== null && activeIndex.value >= activeList.value.length) {
-      activeIndex.value = activeList.value.length - 1
-    }
+    else activePath.value = activeList.value[Math.min(index, activeList.value.length - 1)]?.path ?? null
   }
 }
 
-watch(folders, () => void load(false))
+watch(folders, () => {
+  if (manifestSnapshot.value) applyManifest(manifestSnapshot.value)
+  else void load(false)
+})
 watch([tab, selectedAlbum], () => {
+  renderStart.value = 0
   renderLimit.value = PAGE_STEP
 })
 watch(sentinel, (el) => {
@@ -676,6 +780,9 @@ onMounted(() => {
   window.addEventListener('scroll', onWindowScroll, { passive: true })
 })
 onBeforeUnmount(() => {
+  disposed = true
+  nearby.clear()
+  mountedCells.clear()
   clearTimeout(hydrationTimer)
   document.documentElement.classList.remove('photos-hide-scrollbar')
   window.removeEventListener('keydown', onKeydown)
@@ -704,10 +811,7 @@ onBeforeUnmount(() => {
               ? 'bg-selected text-ink'
               : 'text-muted hover:bg-hover hover:text-ink'
           "
-          @click="
-            tab = id;
-            selectedAlbum = null
-          "
+          @click="selectTab(id)"
         >
           {{ id === 'timeline' ? 'Photos' : id === 'albums' ? 'Albums' : id === 'favorites' ? 'Favorites' : 'Archive / Bin' }}
         </button>
@@ -773,6 +877,14 @@ onBeforeUnmount(() => {
 
   <!-- Timeline / Filtered dense grid -->
   <div v-else class="grid gap-26 pr-20 phone:pr-0">
+    <button
+      v-if="renderStart"
+      type="button"
+      class="py-10 text-accent"
+      @click="renderStart = Math.max(0, renderStart - PAGE_STEP)"
+    >
+      {{ t('photo_previous') }}
+    </button>
     <section v-for="group in groupedTimeline" :id="`photo-month-${group.key}`" :key="group.key">
       <h2 class="sticky top-0 z-10 m-0 mb-10 bg-paper/90 py-6 text-callout font-semibold capitalize text-ink backdrop-blur-sm">
         {{ group.label }}
@@ -783,6 +895,7 @@ onBeforeUnmount(() => {
           :key="item.path"
           :ref="(el) => observeThumb(el as Element | null, item)"
           :data-thumb-key="item.thumbKey"
+          :aria-label="item.name"
           type="button"
           class="group relative h-210 min-w-90 grow overflow-hidden rounded-2 bg-soft compact:h-160 phone:h-120"
           :style="
@@ -978,14 +1091,20 @@ onBeforeUnmount(() => {
           autoplay
           class="h-full w-full object-contain"
         />
+        <button v-else-if="viewerFailed" type="button" class="rounded-12 bg-white/10 p-16" @click="retry++">
+          {{ t('photo_failed') }} · {{ t('offline_retry') }}
+        </button>
+        <span v-else-if="!viewerUrl" role="status">{{ t('photo_loading') }}</span>
         <img
           v-else
-          :key="activeItem.path"
-          :src="fileUrl(activeItem.path)"
+          :key="viewerUrl"
+          :src="viewerUrl"
+          decoding="async"
           :alt="activeItem.name"
           draggable="false"
-          class="h-full w-full select-none object-contain transition-transform duration-75"
+          class="h-full w-full object-contain transition-transform duration-75 select-none"
           :style="{ transform: `translate(${panX}px, ${panY}px) scale(${zoom})` }"
+          @error="viewerFailed = true"
           @dblclick="toggleZoom"
         />
 

@@ -7,12 +7,14 @@
  * `/.fiio-disc-host/thumbs/<hash>.jpg` so every browser/device reuses them.
  */
 
+import { isUsbConnected, readUSB } from '../stores/usb'
+
 const DB_NAME = 'fiio-disc-host-photo-thumbs'
 const STORE = 'thumbs'
 const ASPECT_KEY = 'fiio-disc-host.photo-aspects.v1'
 const THUMB_DIR = '/.fiio-disc-host/thumbs'
 const MAX_EDGE = 420
-const MAX_CONCURRENCY = 3
+const MAX_CONCURRENCY = 2
 
 const urlCache = new Map<string, string>()
 const pending = new Map<string, Promise<string>>()
@@ -83,7 +85,7 @@ function openDb(): Promise<IDBDatabase | null> {
         if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE)
       }
       req.onsuccess = () => resolve(req.result)
-      req.onerror = () => resolve(null)
+      req.onblocked = req.onerror = () => resolve(null)
     } catch {
       resolve(null)
     }
@@ -130,7 +132,41 @@ async function ensureThumbDir(): Promise<void> {
   }
 }
 
-async function resizeToJpeg(source: Blob): Promise<{ blob: Blob; aspect: number } | null> {
+type Thumbnail = { blob: Blob; aspect: number }
+const idleWorkers: Worker[] = []
+let workerSupported = typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined'
+
+function resizeOffThread(source: Blob): Promise<Thumbnail | null> {
+  const worker =
+    idleWorkers.pop() ?? new Worker(new URL('./photoResize.worker.ts', import.meta.url), { type: 'module' })
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      worker.terminate()
+      resolve(null)
+    }, 15000)
+    worker.onerror = () => {
+      clearTimeout(timer)
+      worker.terminate()
+      reject(Error('Thumbnail worker unavailable'))
+    }
+    worker.onmessage = (event: MessageEvent<Thumbnail | null>) => {
+      clearTimeout(timer)
+      worker.onmessage = worker.onerror = null
+      idleWorkers.push(worker)
+      resolve(event.data)
+    }
+    worker.postMessage({ source, edge: MAX_EDGE })
+  })
+}
+
+async function resizeToJpeg(source: Blob): Promise<Thumbnail | null> {
+  if (workerSupported) {
+    try {
+      return await resizeOffThread(source)
+    } catch {
+      workerSupported = false
+    }
+  }
   try {
     if (typeof createImageBitmap === 'function') {
       const bmp = await createImageBitmap(source)
@@ -152,9 +188,37 @@ async function resizeToJpeg(source: Blob): Promise<{ blob: Blob; aspect: number 
       return blob ? { blob, aspect } : null
     }
   } catch {
-    // Fall back to returning original.
+    // Unsupported images stay as placeholders.
   }
   return null
+}
+
+// The viewer may open a photo while its thumbnail is being generated.
+const originals = new Map<string, { task: Promise<Blob>; signal: AbortSignal }>()
+export function loadPhoto(url: string, cancel?: AbortSignal): Promise<Blob> {
+  const running = originals.get(url)
+  if (running && !running.signal.aborted) return running.task
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  const timer = setTimeout(abort, 45000)
+  cancel?.addEventListener('abort', abort, { once: true })
+  // Read originals from the cable even if the web worker is restarting.
+  const source =
+    isUsbConnected() && url.startsWith('/files/')
+      ? readUSB(decodeURIComponent(url.slice(6)), null, controller.signal)
+      : fetch(url, { signal: controller.signal })
+  const task = source
+    .then((response) => {
+      if (!response?.ok) throw Error('Photo unavailable')
+      return response.blob()
+    })
+    .finally(() => {
+      clearTimeout(timer)
+      cancel?.removeEventListener('abort', abort)
+      if (originals.get(url)?.signal === controller.signal) originals.delete(url)
+    })
+  originals.set(url, { task, signal: controller.signal })
+  return task
 }
 
 function rememberUrl(key: string, blob: Blob): string {
@@ -176,9 +240,40 @@ export function getCachedThumbUrl(key: string): string | undefined {
  *   3. Persistent thumbnail on the player card (`/.fiio-disc-host/thumbs/<key>.jpg`)
  *   4. Generate once in browser, save to IndexedDB and upload to card
  */
-export function resolvePhotoThumb(
+export function resolvePhotoThumb(key: string, url: string, onAspect?: (aspect: number) => void) {
+  return resolveThumb(key, () => loadPhoto(url).then(resizeToJpeg), onAspect)
+}
+
+export function resolveVideoThumb(key: string, url: string, onAspect?: (aspect: number) => void) {
+  return resolveThumb(key, () => captureVideoFrame(url), onAspect)
+}
+
+async function cardThumbnail(url: string) {
+  // The bulk file endpoint excludes hidden folders. Do not send an entire
+  // grid of doomed requests through the same endpoint as the viewer.
+  if (isUsbConnected()) return null
+  try {
+    const response = await fetch(url, { cache: 'force-cache', signal: AbortSignal.timeout(8000) })
+    if (response.ok) return await response.blob()
+  } catch {
+    // The card cache is optional.
+  }
+  return null
+}
+
+async function saveToCard(url: string, blob: Blob) {
+  if (isUsbConnected()) return
+  try {
+    await ensureThumbDir()
+    await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob })
+  } catch {
+    // IndexedDB still has the thumbnail.
+  }
+}
+
+function resolveThumb(
   key: string,
-  originalUrl: string,
+  generate: () => Promise<Thumbnail | null>,
   onAspect?: (aspect: number) => void,
 ): Promise<string> {
   const mem = urlCache.get(key)
@@ -187,56 +282,30 @@ export function resolvePhotoThumb(
   if (inflight) return inflight
 
   const task = (async () => {
-    const cachedBlob = await idbGet(key)
-    if (cachedBlob) {
-      return rememberUrl(key, cachedBlob)
-    }
-
-    const cardUrl = `/files${THUMB_DIR}/${key}.jpg`
-    try {
-      const cardRes = await fetch(cardUrl, { cache: 'force-cache' })
-      if (cardRes.ok) {
-        const blob = await cardRes.blob()
-        if (blob.size > 0) {
-          void idbPut(key, blob)
-          return rememberUrl(key, blob)
-        }
-      }
-    } catch {
-      // Fall through to generation.
-    }
-
     await acquire()
     try {
-      const fullRes = await fetch(originalUrl, { cache: 'no-cache' })
-      if (!fullRes.ok) return originalUrl
-      const fullBlob = await fullRes.blob()
-      const resized = await resizeToJpeg(fullBlob)
-      if (!resized) return rememberUrl(key, fullBlob)
-      onAspect?.(resized.aspect)
-      setCachedAspect(key, resized.aspect)
-      void idbPut(key, resized.blob)
-      void (async () => {
-        try {
-          await ensureThumbDir()
-          await fetch(cardUrl, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'image/jpeg' },
-            body: resized.blob,
-          })
-        } catch {
-          // Non-fatal: IndexedDB copy is already saved.
-        }
-      })()
-      return rememberUrl(key, resized.blob)
+      const local = await idbGet(key)
+      if (local) return rememberUrl(key, local)
+      const cardUrl = `/files${THUMB_DIR}/${key}.jpg`
+      const card = await cardThumbnail(cardUrl)
+      if (card?.size) {
+        void idbPut(key, card)
+        return rememberUrl(key, card)
+      }
+      const result = await generate()
+      if (!result) return ''
+      onAspect?.(result.aspect)
+      setCachedAspect(key, result.aspect)
+      void idbPut(key, result.blob)
+      void saveToCard(cardUrl, result.blob)
+      return rememberUrl(key, result.blob)
     } catch {
-      return originalUrl
+      return ''
     } finally {
       release()
       pending.delete(key)
     }
   })()
-
   pending.set(key, task)
   return task
 }
@@ -302,62 +371,4 @@ function captureVideoFrame(videoUrl: string): Promise<{ blob: Blob; aspect: numb
     video.addEventListener('error', () => finish(null), { once: true })
     video.src = videoUrl
   })
-}
-
-export function resolveVideoThumb(
-  key: string,
-  videoUrl: string,
-  onAspect?: (aspect: number) => void,
-): Promise<string> {
-  const mem = urlCache.get(key)
-  if (mem) return Promise.resolve(mem)
-  const inflight = pending.get(key)
-  if (inflight) return inflight
-
-  const task = (async () => {
-    const cachedBlob = await idbGet(key)
-    if (cachedBlob) return rememberUrl(key, cachedBlob)
-
-    const cardUrl = `/files${THUMB_DIR}/${key}.jpg`
-    try {
-      const cardRes = await fetch(cardUrl, { cache: 'force-cache' })
-      if (cardRes.ok) {
-        const blob = await cardRes.blob()
-        if (blob.size > 0) {
-          void idbPut(key, blob)
-          return rememberUrl(key, blob)
-        }
-      }
-    } catch {
-      // Fall through to frame capture.
-    }
-
-    await acquire()
-    try {
-      const captured = await captureVideoFrame(videoUrl)
-      if (!captured) return ''
-      onAspect?.(captured.aspect)
-      setCachedAspect(key, captured.aspect)
-      void idbPut(key, captured.blob)
-      void (async () => {
-        try {
-          await ensureThumbDir()
-          await fetch(cardUrl, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'image/jpeg' },
-            body: captured.blob,
-          })
-        } catch {
-          // Non-fatal: IndexedDB copy is already saved.
-        }
-      })()
-      return rememberUrl(key, captured.blob)
-    } finally {
-      release()
-      pending.delete(key)
-    }
-  })()
-
-  pending.set(key, task)
-  return task
 }

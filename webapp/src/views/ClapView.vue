@@ -8,6 +8,8 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
+import { t } from '../i18n'
+import { isUsbConnected } from '../stores/usb'
 import type { ClapCluster, ClapDtype, ClapProfile, ClapWindowCount } from '../domain/clap'
 import type { LibraryTrack } from '../domain/track'
 import { playInBrowser } from '../stores/browser'
@@ -251,6 +253,12 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
             class="inline-flex items-center rounded-full border border-line bg-soft px-10 py-3 text-caption uppercase text-muted"
           >
             {{ clapState.backend }}
+          </span>
+          <span
+            v-if="clapState.status === 'indexing' && isUsbConnected()"
+            class="inline-flex items-center rounded-full border border-line bg-soft px-10 py-3 text-caption text-accent"
+          >
+            {{ t('clap_usb_read') }}
           </span>
           <span
             class="inline-flex items-center rounded-full border border-line bg-soft px-10 py-3 text-caption text-secondary tabular-nums"

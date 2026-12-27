@@ -43,7 +43,7 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
   }
   vi.stubGlobal('navigator', {
     usb: {
-      getDevices: () => [device],
+      getDevices: () => Promise.resolve([device]),
       addEventListener: (name: string, fn: (e: unknown) => void) => events.set(name, fn),
     },
   })
@@ -120,6 +120,25 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
     expect((await import('../../src/stores/usb')).usbLastError.value).toBe('')
     expect(usbWebError.value).toBe(false)
     expect(register).toHaveBeenCalledTimes(2)
+    // A failed bulk IN mid-stream must recover the same authorized device
+    // without an unplug, a device chooser, or replaying the interrupted read.
+    device.open.mockClear()
+    device.transferIn.mockReturnValueOnce(ack(5, 3)).mockRejectedValueOnce(Error('USB IN'))
+    const interrupted = await readUSB('/Photos/test.jpg')
+    await expect(interrupted?.blob()).rejects.toThrow('USB IN')
+    expect(usbWebReady.value).toBe(false)
+    await vi.waitFor(() => expect(usbWebReady.value).toBe(true), { timeout: 2000 })
+    expect(device.open).toHaveBeenCalledTimes(1)
+    expect(usbState.value).toBe('connected')
+    const { loadPhoto } = await import('../../src/views/photoThumbs')
+    device.transferIn
+      .mockReturnValueOnce(ack(5, 3))
+      .mockReturnValueOnce(ack(6, 3))
+      .mockReturnValueOnce({ status: 'ok', data: new DataView(new Uint8Array([97, 98, 99]).buffer) })
+    const photo = loadPhoto('/files/Photos/test.jpg')
+    expect(loadPhoto('/files/Photos/test.jpg')).toBe(photo)
+    expect(await (await photo).text()).toBe('abc')
+    expect(usbWebReady.value).toBe(true)
     const saved = new Map(session)
     expect(saved.size).toBe(1)
     events.get('disconnect')?.({ device })

@@ -6,7 +6,10 @@ export const en = {
   usb_verify:
     'Open Disc-Host.cer and compare Details → Thumbprint with SHA-1 under Connections on the player. Stop if they differ.',
   usb_install:
-    'Install Certificate → Current User → Place all certificates in the following store → Trusted Root Certification Authorities. Confirm only for your own player. Open HTTPS in Chrome or Edge and enter the PIN again if asked. Never bypass a certificate warning.',
+    'Choose Install Certificate → Current User. Do not select automatic store selection. Choose Place all certificates in the following store → Browse → Trusted Root Certification Authorities → Next → Finish. Confirm only after matching the fingerprint. Completely exit Chrome or Edge and reopen https://fiio-host.local/. Never bypass browser warnings.',
+  photo_loading: 'Loading photo…',
+  photo_previous: 'Show previous photos',
+  photo_failed: 'Could not open photo',
   usb_cert: 'Download certificate',
   usb_files_only: 'File transfers are available over USB',
   usb_tls_error:
@@ -30,6 +33,8 @@ export const en = {
   usb_wifi_off: 'Web interface connected via USB. Player Wi-Fi is off.',
   usb_wifi_unknown: 'Could not check player Wi-Fi over USB.',
   clap_cleared: 'CLAP index cleared',
+  clap_usb_paused: 'USB connection lost. Reconnect and resume indexing. The interrupted track is still pending.',
+  clap_usb_read: 'Reading tracks via USB',
   clap_retry_reset: 'Failed tracks reset for retry',
   clap_imported: 'Imported {count} CLAP embeddings',
   clap_import_failed: 'Failed to import CLAP index: {error}',
