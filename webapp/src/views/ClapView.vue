@@ -467,81 +467,20 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
     </div>
   </section>
 
-  <!-- Optional Cluster Playlists -->
-  <section class="mt-24 rounded-16 border border-line bg-raised p-24 phone:p-18">
-    <div class="flex flex-wrap items-center justify-between gap-12">
-      <div>
-        <h2 class="m-0 text-title3 font-bold tracking-heading">Sound Playlists (k-means)</h2>
-        <p class="mt-4 mb-0 text-footnote text-muted">
-          Optionally group indexed tracks by audio similarity and save them as regular playlists.
-        </p>
-      </div>
-      <div class="flex items-center gap-10">
-        <label class="inline-flex items-center gap-6 text-footnote text-secondary">
-          <span>Clusters:</span>
-          <input
-            v-model.number="clusterK"
-            type="number"
-            min="2"
-            :max="maxClusters"
-            class="w-58 rounded-8 border border-line bg-soft px-8 py-5 text-center text-footnote text-ink tabular-nums"
-          />
-        </label>
-        <button
-          type="button"
-          :disabled="clapStats.indexed < 2"
-          class="inline-flex items-center gap-6 rounded-full bg-soft px-16 py-8 text-body font-medium text-ink hover:bg-hover disabled:opacity-40"
-          @click="generateClusters"
-        >
-          <UiIcon name="playlist" class="size-15" />
-          <span>Generate</span>
-        </button>
-      </div>
+  <!-- Generated mixes now live on Home -->
+  <section class="mt-24 flex flex-wrap items-center justify-between gap-14 rounded-16 border border-line bg-raised p-24 phone:p-18">
+    <div class="min-w-0">
+      <h2 class="m-0 text-title3 font-bold tracking-heading">Generated Mixes</h2>
+      <p class="mt-4 mb-0 text-footnote text-muted">
+        Personalized playlists (For You, Daily, Weekly, Recently Added, Weekday, Forgotten Favorites) now appear on Home and use your CLAP embeddings automatically.
+      </p>
     </div>
-
-    <div v-if="clusters.length" class="mt-18 grid grid-cols-2 gap-12 phone:grid-cols-1">
-      <div
-        v-for="cluster in clusters"
-        :key="cluster.id"
-        class="flex flex-col justify-between gap-12 rounded-12 border border-line bg-soft p-16"
-      >
-        <div class="min-w-0">
-          <div class="flex items-center justify-between gap-8">
-            <h3 class="m-0 truncate text-body font-semibold">{{ clusterTitle(cluster) }}</h3>
-            <span class="shrink-0 text-caption text-muted tabular-nums">{{ cluster.paths.length }} tracks</span>
-          </div>
-          <p class="mt-4 mb-0 truncate text-caption text-secondary">{{ clusterArtists(cluster) }}</p>
-          <p class="mt-4 mb-0 text-caption2 text-muted tabular-nums">
-            Cohesion: {{ Math.round(cluster.cohesion * 100) }}%
-          </p>
-        </div>
-        <div class="flex items-center gap-8">
-          <button
-            type="button"
-            class="inline-flex items-center gap-6 rounded-full bg-accent px-14 py-6 text-footnote font-medium text-white hover:opacity-90"
-            @click="playCluster(cluster)"
-          >
-            <UiIcon name="play" filled class="size-13" />
-            <span>Play</span>
-          </button>
-          <button
-            type="button"
-            :disabled="savedClusterIds.has(cluster.id)"
-            class="inline-flex items-center gap-6 rounded-full border border-line bg-raised px-14 py-6 text-footnote text-ink hover:bg-hover disabled:opacity-50"
-            @click="saveClusterPlaylist(cluster)"
-          >
-            <UiIcon :name="savedClusterIds.has(cluster.id) ? 'check' : 'add-music'" class="size-13" />
-            <span>{{ savedClusterIds.has(cluster.id) ? 'Saved' : 'Save playlist' }}</span>
-          </button>
-        </div>
-      </div>
-    </div>
-    <p v-else class="mt-14 mb-0 text-footnote text-muted">
-      {{
-        clapStats.indexed < 2
-          ? 'Index at least 2 tracks above to generate sound-based playlists.'
-          : 'Click Generate to cluster your indexed tracks by sound.'
-      }}
-    </p>
+    <RouterLink
+      to="/"
+      class="inline-flex shrink-0 items-center gap-6 rounded-full bg-soft px-16 py-8 text-body font-medium text-ink hover:bg-hover"
+    >
+      <span>Open Home</span>
+      <UiIcon name="arrow" class="size-15" />
+    </RouterLink>
   </section>
 </template>

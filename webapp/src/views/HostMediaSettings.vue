@@ -4,11 +4,24 @@
  * default import folders, and automatic saving of found online lyrics/covers.
  * Multi-folder rules use separate rows with Browse + Remove + Add buttons.
  */
-import { ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import FolderPickerDialog from './FolderPickerDialog.vue'
 import { hostState, updateHostSettings } from '../stores/hostState'
+import { localAiAvailability, localAiPref, probeLocalAi, setLocalAiPref } from '../lib/localAi'
+import { generateAiTitlesForMixes } from '../stores/generatedMixes'
 import UiIcon from '../ui/UiIcon.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
+
+onMounted(() => void probeLocalAi())
+const localAiChecked = computed({
+  get: () =>
+    localAiPref.value === 'on' ||
+    (localAiPref.value === 'auto' && localAiAvailability.value === 'available'),
+  set: (val: boolean) => {
+    setLocalAiPref(val ? 'on' : 'off')
+    if (val) void generateAiTitlesForMixes()
+  },
+})
 
 const podcastGenres = ref(hostState.settings.podcastGenres.join(', '))
 const podcastFolders = ref([...hostState.settings.podcastFolders])
@@ -359,6 +372,39 @@ async function save(): Promise<void> {
           <small class="mt-2 block text-caption text-muted">
             When lyrics or artwork are found online and missing on the player, save <code>.lrc</code> and cover images
             next to the audio file (sidecar JPEG avoids rewriting large FLAC/MP3 files over Wi-Fi).
+          </small>
+        </span>
+      </label>
+    </div>
+
+    <div class="rounded-12 border border-line bg-raised p-18">
+      <label class="flex items-start gap-10 text-body text-ink">
+        <input
+          v-model="localAiChecked"
+          type="checkbox"
+          :disabled="localAiAvailability === 'unavailable'"
+          class="mt-4 accent-progress-fill disabled:opacity-40"
+        />
+        <span>
+          <strong>Use Chrome local AI for playlist titles</strong>
+          <span
+            class="ml-8 inline-block rounded-full bg-soft px-8 py-1 text-[11px] font-medium text-muted"
+          >
+            {{
+              localAiAvailability === 'available'
+                ? 'Available (auto-on)'
+                : localAiAvailability === 'downloadable'
+                  ? 'Downloadable'
+                  : localAiAvailability === 'downloading'
+                    ? 'Downloading…'
+                    : localAiAvailability === 'checking'
+                      ? 'Checking…'
+                      : 'Unavailable in this browser'
+            }}
+          </span>
+          <small class="mt-2 block text-caption text-muted">
+            Generates short, evocative names for the Home mixes locally on your device using Chrome's built-in Gemini
+            Nano model (Prompt API). Enabled automatically when available.
           </small>
         </span>
       </label>

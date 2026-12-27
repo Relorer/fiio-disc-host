@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <stdint.h>
@@ -140,7 +141,13 @@ static int ensure_parent_dirs(char *full) {
 }
 static int all(int fd, void *p, size_t n, int send) {
     while (n && !stop) {
-        ssize_t r = send ? write(fd,p,n) : read(fd,p,n);
+        /* FunctionFS on the vendor kernel allocates a contiguous buffer per
+         * write. Do not ask for a whole song chunk (or HTTP reply) at once.
+         * BLOCK is a multiple of both FS and HS USB packet sizes. */
+        size_t count = n > BLOCK ? BLOCK : n;
+        ssize_t r = send ? write(fd,p,count) : read(fd,p,count);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && !stop) perror(send ? "receiver write" : "receiver read");
         if (r <= 0) return -1;
         p = (char *)p + r;
         n -= r;
@@ -252,18 +259,33 @@ static void session(int in, int out) {
         }
         /* Op 10 stages the prefix of a large request. Only op 8 submits it. */
         if (pkt.op == 10) {
-            if (pkt.magic != MAGIC || !paired || !pkt.n || pending_len != pkt.offset ||
-                pending_len + pkt.n > HTTP_PROXY_MAX_RESP) break;
-            unsigned char *grown = realloc(pending, pending_len + pkt.n);
-            if (!grown) break;
-            pending = grown;
-            memcpy(pending + pending_len, pkt.data, pkt.n);
-            pending_len += pkt.n;
-            uint32_t ack[] = {MAGIC, 0, (uint32_t)pending_len, 10};
+            int sstatus = 0;
+            if (pkt.magic != MAGIC) sstatus = 1;
+            else if (!paired) sstatus = 6;
+            else if (!pkt.n || pending_len != pkt.offset || pending_len + pkt.n > HTTP_PROXY_MAX_RESP) sstatus = 1;
+            else {
+                unsigned char *grown = realloc(pending, pending_len + pkt.n);
+                if (!grown) sstatus = 4;
+                else {
+                    pending = grown;
+                    memcpy(pending + pending_len, pkt.data, pkt.n);
+                    pending_len += pkt.n;
+                }
+            }
+            if (sstatus) {
+                free(pending);
+                pending = NULL;
+                pending_len = 0;
+            }
+            uint32_t ack[] = {MAGIC, (uint32_t)sstatus, sstatus ? 0 : (uint32_t)pending_len, 10};
             if (all(out, ack, sizeof(ack), 1)) break;
             continue;
         }
-        if (pending && pkt.op != 8) break;
+        if (pending && pkt.op != 8) {
+            free(pending);
+            pending = NULL;
+            pending_len = 0;
+        }
         if (pkt.op == 8) {
             int pstatus = 0;
             if (pkt.magic != MAGIC) pstatus = 1;
@@ -271,20 +293,37 @@ static void session(int in, int out) {
             else if (!pkt.n || pkt.n > sizeof(pkt.data)) pstatus = 1;
             else {
                 if (pending) {
-                    if (pending_len + pkt.n != pkt.offset) break;
-                    unsigned char *grown = realloc(pending, pending_len + pkt.n);
-                    if (!grown) break;
-                    pending = grown;
-                    memcpy(pending + pending_len, pkt.data, pkt.n);
+                    if (pending_len + pkt.n != pkt.offset) {
+                        free(pending);
+                        pending = NULL;
+                        pending_len = 0;
+                        pstatus = 1;
+                    } else {
+                        unsigned char *grown = realloc(pending, pending_len + pkt.n);
+                        if (!grown) {
+                            free(pending);
+                            pending = NULL;
+                            pending_len = 0;
+                            pstatus = 4;
+                        } else {
+                            pending = grown;
+                            memcpy(pending + pending_len, pkt.data, pkt.n);
+                        }
+                    }
                 }
-                int prc = proxy_http(pending ? pending : pkt.data, pending_len + pkt.n, out);
-                free(pending);
-                pending = NULL;
-                pending_len = 0;
-                if (prc < 0) break;
-                if (prc == 0) continue;
-                pstatus = prc;
+                if (!pstatus) {
+                    int prc = proxy_http(pending ? pending : pkt.data, pending_len + pkt.n, out);
+                    free(pending);
+                    pending = NULL;
+                    pending_len = 0;
+                    if (prc < 0) break;
+                    if (prc == 0) continue;
+                    pstatus = prc;
+                }
             }
+            free(pending);
+            pending = NULL;
+            pending_len = 0;
             uint32_t ack[] = {MAGIC, (uint32_t)pstatus, 0, 8};
             if (all(out, ack, sizeof(ack), 1)) break;
             continue;
@@ -324,6 +363,7 @@ disconnected:
     free(pending);
     cancel();
     close_read();
+    paired = 0;
     write_paired_state(0);
 }
 
@@ -371,11 +411,26 @@ static int bulk(void) {
     int in = open("ffs/ep1",O_RDONLY), out = open("ffs/ep2",O_WRONLY);
     if (in<0 || out<0 || ready()) { perror("endpoints"); return 1; }
     struct usb_functionfs_event event;
-    while (!stop && read(ctrl,&event,sizeof(event)) == sizeof(event)) {
+    int enabled = 0;
+    while (!stop) {
+        /* A failed bulk transfer does not necessarily disable FunctionFS.
+         * Drain control events first, then accept a fresh authentication
+         * on the existing endpoints, even without another ENABLE. */
+        struct pollfd control = { .fd = ctrl, .events = POLLIN };
+        int rc = poll(&control, 1, enabled ? 200 : -1);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0 || stop) break;
+        if (!rc) {
+            session(in, out);
+            continue;
+        }
+        if (!(control.revents & POLLIN) || read(ctrl,&event,sizeof(event)) != sizeof(event)) break;
         printf("ffs event %d\n",event.type);
-        if (event.type == FUNCTIONFS_ENABLE) session(in,out);
-        if (event.type == FUNCTIONFS_DISABLE || event.type == FUNCTIONFS_UNBIND)
+        if (event.type == FUNCTIONFS_ENABLE) enabled = 1;
+        if (event.type == FUNCTIONFS_DISABLE || event.type == FUNCTIONFS_UNBIND) {
+            enabled = 0;
             write_paired_state(0);
+        }
         if (event.type == FUNCTIONFS_SETUP) {
             /* Opposite-direction I/O stalls an unsupported control request.
              * FunctionFS reports a successful stall as EL2HLT. */

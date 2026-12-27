@@ -276,11 +276,49 @@ function playable(index: number): boolean {
 }
 
 /** Optional infinite-stream provider used by My Wave to top up the queue ahead. */
-type WaveProvider = (current: BrowserTrack | null, existingPaths: ReadonlySet<string>, count: number) => PlayableTrack[]
+type WaveProvider = (current: BrowserTrack | null, existingPaths: ReadonlySet<string>) => PlayableTrack | null
 let waveProvider: WaveProvider | null = null
+
+export interface WaveFeedback {
+  path: string
+  outcome: 'early_skip' | 'partial' | 'finished'
+  ratio: number
+  heardMs: number
+}
+type WaveFeedbackListener = (feedback: WaveFeedback) => void
+let waveFeedbackListener: WaveFeedbackListener | null = null
 
 export function setBrowserWaveProvider(provider: WaveProvider | null): void {
   waveProvider = provider
+}
+
+export function setBrowserWaveFeedback(listener: WaveFeedbackListener | null): void {
+  waveFeedbackListener = listener
+}
+
+/** Drop queued tracks after the current one and refill them with the latest wave taste. */
+export function rebuildWaveAhead(): void {
+  if (!waveProvider || !isWaveMode || state.index < 0) return
+  state.queue.splice(state.index + 1)
+  saveSession(true)
+  topUpWaveIfNeeded()
+}
+
+function classifyWaveOutcome(heard: number, duration: number | null, pressed: boolean): WaveFeedback {
+  const ratio = duration && duration > 0 ? Math.max(0, Math.min(1, heard / duration)) : 0
+  let outcome: WaveFeedback['outcome'] = 'partial'
+  if (!pressed || ratio >= 0.8 || heard >= 90_000) outcome = 'finished'
+  else if (pressed && ratio < 0.3 && heard < 45_000) outcome = 'early_skip'
+  return { path: '', outcome, ratio, heardMs: heard }
+}
+
+function emitWaveFeedback(pressed: boolean): void {
+  const current = browserTrack.value
+  if (!isWaveMode || !waveFeedbackListener || !current?.path) return
+  if (heardMs < 500 && !pressed) return
+  const feedback = classifyWaveOutcome(heardMs, state.lengthMs, pressed)
+  feedback.path = current.path
+  waveFeedbackListener(feedback)
 }
 
 function toBrowserTrack(track: PlayableTrack | null): BrowserTrack {
@@ -295,15 +333,21 @@ function toBrowserTrack(track: PlayableTrack | null): BrowserTrack {
   }
 }
 
+let waveTimer: ReturnType<typeof setTimeout> | undefined
 function topUpWaveIfNeeded(): void {
-  if (!waveProvider || state.index < 0) return
-  if (state.queue.length - 1 - state.index > 3) return
-  const existing = new Set(state.queue.map((t) => t.path).filter((p): p is string => Boolean(p)))
-  const more = waveProvider(state.queue[state.index] ?? null, existing, 8)
-  if (!more.length) return
-  for (const track of more) {
-    state.queue.push(toBrowserTrack(track))
-  }
+  clearTimeout(waveTimer)
+  const queue = state.queue
+  const provider = waveProvider
+  if (!provider || state.index < 0 || queue.length - state.index > 8) return
+  waveTimer = setTimeout(() => {
+    if (queue !== state.queue || provider !== waveProvider) return
+    const existing = new Set(queue.map((t) => t.path).filter((p): p is string => Boolean(p)))
+    const next = provider(queue.at(-1) ?? null, existing)
+    if (!next) return
+    queue.push(toBrowserTrack(next))
+    saveSession(true)
+    topUpWaveIfNeeded()
+  }, 0)
 }
 
 /** Loads a row and plays it from a position within the track. */
@@ -314,7 +358,7 @@ function load(index: number, positionMs = 0, play = true): void {
   topUpWaveIfNeeded()
   const player = element()
   const url = audioUrl(current.path)
-  if (!player.src.endsWith(url)) player.src = url
+  if (player.error || !player.src.endsWith(url)) player.src = url
   player.currentTime = (current.offsetMs + Math.max(0, positionMs)) / 1000
   heardMs = 0
   lastTime = null
@@ -335,6 +379,7 @@ function load(index: number, positionMs = 0, play = true): void {
 
 /** The track ended by itself (`pressed` false) or Next was pressed. */
 function advance(pressed: boolean): void {
+  emitWaveFeedback(pressed)
   const next = nextIndex(state.queue.length, state.index, state.repeat, playable, pressed)
   if (next === null) {
     // The queue ended: its last track stays, paused at its start.
@@ -498,6 +543,7 @@ export function stopInBrowser(): void {
   if (audio) audio.removeAttribute('src')
   failed = new Set()
   waveProvider = null
+  waveFeedbackListener = null
   isWaveMode = false
   clearSavedSession()
   state.queue = []

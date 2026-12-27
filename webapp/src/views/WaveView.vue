@@ -13,13 +13,23 @@
  * Registers an infinite wave provider with stores/browser.ts so the queue
  * keeps topping itself up forever as playback approaches the end.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import Artwork from '../components/artwork/Artwork.vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { clapSimilarityToWeight } from '../domain/clap'
 import { formatDuration, type LibraryTrack } from '../domain/track'
-import { browserIsWave, browserPlayback, browserTrack, playInBrowser, setBrowserWaveProvider } from '../stores/browser'
-import { activeProfileLabel, clapStats, clapWaveScore, hydrateClapIndex } from '../stores/clap'
+import {
+  browserCanPlay,
+  browserIsWave,
+  browserPlayback,
+  browserTrack,
+  playInBrowser,
+  rebuildWaveAhead,
+  setBrowserWaveFeedback,
+  setBrowserWaveProvider,
+  type WaveFeedback,
+} from '../stores/browser'
+import { activeProfileLabel, clapStats, createWaveScorer, hydrateClapIndex } from '../stores/clap'
 import { coverFor } from '../stores/enrichment'
 import { dislikedSet, isLiked, likedSet, toggleDislike, toggleLike } from '../stores/hostState'
 import { tracks } from '../stores/library'
@@ -32,9 +42,31 @@ const recentPaths = ref<string[]>([])
 const lastTrack = ref<LibraryTrack | null>(null)
 const previewWave = ref<LibraryTrack[]>([])
 
-const playableMusic = computed(() =>
-  tracks.value.filter((t) => Boolean(t.path) && !dislikedSet.value.has(t.path ?? '')),
-)
+// Dynamic session taste state (mirrors musik's live radio feedback on skip / finish).
+const positiveSignals = ref<Map<string, number>>(new Map())
+const negativeSignals = ref<Map<string, number>>(new Map())
+const positiveGenres = ref<Map<string, number>>(new Map())
+const negativeGenres = ref<Map<string, number>>(new Map())
+const positiveArtists = ref<Map<string, number>>(new Map())
+const negativeArtists = ref<Map<string, number>>(new Map())
+const waveNotice = ref('')
+const feedbackRevision = ref(0)
+
+const waveScore = computed(() => {
+  void feedbackRevision.value
+  return clapStats.value.waveReady
+    ? createWaveScorer(likedSet.value, { positive: positiveSignals.value, negative: negativeSignals.value })
+    : null
+})
+const playableMusic = computed(() => {
+  const supported = new Map<string, boolean>()
+  return tracks.value.filter(({ path }) => {
+    if (!path || dislikedSet.value.has(path)) return false
+    const ext = path.slice(path.lastIndexOf('.')).toLowerCase()
+    if (!supported.has(ext)) supported.set(ext, browserCanPlay(path))
+    return supported.get(ext)
+  })
+})
 const current = computed(() => {
   const path = browserTrack.value?.path
   return path ? (playableMusic.value.find((t) => t.path === path) ?? lastTrack.value) : lastTrack.value
@@ -53,11 +85,13 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
   const seedArtist = (seedTrack?.artist ?? '').trim().toLowerCase()
   const seedAlbum = (seedTrack?.album ?? '').trim().toLowerCase()
 
-  const useClap = clapStats.value.waveReady
+  const score = waveScore.value
   const seedPath = seedTrack?.path ?? null
   const liked = likedSet.value
 
-  const scored = pool.map((track) => {
+  // Only the best twelve participate in the draw. Avoid sorting the whole card.
+  const top: { track: LibraryTrack; weight: number }[] = []
+  for (const track of pool) {
     let weight = 10
     const path = track.path ?? ''
     if (recentSet.has(path)) weight *= 0.08
@@ -67,7 +101,7 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
     if (seedArtist && artist === seedArtist) weight *= 0.25
     if (seedAlbum && album === seedAlbum) weight *= 0.2
 
-    const sim = useClap && path ? clapWaveScore(path, seedPath, liked) : null
+    const sim = score && path ? score(path, seedPath) : null
     if (sim !== null) {
       // CLAP audio similarity drives the mood flow; genre gives a gentle nudge.
       weight *= clapSimilarityToWeight(sim)
@@ -78,12 +112,22 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
     }
 
     if (path && liked.has(path)) weight *= 1.6
+    // Apply live session feedback from skips and long listens / finishes.
+    const posG = genre ? (positiveGenres.value.get(genre) ?? 0) : 0
+    const negG = genre ? (negativeGenres.value.get(genre) ?? 0) : 0
+    const posA = artist ? (positiveArtists.value.get(artist) ?? 0) : 0
+    const negA = artist ? (negativeArtists.value.get(artist) ?? 0) : 0
+    if (posG > 0) weight *= 1 + Math.min(0.8, posG * 0.25)
+    if (negG > 0) weight *= Math.max(0.2, 1 - Math.min(0.8, negG * 0.3))
+    if (posA > 0) weight *= 1 + Math.min(0.5, posA * 0.2)
+    if (negA > 0) weight *= Math.max(0.25, 1 - Math.min(0.75, negA * 0.35))
+    if (path && negativeSignals.value.has(path)) weight *= 0.05
     weight *= 0.7 + Math.random() * 0.6
-    return { track, weight }
-  })
-
-  scored.sort((a, b) => b.weight - a.weight)
-  const top = scored.slice(0, Math.min(12, scored.length))
+    if (top.length === 12 && weight <= (top[11]?.weight ?? 0)) continue
+    const index = top.findIndex((entry) => weight > entry.weight)
+    top.splice(index < 0 ? top.length : index, 0, { track, weight })
+    if (top.length > 12) top.pop()
+  }
   const total = top.reduce((sum, item) => sum + item.weight, 0)
   let roll = Math.random() * total
   for (const item of top) {
@@ -93,32 +137,22 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
   return top[0]?.track ?? null
 }
 
-function generateBatch(
-  seed: LibraryTrack | null,
-  exclude: ReadonlySet<string>,
-  count: number,
-): LibraryTrack[] {
-  const result: LibraryTrack[] = []
-  const used = new Set(exclude)
-  let prev = seed
-  const max = Math.min(count, Math.max(1, playableMusic.value.length))
-  for (let i = 0; i < max; ++i) {
-    const candidate = pickNext(prev, used)
-    if (!candidate?.path) break
-    used.add(candidate.path)
-    result.push(candidate)
-    prev = candidate
-  }
-  return result
-}
-
+// Yield between picks so the USB worker can service audio ranges and keepalives.
+let previewTimer: ReturnType<typeof setTimeout> | undefined
+onUnmounted(() => clearTimeout(previewTimer))
 function refreshPreview(): void {
-  if (!playableMusic.value.length) {
-    previewWave.value = []
-    return
+  clearTimeout(previewTimer)
+  previewWave.value = []
+  const used = new Set<string>(current.value?.path ? [current.value.path] : [])
+  function append() {
+    const next = pickNext(previewWave.value.at(-1) ?? current.value, used)
+    if (!next?.path) return
+    used.add(next.path)
+    previewWave.value.push(next)
+    if (previewWave.value.length < Math.min(8, playableMusic.value.length))
+      previewTimer = setTimeout(append, 0)
   }
-  const exclude = new Set<string>(current.value?.path ? [current.value.path] : [])
-  previewWave.value = generateBatch(current.value, exclude, 8)
+  append()
 }
 
 watch(
@@ -147,15 +181,38 @@ const upcomingTracks = computed<LibraryTrack[]>(() => {
   return previewWave.value.filter((t) => t.path && !dislikedSet.value.has(t.path))
 })
 
+function recordWaveSignal(feedback: WaveFeedback): void {
+  const track = playableMusic.value.find((t) => t.path === feedback.path)
+  const genre = (track?.genre ?? '').trim().toLowerCase()
+  const artist = (track?.artist ?? '').trim().toLowerCase()
+  if (feedback.outcome === 'early_skip') {
+    const strength = Math.max(0.35, 1 - feedback.ratio)
+    negativeSignals.value.set(feedback.path, Math.min(1.5, (negativeSignals.value.get(feedback.path) ?? 0) + strength))
+    if (genre) negativeGenres.value.set(genre, (negativeGenres.value.get(genre) ?? 0) + strength)
+    if (artist) negativeArtists.value.set(artist, (negativeArtists.value.get(artist) ?? 0) + strength)
+    waveNotice.value = 'Skipped — shifting wave'
+    feedbackRevision.value++
+    rebuildWaveAhead()
+    refreshPreview()
+  } else if (feedback.outcome === 'finished') {
+    const strength = Math.max(0.6, feedback.ratio || 1)
+    positiveSignals.value.set(feedback.path, Math.min(1.5, (positiveSignals.value.get(feedback.path) ?? 0) + strength))
+    if (genre) positiveGenres.value.set(genre, (positiveGenres.value.get(genre) ?? 0) + strength)
+    if (artist) positiveArtists.value.set(artist, (positiveArtists.value.get(artist) ?? 0) + strength)
+    waveNotice.value = 'Liked the vibe — leaning in'
+    feedbackRevision.value++
+    rebuildWaveAhead()
+  }
+}
+
 function installInfiniteProvider(): void {
-  setBrowserWaveProvider((curr, existingPaths, count) => {
-    const seed = curr?.path ? (playableMusic.value.find((t) => t.path === curr.path) ?? lastTrack.value) : lastTrack.value
-    const batch = generateBatch(seed, existingPaths, count)
-    // Remember recently appended tracks to avoid immediate repeats.
-    for (const item of batch) {
-      if (item.path) recentPaths.value = [item.path, ...recentPaths.value.filter((p) => p !== item.path)].slice(0, 50)
-    }
-    return batch
+  setBrowserWaveFeedback(recordWaveSignal)
+  setBrowserWaveProvider((tail, existingPaths) => {
+    const seed = playableMusic.value.find((t) => t.path === tail?.path) ?? lastTrack.value
+    const next = pickNext(seed, existingPaths)
+    if (next?.path)
+      recentPaths.value = [next.path, ...recentPaths.value.filter((p) => p !== next.path)].slice(0, 50)
+    return next
   })
 }
 
@@ -169,14 +226,28 @@ function playTrack(track: LibraryTrack): void {
   if (!track.path) return
   lastTrack.value = track
   recentPaths.value = [track.path, ...recentPaths.value.filter((p) => p !== track.path)].slice(0, 50)
-  const exclude = new Set<string>([track.path])
-  const queue: LibraryTrack[] = [track, ...generateBatch(track, exclude, 11)]
+  clearTimeout(previewTimer)
+  // Start inside the click, reusing any already prepared successors.
+  const preview = previewWave.value.some((item) => item.path === track.path) ? previewWave.value : upcomingTracks.value
+  const index = preview.findIndex((item) => item.path === track.path)
+  const queue = [track, ...(index < 0 ? [] : preview.slice(index + 1))]
   installInfiniteProvider()
   playInBrowser(queue, 0, null, { keepWave: true })
-  refreshPreview()
+  previewWave.value = []
 }
 
 function skipNext(): void {
+  const prev = current.value
+  if (prev?.path) {
+    const duration = browserPlayback.lengthMs
+    const heard = browserPlayback.position
+    const ratio = duration && duration > 0 ? Math.max(0, Math.min(1, heard / duration)) : 0
+    if (ratio < 0.3 && heard < 45_000) {
+      recordWaveSignal({ path: prev.path, outcome: 'early_skip', ratio, heardMs: heard })
+    } else if (ratio >= 0.8 || heard >= 90_000) {
+      recordWaveSignal({ path: prev.path, outcome: 'finished', ratio, heardMs: heard })
+    }
+  }
   const next = upcomingTracks.value[0] ?? pickNext(current.value)
   if (next) playTrack(next)
 }
@@ -247,6 +318,12 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
             <UiIcon name="clap" class="size-12" />
             <span>{{ clapStats.waveReady ? `CLAP · ${clapStats.indexed}` : 'Classic mode' }}</span>
           </RouterLink>
+          <span
+            v-if="waveNotice || positiveSignals.size || negativeSignals.size"
+            class="inline-flex items-center gap-6 rounded-full border border-white/18 bg-white/10 px-10 py-3 text-[11px] font-medium text-white/85 backdrop-blur-md"
+          >
+            {{ waveNotice || `Adapted · +${positiveSignals.size} / -${negativeSignals.size}` }}
+          </span>
         </div>
         <p class="mt-10 mb-0 truncate text-[clamp(26px,3.2vw,38px)] leading-[1.12] font-bold tracking-heading">
           {{ current ? current.title : 'Catch your vibe' }}

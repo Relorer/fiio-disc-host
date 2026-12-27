@@ -395,40 +395,35 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
   return withUsbLock(async () => {
     const d = device
     if (!d || (usbState.value !== 'connected' && usbState.value !== 'sending')) return null
-    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const exchange = async () => {
-        let sent = 0
-        while (reqBytes.length - sent > usbPayload) {
-          const prefix = reqBytes.subarray(sent, sent + usbPayload)
-          const accepted = await commandRaw(d, 10, sent, prefix.length, prefix)
-          sent += prefix.length
-          if (accepted !== sent) throw Error('USB request offset')
-        }
-        const tail = reqBytes.subarray(sent)
-        const respLen = await commandRaw(d, 8, reqBytes.byteLength, tail.byteLength, tail)
-        if (respLen === 0) return null
-        const out = new Uint8Array(respLen)
-        let pos = 0
-        while (pos < respLen) {
-          const r = await d.transferIn(epIn, respLen - pos)
-          if (r.status !== 'ok' || r.data.byteLength === 0) throw Error('USB PROXY IN')
-          out.set(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength), pos)
-          pos += r.data.byteLength
-        }
-        return parseHttpResponse(out)
+      let sent = 0
+      while (reqBytes.length - sent > usbPayload) {
+        const prefix = reqBytes.subarray(sent, sent + usbPayload)
+        const accepted = await commandRaw(d, 10, sent, prefix.length, prefix)
+        sent += prefix.length
+        if (accepted !== sent) throw Error('USB request offset')
       }
-      return await Promise.race([
-        exchange(),
-        new Promise<null>((_, reject) => {
-          timer = setTimeout(() => reject(Error('USB proxy timeout')), 20000)
-        }),
-      ])
+      const tail = reqBytes.subarray(sent)
+      const respLen = await commandRaw(d, 8, reqBytes.byteLength, tail.byteLength, tail)
+      if (respLen === 0) return null
+      const out = new Uint8Array(respLen)
+      let pos = 0
+      while (pos < respLen) {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const r = await Promise.race([
+          d.transferIn(epIn, Math.min(block, respLen - pos)),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(Error('USB proxy timeout')), 30000)
+          }),
+        ]).finally(() => clearTimeout(timer))
+        if (r.status !== 'ok' || r.data.byteLength === 0) throw Error('USB PROXY IN')
+        out.set(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength), pos)
+        pos += r.data.byteLength
+      }
+      return parseHttpResponse(out)
     } catch (err) {
       await recoverUsb(d, 'proxy', err)
       return null
-    } finally {
-      clearTimeout(timer)
     }
   })
 }
@@ -487,18 +482,20 @@ async function recoverUsb(d: DiscDevice, stage: string, error: unknown) {
   await d.close().catch(() => {})
   if (!restore || !bus) return
   // Return the USB lock before pairing, since the bridge probe needs it.
-  setTimeout(() => {
-    void bus
-      .getDevices()
-      .then((devices) => {
-        if (closed !== generation || device || usbState.value !== 'error') return
-        const match = devices.find((item) => item.serialNumber === info.serial && item.productName === d.productName)
-        if (match) return pair(match, info)
-      })
-      .catch(() => {
-        /* The USB button still allows an explicit retry. */
-      })
-  }, 500)
+  const reconnect = async () => {
+    let expected = closed
+    for (const delay of [500, 800, 1500]) {
+      await new Promise((resolve) => setTimeout(resolve, delay))
+      const devices = await bus.getDevices().catch(() => [])
+      if (expected !== generation || device || usbState.value !== 'error') return
+      const match = devices.find((item) => item.serialNumber === info.serial && item.productName === d.productName)
+      if (!match) continue
+      await pair(match, info)
+      if (isUsbConnected() || generation !== expected + 1) return
+      expected = generation
+    }
+  }
+  void reconnect()
 }
 
 async function pair(d: DiscDevice, initial?: UsbStatus) {
@@ -639,7 +636,9 @@ export async function readUSB(
   signal?: AbortSignal,
 ): Promise<Response | null> {
   if (!isUsbConnected() || /^\/apps\//i.test(path) || path.includes('/.') || path.includes('//')) return null
-  const session = generation
+  const audio = !signal && usbWebReady.value && guessContentType(path).startsWith('audio/')
+  const token = proxyToken
+  let session = generation
   const name = new TextEncoder().encode(path)
   if (!name.length || name.length >= 4096) return null
   return withUsbLock(async () => {
@@ -664,28 +663,53 @@ export async function readUSB(
         return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + String(total) } })
       // Release the device between chunks so playback does not block the rest of the UI.
       let pos = 0
+      let source = d
+      let cancelled = false
+      let retried = false
+      const nextChunk = () =>
+        withUsbLock(async () => {
+          signal?.throwIfAborted()
+          if (cancelled) return null
+          if (device !== source || session !== generation) throw Error('USB disconnected')
+          try {
+            if (openReadPath !== path) {
+              openReadPath = ''
+              openReadSize = await commandRaw(source, 5, 0, name.length, name)
+              if (openReadSize !== total) return null
+              openReadPath = path
+            }
+            return await readChunk(source, start + pos, Math.min(block, length - pos))
+          } catch (error) {
+            await recoverUsb(source, 'read', error)
+            throw error
+          }
+        })
       const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled = true
+        },
         async pull(controller) {
           if (pos === length) {
             controller.close()
             return
           }
-          const chunk = await withUsbLock(async () => {
-            signal?.throwIfAborted()
-            if (device !== d || session !== generation) throw Error('USB disconnected')
-            try {
-              if (openReadPath !== path) {
-                openReadPath = ''
-                openReadSize = await commandRaw(d, 5, 0, name.length, name)
-                if (openReadSize !== total) return null
-                openReadPath = path
-              }
-              return await readChunk(d, start + pos, Math.min(usbPayload, length - pos))
-            } catch (error) {
-              await recoverUsb(d, 'read', error)
-              throw error
-            }
-          })
+          let chunk: Uint8Array | null
+          try {
+            chunk = await nextChunk()
+          } catch (error) {
+            // Keep the browser's audio range alive while the receiver re-pairs.
+            // Never hold the USB lock while waiting for the bridge probe.
+            if (!audio || retried) throw error
+            retried = true
+            for (let i = 0; i < 50 && !cancelled && !usbWebReady.value; i++)
+              await new Promise((resolve) => setTimeout(resolve, 100))
+            if (cancelled) return
+            if (!usbWebReady.value || !device || proxyToken !== token) throw error
+            source = device
+            session = generation
+            chunk = await nextChunk()
+          }
+          if (cancelled) return
           if (!chunk) throw Error('USB file changed')
           if (!chunk.byteLength) throw Error('USB short read')
           pos += chunk.byteLength

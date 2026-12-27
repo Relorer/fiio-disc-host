@@ -210,3 +210,60 @@ test('unindexed photo opens ahead of pending thumbnails and retries a failed ima
     release()
   }
 })
+
+test('My Wave starts and skips with only the worker audio stream available', async ({ page, context }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock Host only')
+  await page.addInitScript(() => {
+    window.Audio = class extends Audio {
+      constructor(src?: string) {
+        super(src)
+        this.addEventListener('playing', () => {
+          document.body.dataset.sounding = this.currentSrc
+        })
+      }
+    }
+  })
+  await page.goto('/#/wave')
+  const start = page.getByRole('button', { name: 'Start My Wave' })
+  await expect(start).toBeEnabled()
+  await page.evaluate(async () => {
+    const sample = await fetch('/api/media/audio/tmp/sdcard/Forma%20-%20Inner%20Space/01%20Orbit.flac')
+    if (!sample.ok) throw Error('Missing audio fixture')
+    const audio = await sample.arrayBuffer()
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      if (event.data !== 'disc-usb-request') return
+      const port = event.ports[0]
+      port.onmessage = ({ data }: MessageEvent<{ url: string; headers: [string, string][] }>) => {
+        if (!data.url.includes('/api/media/audio/')) {
+          port.postMessage('offline')
+          return
+        }
+        const range = new Headers(data.headers).get('range')
+        const first = Number(range?.split('=')[1]?.split('-')[0] ?? 0)
+        const body = new Blob([audio.slice(first)]).stream()
+        const headers = new Headers({
+          'Content-Type': 'audio/wav',
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(audio.byteLength - first),
+        })
+        if (range) headers.set('Content-Range', `bytes ${first}-${audio.byteLength - 1}/${audio.byteLength}`)
+        port.postMessage({ status: range ? 206 : 200, headers: [...headers], body }, [body])
+      }
+      port.postMessage('ready')
+    })
+    await navigator.serviceWorker.register('/usb-worker.js')
+    await navigator.serviceWorker.ready
+  })
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+  await context.setOffline(true)
+  await start.click()
+  const body = page.locator('body')
+  await expect(body).toHaveAttribute('data-sounding', /media\/audio/)
+  const first = await body.getAttribute('data-sounding')
+  await expect.poll(() => page.evaluate(() => {
+    const saved = localStorage.getItem('fiio-disc-host.browser-session.v1')
+    return saved ? (JSON.parse(saved) as { queue: unknown[] }).queue.length : 0
+  })).toBe(9)
+  await page.getByRole('button', { name: 'Next', exact: true }).first().click()
+  await expect(body).not.toHaveAttribute('data-sounding', first ?? '')
+})

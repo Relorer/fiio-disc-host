@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { ClapAudioReader } from '../../src/stores/clapAudio'
-import { clapState, clapStats, startClapIndexing } from '../../src/stores/clap'
+import { clapState, clapStats, createWaveScorer, startClapIndexing } from '../../src/stores/clap'
 
 const usb = vi.hoisted(() => ({ isUsbConnected: vi.fn(() => true), readUSB: vi.fn() }))
 vi.mock('../../src/stores/usb', () => usb)
@@ -111,5 +111,11 @@ it('pauses without blacklisting on disconnect, then resumes indexing entirely ov
   await startClapIndexing()
   expect(clapState.status).toBe('done')
   expect(clapStats.value.indexed).toBe(2)
+  const liked = new Set(['/Music/a.mp3'])
+  const iterations = vi.spyOn(liked, Symbol.iterator)
+  const score = createWaveScorer(liked)
+  for (let i = 0; i < 1000; i++) expect(score('/Music/b.mp3', '/Music/a.mp3')).toBeCloseTo(1)
+  expect(iterations).toHaveBeenCalledTimes(1)
+  expect(score('/missing', null)).toBeNull()
   expect(fetch).not.toHaveBeenCalled()
 })

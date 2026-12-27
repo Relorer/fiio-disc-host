@@ -842,32 +842,91 @@ export async function clearClapIndex(): Promise<void> {
   await schedulePersist(true)
 }
 
-/**
- * Return cosine similarity score for a candidate track relative to the current
- * seed track and the user's liked tracks centroid. Uses the currently selected
- * profile only. Returns null if not enough vectors are available.
- */
-export function clapWaveScore(
-  candidatePath: string,
-  seedPath: string | null,
-  likedPaths: ReadonlySet<string>,
-): number | null {
-  const map = activeEntries.value
-  const candVec = map.get(candidatePath)?.vector
-  if (!candVec) return null
+export interface WaveSessionFeedback {
+  /** Paths listened long or finished in this wave session (path -> weight). */
+  positive?: ReadonlyMap<string, number>
+  /** Paths skipped early in this wave session (path -> weight 0..1). */
+  negative?: ReadonlyMap<string, number>
+}
 
-  const seedVec = seedPath ? map.get(seedPath)?.vector : undefined
+/** Snapshot the taste profile once, outside the per-candidate scoring loop. */
+export function createWaveScorer(likedPaths: ReadonlySet<string>, session?: WaveSessionFeedback) {
+  const map = activeEntries.value
   const likedVecs: Float32Array[] = []
   for (const p of likedPaths) {
     const v = map.get(p)?.vector
     if (v) likedVecs.push(v)
   }
-  const tasteVec = likedVecs.length ? meanCentroid(likedVecs) : null
+  const baseTaste = meanCentroid(likedVecs)
+  let taste: Float32Array | null = baseTaste
+  const hasPos = Boolean(session?.positive?.size)
+  const hasNeg = Boolean(session?.negative?.size)
+  if (hasPos || hasNeg) {
+    const shift = new Float32Array(CLAP_DIM)
+    if (baseTaste) {
+      for (let i = 0; i < CLAP_DIM; i++) shift[i] = baseTaste[i] ?? 0
+    }
+    let touched = Boolean(baseTaste)
+    if (session?.positive) {
+      for (const [p, w] of session.positive) {
+        const v = map.get(p)?.vector
+        if (!v || w <= 0) continue
+        const scale = Math.min(1.5, w) * 0.45
+        for (let i = 0; i < CLAP_DIM; i++) shift[i] = (shift[i] ?? 0) + (v[i] ?? 0) * scale
+        touched = true
+      }
+    }
+    if (session?.negative) {
+      for (const [p, w] of session.negative) {
+        const v = map.get(p)?.vector
+        if (!v || w <= 0) continue
+        const scale = Math.min(1.5, w) * 0.4
+        for (let i = 0; i < CLAP_DIM; i++) shift[i] = (shift[i] ?? 0) - (v[i] ?? 0) * scale
+        touched = true
+      }
+    }
+    if (touched) {
+      let norm = 0
+      for (let i = 0; i < CLAP_DIM; i++) {
+        const x = shift[i] ?? 0
+        norm += x * x
+      }
+      norm = Math.sqrt(norm)
+      if (norm > 1e-6) {
+        for (let i = 0; i < CLAP_DIM; i++) shift[i] = (shift[i] ?? 0) / norm
+        taste = shift
+      }
+    }
+  }
 
-  if (seedVec && tasteVec) return 0.65 * dot(candVec, seedVec) + 0.35 * dot(candVec, tasteVec)
-  if (seedVec) return dot(candVec, seedVec)
-  if (tasteVec) return dot(candVec, tasteVec)
-  return null
+  const negVecs: { v: Float32Array; w: number }[] = []
+  if (session?.negative) {
+    for (const [p, w] of session.negative) {
+      const v = map.get(p)?.vector
+      if (v && w > 0) negVecs.push({ v, w: Math.min(1.5, w) })
+    }
+  }
+
+  const scores = new Map<string, number>()
+  return (candidatePath: string, seedPath: string | null): number | null => {
+    const candidate = map.get(candidatePath)?.vector
+    if (!candidate) return null
+    const seed = seedPath ? map.get(seedPath)?.vector : undefined
+    let penalty = 0
+    if (negVecs.length) {
+      for (const neg of negVecs) {
+        const s = dot(candidate, neg.v)
+        if (s > 0.55) penalty = Math.max(penalty, (s - 0.55) * neg.w * 0.85)
+      }
+    }
+    if (!taste) return seed ? dot(candidate, seed) - penalty : negVecs.length ? -penalty : null
+    let affinity = scores.get(candidatePath)
+    if (affinity === undefined) {
+      affinity = dot(candidate, taste)
+      scores.set(candidatePath, affinity)
+    }
+    return (seed ? 0.65 * dot(candidate, seed) + 0.35 * affinity : affinity) - penalty
+  }
 }
 
 /** Build sound-based playlists using cosine k-means (ported from musik) on the active profile. */
