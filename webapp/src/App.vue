@@ -191,7 +191,11 @@ watchEffect(() => {
         </div>
       </div>
       <UsbSetup />
-      <RouterView />
+      <RouterView v-slot="{ Component, route }">
+        <KeepAlive :max="12">
+          <component :is="Component" :key="route.path" />
+        </KeepAlive>
+      </RouterView>
     </main>
   </div>
   <AppPlayerBar v-if="barVisible" />

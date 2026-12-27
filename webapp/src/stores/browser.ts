@@ -205,14 +205,25 @@ const savedCrossfade = loadCrossfadePrefs()
 state.crossfadeEnabled = savedCrossfade.enabled
 state.crossfadeSeconds = savedCrossfade.seconds
 let fadeTimer: ReturnType<typeof setInterval> | null = null
-let fadingOut = false
+let crossfading = false
+let crossfadeDeck: HTMLAudioElement | null = null
+let connectedDecks = new WeakSet<HTMLAudioElement>()
 
 function stopFade(): void {
   if (fadeTimer) {
     clearInterval(fadeTimer)
     fadeTimer = null
   }
-  fadingOut = false
+}
+
+function cancelCrossfade(): void {
+  stopFade()
+  if (crossfadeDeck) {
+    crossfadeDeck.pause()
+    crossfadeDeck.volume = 0
+  }
+  crossfading = false
+  if (audio) audio.volume = state.volume / 100
 }
 
 function fadeIn(player: HTMLAudioElement, durationMs: number): void {
@@ -226,10 +237,109 @@ function fadeIn(player: HTMLAudioElement, durationMs: number): void {
   player.volume = Math.min(target, 0.05)
   fadeTimer = setInterval(() => {
     const progress = Math.min(1, (performance.now() - started) / durationMs)
-    const eased = progress * (2 - progress) // ease-out curve
+    const eased = Math.sin((progress * Math.PI) / 2)
     player.volume = Math.min(target, 0.05 + (target - 0.05) * eased)
     if (progress >= 1) stopFade()
   }, 40)
+}
+
+function connectDeckToAnalyser(el: HTMLAudioElement): void {
+  if (!context || !analyser || connectedDecks.has(el)) return
+  try {
+    const source = context.createMediaElementSource(el)
+    source.connect(analyser)
+    connectedDecks.add(el)
+  } catch {
+    // Deck may already be connected or CORS restricted.
+  }
+}
+
+function ensureCrossfadeDeck(): HTMLAudioElement {
+  if (!crossfadeDeck) {
+    crossfadeDeck = createDeck()
+    connectDeckToAnalyser(crossfadeDeck)
+  }
+  return crossfadeDeck
+}
+
+/**
+ * True dual-deck equal-power crossfade (Apple Music / Metrolist style):
+ * starts the incoming track on the secondary deck while the outgoing track
+ * is still playing, blending both simultaneously with constant perceived loudness.
+ */
+function startOverlappingCrossfade(remainingSec: number): void {
+  if (crossfading || !audio || !state.crossfadeEnabled || state.repeat === 'one') return
+  const next = nextIndex(state.queue.length, state.index, state.repeat, playable, false)
+  const nextTrack = next !== null ? state.queue[next] : null
+  if (next === null || !nextTrack?.path) return
+
+  const outgoing = audio
+  const incoming = ensureCrossfadeDeck()
+  const nextUrl = audioUrl(nextTrack.path)
+  if (!incoming.src.endsWith(nextUrl)) incoming.src = nextUrl
+  incoming.currentTime = nextTrack.offsetMs / 1000
+  incoming.volume = 0
+  incoming.muted = outgoing.muted
+
+  const target = state.volume / 100
+  const durationMs = Math.max(800, Math.min(state.crossfadeSeconds * 1000, remainingSec * 1000))
+  const feedback = snapshotWaveFeedback(false)
+  crossfading = true
+
+  void incoming
+    .play()
+    .then(() => {
+      if (!crossfading || audio !== outgoing) {
+        incoming.pause()
+        return
+      }
+      // Move the UI & active deck immediately once the incoming track actually starts sounding?
+      // Wait until the midpoint or end: keeping outgoing active until the end lets seek/pause behave naturally.
+      const started = performance.now()
+      stopFade()
+      fadeTimer = setInterval(() => {
+        if (!crossfading || audio !== outgoing) {
+          stopFade()
+          return
+        }
+        const t = Math.min(1, (performance.now() - started) / durationMs)
+        // Equal-power crossfade curves keep loudness smooth across the overlap.
+        const outGain = Math.cos((t * Math.PI) / 2)
+        const inGain = Math.sin((t * Math.PI) / 2)
+        const vol = state.volume / 100
+        outgoing.volume = Math.max(0, vol * outGain)
+        incoming.volume = Math.min(vol, vol * inGain)
+
+        if (t >= 1) {
+          stopFade()
+          crossfading = false
+          outgoing.pause()
+          outgoing.removeAttribute('src')
+          outgoing.volume = 0
+          // Swap decks so the playing incoming deck becomes the active primary deck.
+          audio = incoming
+          crossfadeDeck = outgoing
+          audio.volume = state.volume / 100
+          state.index = next
+          heardMs = incoming.currentTime * 1000 - nextTrack.offsetMs
+          lastTime = incoming.currentTime
+          reported = false
+          state.position = Math.max(0, heardMs)
+          state.lengthMs = nextTrack.durationMs ?? (Number.isFinite(incoming.duration) ? incoming.duration * 1000 : null)
+          state.playing = true
+          topUpWaveIfNeeded()
+          saveSession(true)
+          if (feedback && waveFeedbackListener) waveFeedbackListener(feedback)
+        }
+      }, 35)
+    })
+    .catch(() => {
+      // Fallback safely if the browser refuses concurrent play.
+      crossfading = false
+      incoming.pause()
+      incoming.volume = 0
+      outgoing.volume = target
+    })
 }
 
 function preloadNextTrack(): void {
@@ -253,10 +363,7 @@ export function setCrossfadeEnabled(enabled: boolean): void {
   } catch {
     // Ignore storage errors.
   }
-  if (!enabled && audio) {
-    stopFade()
-    audio.volume = state.volume / 100
-  }
+  if (!enabled) cancelCrossfade()
 }
 
 export function setCrossfadeSeconds(seconds: number): void {
@@ -308,66 +415,75 @@ async function report(path: string, cueTitle: string | null, heard: number): Pro
   }
 }
 
-function element(): HTMLAudioElement {
-  if (audio) return audio
-  audio = new Audio()
+function createDeck(): HTMLAudioElement {
+  const el = new Audio()
   // A hosted page plays the player's files cross-origin: with CORS, so the visualizer's analyser hears them.
-  if (hosted) audio.crossOrigin = 'anonymous'
-  audio.preload = 'auto'
-  audio.volume = state.volume / 100
-  audio.addEventListener('playing', () => {
+  if (hosted) el.crossOrigin = 'anonymous'
+  el.preload = 'auto'
+  el.volume = state.volume / 100
+  el.addEventListener('playing', () => {
+    if (el !== audio) return
     state.playing = true
     setSchedulerPlayback(true, false)
   })
-  audio.addEventListener('waiting', () => {
+  el.addEventListener('waiting', () => {
+    if (el !== audio) return
     if (state.playing) setSchedulerPlayback(true, true)
   })
-  audio.addEventListener('pause', () => {
+  el.addEventListener('pause', () => {
+    if (el !== audio) return
     state.playing = false
     setSchedulerPlayback(false, false)
     saveSession(true)
   })
-  audio.addEventListener('timeupdate', () => {
+  el.addEventListener('timeupdate', () => {
+    if (el !== audio) return
     const current = browserTrack.value
-    if (!current || !audio) return
-    state.position = Math.max(0, audio.currentTime * 1000 - current.offsetMs)
+    if (!current) return
+    state.position = Math.max(0, el.currentTime * 1000 - current.offsetMs)
     state.positionAt = performance.now()
     listen()
     saveSession(false)
-    // Smooth fade-out transition near the end of the track (Apple Music-style).
+    // True overlapping dual-deck crossfade near the end of the track.
     const totalMs = current.durationMs ?? state.lengthMs
     if (totalMs && totalMs > 12_000) {
       const remainingSec = (totalMs - state.position) / 1000
       if (remainingSec <= 12) preloadNextTrack()
-      if (state.crossfadeEnabled && state.repeat !== 'one' && remainingSec <= state.crossfadeSeconds && remainingSec > 0) {
-        fadingOut = true
-        const ratio = Math.max(0, Math.min(1, remainingSec / state.crossfadeSeconds))
-        const target = state.volume / 100
-        audio.volume = Math.max(target * 0.04, target * ratio * ratio)
-      } else if (fadingOut && remainingSec > state.crossfadeSeconds + 0.5) {
-        fadingOut = false
-        audio.volume = state.volume / 100
+      if (
+        state.crossfadeEnabled &&
+        state.repeat !== 'one' &&
+        !crossfading &&
+        remainingSec <= state.crossfadeSeconds &&
+        remainingSec > 0.35
+      ) {
+        startOverlappingCrossfade(remainingSec)
       }
     }
     // A CUE track ends where the next one starts.
-    if (current.durationMs !== null && state.position >= current.durationMs) advance(false)
+    if (current.durationMs !== null && state.position >= current.durationMs && !crossfading) advance(false)
   })
-  audio.addEventListener('durationchange', () => {
+  el.addEventListener('durationchange', () => {
+    if (el !== audio) return
     const current = browserTrack.value
-    if (current && current.durationMs === null && audio && Number.isFinite(audio.duration))
-      state.lengthMs = audio.duration * 1000
+    if (current && current.durationMs === null && Number.isFinite(el.duration))
+      state.lengthMs = el.duration * 1000
   })
-  audio.addEventListener('seeked', () => {
-    lastTime = audio?.currentTime ?? null
+  el.addEventListener('seeked', () => {
+    if (el !== audio) return
+    lastTime = el.currentTime
     saveSession(true)
   })
-  audio.addEventListener('ended', () => advance(false))
-  audio.addEventListener('error', () => {
-    const code = audio?.error?.code
+  el.addEventListener('ended', () => {
+    if (el !== audio || crossfading) return
+    advance(false)
+  })
+  el.addEventListener('error', () => {
+    if (el !== audio) return
+    const code = el.error?.code
     if (code === MediaError.MEDIA_ERR_ABORTED || !browserTrack.value) return
     if (code === MediaError.MEDIA_ERR_NETWORK) {
       // The file comes from the player: it went off or away. Moving on would fail the same way.
-      audio?.pause()
+      el.pause()
       toast('browser_unreachable', true)
       return
     }
@@ -375,6 +491,12 @@ function element(): HTMLAudioElement {
     toast('browser_skipped', true)
     advance(true)
   })
+  return el
+}
+
+function element(): HTMLAudioElement {
+  if (audio) return audio
+  audio = createDeck()
   return audio
 }
 
@@ -420,8 +542,8 @@ export function rebuildWaveAhead(): void {
 function classifyWaveOutcome(heard: number, duration: number | null, pressed: boolean): WaveFeedback {
   const ratio = duration && duration > 0 ? Math.max(0, Math.min(1, heard / duration)) : 0
   let outcome: WaveFeedback['outcome'] = 'partial'
-  if (!pressed || ratio >= 0.8 || heard >= 90_000) outcome = 'finished'
-  else if (pressed && ratio < 0.3 && heard < 45_000) outcome = 'early_skip'
+  if (!pressed || ratio >= 0.85) outcome = 'finished'
+  else if (pressed && (heard < 20_000 || (ratio < 0.3 && heard < 45_000))) outcome = 'early_skip'
   return { path: '', outcome, ratio, heardMs: heard }
 }
 
@@ -467,6 +589,7 @@ function topUpWaveIfNeeded(): void {
 function load(index: number, positionMs = 0, play = true, smoothMs = 0): void {
   const current = state.queue[index]
   if (!current?.path) return
+  cancelCrossfade()
   state.index = index
   topUpWaveIfNeeded()
   const player = element()
@@ -533,13 +656,13 @@ export function browserAnalyser(): AnalyserNode | null {
     if (typeof AudioContext === 'undefined') return null
     try {
       context = new AudioContext()
-      const source = context.createMediaElementSource(element())
       const node = context.createAnalyser()
       node.fftSize = 4096
       node.smoothingTimeConstant = 0.72
-      source.connect(node)
       node.connect(context.destination)
       analyser = node
+      connectDeckToAnalyser(element())
+      if (crossfadeDeck) connectDeckToAnalyser(crossfadeDeck)
     } catch {
       return null
     }
@@ -630,6 +753,7 @@ export function toggleBrowser(): void {
 }
 
 export function pauseBrowser(): void {
+  cancelCrossfade()
   audio?.pause()
 }
 
@@ -651,6 +775,7 @@ export function previousInBrowser(): void {
 export function seekInBrowser(positionMs: number): void {
   const current = browserTrack.value
   if (!audio || !current) return
+  cancelCrossfade()
   audio.currentTime = (current.offsetMs + Math.max(0, positionMs)) / 1000
   state.position = Math.max(0, positionMs)
 }
@@ -672,6 +797,7 @@ export function setBrowserRepeat(repeat: Repeat): void {
 }
 
 export function stopInBrowser(): void {
+  cancelCrossfade()
   audio?.pause()
   if (audio) audio.removeAttribute('src')
   failed = new Set()

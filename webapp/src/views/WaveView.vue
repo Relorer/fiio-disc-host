@@ -49,7 +49,6 @@ const positiveGenres = ref<Map<string, number>>(new Map())
 const negativeGenres = ref<Map<string, number>>(new Map())
 const positiveArtists = ref<Map<string, number>>(new Map())
 const negativeArtists = ref<Map<string, number>>(new Map())
-const waveNotice = ref('')
 const feedbackRevision = ref(0)
 
 const waveScore = computed(() => {
@@ -190,7 +189,6 @@ function recordWaveSignal(feedback: WaveFeedback): void {
     negativeSignals.value.set(feedback.path, Math.min(1.5, (negativeSignals.value.get(feedback.path) ?? 0) + strength))
     if (genre) negativeGenres.value.set(genre, (negativeGenres.value.get(genre) ?? 0) + strength)
     if (artist) negativeArtists.value.set(artist, (negativeArtists.value.get(artist) ?? 0) + strength)
-    waveNotice.value = 'Skipped — shifting wave'
     feedbackRevision.value++
     rebuildWaveAhead()
     refreshPreview()
@@ -199,7 +197,6 @@ function recordWaveSignal(feedback: WaveFeedback): void {
     positiveSignals.value.set(feedback.path, Math.min(1.5, (positiveSignals.value.get(feedback.path) ?? 0) + strength))
     if (genre) positiveGenres.value.set(genre, (positiveGenres.value.get(genre) ?? 0) + strength)
     if (artist) positiveArtists.value.set(artist, (positiveArtists.value.get(artist) ?? 0) + strength)
-    waveNotice.value = 'Liked the vibe — leaning in'
     feedbackRevision.value++
     rebuildWaveAhead()
   }
@@ -242,17 +239,21 @@ function skipNext(): void {
   const heard = browserPlayback.position
   const ratio = duration && duration > 0 ? Math.max(0, Math.min(1, heard / duration)) : 0
   if (prev?.path) {
-    if (ratio < 0.3 && heard < 45_000) {
-      negativeSignals.value.set(prev.path, Math.min(1.5, (negativeSignals.value.get(prev.path) ?? 0) + Math.max(0.35, 1 - ratio)))
+    if (heard < 20_000 || (ratio < 0.3 && heard < 45_000)) {
+      const strength = Math.max(0.35, 1 - ratio)
+      negativeSignals.value.set(prev.path, Math.min(1.5, (negativeSignals.value.get(prev.path) ?? 0) + strength))
       const g = (prev.genre ?? '').trim().toLowerCase()
       const a = (prev.artist ?? '').trim().toLowerCase()
-      if (g) negativeGenres.value.set(g, (negativeGenres.value.get(g) ?? 0) + Math.max(0.35, 1 - ratio))
-      if (a) negativeArtists.value.set(a, (negativeArtists.value.get(a) ?? 0) + Math.max(0.35, 1 - ratio))
-      waveNotice.value = 'Skipped — shifting wave'
+      if (g) negativeGenres.value.set(g, (negativeGenres.value.get(g) ?? 0) + strength)
+      if (a) negativeArtists.value.set(a, (negativeArtists.value.get(a) ?? 0) + strength)
       feedbackRevision.value++
-    } else if (ratio >= 0.8 || heard >= 90_000) {
-      positiveSignals.value.set(prev.path, Math.min(1.5, (positiveSignals.value.get(prev.path) ?? 0) + Math.max(0.6, ratio || 1)))
-      waveNotice.value = 'Liked the vibe — leaning in'
+    } else if (ratio >= 0.85) {
+      const strength = Math.max(0.6, ratio || 1)
+      positiveSignals.value.set(prev.path, Math.min(1.5, (positiveSignals.value.get(prev.path) ?? 0) + strength))
+      const g = (prev.genre ?? '').trim().toLowerCase()
+      const a = (prev.artist ?? '').trim().toLowerCase()
+      if (g) positiveGenres.value.set(g, (positiveGenres.value.get(g) ?? 0) + strength)
+      if (a) positiveArtists.value.set(a, (positiveArtists.value.get(a) ?? 0) + strength)
       feedbackRevision.value++
     }
   }
@@ -326,12 +327,6 @@ async function dislikeTrack(path: string | null | undefined, isCurrent: boolean)
             <UiIcon name="clap" class="size-12" />
             <span>{{ clapStats.waveReady ? `CLAP · ${clapStats.indexed}` : 'Classic mode' }}</span>
           </RouterLink>
-          <span
-            v-if="waveNotice || positiveSignals.size || negativeSignals.size"
-            class="inline-flex items-center gap-6 rounded-full border border-white/18 bg-white/10 px-10 py-3 text-[11px] font-medium text-white/85 backdrop-blur-md"
-          >
-            {{ waveNotice || `Adapted · +${positiveSignals.size} / -${negativeSignals.size}` }}
-          </span>
         </div>
         <p class="mt-10 mb-0 truncate text-[clamp(26px,3.2vw,38px)] leading-[1.12] font-bold tracking-heading">
           {{ current ? current.title : 'Catch your vibe' }}

@@ -5,7 +5,7 @@
  * tracks and the "Room for music" note. With a search query it
  * becomes an album list, as in the reference.
  */
-import { computed, onMounted } from 'vue'
+import { computed, onActivated, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import CoverCard from '../components/collection/CoverCard.vue'
 import CoverCardSkeleton from '../components/collection/CoverCardSkeleton.vue'
@@ -69,6 +69,10 @@ const tiles = computed(() =>
   }),
 )
 onMounted(() => void loadHistory())
+onActivated(() => {
+  // Stale-while-revalidate: reveal cached Home instantly, then refresh history in background.
+  setTimeout(() => void loadHistory(), 60)
+})
 const heroLines = computed<[string, string]>(() =>
   featured.value
     ? [

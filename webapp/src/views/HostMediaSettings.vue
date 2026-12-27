@@ -401,7 +401,7 @@ async function save(): Promise<void> {
         <span class="min-w-0 flex-1">
           <strong>Smooth transitions between tracks (Crossfade)</strong>
           <small class="mt-2 block text-caption text-muted">
-            Preloads the next track and fades smoothly out and in (Apple Music-style) so playback flows without harsh cuts.
+            Plays both tracks simultaneously with an equal-power dual-deck overlap (Apple Music / Metrolist-style).
           </small>
         </span>
       </label>

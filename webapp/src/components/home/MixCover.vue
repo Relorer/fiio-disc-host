@@ -96,10 +96,5 @@ const bgGradient = computed(() => {
         </p>
       </div>
     </template>
-
-    <!-- Subtle top-left streaming dot badge -->
-    <span class="pointer-events-none absolute top-[6cqw] left-[6cqw] grid size-[11cqw] place-items-center rounded-full bg-black/32 backdrop-blur-md">
-      <span class="size-[4.2cqw] rounded-full bg-white/90" />
-    </span>
   </div>
 </template>

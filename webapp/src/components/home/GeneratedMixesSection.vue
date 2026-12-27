@@ -1,14 +1,15 @@
 <script setup lang="ts">
 /**
- * Streaming-service generated mixes row for Home (YouTube Music style):
- *  - Single horizontal scrolling carousel of 5–6 square cards per view
+ * Streaming-service generated mixes row for Home:
+ *  - Uses the exact SectionHeading + UiTextButton style as "Your albums / All albums"
+ *  - Single horizontal scrolling carousel of 5 square cards per view
  *  - Title & artists below each square cover
  *  - Clicking a card opens its dedicated album-style page (/mix/:id)
- *  - More pill button (opens /playlists) + < / > circular scroll buttons
  *  - Live progress indicator while generating client-side in RAM
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import SectionHeading from '../common/SectionHeading.vue'
 import MixCover from './MixCover.vue'
 import type { GeneratedMix } from '../../domain/generatedMixes'
 import type { LibraryTrack } from '../../domain/track'
@@ -24,6 +25,7 @@ import {
 } from '../../stores/generatedMixes'
 import { trackByPath, tracks } from '../../stores/library'
 import UiIcon from '../../ui/UiIcon.vue'
+import UiTextButton from '../../ui/UiTextButton.vue'
 
 const router = useRouter()
 const isRu = computed(() => locale.value.toLowerCase().startsWith('ru'))
@@ -81,67 +83,43 @@ function scrollByCards(dir: -1 | 1): void {
 <template>
   <section
     v-if="generatedMixes.length || mixesRefreshing"
-    :aria-label="isRu ? 'Собрано для вас' : 'Featured playlists for you'"
+    :aria-label="isRu ? 'Подобранные плейлисты для вас' : 'Featured playlists for you'"
   >
-    <!-- Header row matching reference screenshot -->
-    <div class="mb-14 flex flex-wrap items-center justify-between gap-12">
-      <div class="min-w-0">
-        <h2 class="m-0 text-[clamp(20px,2.2vw,26px)] leading-tight font-bold tracking-heading text-ink">
-          {{ isRu ? 'Подобранные плейлисты для вас' : 'Featured playlists for you' }}
-        </h2>
-        <div
-          v-if="mixesRefreshing"
-          class="mt-6 flex items-center gap-10 text-caption text-muted"
-          role="status"
-          aria-live="polite"
-        >
-          <span class="size-12 shrink-0 animate-spin rounded-full border-2 border-line border-t-accent" />
-          <span>{{ mixesProgressText || (isRu ? 'Генерация плейлистов…' : 'Generating playlists…') }}</span>
-          <div class="h-4 w-88 overflow-hidden rounded-full bg-soft">
-            <div
-              class="h-full rounded-full bg-accent transition-[width] duration-300"
-              :style="{ width: `${Math.max(12, mixesProgressPct)}%` }"
-            />
-          </div>
+    <SectionHeading
+      :title="isRu ? 'Подобранные плейлисты для вас' : 'Featured playlists for you'"
+      :subtitle="isRu ? 'Обновляются автоматически по статистике прослушиваний' : 'Updated automatically from your listening history'"
+    >
+      <div class="flex shrink-0 items-center gap-14">
+        <UiTextButton :disabled="mixesRefreshing" @click="refreshGeneratedMixes(true)">
+          {{ isRu ? 'Обновить' : 'Refresh' }}
+        </UiTextButton>
+        <UiTextButton icon="arrow" @click="router.push('/playlists')">
+          {{ isRu ? 'Ещё' : 'More' }}
+        </UiTextButton>
+        <div class="flex items-center gap-4">
+          <UiTextButton aria-label="Scroll left" @click="scrollByCards(-1)">‹</UiTextButton>
+          <UiTextButton aria-label="Scroll right" @click="scrollByCards(1)">›</UiTextButton>
         </div>
       </div>
+    </SectionHeading>
 
-      <div class="flex shrink-0 items-center gap-8">
-        <button
-          type="button"
-          :disabled="mixesRefreshing"
-          class="rounded-full border border-line bg-transparent px-12 py-6 text-caption font-medium text-ink hover:bg-hover disabled:opacity-45"
-          @click="refreshGeneratedMixes(true)"
-        >
-          {{ isRu ? 'Обновить' : 'Refresh' }}
-        </button>
-        <button
-          type="button"
-          class="rounded-full border border-line bg-transparent px-12 py-6 text-caption font-medium text-ink hover:bg-hover"
-          @click="router.push('/playlists')"
-        >
-          {{ isRu ? 'Ещё' : 'More' }}
-        </button>
-        <button
-          type="button"
-          aria-label="Scroll left"
-          class="grid size-32 place-items-center rounded-full border border-line bg-transparent text-[18px] leading-none text-ink hover:bg-hover"
-          @click="scrollByCards(-1)"
-        >
-          ‹
-        </button>
-        <button
-          type="button"
-          aria-label="Scroll right"
-          class="grid size-32 place-items-center rounded-full border border-line bg-transparent text-[18px] leading-none text-ink hover:bg-hover"
-          @click="scrollByCards(1)"
-        >
-          ›
-        </button>
+    <div
+      v-if="mixesRefreshing"
+      class="mb-12 flex items-center gap-10 text-footnote text-muted"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="size-12 shrink-0 animate-spin rounded-full border-2 border-line border-t-accent" />
+      <span>{{ mixesProgressText || (isRu ? 'Генерация плейлистов…' : 'Generating playlists…') }}</span>
+      <div class="h-4 w-88 overflow-hidden rounded-full bg-soft">
+        <div
+          class="h-full rounded-full bg-accent transition-[width] duration-300"
+          :style="{ width: `${Math.max(12, mixesProgressPct)}%` }"
+        />
       </div>
     </div>
 
-    <!-- Horizontal square carousel: 5–6 cards per row on desktop -->
+    <!-- Horizontal square carousel: 5 cards per row on desktop -->
     <div
       ref="scroller"
       class="flex snap-x snap-mandatory gap-14 overflow-x-auto pb-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
