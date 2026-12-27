@@ -180,11 +180,6 @@ async function onUsbClick(): Promise<void> {
         @click="router.push('/clap')"
       >
         <UiIcon name="clap" class="size-18 shrink-0" :class="{ 'animate-pulse': isClapBusy }" />
-        <span
-          v-if="isClapBusy || clapStats.waveReady"
-          aria-hidden="true"
-          class="absolute top-6 right-6 size-6 rounded-full bg-accent phone:top-4 phone:right-4 phone:size-5"
-        />
       </button>
       <button
         v-if="usbVisible"
