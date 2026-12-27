@@ -56,13 +56,13 @@ const bgGradient = computed(() => {
   <div
     aria-hidden="true"
     class="@container relative size-full overflow-hidden text-white transition-transform duration-500 ease-[cubic-bezier(.22,.61,.36,1)] group-hover:scale-[1.035]"
-    :style="{ background: bgGradient }"
+    :style="{ background: effectiveStyle === 'collage' ? '#0f172a' : bgGradient }"
   >
     <!-- Collage mode: 2×2 real covers -->
     <template v-if="effectiveStyle === 'collage'">
-      <div class="grid size-full grid-cols-2 grid-rows-2">
-        <div v-for="item in coverItems" :key="item.path" class="size-full overflow-hidden">
-          <Artwork :title="item.title" :cover="item.cover" class="size-full" />
+      <div class="grid size-full grid-cols-2 grid-rows-2 gap-0 overflow-hidden bg-black">
+        <div v-for="item in coverItems" :key="item.path" class="relative size-full overflow-hidden">
+          <Artwork :title="item.title" :cover="item.cover" class="size-full scale-[1.02]" />
         </div>
       </div>
       <div class="pointer-events-none absolute inset-0 bg-linear-to-t from-black/38 via-transparent to-black/14" />

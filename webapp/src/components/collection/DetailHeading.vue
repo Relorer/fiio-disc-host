@@ -12,7 +12,7 @@
  * The `artwork` slot replaces the sleeve in both places (a genre's records).
  * A `backdrop` (an artist's wide background, owner 2026-10-01) lies under the
  * same reach, faint and fading out above the rule, the colours over it. */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { sleeve, SLEEVE_TONES } from '../../domain/artwork'
 import { hex, tint, toLch, type CoverColours, type Rgb } from '../../domain/coverColours'
 import { t } from '../../i18n'
@@ -91,6 +91,16 @@ function measure(): void {
   if (!workspace || !element) return
   reach.value = Math.max(0, Math.round(element.getBoundingClientRect().bottom - workspace.getBoundingClientRect().top))
 }
+const active = ref(true)
+onActivated(() => {
+  active.value = true
+  stuck.value = false
+  measure()
+})
+onDeactivated(() => {
+  active.value = false
+  stuck.value = false
+})
 onMounted(() => {
   measure()
   if (typeof ResizeObserver !== 'function') return
@@ -138,7 +148,7 @@ function toTop(): void {
     <!-- The colours reach from the page's top edge, under the top bar, across the whole workspace (owner, 2026-09-30). -->
     <Teleport to="#workspace" defer>
       <span
-        v-if="backdrop"
+        v-if="active && backdrop"
         aria-hidden="true"
         data-testid="heading-backdrop"
         class="heading-backdrop pointer-events-none absolute inset-x-0 top-0 -z-10 overflow-hidden"
@@ -147,6 +157,7 @@ function toTop(): void {
         <CoverCanvas :blob="backdrop" />
       </span>
       <span
+        v-if="active"
         aria-hidden="true"
         data-testid="album-colours"
         class="album-colours pointer-events-none absolute inset-x-0 top-0 -z-10"
@@ -214,7 +225,7 @@ function toTop(): void {
         leave-to-class="-translate-y-full opacity-0"
       >
         <div
-          v-if="stuck"
+          v-if="active && stuck"
           role="region"
           :aria-label="title"
           data-testid="sticky-heading"
