@@ -309,23 +309,34 @@ async function syncFromStockDb(): Promise<void> {
       }
       if (Array.isArray(data.playlists)) {
         // Merge playlists from the player's own database with local custom, generated, and Disliked playlists.
+        // Never duplicate a playlist that matches a local generated mix by name: keep the generated metadata
+        // so refreshes overwrite it in place instead of multiplying entries.
+        const localGenByName = new Map(
+          state.playlists
+            .filter((p) => p.generated && p.mixId)
+            .map((p) => [p.name.toLowerCase(), p] as const),
+        )
         const stockPlaylists = data.playlists
           .filter((pl): pl is { id: string; name: string; paths: string[] } =>
             Boolean(pl.id && pl.name && Array.isArray(pl.paths)),
           )
-          .map((pl) => ({
-            id: pl.id,
-            name: pl.name,
-            paths: pl.paths.filter((x): x is string => typeof x === 'string'),
-            updatedAt: Date.now(),
-          }))
+          .map((pl) => {
+            const gen = localGenByName.get(pl.name.toLowerCase())
+            return {
+              id: gen ? gen.id : pl.id,
+              name: pl.name,
+              paths: gen ? gen.paths : pl.paths.filter((x): x is string => typeof x === 'string'),
+              updatedAt: gen ? gen.updatedAt : Date.now(),
+              ...(gen ? { generated: true, mixId: gen.mixId } : {}),
+            }
+          })
         const stockIds = new Set(stockPlaylists.map((p) => p.id))
         const stockNames = new Set(stockPlaylists.map((p) => p.name.toLowerCase()))
         const keptLocal = state.playlists.filter(
           (p) =>
             !p.id.startsWith('stock-') &&
             !stockIds.has(p.id) &&
-            (p.generated || !stockNames.has(p.name.toLowerCase())),
+            !stockNames.has(p.name.toLowerCase()),
         )
         state.playlists = [...stockPlaylists, ...keptLocal]
         changed = true
@@ -712,7 +723,19 @@ export async function syncGeneratedHostPlaylists(
 
   const now = Date.now()
   for (const mix of mixes) {
+    // Deduplicate any stray duplicate generated or matching stock-* entries for this mix first.
     const existing = state.playlists.find((p) => p.generated && p.mixId === mix.id)
+    for (let i = state.playlists.length - 1; i >= 0; i--) {
+      const pl = state.playlists[i]
+      if (!pl || pl === existing) continue
+      if (pl.generated && pl.mixId === mix.id) {
+        state.playlists.splice(i, 1)
+        changed = true
+      } else if (pl.id.startsWith('stock-') && pl.name.toLowerCase() === mix.title.toLowerCase()) {
+        state.playlists.splice(i, 1)
+        changed = true
+      }
+    }
     if (existing) {
       const samePaths =
         existing.paths.length === mix.paths.length && existing.paths.every((p, idx) => p === mix.paths[idx])

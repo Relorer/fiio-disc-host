@@ -83,7 +83,8 @@ function playShuffle(): void {
 
 async function saveCopy(): Promise<void> {
   if (!mix.value || !mixTracks.value.length || saved.value) return
-  const created = await createHostPlaylist(displayTitle.value)
+  const suffix = isRu.value ? ' (Сохранён)' : ' (Saved)'
+  const created = await createHostPlaylist(`${displayTitle.value}${suffix}`)
   if (!created) return
   for (const track of mixTracks.value) {
     if (track.path) await addTrackToHostPlaylist(created.id, track.path)
