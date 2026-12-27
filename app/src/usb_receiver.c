@@ -21,7 +21,9 @@
 
 #define MAGIC 0x324f4946u
 #define BLOCK 16384
+#ifndef USB_PAIRED_FLAG
 #define USB_PAIRED_FLAG "/tmp/disc-usb-paired"
+#endif
 #define HTTP_PROXY_MAX_RESP (17 * 1024 * 1024)
 #ifdef CARD
 static const char *card_root = CARD;

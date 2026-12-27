@@ -1,7 +1,9 @@
 /* Native smoke test. Run in an empty private directory, never against a card. */
 #include <assert.h>
 #define DEVICE_PEM "./test.pem"
-#define CARD "./card"
+#define TEST_CARD "./card"
+#define CARD TEST_CARD
+#define USB_PAIRED_FLAG "./disc-usb-paired"
 #include "secure_usb.c"
 #include "usb_receiver.c"
 
@@ -18,7 +20,7 @@ int main(void)
     context = NULL;
     assert(init_tls() && !strcmp(saved,fingerprint));
     SSL_CTX_free(context);
-    assert(!mkdir(CARD,0700));
+    assert(!mkdir(TEST_CARD,0700));
     secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     pkt.magic = MAGIC;
     pkt.op = 2;
@@ -45,9 +47,9 @@ int main(void)
     pkt.op = 4;
     pkt.offset = 9;
     pkt.n = 123;
-    assert(process()==5 && access(CARD "/song.flac",F_OK)!=0);
+    assert(process()==5 && access(TEST_CARD "/song.flac",F_OK)!=0);
     pkt.n = 0xcbf43926u;
-    assert(!process() && !access(CARD "/song.flac",F_OK));
+    assert(!process() && !access(TEST_CARD "/song.flac",F_OK));
     pkt.op = 5;
     strcpy((char *)pkt.data,"/song.flac");
     pkt.n = strlen((char *)pkt.data);
