@@ -15,4 +15,16 @@ void transfer_stats_add_upload(uint64_t bytes);
 uint64_t transfer_stats_download_total(void);
 uint64_t transfer_stats_upload_total(void);
 
+/* Up to eight workers on each of the HTTP and HTTPS listeners. */
+#define TRANSFER_CLIENTS 16
+typedef struct {
+    char ip[16];
+    uint64_t size, received;
+} transfer_client;
+
+void transfer_connected(int fd, const char *ip);
+void transfer_disconnected(int fd);
+void transfer_progress(int fd, uint64_t received, uint64_t size);
+int transfer_snapshot(transfer_client out[TRANSFER_CLIENTS]);
+
 #endif

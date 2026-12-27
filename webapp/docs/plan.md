@@ -1,5 +1,9 @@
 # Plan
 
+- [x] Host idle timers, low-battery torrent pause and temporary speed limits. See tests/unit/power.test.ts, tests/e2e/torrents.spec.ts, ../scripts/tests/test_network_idle.c and ../torrent/main_test.go. Device shutdown and radio control need hardware validation.
+
+- [x] Host torrent queue and selective downloads. See tests/unit/torrents.test.ts, tests/e2e/torrents.spec.ts and ../torrent/main_test.go. Device power sensing still needs hardware validation.
+
 - [x] Optional Disc Host USB imports over an HTTPS origin. Protocol and setup tests in `tests/unit/usb.test.ts` and `tests/e2e/usb.spec.ts`. On-device validation of the integrated build is pending.
 
 Canonical plan for the player UI. `[x]` means implemented and verified within

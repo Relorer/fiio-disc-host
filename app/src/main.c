@@ -102,6 +102,7 @@ static int mdns_get_http_port(void)
 
 static int run_ui(const char *touch_path, const char *root, int http_port)
 {
+    bool shutdown_due = false;
     int result = -1;
     struct fb_var_screeninfo original;
     int framebuffer = open("/dev/fb0", O_RDWR | O_CLOEXEC);
@@ -129,6 +130,7 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
     /* The HTTP server comes up with the app, before the UI is interactive.
      * The settings drawer can keep it switched off between launches; the
      * default is on (see link_settings.c). */
+    power_manager_init();
     link_settings_init();
     updates_backend_boot();
     servers_configure(link_settings_enabled(LINK_HTTP));
@@ -170,7 +172,6 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
     ui_configure_pointer(lcd, &touch);
     ui_create();
     lv_refr_now(NULL);
-    power_manager_init();
     key_input_open();
     screen_control_init();
 
@@ -187,6 +188,16 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
 #ifdef DISC_USB
         /* Cable removal must restore networking even while the panel sleeps. */
         bool watch_usb = ui_poll_usb_wifi(now);
+        static uint32_t policy_check;
+        if (!policy_check || now - policy_check >= 1000) {
+            policy_check = now;
+            network_policy policy = power_network_policy();
+            if (policy.off_due && geteuid() == 0 && access("/sbin/poweroff", X_OK) == 0) {
+                shutdown_due = true;
+                break;
+            }
+            ui_network_idle(policy.wifi_due);
+        }
 #endif
 
         bool off = screen_control_is_off();
@@ -273,6 +284,12 @@ cleanup:
         result = -1;
     }
     close(framebuffer);
+    if (shutdown_due) {
+        sync();
+        execl("/sbin/poweroff", "poweroff", (char *)NULL);
+        perror("poweroff");
+        return -1;
+    }
     return result;
 }
 

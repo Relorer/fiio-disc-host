@@ -580,7 +580,7 @@ export function parseFlac(bytes: Uint8Array, options: ParseOptions = {}): Partia
 
 /* ------------------------------------------------------------------- WAV */
 
-export function parseWav(bytes: Uint8Array): Partial<AudioTags> {
+export function parseWav(bytes: Uint8Array, options: ParseOptions = {}): Partial<AudioTags> {
   const tags: Partial<AudioTags> = {}
   if (bytes.length < 44 || ascii(bytes, 0, 4) !== 'RIFF' || ascii(bytes, 8, 4) !== 'WAVE') return tags
   // RIFF stores every integer little-endian.
@@ -601,6 +601,8 @@ export function parseWav(bytes: Uint8Array): Partial<AudioTags> {
       if (sampleRate) tags.sampleRate = sampleRate
       if (bits) tags.bitDepth = bits
       byteRate = le32(offset + 16) || null
+    } else if (id.toLowerCase() === 'id3 ') {
+      Object.assign(tags, parseId3v2(body, options).tags)
     } else if (id === 'data') {
       dataSize = size
     }
@@ -862,7 +864,8 @@ export function parseMp4(bytes: Uint8Array, options: ParseOptions = {}): Partial
       if (timescale && duration) tags.durationMs = Math.round((duration * 1000) / timescale)
     }
   }
-  const meta = findBox(moov[0] + 8, moov[1], 'meta')
+  const container = findBox(moov[0] + 8, moov[1], 'udta') ?? moov
+  const meta = findBox(container[0] + 8, container[1], 'meta') ?? findBox(moov[0] + 8, moov[1], 'meta')
   const ilst = meta ? findBox(meta[0] + 12, meta[1], 'ilst') : null
   if (!ilst) return tags
   let offset = ilst[0] + 8
@@ -870,10 +873,11 @@ export function parseMp4(bytes: Uint8Array, options: ParseOptions = {}): Partial
     const size = u32(bytes, offset)
     if (size < 16) break
     const id = ascii(bytes, offset + 4, 4)
+    const start = ascii(bytes, offset + 12, 4) === 'data' ? offset + 24 : offset + 16
     if (id === 'covr') {
       tags.hasCover = true
-      if (!options.skipCover) {
-        const payload = bytes.subarray(offset + 16, offset + size)
+      if (!options.skipCover && offset + size <= bytes.length) {
+        const payload = bytes.subarray(start, offset + size)
         if (payload.length) {
           const png = payload[0] === 0x89 && payload[1] === 0x50
           tags.cover = { mime: png ? 'image/png' : 'image/jpeg', bytes: payload }
@@ -882,7 +886,7 @@ export function parseMp4(bytes: Uint8Array, options: ParseOptions = {}): Partial
       offset += size
       continue
     }
-    const payload = bytes.subarray(offset + 16, offset + size)
+    const payload = bytes.subarray(start, offset + size)
     const text = cleanTagText(decodeUtf8OrWin1251(payload))
     if (id === '©nam') tags.title = text
     else if (id === '©ART') tags.artist = text
@@ -948,10 +952,10 @@ export function parseAudioTags(
   } else if (ascii(head, 0, 4) === 'fLaC') {
     assign(tags, parseFlac(head, options))
   } else if (ascii(head, 0, 4) === 'RIFF') {
-    assign(tags, parseWav(head))
+    assign(tags, parseWav(head, options))
   } else if (ascii(head, 0, 4) === 'OggS') {
     assign(tags, parseOgg(head, tail))
-  } else if (head.length >= 12 && ascii(head, 4, 4) === 'ftyp') {
+  } else if (head.length >= 12 && (ascii(head, 4, 4) === 'ftyp' || ascii(head, 4, 4) === 'moov')) {
     assign(tags, parseMp4(head, options))
   }
   if (!tags.title && tail) {

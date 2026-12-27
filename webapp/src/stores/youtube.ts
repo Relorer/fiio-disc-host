@@ -7,6 +7,7 @@
  * `uploadFilesToCard` (USB or Wi-Fi), which automatically refreshes the card
  * manifest and triggers CLAP background auto-indexing when enabled.
  */
+import { tagDownload } from '../lib/downloadTags'
 import { computed, reactive, readonly } from 'vue'
 import {
   convertAudioToWavInBrowser,
@@ -20,15 +21,7 @@ import {
 import { hostState, normalizeFolder, saveCoverSidecar, uploadFilesToCard } from './hostState'
 
 export type YouTubeJobStatus =
-  | 'queued'
-  | 'resolving'
-  | 'downloading'
-  | 'converting'
-  | 'uploading'
-  | 'waiting'
-  | 'cancelled'
-  | 'done'
-  | 'error'
+  'queued' | 'resolving' | 'downloading' | 'converting' | 'uploading' | 'waiting' | 'cancelled' | 'done' | 'error'
 
 export interface YouTubeDownloadJob {
   id: string
@@ -158,7 +151,7 @@ export function enqueueYouTubeDownload(
     thumbnailUrl: item.thumbnailUrl,
     youtubeUrl: item.youtubeUrl,
     targetFolder: buildTargetFolder(options?.subfolder),
-    quality: options?.quality ?? hostState.settings.invidiousQuality ?? 'm4a',
+    quality: options?.quality ?? hostState.settings.invidiousQuality,
     status: 'queued',
     attempt: 0,
     maxAttempts: YT_MAX_ATTEMPTS,
@@ -232,13 +225,31 @@ export function retryFailedYouTubeJobs(): number {
   return count
 }
 
-async function tryUploadTrackCover(trackPath: string, folder: string, thumbnailUrl: string, saveFolderCover: boolean): Promise<void> {
-  if (!thumbnailUrl) return
+async function fetchCover(urls: string[], signal: AbortSignal): Promise<Blob | null> {
+  for (const url of new Set(urls.filter(Boolean))) {
+    signal.throwIfAborted()
+    try {
+      const res = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]) })
+      if (!res.ok) continue
+      const blob = await res.blob()
+      if (!blob.size || blob.size > 8 * 1024 * 1024) continue
+      const bytes = new Uint8Array(await blob.slice(0, 4).arrayBuffer())
+      if (bytes[0] === 255 && bytes[1] === 216) return blob.slice(0, blob.size, 'image/jpeg')
+      if (bytes[0] === 137 && bytes[1] === 80) return blob.slice(0, blob.size, 'image/png')
+    } catch {
+      signal.throwIfAborted()
+    }
+  }
+  return null
+}
+
+async function tryUploadTrackCover(
+  trackPath: string,
+  folder: string,
+  blob: Blob,
+  saveFolderCover: boolean,
+): Promise<void> {
   try {
-    const res = await fetch(thumbnailUrl)
-    if (!res.ok) return
-    const blob = await res.blob()
-    if (!blob.size || !blob.type.startsWith('image/')) return
     // Always save per-track sidecar cover (<track>.jpg/.png) so single YouTube tracks get their own art.
     await saveCoverSidecar(trackPath, blob, true)
     if (saveFolderCover && !savedCoverFolders.has(folder)) {
@@ -263,20 +274,15 @@ async function processJobOnce(job: YouTubeDownloadJob, signal: AbortSignal): Pro
   job.downloadedBytes = 0
   job.uploadPercent = 0
   const details = await fetchInvidiousVideo(mirrors, job.videoId, signal)
-  if (!details.bestAudio && !details.bestM4a) {
-    throw new Error('No audio-only streams available for this video')
-  }
 
-  const baseName = sanitizeFilename(
-    details.author && !details.title.toLowerCase().includes(details.author.toLowerCase())
-      ? `${details.author} - ${details.title}`
-      : details.title,
-    details.videoId,
-  )
+  const artist = details.artist || job.author
+  const title = details.trackTitle || job.title || details.title
+  const baseName = sanitizeFilename(artist ? [artist, title].join(' - ') : title, details.videoId)
 
   const wantsHighestWav = job.quality === 'highest-wav'
   const primaryFormat =
-    wantsHighestWav && details.bestAudio ? details.bestAudio : (details.bestM4a ?? details.bestAudio!)
+    wantsHighestWav && details.bestAudio ? details.bestAudio : (details.bestM4a ?? details.bestAudio)
+  if (!primaryFormat) throw new Error('No audio-only streams available for this video')
 
   let finalFile: File
   if (primaryFormat.isM4a) {
@@ -293,7 +299,8 @@ async function processJobOnce(job: YouTubeDownloadJob, signal: AbortSignal): Pro
     )
     finalFile = new File([bytes], `${baseName}.m4a`, { type: 'audio/mp4' })
   } else {
-    job.formatLabel = `${primaryFormat.encoding.toUpperCase() || 'AUDIO'} ${formatBitrate(primaryFormat.bitrate)} → WAV`.trim()
+    job.formatLabel =
+      `${primaryFormat.encoding.toUpperCase() || 'AUDIO'} ${formatBitrate(primaryFormat.bitrate)} → WAV`.trim()
     job.status = 'downloading'
     job.totalBytes = primaryFormat.contentLength
     const { bytes } = await downloadStreamBytes(
@@ -304,12 +311,12 @@ async function processJobOnce(job: YouTubeDownloadJob, signal: AbortSignal): Pro
       },
       signal,
     )
-    if (signal.aborted) throw new Error('Cancelled')
+    signal.throwIfAborted()
     job.status = 'converting'
     try {
       finalFile = await convertAudioToWavInBrowser(bytes, baseName)
     } catch {
-      if (signal.aborted) throw new Error('Cancelled')
+      signal.throwIfAborted()
       // Fallback to native M4A/AAC if browser cannot decode the stream format.
       if (!details.bestM4a) throw new Error('Client-side audio conversion failed')
       job.formatLabel = `M4A · ${formatBitrate(details.bestM4a.bitrate)} (fallback)`.trim()
@@ -328,7 +335,20 @@ async function processJobOnce(job: YouTubeDownloadJob, signal: AbortSignal): Pro
     }
   }
 
-  if (signal.aborted) throw new Error('Cancelled')
+  signal.throwIfAborted()
+  const imageBase = details.mirror + '/vi/' + encodeURIComponent(job.videoId) + '/'
+  const cover = await fetchCover(
+    [
+      details.thumbnailUrl,
+      job.thumbnailUrl,
+      imageBase + 'hqdefault.jpg',
+      'https://i.ytimg.com/vi/' + encodeURIComponent(job.videoId) + '/hqdefault.jpg',
+    ],
+    signal,
+  )
+  finalFile = await tagDownload(finalFile, { artist, title, album: details.album, cover })
+  if (!cover) job.formatLabel += ' (cover unavailable)'
+  signal.throwIfAborted()
   job.status = 'uploading'
   job.uploadPercent = 0
   const uploadResult = await uploadFilesToCard(
@@ -341,7 +361,8 @@ async function processJobOnce(job: YouTubeDownloadJob, signal: AbortSignal): Pro
     },
     { signal },
   )
-  if (signal.aborted || uploadResult.cancelled) throw new Error('Cancelled')
+  signal.throwIfAborted()
+  if (uploadResult.cancelled) throw new Error('Cancelled')
   if (uploadResult.uploaded < 1) {
     throw new Error('Failed to upload converted audio to player')
   }
@@ -350,19 +371,19 @@ async function processJobOnce(job: YouTubeDownloadJob, signal: AbortSignal): Pro
   job.uploadPercent = 100
   job.status = 'done'
 
-  const thumbUrl = details.thumbnailUrl || job.thumbnailUrl
-  if (thumbUrl) {
+  if (cover) {
     const isPlaylistFolder = job.targetFolder !== buildTargetFolder()
-    await tryUploadTrackCover(job.savedPath, job.targetFolder, thumbUrl, isPlaylistFolder)
+    await tryUploadTrackCover(job.savedPath, job.targetFolder, cover, isPlaylistFolder)
   }
 }
 
 async function processJobWithRetry(job: YouTubeDownloadJob): Promise<void> {
   const controller = new AbortController()
+  const cancelled = () => isJobCancelled(job.id) || controller.signal.aborted
   jobControllers.set(job.id, controller)
   try {
     for (let attempt = 1; attempt <= job.maxAttempts; attempt++) {
-      if (isJobCancelled(job.id) || controller.signal.aborted) {
+      if (cancelled()) {
         job.status = 'cancelled'
         job.retryInSec = 0
         return
@@ -372,7 +393,7 @@ async function processJobWithRetry(job: YouTubeDownloadJob): Promise<void> {
         await processJobOnce(job, controller.signal)
         return
       } catch (err) {
-        if (isJobCancelled(job.id) || controller.signal.aborted) {
+        if (cancelled()) {
           job.status = 'cancelled'
           job.retryInSec = 0
           return
@@ -389,7 +410,7 @@ async function processJobWithRetry(job: YouTubeDownloadJob): Promise<void> {
         job.status = 'waiting'
         let remainingMs = waitMs
         while (remainingMs > 0) {
-          if (isJobCancelled(job.id) || controller.signal.aborted) {
+          if (cancelled()) {
             job.status = 'cancelled'
             job.retryInSec = 0
             return

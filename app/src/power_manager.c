@@ -1,4 +1,10 @@
 #include "power_manager.h"
+#include "app.h"
+#ifdef DISC_USB
+#include "secure_usb.h"
+#endif
+#include <sys/stat.h>
+#include <fcntl.h>
 
 #include <pthread.h>
 #include <stdio.h>
@@ -121,10 +127,98 @@ static power_state_t compute_state_locked(uint64_t now)
     return POWER_IDLE;
 }
 
+/* Independent from screen idle and from the HTTP worker counter. System
+ * polls keep a worker busy briefly but must not hold the radio awake. */
+#define IDLE_FILE APP_DATA_ROOT "/network_idle"
+static uint64_t last_network_ms;
+static unsigned wifi_minutes = 30, off_minutes = 60;
+#ifdef __linux__
+static int activity_pipe[2] = {-1, -1};
+#endif
+
+int power_activity_writer(void)
+{
+#ifdef __linux__
+    pthread_mutex_lock(&lock);
+    if (activity_pipe[0] < 0 && pipe2(activity_pipe, O_NONBLOCK | O_CLOEXEC))
+        activity_pipe[0] = activity_pipe[1] = -1;
+    int fd = activity_pipe[1];
+    pthread_mutex_unlock(&lock);
+    return fd;
+#else
+    return -1;
+#endif
+}
+
+void power_network_activity(void)
+{
+    pthread_mutex_lock(&lock);
+    last_network_ms = monotonic_ms64();
+    pthread_mutex_unlock(&lock);
+}
+
+static bool valid_intervals(unsigned wifi, unsigned off)
+{
+    return wifi <= 1440 && off <= 1440 && (!wifi || !off || wifi < off);
+}
+
+bool power_network_save(unsigned wifi, unsigned off)
+{
+    if (!valid_intervals(wifi, off)) return false;
+    pthread_mutex_lock(&lock);
+#ifndef _WIN32
+    mkdir(APP_DATA_ROOT, 0755);
+    FILE *f = fopen(IDLE_FILE ".new", "w");
+    bool ok = f && fprintf(f, "%u %u\n", wifi, off) > 0;
+    if (f && fclose(f)) ok = false;
+    if (!ok || rename(IDLE_FILE ".new", IDLE_FILE)) {
+        pthread_mutex_unlock(&lock);
+        return false;
+    }
+#endif
+    wifi_minutes = wifi;
+    off_minutes = off;
+    last_network_ms = monotonic_ms64();
+    pthread_mutex_unlock(&lock);
+    return true;
+}
+
+network_policy power_network_policy(void)
+{
+    pthread_mutex_lock(&lock);
+    uint64_t now = monotonic_ms64();
+#ifdef __linux__
+    char data[256];
+    if (activity_pipe[0] >= 0 && read(activity_pipe[0], data, sizeof(data)) > 0)
+        last_network_ms = now;
+#endif
+#ifdef DISC_USB
+    static time_t last_usb;
+    struct stat usb;
+    if (stat(USB_TRANSFER_FLAG, &usb) == 0 && usb.st_mtime != last_usb) {
+        last_usb = usb.st_mtime;
+        last_network_ms = now;
+    }
+#endif
+    network_policy policy = network_deadlines(wifi_minutes, off_minutes, now - last_network_ms);
+    pthread_mutex_unlock(&lock);
+    return policy;
+}
+
 void power_manager_init(void)
 {
     uint64_t now = monotonic_ms64();
     pthread_mutex_lock(&lock);
+    last_network_ms = now;
+    FILE *settings = fopen(IDLE_FILE, "r");
+    if (settings) {
+        unsigned wifi, off;
+        if (fscanf(settings, "%u %u", &wifi, &off) == 2 && valid_intervals(wifi, off)) {
+            wifi_minutes = wifi;
+            off_minutes = off;
+        }
+        fclose(settings);
+    }
     screen_enabled = true;
     active_transfers = 0;
     last_input_ms = now;

@@ -23,6 +23,7 @@
 #include "net_info.h"
 #include "pathutil.h"
 #include "transfer_stats.h"
+#include "power_manager.h"
 
 #define DLNA_SSDP_ADDR "239.255.255.250"
 #define DLNA_SSDP_PORT 1900
@@ -332,6 +333,7 @@ static void handle_dlna_client(struct dlna_server *srv, int fd)
 
     char method[16] = {0}, target[1024] = {0};
     if (sscanf(req, "%15s %1023s", method, target) != 2) return;
+    power_network_activity();
 
     char ip[64];
     get_local_ip(ip, sizeof(ip));
@@ -507,6 +509,7 @@ static void handle_dlna_client(struct dlna_server *srv, int fd)
                 ssize_t n = read(f, buf, want);
                 if (n <= 0) break;
                 if (!send_all_dlna(fd, buf, (size_t)n)) break;
+                power_network_activity();
                 transfer_stats_add_download((uint64_t)n);
                 rem -= n;
             }

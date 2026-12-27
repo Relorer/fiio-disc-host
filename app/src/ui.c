@@ -86,17 +86,21 @@ static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
 static lv_obj_t *pin_label;
 static lv_obj_t *speed_label;
-static lv_obj_t *mode_pill_btn;
-static lv_obj_t *mode_pill_label;
-static void mode_pill_clicked(lv_event_t *e);
+static lv_obj_t *mode_pill_label, *qr_plate, *pin_chip, *shortcuts[4], *sectors[4];
+static bool pin_hidden;
+static void round_home(void);
+static void round_speed(double down, double up);
+static void round_close(void);
+static lv_obj_t *round_panel;
 #ifdef DISC_USB
+static bool wifi_suspended_by_idle;
 static bool wifi_suspended_by_usb;
-static lv_obj_t *wifi_resume_btn;
+static lv_obj_t *wifi_resume_btn, *usb_icon, *wifi_resume_label;
 static lv_obj_t *usb_wifi_label;
 static int usb_link_state;
 static void wifi_resume_clicked(lv_event_t *e);
 #endif
-static lv_obj_t *version_label;
+
 static lv_obj_t *no_ip_group;
 static lv_obj_t *no_ip_glyph;
 static lv_obj_t *no_ip_title;
@@ -109,16 +113,13 @@ static lv_obj_t *exit_question;
 static lv_obj_t *exit_yes_label;
 static lv_obj_t *exit_no_label;
 
-/* The QR sits straight on the white backdrop, so the backdrop itself acts
- * as the quiet zone; only a thin module-wide margin is drawn. */
-enum { QR_QUIET = 2, QR_BOX = 178, QR_TOP = 66 };
+enum { QR_QUIET = 2, QR_BOX = 178, QR_TOP = 80 };
 
 static lv_img_dsc_t qr_descriptor;
 static lv_color_t *qr_buffer;
 static int qr_buffer_px;
 
-static lv_obj_t *sad_canvas;
-static lv_color_t *sad_buffer;
+static lv_obj_t *server_warning;
 
 static char current_ip[48];
 static char http_url[96];
@@ -141,6 +142,7 @@ static int updates_last_percent = -1;
 static const char *updates_last_status;
 static bool on_updates_screen;
 
+static void fit_label_font(lv_obj_t *, const char *, const lv_font_t *, const lv_font_t *, lv_coord_t);
 static void navigate_back(lv_event_t *event);
 static void update_connection(void);
 static void update_cred_label(void);
@@ -165,11 +167,9 @@ static void wifi_row_clicked(lv_event_t *event)
 {
     (void)event;
     power_manager_notify_input();
-    /* The Wi-Fi settings page is gone on purpose: while nothing is linked
-     * the row retries the helper; once linked it switches the shown address
-     * between the mDNS name and the raw IP. */
+    /* The address toggles between mDNS and IP. The icon opens details. */
 #ifdef DISC_USB
-    if (wifi_suspended_by_usb) return;
+    if (wifi_suspended_by_usb || wifi_suspended_by_idle) return;
 #endif
     if (!radio_ui_linked()) {
         radio_ui_retry();
@@ -181,158 +181,50 @@ static void wifi_row_clicked(lv_event_t *event)
     update_connection();
 }
 
-/* Rotate a rendered text line in memory so it reads bottom-to-top on the
- * right edge (same trick the podcasts app uses for its version badge). */
-static void draw_vertical(lv_obj_t *canvas, lv_color_t *rotated, int width, int height,
-                          const char *text, uint32_t fg, uint32_t bg, const lv_font_t *font)
-{
-    lv_color_t *line = lv_mem_alloc(width * height * sizeof(*line));
-    if (!line)
-        return;
-    lv_canvas_set_buffer(canvas, line, width, height, LV_IMG_CF_TRUE_COLOR);
-    lv_canvas_fill_bg(canvas, lv_color_hex(bg), LV_OPA_COVER);
-    lv_draw_label_dsc_t style;
-    lv_draw_label_dsc_init(&style);
-    style.font = font;
-    style.color = lv_color_hex(fg);
-    style.align = LV_TEXT_ALIGN_CENTER;
-    lv_canvas_draw_text(canvas, 0, (height - font->line_height) / 2, width, &style, text);
-    for (int y = 0; y < height; ++y)
-        for (int x = 0; x < width; ++x)
-            rotated[x * height + (height - 1 - y)] = line[y * width + x];
-    lv_canvas_set_buffer(canvas, rotated, height, width, LV_IMG_CF_TRUE_COLOR);
-    lv_mem_free(line);
-}
-
-/* Version badge on the right edge, like the podcasts home screen. */
-static void draw_version(void)
-{
-    enum { height = 20, max_width = 16 * sizeof(APP_VERSION) };
-    static lv_color_t rotated[max_width * height];
-    int width = lv_txt_get_width(APP_VERSION, sizeof(APP_VERSION) - 1,
-                                 &lv_font_montserrat_14, 0, LV_TEXT_FLAG_NONE) + 4;
-    if (width <= max_width)
-        draw_vertical(version_label, rotated, width, height, APP_VERSION,
-                      COL_EDGE, COL_BG, &lv_font_montserrat_14);
-}
-
 static void build_main_screen(void)
 {
     main_screen = new_screen();
 
-    /* Wi-Fi / link row at the very top; tapping it opens the Wi-Fi page.
-     * It shows the address of the selected tab (never the bare IP) or a
-     * connection status message while there is no address yet. */
-    wifi_row = lv_obj_create(main_screen);
-    lv_obj_remove_style_all(wifi_row);
-    lv_obj_set_size(wifi_row, 320, 26);
-    lv_obj_align(wifi_row, LV_ALIGN_TOP_MID, 0, 38);
-    lv_obj_set_style_bg_opa(wifi_row, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_clear_flag(wifi_row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(wifi_row, wifi_row_clicked, LV_EVENT_CLICKED, NULL);
-    /* Oversized invisible hit zone around the link row. */
-    lv_obj_set_ext_click_area(wifi_row, 12);
-    wifi_icon = lv_label_create(wifi_row);
-    lv_label_set_text(wifi_icon, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_font(wifi_icon, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(wifi_icon, lv_color_hex(COL_MUTED), 0);
-    lv_obj_align(wifi_icon, LV_ALIGN_LEFT_MID, 6, 0);
-    wifi_text = lv_label_create(wifi_row);
-    lv_label_set_text(wifi_text, "...");
-    lv_obj_set_style_text_font(wifi_text, font_body, 0);
-    lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
-    lv_obj_set_size(wifi_text, 242, 24);
-    lv_obj_set_style_text_font(wifi_text, font_small, 0);
-    lv_label_set_long_mode(wifi_text, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_align(wifi_text, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(wifi_text);
-
-    /* Version badge on the right edge, like the podcasts home screen; it
-     * opens the updates page (same trick as the repo's version label). */
-    version_label = lv_canvas_create(main_screen);
-    draw_version();
-    lv_obj_align(version_label, LV_ALIGN_CENTER, 170, 0);
-    lv_obj_add_flag(version_label, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(version_label, updates_open_event, LV_EVENT_CLICKED, NULL);
-
-    /* QR code, drawn straight on the backdrop (no card, no border). */
+    round_home();
     qr_image = lv_img_create(main_screen);
     lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
 
-    /* Credential hint under the QR (see update_cred_label). */
-    pin_label = lv_label_create(main_screen);
-    lv_label_set_text(pin_label, "");
-    lv_obj_set_style_text_font(pin_label, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(pin_label, lv_color_hex(COL_MUTED), 0);
-    lv_obj_set_size(pin_label, 264, 18);
-    lv_label_set_long_mode(pin_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_align(pin_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(pin_label, LV_ALIGN_TOP_MID, 0, 246);
-    lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
-
-    /* Sad grey creature: shown in the QR spot while a server is down. */
-    sad_canvas = lv_canvas_create(main_screen);
-    lv_obj_add_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
-
-    /* Live transfer speed (hidden while nothing flows): one step below the
-     * credential hint, in the 12 px face so the rows fit between the QR and
-     * the round edge. */
-    speed_label = lv_label_create(main_screen);
-    lv_label_set_text(speed_label, "");
-    lv_obj_set_style_text_font(speed_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(speed_label, lv_color_hex(COL_OK), 0);
-    lv_obj_set_size(speed_label, 320, LV_SIZE_CONTENT);
-    lv_label_set_long_mode(speed_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(speed_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(speed_label, LV_ALIGN_TOP_MID, 0, 267);
-    lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
-
 #ifdef DISC_USB
     wifi_resume_btn = lv_btn_create(main_screen);
+    usb_icon = lv_label_create(main_screen);
+    lv_obj_set_style_text_font(usb_icon, &lv_font_montserrat_40, 0);
+    lv_obj_set_style_text_color(usb_icon, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_align(usb_icon, LV_ALIGN_CENTER, 0, -53);
+    lv_obj_add_flag(usb_icon, LV_OBJ_FLAG_HIDDEN);
     usb_wifi_label = lv_label_create(main_screen);
-    lv_obj_set_style_text_font(usb_wifi_label, &lv_font_montserrat_14, 0);
-    lv_obj_align(usb_wifi_label, LV_ALIGN_CENTER, 0, -30);
+    lv_obj_set_style_text_font(usb_wifi_label, font_body, 0);
+    lv_obj_align(usb_wifi_label, LV_ALIGN_CENTER, 0, 3);
     lv_obj_add_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_size(wifi_resume_btn, 180, 38);
-    lv_obj_align(wifi_resume_btn, LV_ALIGN_CENTER, 0, 16);
+    lv_obj_align(wifi_resume_btn, LV_ALIGN_CENTER, 0, 77);
     lv_obj_set_style_radius(wifi_resume_btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(wifi_resume_btn, lv_color_hex(COL_OK), 0);
     lv_obj_set_style_shadow_width(wifi_resume_btn, 0, 0);
     lv_obj_add_event_cb(wifi_resume_btn, wifi_resume_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *wifi_resume_label = lv_label_create(wifi_resume_btn);
-    lv_label_set_text(wifi_resume_label, LV_SYMBOL_WIFI "  Enable Wi-Fi");
-    lv_obj_set_style_text_font(wifi_resume_label, &lv_font_montserrat_14, 0);
+    wifi_resume_label = lv_label_create(wifi_resume_btn);
+    lv_obj_set_style_text_font(wifi_resume_label, font_body, 0);
+    lv_obj_set_style_pad_all(wifi_resume_btn, 0, 0);
     lv_obj_set_style_text_color(wifi_resume_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(wifi_resume_label);
     lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
 #endif
 
-    mode_pill_btn = lv_btn_create(main_screen);
-    lv_obj_set_size(mode_pill_btn, 144, 34);
-    lv_obj_align(mode_pill_btn, LV_ALIGN_BOTTOM_MID, 0, -28);
-    lv_obj_set_style_radius(mode_pill_btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(mode_pill_btn, lv_color_hex(0x2F7D32), 0);
-    lv_obj_set_style_shadow_width(mode_pill_btn, 0, 0);
-    lv_obj_add_event_cb(mode_pill_btn, mode_pill_clicked, LV_EVENT_CLICKED, NULL);
-    mode_pill_label = lv_label_create(mode_pill_btn);
-    lv_label_set_text(mode_pill_label, "HTTP");
-    lv_obj_set_style_text_font(mode_pill_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(mode_pill_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_center(mode_pill_label);
-
-    /* "No Wi-Fi" group. */
     no_ip_group = lv_obj_create(main_screen);
     lv_obj_remove_style_all(no_ip_group);
     lv_obj_set_size(no_ip_group, 300, 172);
-    lv_obj_set_pos(no_ip_group, 30, 88);
+    lv_obj_set_pos(no_ip_group, 30, 105);
     lv_obj_set_style_bg_opa(no_ip_group, LV_OPA_TRANSP, 0);
     lv_obj_clear_flag(no_ip_group, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
     no_ip_glyph = lv_label_create(no_ip_group);
     lv_label_set_text(no_ip_glyph, LV_SYMBOL_WIFI);
     lv_obj_set_style_text_font(no_ip_glyph, &lv_font_montserrat_40, 0);
-    lv_obj_set_style_text_color(no_ip_glyph, lv_color_hex(COL_MUTED), 0);
+    lv_obj_set_style_text_color(no_ip_glyph, lv_color_hex(COL_ACCENT), 0);
     lv_obj_align(no_ip_glyph, LV_ALIGN_TOP_MID, 0, 0);
 
     no_ip_title = lv_label_create(no_ip_group);
@@ -345,7 +237,7 @@ static void build_main_screen(void)
     lv_label_set_text(no_ip_hint, "Connect to the same network as your computer");
     lv_obj_set_style_text_font(no_ip_hint, font_small, 0);
     lv_obj_set_style_text_color(no_ip_hint, lv_color_hex(COL_MUTED), 0);
-    lv_obj_set_width(no_ip_hint, 250);
+    lv_obj_set_width(no_ip_hint, 202);
     lv_label_set_long_mode(no_ip_hint, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(no_ip_hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(no_ip_hint, LV_ALIGN_TOP_MID, 0, 92);
@@ -354,10 +246,10 @@ static void build_main_screen(void)
     lv_label_set_text(servers_note, "");
     lv_obj_set_style_text_font(servers_note, font_small, 0);
     lv_obj_set_style_text_color(servers_note, lv_color_hex(COL_MUTED), 0);
-    lv_obj_set_size(servers_note, 320, LV_SIZE_CONTENT);
+    lv_obj_set_size(servers_note, 224, LV_SIZE_CONTENT);
     lv_label_set_long_mode(servers_note, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(servers_note, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(servers_note, LV_ALIGN_TOP_MID, 0, 261);
+    lv_obj_align(servers_note, LV_ALIGN_TOP_MID, 0, 249);
     lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -432,77 +324,6 @@ static void url_port(char *out, size_t out_size, int port, int standard)
 }
 
 /* ------------------------------------------------------------------ */
-/* Sad creature: a plain monochrome pixel dinosaur in the QR spot      */
-/* while a server failed to start (pale grey silhouette, one eye).     */
-/* ------------------------------------------------------------------ */
-
-#define SAD_GRAY COL_EDGE /* same grey as the vertical version badge */
-#define SAD_COLS 22
-#define SAD_SCALE 7
-
-/* 22x22 pixel grid copied cell-for-cell from the reference image; '.' is
- * background (the eye reads as the white cell inside the head). */
-static const char *const SAD_SPRITE[] = {
-    "............########..",
-    "...........##.#######.",
-    "...........##########.",
-    "...........##########.",
-    "...........##########.",
-    "...........#####......",
-    "...........########...",
-    ".#........#####.......",
-    ".#......#######.......",
-    ".##....##########.....",
-    ".###..#########.#.....",
-    ".##############.......",
-    ".##############.......",
-    "..############........",
-    "...###########........",
-    "....#########.........",
-    ".....#######..........",
-    "####..###.##..########",
-    "......##...#..........",
-    "...##.#....#..........",
-    "......##...##.......#.",
-    "......................",
-};
-
-static void sad_hide(void)
-{
-    if (sad_canvas)
-        lv_obj_add_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
-}
-
-static void sad_refresh(void)
-{
-    if (!sad_buffer) {
-        sad_buffer = malloc((size_t)QR_BOX * QR_BOX * sizeof(*sad_buffer));
-        if (!sad_buffer)
-            return;
-        lv_canvas_set_buffer(sad_canvas, sad_buffer, QR_BOX, QR_BOX, LV_IMG_CF_TRUE_COLOR);
-        lv_obj_set_pos(sad_canvas, (360 - QR_BOX) / 2, QR_TOP);
-    }
-    lv_color_t white = lv_color_hex(0xFFFFFF);
-    lv_color_t grey = lv_color_hex(SAD_GRAY);
-    for (size_t i = 0; i < (size_t)QR_BOX * QR_BOX; ++i)
-        sad_buffer[i] = white;
-    int rows = (int)(sizeof(SAD_SPRITE) / sizeof(SAD_SPRITE[0]));
-    /* 30% smaller than the QR box, centred in it. */
-    int ox = (QR_BOX - SAD_COLS * SAD_SCALE) / 2;
-    int oy = (QR_BOX - rows * SAD_SCALE) / 2;
-    for (int r = 0; r < rows; ++r)
-        for (int c = 0; c < SAD_COLS; ++c) {
-            if (SAD_SPRITE[r][c] != '#')
-                continue;
-            for (int dy = 0; dy < SAD_SCALE; ++dy)
-                for (int dx = 0; dx < SAD_SCALE; ++dx)
-                    sad_buffer[(size_t)(oy + r * SAD_SCALE + dy) * QR_BOX +
-                               ox + c * SAD_SCALE + dx] = grey;
-        }
-    lv_obj_clear_flag(sad_canvas, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_invalidate(sad_canvas);
-}
-
 /* Shows the HTTP address as a QR code. Re-encodes only when the address
  * actually changed: update_connection() runs every second and a full QR
  * encode + blit each tick janks the drawer animation and taps. */
@@ -512,14 +333,14 @@ static void refresh_qr(void)
 {
     if (!current_ip[0]) {
         qr_hide();
-        sad_hide();
+        lv_obj_add_flag(server_warning, LV_OBJ_FLAG_HIDDEN);
         shown_qr_url[0] = '\0';
         return;
     }
     servers_status servers;
     servers_get_status(&servers);
     if (servers.http_running || servers.smb_running || servers.dlna_running || servers.sftp_running) {
-        sad_hide();
+        lv_obj_add_flag(server_warning, LV_OBJ_FLAG_HIDDEN);
         const char *url = qr_http_url;
         if (shown_qr_url[0] && !strcmp(shown_qr_url, url) &&
             !lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN))
@@ -529,12 +350,11 @@ static void refresh_qr(void)
     } else {
         qr_hide();
         shown_qr_url[0] = '\0';
-        sad_refresh();
+        lv_obj_clear_flag(server_warning, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
-/* Repaints the top link row: the HTTP address in black while the server
- * runs, or the failure notice. */
+/* The address below the QR follows the active protocol. */
 static void update_link_label(void)
 {
     servers_status servers;
@@ -575,7 +395,7 @@ static void update_link_label(void)
         return;
     }
     if (servers.http_running) {
-        lv_label_set_text(wifi_text, http_url);
+        lv_label_set_text(wifi_text, !strncmp(http_url, "http://", 7) ? http_url + 7 : http_url);
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_TEXT), 0);
     } else {
         lv_label_set_text(wifi_text, servers.error[0] ? servers.error : T(HTTP_START_FAILED));
@@ -599,34 +419,47 @@ static void format_rate(double bytes_per_second, char *out, size_t out_size)
         snprintf(out, out_size, "%.2f GB/s", bytes_per_second / (1024.0 * 1024.0 * 1024.0));
 }
 
-/* One-line credential hint under the QR: the access password while it is
- * required — a guest share needs nothing typed, so there is no hint for it.
- * Hidden whenever there is nothing to type or no address yet. */
 static void update_cred_label(void)
 {
-    char text[160];
-    const char *secret = access_secret();
-    text[0] = '\0';
-    bool show = current_ip[0] != '\0';
     servers_status s;
     servers_get_status(&s);
-    if (s.dlna_running)
-        snprintf(text, sizeof(text), "DLNA  /  FiiO Disc Host");
-    else if (s.http_running || s.sftp_running || s.smb_running) {
-        if ((s.sftp_running || access_required()) && *secret)
-            snprintf(text, sizeof(text), "Login: pin    Password: %s", secret);
-        else if (s.smb_running)
-            snprintf(text, sizeof(text), "Guest");
-    }
-    if (!show || !text[0]) {
-        lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
+    char text[96];
+    if (!current_ip[0] || (!s.http_running && !s.sftp_running && !s.smb_running)) {
+        lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    if (strcmp(lv_label_get_text(pin_label), text)) lv_label_set_text(pin_label, text);
-    lv_obj_clear_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
+    if (s.sftp_running || access_required())
+        snprintf(text, sizeof(text), "PIN   %s", pin_hidden ? "••••" : access_secret());
+    else
+        snprintf(text, sizeof(text), "%s", T(ROUND_GUEST));
+    if (strcmp(lv_label_get_text(pin_label), text))
+        lv_label_set_text(pin_label, text);
+    lv_obj_clear_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void read_connection(void);
+static void round_sync(void);
 static void update_connection(void)
+{
+    read_connection();
+    round_sync();
+    if (!shown_has_ip) {
+        lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
+    } else if (lv_obj_has_flag(speed_label, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_clear_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
+    }
+    bool visible = !lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
+    if (visible) {
+        lv_obj_clear_flag(qr_plate, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(qr_plate, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void read_connection(void)
 {
     char ip[48] = {0};
     char iface[16] = {0};
@@ -637,21 +470,26 @@ static void update_connection(void)
 
 #ifdef DISC_USB
     lv_obj_add_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(usb_icon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(wifi_icon, LV_OBJ_FLAG_HIDDEN);
-    if (wifi_suspended_by_usb && servers.mode == SERVER_MODE_HTTP) {
+    if (wifi_suspended_by_idle || (wifi_suspended_by_usb && servers.mode == SERVER_MODE_HTTP)) {
         shown_has_ip = false;
+        current_ip[0] = 0;
         lv_obj_add_flag(wifi_icon, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(wifi_text, "USB Web");
+        lv_label_set_text(wifi_text, wifi_suspended_by_idle ? "Idle" : "USB Web");
         lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_OK), 0);
+        lv_label_set_text(usb_icon, wifi_suspended_by_idle ? LV_SYMBOL_WIFI : LV_SYMBOL_USB);
+        lv_obj_clear_flag(usb_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text_fmt(wifi_resume_label, "%s Wi-Fi", T(ROUND_ENABLE));
         int up = wlan0_up();
-        lv_label_set_text(usb_wifi_label, up == 0 ? "Wi-Fi OFF" : up == 1 ? "Wi-Fi ON" : "Wi-Fi status unknown");
+        lv_label_set_text(usb_wifi_label, up == 0 ? T(WIFI_DISABLED) : up == 1 ? "Wi-Fi ON" : "Wi-Fi ?");
         lv_obj_set_style_text_color(usb_wifi_label, lv_color_hex(up == 0 ? COL_OK : COL_WARN), 0);
         lv_obj_clear_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(pin_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
-        sad_hide();
+        lv_obj_add_flag(server_warning, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 #endif
@@ -691,7 +529,7 @@ static void update_connection(void)
     update_cred_label();
     shown_http_port = servers.http_port;
 
-    /* Wi-Fi row. */
+    /* Wi-Fi state. */
     uint32_t icon_color = COL_MUTED;
     if (has_ip)
         icon_color = radio_ui_connecting() ? COL_WARN : COL_OK;
@@ -723,7 +561,7 @@ static void update_connection(void)
         lv_obj_clear_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(qr_image, LV_OBJ_FLAG_HIDDEN);
-        sad_hide();
+        lv_obj_add_flag(server_warning, LV_OBJ_FLAG_HIDDEN);
         char note[224];
         if (servers.mode == SERVER_MODE_HTTP && !servers.http_enabled)
             snprintf(note, sizeof(note), "%s", T(SERVERS_STOPPED));
@@ -751,7 +589,7 @@ static bool set_wlan0_up(bool up)
 {
 #ifdef _WIN32
     (void)up;
-    return false;
+    return true;
 #else
     if (up) {
         int rc = system("(rfkill unblock wifi; ip link set wlan0 up || ifconfig wlan0 up) >/dev/null 2>&1");
@@ -799,9 +637,11 @@ static int read_usb_paired_flag(void)
 static void wifi_resume_clicked(lv_event_t *e)
 {
     (void)e;
+    power_network_activity();
     wifi_manual_override = true;
-    if (wifi_suspended_by_usb) {
+    if (wifi_suspended_by_usb || wifi_suspended_by_idle) {
         if (!set_wlan0_up(true)) return;
+        wifi_suspended_by_idle = false;
         wifi_suspended_by_usb = false;
         current_ip[0] = '\0';
         update_connection();
@@ -810,10 +650,32 @@ static void wifi_resume_clicked(lv_event_t *e)
         lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
 }
 
+void ui_network_idle(bool due)
+{
+    if (wifi_suspended_by_usb) return;
+    if (due && (!wifi_suspended_by_idle || wlan0_up() == 1)) {
+        if (!set_wlan0_up(false)) {
+            (void)set_wlan0_up(true);
+            return;
+        }
+        wifi_suspended_by_idle = true;
+        current_ip[0] = 0;
+        update_connection();
+        lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+    } else if (!due && wifi_suspended_by_idle) {
+        if (!set_wlan0_up(true)) return;
+        wifi_suspended_by_idle = false;
+        current_ip[0] = 0;
+        update_connection();
+        lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void update_usb_wifi_auto_off(uint32_t now)
 {
     static uint32_t last_attempt;
     usb_link_state = read_usb_paired_flag();
+    if (wifi_suspended_by_idle) return;
     bool paired = usb_link_state == 1;
     bool auto_off = link_settings_enabled(LINK_USB_WIFI_OFF);
 
@@ -883,26 +745,12 @@ bool ui_poll_usb_wifi(uint32_t now)
 
 static void update_mode_pill(void)
 {
-    if (!mode_pill_btn || !mode_pill_label)
-        return;
-    servers_mode_t m = servers_get_mode();
-    uint32_t col = 0x2F7D32; /* HTTP green */
-    const char *label = "HTTP";
-    if (m == SERVER_MODE_DLNA) { col = 0x1565C0; label = "DLNA"; }
-    else if (m == SERVER_MODE_SMB) { col = 0x6A1B9A; label = "SMB"; }
-    else if (m == SERVER_MODE_SFTP) { col = 0xB26A00; label = "SFTP"; }
-    lv_label_set_text(mode_pill_label, label);
-    lv_obj_set_style_bg_color(mode_pill_btn, lv_color_hex(col), 0);
-}
-
-static void mode_pill_clicked(lv_event_t *e)
-{
-    (void)e;
-    power_manager_notify_input();
-    servers_cycle_mode(1);
-    update_mode_pill();
-    update_link_label();
-    update_connection();
+    servers_mode_t mode = servers_get_mode();
+    const char *name = servers_mode_name(mode);
+    if (!strcmp(lv_label_get_text(mode_pill_label), name)) return;
+    lv_label_set_text(mode_pill_label, name);
+    for (int i = 0; i < SERVER_MODE_COUNT; i++)
+        lv_obj_set_style_arc_color(sectors[i], lv_color_hex(i == (int)mode ? COL_ACCENT : COL_STROKE), 0);
 }
 
 static void update_speed(void)
@@ -941,9 +789,11 @@ static void update_speed(void)
         zero_samples = 0;
     }
 
-    bool show = current_ip[0] != '\0' && ema_down + ema_up >= 1.0;
+    round_speed(ema_down, ema_up);
+    bool show = shown_has_ip && ema_down + ema_up >= 1.0;
     if (!show) {
         lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
+        if (shown_has_ip) lv_obj_clear_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     char text[96];
@@ -959,6 +809,7 @@ static void update_speed(void)
         format_rate(ema_up, rate_up, sizeof(rate_up));
         used += (size_t)snprintf(text + used, sizeof(text) - used, "   " LV_SYMBOL_UPLOAD " %s", rate_up);
     }
+    lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(speed_label, text);
     lv_obj_clear_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
 }
@@ -986,7 +837,25 @@ static lv_obj_t *drawer_layout_btn[LANG_COUNT];
 static lv_obj_t *drawer_link_card_obj[LINK_COUNT];
 static lv_obj_t *drawer_link_label[LINK_COUNT];
 static lv_obj_t *drawer_link_desc[LINK_COUNT];
-static lv_obj_t *drawer_mdns_btn, *drawer_mdns_canvas;
+static lv_obj_t *link_switch[LINK_COUNT], *require_switch;
+
+static lv_obj_t *card_switch(lv_obj_t *card)
+{
+    lv_obj_t *toggle = lv_switch_create(card);
+    lv_obj_clear_flag(toggle, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(toggle, 38, 22);
+    lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, -15, 0);
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    return toggle;
+}
+
+static void switch_state(lv_obj_t *toggle, bool enabled)
+{
+    if (enabled)
+        lv_obj_add_state(toggle, LV_STATE_CHECKED);
+    else
+        lv_obj_clear_state(toggle, LV_STATE_CHECKED);
+}
 static bool drawer_built;
 static bool drawer_shown;
 static int drawer_view = DRAWER_VIEW_MAIN;
@@ -1066,8 +935,9 @@ static void drawer_animate(bool open, bool instant)
 /* Repaints every label whose text depends on the active language. */
 static void apply_text_language(void)
 {
-    lv_label_set_text(no_ip_title, T(WIFI_NOT_CONNECTED));
+    fit_label_font(no_ip_title, T(WIFI_NOT_CONNECTED), font_title, font_body, 206);
     lv_label_set_text(no_ip_hint, T(SAME_NETWORK_HINT));
+    lv_label_set_text(lv_obj_get_child(server_warning, 1), T(ROUND_RETRY));
     static char question_text[64];
     snprintf(question_text, sizeof(question_text), T(EXIT_CONFIRM), APP_NAME);
     if (exit_question)
@@ -1108,7 +978,7 @@ static lv_obj_t *drawer_choice_button(lv_obj_t *parent, int col, int row, const 
     lv_obj_set_style_radius(button, 14, 0);
     lv_obj_set_style_shadow_width(button, 0, 0);
     lv_obj_set_style_pad_all(button, 0, 0);
-    lv_obj_set_style_bg_color(button, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(COL_CARD), 0);
     lv_obj_set_style_bg_color(button, lv_color_hex(COL_CARD_HI), LV_STATE_PRESSED);
     lv_obj_t *label = lv_label_create(button);
     lv_obj_set_width(label, 116);
@@ -1125,7 +995,7 @@ static void style_choice_button(lv_obj_t *button, bool selected)
 {
     if (!button)
         return;
-    lv_obj_set_style_bg_color(button, lv_color_hex(selected ? COL_ACCENT : COL_BG), 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(selected ? COL_ACCENT : COL_CARD), 0);
     lv_obj_set_style_bg_color(button, lv_color_hex(selected ? COL_ACCENT_HI : COL_CARD_HI),
                               LV_STATE_PRESSED);
     lv_obj_t *label = lv_obj_get_child(button, 0);
@@ -1156,39 +1026,11 @@ static const char *link_setting_text(int which)
     case LINK_USB:
         return "USB + HTTPS";
     case LINK_USB_WIFI_OFF:
-        return "USB Wi-Fi auto-off";
+        return T(USB_AUTO_OFF);
 #endif
     default:
         return T(LAN_DISCOVERY);
     }
-}
-
-/* LAN discovery is not a card: it is a thin vertical pill beside the card
- * column, styled after the podcasts app subscribe button. It keeps the quiet
- * palette of the drawer — the lit pill is the same white plate with dark text
- * as an enabled server card, the dark one the dimmed plate with a border of a
- * disabled card. The canvas background always matches the plate so the
- * rotated text sits straight on it. */
-static void update_drawer_mdns(void)
-{
-    enum { max_text = 200 };
-    static lv_color_t rotated[max_text * 18];
-    if (!drawer_mdns_canvas)
-        return;
-    bool on = link_settings_enabled(LINK_MDNS);
-    const char *text = T(LAN_DISCOVERY);
-    int textw = lv_txt_get_width(text, (int)strlen(text), font_small, 0,
-                                 LV_TEXT_FLAG_NONE) + 6;
-    if (textw > max_text)
-        textw = max_text;
-    lv_obj_set_size(drawer_mdns_btn, 24, textw + 16);
-    lv_obj_set_style_bg_color(drawer_mdns_btn,
-                              lv_color_hex(on ? COL_BG : 0xEFE1DE), 0);
-    lv_obj_set_style_border_width(drawer_mdns_btn, on ? 0 : 1, 0);
-    lv_obj_set_style_border_color(drawer_mdns_btn, lv_color_hex(COL_STROKE), 0);
-    draw_vertical(drawer_mdns_canvas, rotated, textw, 18, text,
-                  on ? COL_TEXT : COL_EDGE, on ? COL_BG : 0xEFE1DE, font_small);
-    lv_obj_center(drawer_mdns_canvas);
 }
 
 #ifdef DISC_USB
@@ -1218,7 +1060,7 @@ static void update_drawer_links(void)
             else if (i == LINK_USB)
                 snprintf(desc, sizeof(desc), "%s", on ? "https://fiio-host.local" : "OFF");
             else if (i == LINK_USB_WIFI_OFF)
-                snprintf(desc, sizeof(desc), "%s", on ? "Off after 5s on USB" : "Keep Wi-Fi on");
+                snprintf(desc, sizeof(desc), "%s", on ? T(USB_DELAY) : T(USB_KEEP_WIFI));
 #endif
             else
                 snprintf(desc, sizeof(desc), "%s", T(LAN_DISCOVERY_DESC));
@@ -1228,15 +1070,15 @@ static void update_drawer_links(void)
         }
         if (!drawer_link_card_obj[i])
             continue;
-        /* Enabled: bright white plate. Disabled: dimmed back, recessed. */
         lv_obj_t *card = drawer_link_card_obj[i];
-        lv_obj_set_style_bg_color(card, lv_color_hex(on ? COL_BG : 0xEFE1DE), 0);
-        lv_obj_set_style_bg_color(card, lv_color_hex(on ? COL_CARD_HI : 0xE9D4D0),
+        switch_state(link_switch[i], on);
+        lv_obj_set_style_bg_color(card, lv_color_hex(COL_CARD), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(COL_CARD_HI),
                                   LV_STATE_PRESSED);
         lv_obj_set_style_border_width(card, on ? 0 : 1, 0);
         lv_obj_set_style_border_color(card, lv_color_hex(COL_STROKE), 0);
     }
-    update_drawer_mdns();
+
 }
 
 static void update_drawer_access(void);
@@ -1250,14 +1092,14 @@ static void drawer_refresh_language(void)
         char language_text[128];
         snprintf(language_text, sizeof(language_text), T(LANGUAGE_CURRENT),
                  localization_native_name(localization_language()));
-        fit_label_font(drawer_language_label, language_text, font_body, font_small, 244);
+        fit_label_font(drawer_language_label, language_text, font_body, font_small, 166);
     }
     if (drawer_layouts_label)
-        fit_label_font(drawer_layouts_label, T(KEYBOARD_LAYOUTS), font_body, font_small, 244);
+        fit_label_font(drawer_layouts_label, T(KEYBOARD_LAYOUTS), font_body, font_small, 166);
     if (drawer_links_label)
-        fit_label_font(drawer_links_label, T(CONNECTIONS), font_body, font_small, 244);
+        fit_label_font(drawer_links_label, T(CONNECTIONS), font_body, font_small, 166);
     if (drawer_access_label)
-        fit_label_font(drawer_access_label, T(ACCESS), font_body, font_small, 244);
+        fit_label_font(drawer_access_label, T(ACCESS), font_body, font_small, 166);
     if (drawer_require_label)
         lv_label_set_text(drawer_require_label, T(REQUIRE_PASSWORD));
     if (drawer_pin_title_label)
@@ -1306,10 +1148,11 @@ static void update_drawer_access(void)
 {
     bool on = access_required();
     if (drawer_require_card) {
+        switch_state(require_switch, on);
         lv_obj_set_style_bg_color(drawer_require_card,
-                                  lv_color_hex(on ? COL_BG : 0xEFE1DE), 0);
+                                  lv_color_hex(COL_CARD), 0);
         lv_obj_set_style_bg_color(drawer_require_card,
-                                  lv_color_hex(on ? COL_CARD_HI : 0xE9D4D0),
+                                  lv_color_hex(COL_CARD_HI),
                                   LV_STATE_PRESSED);
         lv_obj_set_style_border_width(drawer_require_card, on ? 0 : 1, 0);
         lv_obj_set_style_border_color(drawer_require_card, lv_color_hex(COL_STROKE), 0);
@@ -1319,7 +1162,7 @@ static void update_drawer_access(void)
                                     lv_color_hex(on ? COL_TEXT : COL_EDGE), 0);
     if (drawer_pin_value) {
         char text[96];
-        snprintf(text, sizeof(text), "%s", access_secret());
+        snprintf(text, sizeof(text), "%s", pin_hidden ? "••••" : access_secret());
         lv_label_set_text(drawer_pin_value, text);
     }
 }
@@ -1345,6 +1188,8 @@ static void drawer_update_title(void)
 static void drawer_set_view(int view)
 {
     drawer_view = view;
+    if (view == DRAWER_VIEW_ACCESS) update_drawer_access();
+    if (view == DRAWER_VIEW_LINKS) update_drawer_links();
     if (!drawer_built)
         return;
     if (view == DRAWER_VIEW_MAIN)
@@ -1519,6 +1364,7 @@ static void drawer_require_clicked(lv_event_t *e)
 static void drawer_pin_card_clicked(lv_event_t *e)
 {
     (void)e;
+    lv_textarea_set_password_mode(drawer_pin_field, pin_hidden);
     lv_textarea_set_text(drawer_pin_field, access_secret());
     lv_label_set_text(drawer_pin_status, "");
     text_keyboard_reset(&drawer_pin_keys);
@@ -1543,8 +1389,6 @@ static lv_obj_t *drawer_link_card(lv_obj_t *parent, lv_coord_t y, int which)
 {
     lv_obj_t *card = lv_btn_create(parent);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    /* The server card shares the drawer with the LAN discovery badge
-     * beside it. */
     lv_obj_set_size(card, 264, 48);
     lv_obj_set_pos(card, 48, y);
     lv_obj_set_style_radius(card, 18, 0);
@@ -1556,19 +1400,20 @@ static lv_obj_t *drawer_link_card(lv_obj_t *parent, lv_coord_t y, int which)
     lv_obj_t *label = lv_label_create(card);
     lv_label_set_text(label, "");
     drawer_link_label[which] = label;
-    lv_obj_set_width(label, 240);
+    lv_obj_set_width(label, 190);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(label, font_body, 0);
-    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 5);
+    lv_obj_align(label, LV_ALIGN_TOP_MID, -21, 5);
 
     lv_obj_t *desc = lv_label_create(card);
     drawer_link_desc[which] = desc;
-    lv_obj_set_width(desc, 240);
+    lv_obj_set_width(desc, 190);
     lv_label_set_long_mode(desc, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(desc, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(desc, font_small, 0);
-    lv_obj_align(desc, LV_ALIGN_BOTTOM_MID, 0, -5);
+    lv_obj_align(desc, LV_ALIGN_BOTTOM_MID, -21, -5);
+    link_switch[which] = card_switch(card);
     return card;
 }
 
@@ -1576,23 +1421,30 @@ static lv_obj_t *drawer_row(lv_obj_t *parent, lv_coord_t y, lv_event_cb_t cb, co
 {
     lv_obj_t *row = lv_btn_create(parent);
     lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    lv_obj_set_size(row, 264, 48);
-    lv_obj_set_pos(row, 48, y);
-    lv_obj_set_style_radius(row, 16, 0);
+    int width = y < 100 || y > 235 ? 236 : 266;
+    lv_obj_set_size(row, width, 46);
+    lv_obj_set_pos(row, (360-width)/2, y);
+    lv_obj_set_style_radius(row, 23, 0);
     lv_obj_set_style_shadow_width(row, 0, 0);
     lv_obj_set_style_pad_all(row, 0, 0);
-    lv_obj_set_style_bg_color(row, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_CARD), 0);
     lv_obj_set_style_bg_color(row, lv_color_hex(COL_CARD_HI), LV_STATE_PRESSED);
     lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, NULL);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *icon = lv_label_create(row);
+        lv_label_set_text(icon, i ? LV_SYMBOL_RIGHT : text);
+        lv_obj_set_style_text_font(icon, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(icon, lv_color_hex(COL_ACCENT), 0);
+        lv_obj_align(icon, i ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, i ? -19 : 19, 0);
+    }
     lv_obj_t *label = lv_label_create(row);
-    lv_label_set_text(label, text);
-    lv_obj_set_width(label, 244);
+    lv_label_set_text(label, "");
+    lv_obj_set_width(label, 166);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(label, font_body, 0);
     lv_obj_set_style_text_color(label, lv_color_hex(COL_TEXT), 0);
     lv_obj_center(label);
-    return row;
+    return label;
 }
 
 static lv_obj_t *drawer_view_container(lv_obj_t *parent)
@@ -1624,45 +1476,26 @@ static void build_drawer(void)
     lv_obj_remove_style_all(drawer_panel);
     lv_obj_set_size(drawer_panel, 360, DRAWER_HEIGHT);
     lv_obj_set_pos(drawer_panel, 0, -DRAWER_HEIGHT);
-    lv_obj_set_style_bg_color(drawer_panel, lv_color_hex(COL_CARD), 0);
+    lv_obj_set_style_bg_color(drawer_panel, lv_color_hex(COL_BG), 0);
     lv_obj_set_style_bg_opa(drawer_panel, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(drawer_panel, 44, 0);
     lv_obj_clear_flag(drawer_panel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(drawer_panel, LV_OBJ_FLAG_HIDDEN);
 
     drawer_main = drawer_view_container(drawer_panel);
-    lv_obj_t *language_row = drawer_row(drawer_main, 88, drawer_language_row_clicked, "");
-    drawer_language_label = lv_label_create(language_row);
-    lv_label_set_text(drawer_language_label, "");
-    lv_obj_set_width(drawer_language_label, 244);
-    lv_label_set_long_mode(drawer_language_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(drawer_language_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(drawer_language_label, lv_color_hex(COL_TEXT), 0);
-    lv_obj_center(drawer_language_label);
-    lv_obj_t *layouts_row = drawer_row(drawer_main, 142, drawer_layouts_row_clicked, "");
-    drawer_layouts_label = lv_label_create(layouts_row);
-    lv_label_set_text(drawer_layouts_label, "");
-    lv_obj_set_width(drawer_layouts_label, 244);
-    lv_label_set_long_mode(drawer_layouts_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(drawer_layouts_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(drawer_layouts_label, lv_color_hex(COL_TEXT), 0);
-    lv_obj_center(drawer_layouts_label);
-    lv_obj_t *links_row = drawer_row(drawer_main, 196, drawer_links_row_clicked, "");
-    drawer_links_label = lv_label_create(links_row);
-    lv_label_set_text(drawer_links_label, "");
-    lv_obj_set_width(drawer_links_label, 244);
-    lv_label_set_long_mode(drawer_links_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(drawer_links_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(drawer_links_label, lv_color_hex(COL_TEXT), 0);
-    lv_obj_center(drawer_links_label);
-    lv_obj_t *access_row = drawer_row(drawer_main, 250, drawer_access_row_clicked, "");
-    drawer_access_label = lv_label_create(access_row);
-    lv_label_set_text(drawer_access_label, "");
-    lv_obj_set_width(drawer_access_label, 244);
-    lv_label_set_long_mode(drawer_access_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(drawer_access_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(drawer_access_label, lv_color_hex(COL_TEXT), 0);
-    lv_obj_center(drawer_access_label);
+    lv_obj_t *version = lv_label_create(drawer_main);
+    lv_label_set_text(version, LV_SYMBOL_DOWNLOAD "   " APP_VERSION);
+    lv_obj_set_style_text_font(version, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(version, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_align(version, LV_ALIGN_BOTTOM_MID, 0, -30);
+    lv_obj_add_flag(version, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(version, 9);
+    lv_obj_add_event_cb(version, updates_open_event, LV_EVENT_CLICKED, NULL);
+    drawer_language_label = drawer_row(drawer_main, 90, drawer_language_row_clicked, LV_SYMBOL_LIST);
+    drawer_layouts_label = drawer_row(drawer_main, 143, drawer_layouts_row_clicked, LV_SYMBOL_KEYBOARD);
+    drawer_links_label = drawer_row(drawer_main, 196, drawer_links_row_clicked, LV_SYMBOL_WIFI);
+    drawer_access_label = drawer_row(drawer_main, 249, drawer_access_row_clicked, LV_SYMBOL_EDIT);
+
 
     drawer_language_view = drawer_view_container(drawer_panel);
     drawer_layouts_view = drawer_view_container(drawer_panel);
@@ -1680,11 +1513,8 @@ static void build_drawer(void)
     lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_links_view = drawer_view_container(drawer_panel);
-    /* Reserve the right gutter for the vertical LAN discovery badge. */
-    int card_y = 64;
+    int card_y = LINK_COUNT == 2 ? 110 : 76;
     for (int i = 0; i < LINK_COUNT; ++i) {
-        if (i == LINK_MDNS)
-            continue;
         drawer_link_card_obj[i] = drawer_link_card(drawer_links_view, card_y, i);
         card_y += 54;
     }
@@ -1697,20 +1527,6 @@ static void build_drawer(void)
     lv_obj_set_pos(cert_label,60,card_y);
     lv_label_set_text(cert_label,"");
 #endif
-    drawer_mdns_btn = lv_btn_create(drawer_links_view);
-    lv_obj_set_style_radius(drawer_mdns_btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_shadow_width(drawer_mdns_btn, 0, 0);
-    lv_obj_set_style_pad_all(drawer_mdns_btn, 0, 0);
-    lv_obj_set_size(drawer_mdns_btn, 24, 120);
-    /* Centred in the gutter between the card column (ends at x=312) and the
-     * panel edge, so the pill touches neither. */
-    lv_obj_align(drawer_mdns_btn, LV_ALIGN_RIGHT_MID, -12, 6);
-    lv_obj_set_ext_click_area(drawer_mdns_btn, 16);
-    lv_obj_add_event_cb(drawer_mdns_btn, drawer_link_clicked, LV_EVENT_CLICKED,
-                        (void *)(intptr_t)LINK_MDNS);
-    drawer_mdns_canvas = lv_canvas_create(drawer_mdns_btn);
-    lv_obj_clear_flag(drawer_mdns_canvas, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_center(drawer_mdns_canvas);
     lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_access_view = drawer_view_container(drawer_panel);
@@ -1724,11 +1540,12 @@ static void build_drawer(void)
     lv_obj_add_event_cb(drawer_require_card, drawer_require_clicked, LV_EVENT_CLICKED, NULL);
     drawer_require_label = lv_label_create(drawer_require_card);
     lv_label_set_text(drawer_require_label, "");
-    lv_obj_set_width(drawer_require_label, 240);
+    lv_obj_set_width(drawer_require_label, 198);
     lv_label_set_long_mode(drawer_require_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(drawer_require_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(drawer_require_label, font_body, 0);
-    lv_obj_center(drawer_require_label);
+    lv_obj_align(drawer_require_label, LV_ALIGN_CENTER, -21, 0);
+    require_switch = card_switch(drawer_require_card);
     drawer_pin_card = lv_btn_create(drawer_access_view);
     lv_obj_clear_flag(drawer_pin_card, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     lv_obj_set_size(drawer_pin_card, 264, 62);
@@ -1736,7 +1553,7 @@ static void build_drawer(void)
     lv_obj_set_style_radius(drawer_pin_card, 18, 0);
     lv_obj_set_style_shadow_width(drawer_pin_card, 0, 0);
     lv_obj_set_style_pad_all(drawer_pin_card, 0, 0);
-    lv_obj_set_style_bg_color(drawer_pin_card, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_color(drawer_pin_card, lv_color_hex(COL_CARD), 0);
     lv_obj_add_event_cb(drawer_pin_card, drawer_pin_card_clicked, LV_EVENT_CLICKED, NULL);
     lv_obj_t *pin_title = lv_label_create(drawer_pin_card);
     drawer_pin_title_label = pin_title;
@@ -1919,6 +1736,7 @@ static void updates_open_action(void)
 static void updates_open_event(lv_event_t *event)
 {
     (void)event;
+    drawer_animate(false, true);
     updates_open_action();
 }
 
@@ -2078,13 +1896,14 @@ static void ui_edge_swipe_release(bool activate)
 
 static bool ui_back_on_swipe(void)
 {
+    if (round_panel) { round_close(); return true; }
     if (!drawer_shown && lv_scr_act() == main_screen)
         return false;
     navigate_back(NULL);
     return true;
 }
 
-/* The battery pill must not float over the dark exit confirmation. */
+/* Keep the battery behind the confirmation. */
 static void show_exit_dialog(void)
 {
     status_bar_set_visible(false);
@@ -2155,8 +1974,8 @@ static void build_exit_dialog(void)
     lv_obj_center(exit_shade);
     lv_obj_clear_flag(exit_shade, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(exit_shade, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(exit_shade, lv_color_hex(COL_EXIT_BG_TOP), 0);
-    lv_obj_set_style_bg_grad_color(exit_shade, lv_color_hex(COL_EXIT_BG_B), 0);
+    lv_obj_set_style_bg_color(exit_shade, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_grad_color(exit_shade, lv_color_hex(COL_BG), 0);
     lv_obj_set_style_bg_grad_dir(exit_shade, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_opa(exit_shade, LV_OPA_COVER, 0);
 
@@ -2169,21 +1988,27 @@ static void build_exit_dialog(void)
     lv_obj_set_style_border_width(panel, 0, 0);
     lv_obj_set_style_shadow_width(panel, 0, 0);
 
+    lv_obj_t *icon = lv_label_create(exit_shade);
+    lv_obj_set_style_text_font(icon, &lv_font_montserrat_40, 0);
+    lv_obj_set_style_text_color(icon, lv_color_hex(COL_ERR), 0);
+    lv_label_set_text(icon, LV_SYMBOL_POWER);
+    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 62);
+    lv_obj_set_y(panel, 27);
     lv_obj_t *question = lv_label_create(panel);
     exit_question = question;
     lv_label_set_text(question, "");
     lv_obj_set_style_text_font(question, font_title, 0);
-    lv_obj_set_style_text_color(question, lv_color_hex(COL_EXIT_TEXT), 0);
+    lv_obj_set_style_text_color(question, lv_color_hex(COL_TEXT), 0);
     lv_obj_set_size(question, 220, LV_SIZE_CONTENT);
     lv_label_set_long_mode(question, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(question, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(question, 8, 30);
     exit_yes_label = lv_obj_get_child(
-        exit_button(panel, T(EXIT), 96, COL_EXIT_PINK, COL_EXIT_SLAB, COL_EXIT_SLAB_HI,
+        exit_button(panel, T(EXIT), 96, COL_INK, COL_ERR, COL_ERR,
                     confirm_exit),
         0);
     exit_no_label = lv_obj_get_child(
-        exit_button(panel, T(CANCEL), 154, 0xFFFFFF, COL_EXIT_PINK, COL_EXIT_PINK_HI,
+        exit_button(panel, T(CANCEL), 154, COL_ACCENT, COL_CARD_HI, COL_STROKE,
                     cancel_exit),
         0);
     lv_obj_add_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
@@ -2336,7 +2161,7 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
             int inner_radius = screen_size / 2 - EDGE_WIDTH;
             from_edge = x < -screen_size / 3 &&
                         x * x + y * y >= inner_radius * inner_radius;
-            from_top = !drawer_shown && lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN) &&
+            from_top = !round_panel && !drawer_shown && lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN) &&
                        point.y <= TOP_ZONE && abs(point.x - screen_size / 2) <= 125;
         } else if (abs(point.y - start.y) > MAX_VERTICAL_DRIFT) {
             from_edge = false;
@@ -2435,10 +2260,22 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
 
+#include "ui_round.inc"
+
 /* PREVIEW-only hook: deterministic drawer control for the Windows preview
  * (the synthetic pointer cannot reproduce evdev timing around
  * lv_indev_wait_release). Not compiled into the firmware build. */
 #ifdef PREVIEW
+#ifdef DISC_USB
+void ui_preview_usb(bool connected)
+{
+    wifi_suspended_by_usb = connected;
+    if (connected) lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+    update_connection();
+}
+#endif
+
 void ui_preview_drawer(int open, int view)
 {
     drawer_animate(open != 0, true);
@@ -2476,9 +2313,10 @@ void ui_create(void)
     init_fonts();
     build_main_screen();
     build_exit_dialog();
+    lv_scr_load(main_screen);
     status_bar_create();
     build_drawer();
-    lv_scr_load(main_screen);
+    update_mode_pill();
     apply_text_language();
     update_connection();
     radio_ui_restore_wifi();
@@ -2487,7 +2325,7 @@ void ui_create(void)
 void ui_destroy(void)
 {
 #ifdef DISC_USB
-    if (wifi_suspended_by_usb) {
+    if (wifi_suspended_by_usb || wifi_suspended_by_idle) {
         set_wlan0_up(true);
         radio_ui_close();
     }
@@ -2495,8 +2333,6 @@ void ui_destroy(void)
     free(qr_buffer);
     qr_buffer = NULL;
     qr_buffer_px = 0;
-    free(sad_buffer);
-    sad_buffer = NULL;
     for (int i = 0; i < 3; ++i) {
         if (owned_fonts[i]) {
             lv_ft_font_destroy(owned_fonts[i]);

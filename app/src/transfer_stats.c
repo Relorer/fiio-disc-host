@@ -3,6 +3,7 @@
 #include "power_manager.h"
 
 #include <pthread.h>
+#include <stdio.h>
 
 /* Byte counters shared between the server threads and the UI thread.
  * "download" means data flowing from the player to a remote device
@@ -48,4 +49,52 @@ uint64_t transfer_stats_upload_total(void)
     uint64_t value = upload_bytes;
     pthread_mutex_unlock(&lock);
     return value;
+}
+static struct {
+    int fd;
+    transfer_client client;
+} workers[TRANSFER_CLIENTS];
+
+void transfer_connected(int fd, const char *ip)
+{
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < TRANSFER_CLIENTS; ++i) {
+        if (workers[i].client.ip[0]) continue;
+        workers[i].fd = fd;
+        snprintf(workers[i].client.ip, sizeof(workers[i].client.ip), "%s", ip);
+        break;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+void transfer_disconnected(int fd)
+{
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < TRANSFER_CLIENTS; ++i)
+        if (workers[i].fd == fd)
+            workers[i].client = (transfer_client){0};
+    pthread_mutex_unlock(&lock);
+}
+
+void transfer_progress(int fd, uint64_t received, uint64_t size)
+{
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < TRANSFER_CLIENTS; ++i) {
+        if (!workers[i].client.ip[0] || workers[i].fd != fd) continue;
+        workers[i].client.received = received;
+        workers[i].client.size = size;
+        break;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+int transfer_snapshot(transfer_client out[TRANSFER_CLIENTS])
+{
+    int count = 0;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < TRANSFER_CLIENTS; ++i)
+        if (workers[i].client.ip[0])
+            out[count++] = workers[i].client;
+    pthread_mutex_unlock(&lock);
+    return count;
 }

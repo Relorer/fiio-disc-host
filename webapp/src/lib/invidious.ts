@@ -41,6 +41,9 @@ export interface InvidiousAudioFormat {
 }
 
 export interface InvidiousVideoDetails {
+  trackTitle: string
+  artist: string
+  album: string
   videoId: string
   title: string
   author: string
@@ -85,6 +88,7 @@ export function youtubePlaylistUrl(playlistId: string): string {
 
 export function sanitizeFilename(raw: string, fallback = 'track'): string {
   const cleaned = raw
+    // eslint-disable-next-line no-control-regex -- remove forbidden filename characters
     .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -130,7 +134,10 @@ export function parseYouTubeTarget(raw: string): { kind: 'video' | 'playlist'; i
         if (/^[A-Za-z0-9_-]{11}$/.test(v)) return { kind: 'video', id: v }
         if (list) return { kind: 'playlist', id: list }
         const parts = url.pathname.split('/').filter(Boolean)
-        if ((parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') && /^[A-Za-z0-9_-]{11}$/.test(parts[1] ?? '')) {
+        if (
+          (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') &&
+          /^[A-Za-z0-9_-]{11}$/.test(parts[1] ?? '')
+        ) {
           return { kind: 'video', id: parts[1] as string }
         }
       }
@@ -270,7 +277,11 @@ export async function searchInvidious(
   const { mirror, data } = await withMirrorFailover(mirrors, (base) => {
     const params = new URLSearchParams({ q })
     if (type !== 'all') params.set('type', type)
-    return fetchJsonWithTimeout<RawSearchItem[]>(`${base}/api/v1/search?${params.toString()}`, REQUEST_TIMEOUT_MS, signal)
+    return fetchJsonWithTimeout<(RawSearchItem | null)[]>(
+      `${base}/api/v1/search?${params.toString()}`,
+      REQUEST_TIMEOUT_MS,
+      signal,
+    )
   })
   const items: InvidiousSearchItem[] = []
   if (Array.isArray(data)) {
@@ -285,7 +296,7 @@ export async function searchInvidious(
 }
 
 interface RawAdaptiveFormat {
-  itag?: string
+  itag?: string | number
   type?: string
   container?: string
   encoding?: string
@@ -295,12 +306,41 @@ interface RawAdaptiveFormat {
 }
 
 interface RawVideoResponse {
+  description?: string
+  artist?: string
+  album?: string
+  musicTracks?: { artist?: string; album?: string }[]
   videoId?: string
   title?: string
   author?: string
   lengthSeconds?: number
   videoThumbnails?: unknown
   adaptiveFormats?: RawAdaptiveFormat[]
+}
+
+export function musicMetadata(
+  data: Pick<RawVideoResponse, 'artist' | 'album' | 'musicTracks' | 'description' | 'title' | 'author'>,
+) {
+  const rawTitle = data.title?.trim() || ''
+  const credit = rawTitle.match(/^(.+?)\s+[-\u2013\u2014]\s+(.+)$/)
+  // YouTube Music's generated description lists "Song \u00b7 Artist" and then the release.
+  const generated = data.description
+    ?.trim()
+    .match(/^Provided to YouTube by [^\n]+\n\s*([^\n]+?)\s+\u00b7\s+([^\n]+)\n\s*([^\n]+)/i)
+  const track = data.musicTracks?.length === 1 ? data.musicTracks[0] : undefined
+  const release = generated?.[3]?.trim() || ''
+  return {
+    artist:
+      track?.artist?.trim() ||
+      data.artist?.trim() ||
+      generated?.[2]?.trim() ||
+      credit?.[1] ||
+      data.author?.trim().replace(/\s*-\s*Topic$/i, '') ||
+      '',
+    album:
+      track?.album?.trim() || data.album?.trim() || (/^[\u2117\u00a9]|^Released on:/i.test(release) ? '' : release),
+    title: generated?.[1]?.trim() || credit?.[2] || rawTitle,
+  }
 }
 
 export async function fetchInvidiousVideo(
@@ -343,12 +383,16 @@ export async function fetchInvidiousVideo(
   }
   formats.sort((a, b) => b.bitrate - a.bitrate)
 
+  const { artist, album, title: trackTitle } = musicMetadata(data)
   const bestAudio = formats[0] ?? null
   const bestM4a = formats.find((f) => f.isM4a) ?? null
 
   return {
     videoId: data.videoId ?? videoId,
     title: data.title?.trim() || videoId,
+    artist,
+    album,
+    trackTitle,
     author: data.author?.trim() || '',
     lengthSeconds: typeof data.lengthSeconds === 'number' ? data.lengthSeconds : 0,
     thumbnailUrl: pickThumbnailUrl(mirror, data.videoThumbnails),
@@ -366,7 +410,7 @@ interface RawPlaylistResponse {
   author?: string
   videoCount?: number
   playlistThumbnail?: string
-  videos?: RawSearchItem[]
+  videos?: (RawSearchItem | null)[]
 }
 
 export async function fetchInvidiousPlaylist(
@@ -391,7 +435,7 @@ export async function fetchInvidiousPlaylist(
     ? /^https?:\/\//i.test(data.playlistThumbnail)
       ? data.playlistThumbnail
       : `${mirror}${data.playlistThumbnail.startsWith('/') ? '' : '/'}${data.playlistThumbnail}`
-    : videos[0]?.thumbnailUrl ?? ''
+    : (videos[0]?.thumbnailUrl ?? '')
   return {
     playlistId: data.playlistId ?? playlistId,
     title: data.title?.trim() || playlistId,
@@ -430,11 +474,9 @@ export async function downloadStreamBytes(
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
-    if (value) {
-      chunks.push(value)
-      loaded += value.byteLength
-      onProgress?.(loaded, total)
-    }
+    chunks.push(value)
+    loaded += value.byteLength
+    onProgress?.(loaded, total)
   }
   const out = new Uint8Array(new ArrayBuffer(loaded))
   let offset = 0

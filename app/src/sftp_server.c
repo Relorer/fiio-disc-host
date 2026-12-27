@@ -23,6 +23,7 @@
 #include "link_settings.h"
 #include "pathutil.h"
 #include "transfer_stats.h"
+#include "power_manager.h"
 
 #define SFTP_MAX_WORKERS 4
 #define SFTP_MAX_SSH_PACKET (1024u * 1024u)
@@ -1925,6 +1926,7 @@ static bool sftp_process(ssh_conn *conn, const unsigned char *packet, size_t tot
     if (r.failed)
         return false;
 
+    power_network_activity();
     switch (type) {
     case SFXP_OPEN: {
         char norm[PATH_MAX], disk[PATH_MAX];

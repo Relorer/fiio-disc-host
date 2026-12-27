@@ -12,6 +12,8 @@ const props = defineProps<{
   open: boolean
   initialPath?: string
   title?: string
+  confirmLabel?: string
+  isDisabled?: (path: string) => boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -223,10 +225,11 @@ onMounted(() => {
             </button>
             <button
               type="button"
-              class="rounded-full bg-accent px-16 py-7 text-footnote font-semibold text-white hover:opacity-90"
+              :disabled="isDisabled?.(currentPath)"
+              class="rounded-full bg-accent px-16 py-7 text-footnote font-semibold text-white hover:opacity-90 disabled:opacity-40"
               @click="emit('select', currentPath); emit('close')"
             >
-              Select folder
+              {{ confirmLabel ?? 'Select folder' }}
             </button>
           </div>
         </footer>

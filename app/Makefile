@@ -17,6 +17,7 @@ THIRD_PARTY := $(SDK_ROOT)/third_party
 # Staged location of the built web UI (npm run build inside ../webapp);
 # scripts/build_v273.sh passes an absolute path because it copies app/
 # into a separate build directory.
+TORRENT_DIR ?= ../torrent
 WEBAPP_DIST ?= ../webapp/dist
 
 TOOLCHAIN := $(SDK_ROOT)/toolchain/bin/mips-linux-gnu-
@@ -108,6 +109,7 @@ package: verify app.json icon.png src/disc-demo.sh
 	    exit 1; \
 	fi
 	mkdir -p $(PACKAGE_DIR)/licenses
+	python3 "$(TORRENT_DIR)/package.py" "$(PACKAGE_DIR)"
 	install -m 0755 $(TARGET) $(PACKAGE_DIR)/$(APP)
 	install -m 0755 $(DISC_HW_LIB) $(PACKAGE_DIR)/libdisc_hw.so.1
 	install -m 0755 $(TINYALSA_LIB) $(PACKAGE_DIR)/libtinyalsa.so.1
@@ -166,6 +168,10 @@ build/manifest_cache.o: src/manifest_cache.c | build
 
 build/http_server.o: src/http_server.c | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
+
+build/ui.o: src/ui_round.inc src/theme.h src/localization_strings.inc
+build/localization.o: src/localization_strings.inc
+build/status_bar.o build/text_keyboard.o: src/theme.h
 
 build/%.o: src/%.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -c $< -o $@

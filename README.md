@@ -46,13 +46,46 @@ Open **Host** on your **FiiO Snowsky Disc** (firmware 2.73) and scan the QR code
 
 ### Player screen & settings
 
-| Main screen with QR | Settings drawer | Connections |
-| :---: | :---: | :---: |
-| ![Main screen with QR](preview/01-main-idle.png) | ![Settings drawer](preview/07-drawer.png) | ![Connections switches](preview/09-drawer-connections.png) |
+Tap **PIN** to hide or reveal the password. Tap the QR code to enlarge it, then tap again to return. Tap the address to switch between the hostname and IP when LAN discovery is enabled.
 
-| Access PIN | Updates | Open share hint |
+Press **Play/Pause** to open the radial menu, use **+** and **−** to move the highlight, then press **Play/Pause** to select. From the home screen, **+** and **−** open the protocol selector directly. Press **Play/Pause** to switch or tap the back arrow to cancel.
+
+The left shortcuts show traffic statistics and active HTTP/HTTPS connections by IP. The right shortcuts open settings and enlarge the QR code. During HTTP/HTTPS uploads to the player, the ring shows combined progress for active uploads of known size.
+
+Screenshots use sample data in the LVGL preview.
+
+| Connect | Hidden PIN | Large QR |
 | :---: | :---: | :---: |
-| ![Access password](preview/10-drawer-access.png) | ![Updates page](preview/13-updates.png) | ![Open share hint](preview/17-main-open-share.png) |
+| ![Connect](preview/01-main-idle.png) | ![Hidden PIN](preview/18-pin-hidden.png) | ![Large QR](preview/19-qr.png) |
+
+| Radial menu | Server mode | Wi-Fi |
+| :---: | :---: | :---: |
+| ![Radial menu](preview/20-menu.png) | ![Server mode](preview/21-mode.png) | ![Wi-Fi](preview/22-wifi.png) |
+
+| Devices | Upload to player | Statistics |
+| :---: | :---: | :---: |
+| ![Devices](preview/23-clients.png) | ![Upload to player](preview/24-progress.png) | ![Statistics](preview/25-stats.png) |
+
+<details>
+<summary>Settings and other states</summary>
+
+| Settings | Connections | Access |
+| :---: | :---: | :---: |
+| ![Settings](preview/07-drawer.png) | ![Connections](preview/09-drawer-connections.png) | ![Access](preview/10-drawer-access.png) |
+
+| Language | Keyboard layouts | Edit password |
+| :---: | :---: | :---: |
+| ![Language](preview/08-drawer-language.png) | ![Keyboard layouts](preview/26-layouts.png) | ![Edit password](preview/11-drawer-pin.png) |
+
+| Offline | USB | Guest access |
+| :---: | :---: | :---: |
+| ![Offline](preview/05-main-no-wifi.png) | ![USB](preview/27-usb.png) | ![Guest access](preview/17-main-open-share.png) |
+
+| Transfer speed | Updates | Exit |
+| :---: | :---: | :---: |
+| ![Transfer speed](preview/02-main-speed.png) | ![Updates](preview/13-updates.png) | ![Exit](preview/16-exit-dialog.png) |
+
+</details>
 
 ---
 
@@ -80,7 +113,7 @@ Open **Host** on your **FiiO Snowsky Disc** (firmware 2.73) and scan the QR code
 - **Low-power FiiO server** — adaptive main loop, `power_manager` state machine (`ACTIVE` / `IDLE` / `STREAMING` / `STANDBY`), UI updates paused when screen is off, and **1-minute auto screen-off**.
 - **Fast HTTP & network** — event-driven HTTP & mDNS threads, cached TF-card manifest (`/api/library/status` + `ETag`/`304`), HTTP/1.1 Keep-Alive, and build-time gzip pre-compression.
 - **Fast web startup** — Stale-While-Revalidate IndexedDB snapshots, optional shared on-card `/api/library/index`, adaptive 16 KiB header tag scanning in a Web Worker, and lazy on-demand cover extraction (up to 8 MiB).
-- **On the round 360×360 screen** — QR code, Wi-Fi status row (tap to retry or toggle mDNS/IP), live transfer speed, optional access PIN hint, and quick **Exit** button after OTA updates.
+- **On the round 360×360 screen** — QR code, Wi-Fi status, radial menu, live transfer speed, optional access PIN hint, and quick **Exit** button after OTA updates.
 
 ---
 
@@ -99,13 +132,13 @@ Open **Host** on your **FiiO Snowsky Disc** (firmware 2.73) and scan the QR code
 | Configure media & podcast folders | **Settings → Media & folders** (with visual folder picker) |
 | Browse & manage card files | **Your player → Card → File manager** or `http://<ip>/files/` |
 | Upload files & folders | **Import** in any section, drag onto File manager, or `curl -T file.mp3 http://<ip>/files/` |
-| OTA updates on device | Tap the vertical version number on the right edge of the player screen |
+| OTA updates on device | Open settings and tap the version number at the bottom |
 
 Uploads are written to a `.part` file first and atomically renamed on completion. Directory traversal outside the TF card root is refused (HTTP 403).
 
 ## Configuration
 
-Swipe down from the top of the player screen to open the settings drawer: interface language (10 languages incl. CJK), keyboard layouts, **Connections** (HTTP / mDNS toggles), and **Access** (optional PIN embedded in the QR).
+Swipe down from the top of the player screen to open the settings drawer: interface language (10 languages incl. CJK), keyboard layouts, **Connections** (HTTP / mDNS toggles), and **Access** (optional password for the `pin` login).
 
 | Environment variable | Meaning | Default |
 | --- | --- | --- |

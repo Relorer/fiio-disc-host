@@ -15,6 +15,7 @@ import { t } from '../i18n'
 import { connection } from '../stores/connection'
 import AppearanceSettings from './AppearanceSettings.vue'
 import ExternalSourcesSettings from './ExternalSourcesSettings.vue'
+import PowerSettings from './PowerSettings.vue'
 import ModeSettings from './ModeSettings.vue'
 import HostMediaSettings from './HostMediaSettings.vue'
 import { activeSettingsPart, settingsParts } from './settingsParts'
@@ -39,6 +40,7 @@ const tabs = computed(() =>
     <p class="mt-0 mb-20 max-w-720 text-footnote leading-[1.55] text-muted">{{ t(part.note) }}</p>
     <AppearanceSettings v-if="part.id === 'appearance'" />
     <HostMediaSettings v-else-if="part.id === 'media'" />
+    <PowerSettings v-else-if="part.id === 'power'" />
     <ModeSettings v-else-if="part.id === 'modes'" />
     <ExternalSourcesSettings v-else />
   </section>

@@ -19,6 +19,11 @@ from build import DLL, build  # noqa: E402
 
 SIZE = 360
 SHOTS = HERE.parent.parent / "preview"
+if "--ru" in sys.argv:
+    SHOTS /= "ru"
+    os.environ["PODCASTS_PREVIEW_LANGUAGE"] = "ru"
+else:
+    os.environ["PODCASTS_PREVIEW_LANGUAGE"] = "en"
 
 FIRMWARE_FONT = Path("C:/soft/custom/podcasts/app/build/windows-cross/deps/"
                      "v273/usr/project/config/fonts/SourceHanSans-Regular.ttc")
@@ -75,37 +80,107 @@ def main():
         if frame is None:
             print(f"skip {name}: no frame")
             return
+        if "--ru" in sys.argv and name[:2] not in {"05", "07", "08", "09", "10", "11", "13", "16", "17", "20", "21", "22", "23", "24", "25", "26", "27"}:
+            return
         path = SHOTS / (name + ".png")
         frame.save(path)
         print(path)
         saved += 1
 
-    frame = step(20)
-    save("01-main-idle", frame)
+    def settle(count=8):
+        nonlocal frame
+        for _ in range(count):
+            frame = step(60) or frame
 
+    def tap(x, y):
+        lib.preview_pointer(x, y, 1)
+        settle(2)
+        lib.preview_pointer(x, y, 0)
+        settle()
+
+    frame = step(20)
+    settle(18)
+    save("01-main-idle", frame)
+    home = frame.copy()
+    qr_box = (80, 80, 280, 260)
+
+    tap(180, 316)
+    assert frame.tobytes() != home.tobytes(), "PIN tap ignored"
+    save("18-pin-hidden", frame)
+    tap(180, 316)
+    assert frame.tobytes() == home.tobytes(), "PIN did not toggle back"
+    tap(311, 206)
+    save("19-qr", frame)
+    tap(180, 180)
+    lib.preview_key(0)
+    settle()
+    save("20-menu", frame)
+    lib.preview_key(0)
+    settle()
+    lib.preview_key(1)
+    settle()
+    lib.preview_key(1)
+    settle()
+    save("21-mode", frame)
+    assert lib.preview_mode() == 0, "selection should not stop HTTP"
+    tap(78, 78)
+    tap(94, 55)
+    save("22-wifi", frame)
+    tap(78, 78)
+    assert frame.tobytes() == home.tobytes(), "navigation did not return home"
+    lib.preview_transfer(62)
+    tap(49, 206)
+    save("23-clients", frame)
+    tap(78, 78)
+    tap(49, 132)
+    for i in range(31):
+        lib.preview_push_speed(0, (i * 13 % 19 + 5) * 112000)
+        frame = step(500) or frame
+    save("24-progress", frame)
+    lib.preview_transfer(-1)
+    settle()
+    save("25-stats", frame)
+    tap(78, 78)
     for _ in range(12):
         lib.preview_push_speed(512 * 1024, 64 * 1024)
         frame = step(100) or frame
     save("02-main-speed", frame)
 
+    settle(24)
+    tap(180, 280)
     lib.preview_set_ip(b"192.168.100.99")
     for _ in range(8):
         frame = step(100) or frame
+    settle(18)
     save("03-main-other-ip", frame)
+    tap(180, 280)
 
     lib.preview_set_servers(0, 80, b"http port busy")
     for _ in range(8):
         frame = step(100) or frame
+    settle(18)
     save("04-main-servers-down", frame)
 
+    lib.preview_set_servers(1, 80, b"")
     lib.preview_set_ip(b"")
     for _ in range(8):
         frame = step(100) or frame
+    settle(18)
     save("05-main-no-wifi", frame)
 
-    # Settings drawer: opened through the PREVIEW hook (deterministic),
-    # then its About view, then closed again.
-    lib.preview_drawer(1, -1)
+    lib.preview_set_servers(1, 80, b"")
+    lib.preview_set_ip(b"192.168.1.34")
+    settle(22)
+    lib.preview_usb(1)
+    settle()
+    save("27-usb", frame)
+    lib.preview_usb(0)
+    settle()
+    lib.preview_drawer(1, 2)
+    settle()
+    save("26-layouts", frame)
+    lib.preview_drawer(1, 0)
+    # Capture each drawer view without depending on swipe timing.
     for _ in range(20):
         frame = step(60) or frame
     save("07-drawer", frame)
@@ -155,7 +230,7 @@ def main():
         frame = step(60) or frame
     save("15-back-to-main", frame)
 
-    # Exit confirmation dialog (repo's dark palette).
+    # Exit confirmation dialog.
     lib.preview_exit(1)
     for _ in range(8):
         frame = step(60) or frame
@@ -167,10 +242,27 @@ def main():
     # Credential hints under the QR with the password off: the main page
     # then advertises the share as open.
     lib.preview_set_access(0, b"4321")
-    for _ in range(8):
+    for _ in range(14):
         frame = step(100) or frame
     save("17-main-open-share", frame)
+    assert frame.crop(qr_box) == home.crop(qr_box), "guest QR changed or obscured"
 
+    # Confirm a switch, then verify wraparound in both directions.
+    for delta, expected in ((-1, 3), (1, 0)):
+        lib.preview_key(delta)
+        settle()
+        lib.preview_key(0)
+        settle()
+        assert lib.preview_mode() == expected
+    tap(311, 132)
+    tap(180, 218)
+    tap(260, 100)
+    tap(260, 100)
+    lib.preview_key(0)
+    settle()
+    lib.preview_key(0)
+    settle()
+    assert frame.crop(qr_box) == home.crop(qr_box), "settings did not close"
     print(f"saved {saved} screenshots to {SHOTS}")
     return 0
 

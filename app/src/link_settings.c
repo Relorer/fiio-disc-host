@@ -212,7 +212,11 @@ bool share_save(const share_settings *cfg)
         if (!share_root(share_base, cfg->folder[i], resolved, sizeof(resolved)))
             return false;
     pthread_mutex_lock(&shares_lock);
+#ifdef _WIN32
+    mkdir(APP_DATA_ROOT);
+#else
     mkdir(APP_DATA_ROOT, 0755);
+#endif
     FILE *file = fopen(SHARES_FILE ".new", "w");
     bool ok = false;
     if (file) {

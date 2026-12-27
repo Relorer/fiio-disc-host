@@ -30,7 +30,7 @@ SYSTEM_CJK = [Path("C:/Windows/Fonts/msyh.ttc"), Path("C:/Windows/Fonts/simsun.t
 
 def changes():
     return tuple((p, p.stat().st_mtime_ns) for p in
-                 [*SOURCES, *sorted(SRC.glob("*.h")), *sorted(HERE.glob("*.py"))] if p.exists())
+                 [*SOURCES, *sorted(SRC.glob("*.h")), *sorted(SRC.glob("*.inc")), *sorted(HERE.glob("*.py"))] if p.exists())
 
 
 class Display:
@@ -83,6 +83,9 @@ def window(args):
     screen.pack(padx=16, pady=14)
     bar = tk.Frame(root, bg="#10151c")
     bar.pack(pady=(0, 14))
+
+    for key, delta in (("Left", -1), ("Right", 1), ("space", 0)):
+        root.bind("<" + key + ">", lambda event, d=delta: display.lib.preview_key(d))
 
     def paint():
         frame = display.frame

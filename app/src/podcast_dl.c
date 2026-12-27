@@ -1,4 +1,5 @@
 #include "podcast_dl.h"
+#include "power_manager.h"
 #include "pathutil.h"
 
 #include <errno.h>
@@ -173,6 +174,7 @@ static int curl_progress_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
         if (g_jobs[i].used && g_jobs[i].id == ctx->job_id) {
+            if (dlnow > 0 && g_jobs[i].downloaded != (unsigned long long)dlnow) power_network_activity();
             if (dlnow >= 0)
                 g_jobs[i].downloaded = (unsigned long long)dlnow;
             if (dltotal > 0)
@@ -229,7 +231,9 @@ static bool curl_download_to_file(const char *root, const char *url, const char 
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &pctx);
     }
 
+    power_network_activity();
     CURLcode res = curl_easy_perform(curl);
+    power_network_activity();
     curl_easy_cleanup(curl);
     int close_rc = fclose(fp);
 

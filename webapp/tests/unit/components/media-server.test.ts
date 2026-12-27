@@ -39,7 +39,7 @@ describe('sections of a media server', () => {
 describe('settings of a media server', () => {
   it('offers Appearance and Media & folders in Host mode', () => {
     expect(settingsParts(false).map((part) => part.id)).toEqual(['appearance', 'media', 'sources'])
-    expect(settingsParts(true).map((part) => part.id)).toEqual(['appearance', 'media', 'modes'])
+    expect(settingsParts(true).map((part) => part.id)).toEqual(['appearance', 'media', 'power', 'modes'])
     expect(activeSettingsPart(settingsParts(true), 'sources').id).toBe('appearance')
     expect(activeSettingsPart(settingsParts(true), 'media').id).toBe('media')
     expect(activeSettingsPart(settingsParts(false), 'nope').id).toBe('appearance')

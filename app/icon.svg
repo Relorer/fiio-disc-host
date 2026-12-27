@@ -7,9 +7,9 @@
   <defs>
     <rect id="rearTile" x="139.32969" y="83.6834" width="439.71484" height="439.375" rx="36.33594"/>
     <linearGradient id="gMain" gradientUnits="userSpaceOnUse" x1="138.025" y1="74.48906" x2="140.04063" y2="504.0125">
-      <stop offset="0" stop-color="#FF5F52"/>
-      <stop offset="0.13141" stop-color="#E8302A"/>
-      <stop offset="1" stop-color="#BC1220"/>
+      <stop offset="0" stop-color="#16947B"/>
+      <stop offset="0.13141" stop-color="#006B58"/>
+      <stop offset="1" stop-color="#004C40"/>
     </linearGradient>
 
     <filter id="rearRimLight" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
@@ -21,7 +21,7 @@
       <feComponentTransfer in="rim" result="brightRim">
         <feFuncA type="linear" slope="2.24805"/>
       </feComponentTransfer>
-      <feFlood flood-color="#FF8572" result="light"/>
+      <feFlood flood-color="#63C7A9" result="light"/>
       <feComposite in="light" in2="brightRim" operator="in"/>
     </filter>
 
@@ -34,7 +34,7 @@
       <feComponentTransfer in="rim" result="brightRim">
         <feFuncA type="linear" slope="2.75625"/>
       </feComponentTransfer>
-      <feFlood flood-color="#E77B72" result="light"/>
+      <feFlood flood-color="#409E88" result="light"/>
       <feComposite in="light" in2="brightRim" operator="in"/>
     </filter>
 
@@ -123,7 +123,7 @@
   <g filter="url(#fEdge)">
     <g clip-path="url(#frontClip)">
       <use href="#scene" filter="url(#fBlur)"/>
-      <use href="#frontTile" fill="#FF5F52" opacity="0.505"/>
+      <use href="#frontTile" fill="#16947B" opacity="0.505"/>
       <use href="#frontTile" filter="url(#frontRimLight)" opacity="0.315" mask="url(#rimMaskFront)"/>
     </g>
   </g>
@@ -135,7 +135,7 @@
     <g clip-path="url(#glyphClip)">
       <!-- Ringed white disc mark matching the web app BrandLogo.vue
            (outer ring + inner ring centered on the front tile). -->
-      <g fill="none" stroke="#FFF6F4" stroke-width="24">
+      <g fill="none" stroke="#F2FFF9" stroke-width="24">
         <circle cx="264" cy="382" r="118"/>
         <circle cx="264" cy="382" r="42"/>
       </g>

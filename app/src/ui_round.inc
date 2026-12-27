@@ -1,0 +1,416 @@
+/* Round display controls. Included by ui.c to share its screen and drawer lifetime. */
+enum round_action {
+    HOME,
+    SETTINGS,
+    EXIT_APP,
+    NETWORK,
+    CLIENTS,
+    MODES,
+    MENU,
+    STATS,
+    ZOOM,
+    MASK_PIN,
+    PREVIOUS,
+    NEXT,
+    CONFIRM,
+    RETRY,
+    RESTART
+};
+static int panel_kind, selection, client_page;
+static lv_obj_t *rate_value, *volume_text, *progress_arc, *history_bars[31];
+static double samples[31];
+static char panel_ip[48];
+static char zoom_url[sizeof(qr_http_url)];
+static void round_dispatch(int action);
+
+static void round_clicked(lv_event_t *event)
+{
+    round_dispatch((int)(intptr_t)lv_event_get_user_data(event));
+}
+
+static lv_obj_t *surface(void) { return round_panel ? round_panel : main_screen; }
+
+static lv_obj_t *pill(int x, int y, int w, int h, int color, int action)
+{
+    lv_obj_t *obj = lv_obj_create(surface());
+    lv_obj_remove_style_all(obj);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(obj, w, h);
+    lv_obj_set_pos(obj, x - w / 2, y - h / 2);
+    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
+    if (color) {
+        lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    }
+    if (action >= 0) {
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(obj, round_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)action);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_70, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(obj, lv_color_hex(COL_STROKE), LV_STATE_PRESSED);
+    }
+    return obj;
+}
+
+static lv_obj_t *caption(lv_obj_t *parent, int x, int y, const char *text, const lv_font_t *font,
+                         int color)
+{
+    lv_obj_t *label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    lv_obj_align(label, LV_ALIGN_CENTER, x, y);
+    return label;
+}
+
+static lv_obj_t *heading(int y, const char *s, const lv_font_t *font, int color)
+{
+    return caption(surface(), 0, y - 180, s, font, color);
+}
+
+static lv_obj_t *segment(int start, int end, int color)
+{
+    lv_obj_t *a = lv_arc_create(surface());
+    lv_obj_remove_style_all(a);
+    lv_obj_clear_flag(a, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(a, 346, 346);
+    lv_obj_center(a);
+    lv_arc_set_bg_angles(a, start, end);
+    lv_obj_set_style_arc_color(a, lv_color_hex(color), 0);
+    lv_obj_set_style_arc_width(a, 5, 0);
+    lv_obj_set_style_arc_rounded(a, true, 0);
+    lv_obj_set_style_arc_opa(a, 0, LV_PART_INDICATOR);
+    return a;
+}
+
+static void sectors_draw(int count, int pos)
+{
+    for (int j = 0; j < count; ++j) {
+        int a = 270 - 180 / count + 360 * j / count;
+        lv_obj_t *arc =
+            segment((a + 3) % 360, (a + 360 / count - 3) % 360, j == pos ? COL_ACCENT : COL_STROKE);
+        if (!round_panel)
+            sectors[j] = arc;
+    }
+}
+
+#define ROUND_FONT(n) (&lv_font_montserrat_##n)
+static void round_home(void)
+{
+    sectors_draw(SERVER_MODE_COUNT, servers_get_mode());
+    wifi_icon =
+        caption(pill(94, 55, 36, 40, 0, NETWORK), 0, 0, LV_SYMBOL_WIFI, ROUND_FONT(14), COL_ACCENT);
+    caption(pill(129, 55, 32, 40, 0, PREVIOUS), 0, 0, LV_SYMBOL_LEFT, ROUND_FONT(14), COL_ACCENT);
+    mode_pill_label = caption(pill(180, 55, 70, 40, 0, MODES), 0, 0, "", ROUND_FONT(20), COL_TEXT);
+    caption(pill(231, 55, 32, 40, 0, NEXT), 0, 0, LV_SYMBOL_RIGHT, ROUND_FONT(14), COL_ACCENT);
+    qr_plate = pill(180, 169, 190, 190, COL_CARD, ZOOM);
+    lv_obj_set_style_radius(qr_plate, 23, 0);
+    shortcuts[0] = pill(49, 132, 46, 46, COL_CARD_HI, STATS);
+    int heights[] = {9, 17, 13, 22};
+    for (int i = 0; i < 4; i++)
+        pill(40 + i * 6, 142 - heights[i] / 2, 4, heights[i], COL_ACCENT, -1);
+    shortcuts[1] = pill(311, 132, 46, 46, COL_CARD_HI, SETTINGS);
+    caption(shortcuts[1], 0, 0, LV_SYMBOL_SETTINGS, ROUND_FONT(20), COL_ACCENT);
+    shortcuts[2] = pill(49, 206, 46, 46, COL_CARD_HI, CLIENTS);
+    caption(shortcuts[2], 0, 0, LV_SYMBOL_LIST, ROUND_FONT(20), COL_ACCENT);
+    shortcuts[3] = pill(311, 206, 46, 46, COL_CARD_HI, ZOOM);
+    for (int a = -1; a <= 1; a += 2)
+        for (int b = -1; b <= 1; b += 2) {
+            lv_obj_set_parent(pill(0, 0, 9, 3, COL_ACCENT, -1), shortcuts[3]);
+            lv_obj_align(lv_obj_get_child(shortcuts[3], -1), LV_ALIGN_CENTER, a * 7, b * 10);
+            lv_obj_set_parent(pill(0, 0, 3, 9, COL_ACCENT, -1), shortcuts[3]);
+            lv_obj_align(lv_obj_get_child(shortcuts[3], -1), LV_ALIGN_CENTER, a * 10, b * 7);
+        }
+    server_warning = pill(180, 167, 174, 156, COL_CARD, RESTART);
+    lv_obj_set_style_radius(server_warning, 26, 0);
+    caption(server_warning, 0, -23, LV_SYMBOL_WARNING, ROUND_FONT(40), COL_ERR);
+    caption(server_warning, 0, 33, T(ROUND_RETRY), font_title, COL_ACCENT);
+    lv_obj_add_flag(server_warning, LV_OBJ_FLAG_HIDDEN);
+    wifi_row = pill(180, 280, 232, 32, 0, -1);
+    lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(wifi_row, wifi_row_clicked, LV_EVENT_CLICKED, NULL);
+    wifi_text = caption(wifi_row, 0, 0, "", font_title, COL_TEXT);
+    lv_obj_set_width(wifi_text, 228);
+    lv_label_set_long_mode(wifi_text, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(wifi_text, LV_TEXT_ALIGN_CENTER, 0);
+    pin_chip = pill(180, 316, 136, 40, COL_CARD_HI, MASK_PIN);
+    pin_label = caption(pin_chip, 0, 0, "", font_title, COL_ACCENT);
+    lv_obj_set_width(pin_label, 120);
+    lv_label_set_long_mode(pin_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(pin_label, LV_TEXT_ALIGN_CENTER, 0);
+    speed_label = heading(280, "", ROUND_FONT(12), COL_ACCENT);
+    lv_obj_add_flag(speed_label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_ext_click_area(speed_label, 7);
+    lv_obj_add_event_cb(speed_label, round_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)STATS);
+}
+
+static void round_close(void)
+{
+    if (!round_panel)
+        return;
+    lv_obj_add_flag(round_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_del_async(round_panel);
+    round_panel = NULL;
+    panel_kind = HOME;
+}
+
+static void render_speed(void);
+static void round_speed(double down, double up)
+{
+    memmove(samples, samples + 1, 30 * sizeof(*samples));
+    samples[30] = down + up;
+    if (panel_kind == STATS)
+        render_speed();
+}
+
+static void render_speed(void)
+{
+    double peak = 1;
+    for (int i = 0; i < 31; i++)
+        if (samples[i] > peak)
+            peak = samples[i];
+    for (int i = 0; i < 31; i++) {
+        int h = 3 + (int)(samples[i] * 38 / peak);
+        lv_obj_set_height(history_bars[i], h);
+        lv_obj_set_y(history_bars[i], 218 - h);
+    }
+    char rate[32];
+    format_rate(samples[30], rate, sizeof(rate));
+    lv_label_set_text(rate_value, rate);
+    transfer_client clients[TRANSFER_CLIENTS];
+    int n = transfer_snapshot(clients);
+    double total = 0, done = 0;
+    for (int i = 0; i < n; i++) {
+        total += clients[i].size;
+        done += clients[i].received;
+    }
+    char text[96];
+    if (total > 0) {
+        int percent = (int)(100.0 * done / total);
+        snprintf(text, sizeof(text), LV_SYMBOL_DOWN "  %.1f / %.1f MB    %d%%", done / 1048576,
+                 total / 1048576, percent);
+        lv_arc_set_bg_angles(progress_arc, 135, (136 + 269 * percent / 100) % 360);
+        lv_obj_clear_flag(progress_arc, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        snprintf(text, sizeof(text), LV_SYMBOL_DOWN "  %.1f MB     " LV_SYMBOL_UP "  %.1f MB",
+                 transfer_stats_upload_total() / 1048576.,
+                 transfer_stats_download_total() / 1048576.);
+        lv_obj_add_flag(progress_arc, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_label_set_text(volume_text, text);
+}
+
+static void panel_header(const char *text)
+{
+    caption(pill(78, 78, 40, 40, COL_CARD_HI, HOME), 0, 0, LV_SYMBOL_LEFT, ROUND_FONT(14),
+            COL_ACCENT);
+    lv_obj_t *label = heading(60, text, font_title, COL_TEXT);
+    fit_label_font(label, text, font_title, font_body, 162);
+}
+
+static void round_open(int kind)
+{
+    round_close();
+    round_panel = pill(180, 180, 360, 360, kind == ZOOM ? COL_CARD : COL_BG, -1);
+    lv_obj_set_style_radius(round_panel, 0, 0);
+    lv_obj_add_flag(round_panel, LV_OBJ_FLAG_CLICKABLE);
+    panel_kind = kind;
+    if (kind == MENU) {
+        const char *icons[] = {LV_SYMBOL_HOME, LV_SYMBOL_SETTINGS, LV_SYMBOL_POWER,
+                               LV_SYMBOL_WIFI, LV_SYMBOL_LIST,     LV_SYMBOL_REFRESH};
+        const char *names[] = {T(ROUND_HOME), T(SETTINGS),      T(EXIT),
+                               "Wi-Fi",       T(ROUND_DEVICES), T(ROUND_MODE)};
+        int x[] = {180, 283, 283, 180, 77, 77}, y[] = {60, 120, 240, 300, 240, 120};
+        sectors_draw(6, selection);
+        for (int i = 0; i < 6; i++)
+            caption(pill(x[i], y[i], 58, 58, i == selection ? COL_ACCENT : COL_CARD, i), 0, 0,
+                    icons[i], ROUND_FONT(24), i == selection ? COL_INK : COL_ACCENT);
+        lv_obj_t *center = pill(180, 180, 150, 150, COL_CARD_HI, CONFIRM);
+        lv_obj_t *name = caption(center, 0, -10, names[selection], font_title, COL_TEXT);
+        fit_label_font(name, names[selection], font_title, font_body, 134);
+        caption(center, 0, 19, LV_SYMBOL_OK, ROUND_FONT(14), COL_ACCENT);
+    } else if (kind == MODES) {
+        const char *icons[] = {LV_SYMBOL_WIFI, LV_SYMBOL_AUDIO, LV_SYMBOL_DRIVE, LV_SYMBOL_FILE};
+        sectors_draw(SERVER_MODE_COUNT, selection);
+        panel_header(T(ROUND_SERVER));
+        caption(pill(180, 130, 76, 76, COL_CARD_HI, -1), 0, 0, icons[selection], ROUND_FONT(40),
+                COL_ACCENT);
+        heading(205, servers_mode_name(selection), ROUND_FONT(40), COL_TEXT);
+        for (int j = -1; j <= 1; j += 2) {
+            lv_obj_t *button = pill(180 + 118 * j, 176, 68, 88, 0, j < 0 ? PREVIOUS : NEXT);
+            caption(button, 0, -15, j < 0 ? LV_SYMBOL_LEFT : LV_SYMBOL_RIGHT, ROUND_FONT(20),
+                    COL_ACCENT);
+            caption(button, 0, 17,
+                    servers_mode_name((selection + j + SERVER_MODE_COUNT) % SERVER_MODE_COUNT),
+                    ROUND_FONT(14), COL_MUTED);
+        }
+        bool active = (int)servers_get_mode() == selection;
+        caption(pill(180, 286, 178, 46, COL_ACCENT, CONFIRM), 0, 0,
+                active ? (T(ROUND_SELECTED)) : (T(ROUND_ENABLE)), font_title, COL_INK);
+    } else if (kind == STATS) {
+        segment(135, 45, COL_STROKE);
+        progress_arc = segment(135, 136, COL_ACCENT);
+        panel_header(T(ROUND_STATS));
+        rate_value = heading(132, "", ROUND_FONT(24), COL_TEXT);
+        for (int i = 0; i < 31; i++)
+            history_bars[i] = pill(75 + i * 7, 210, 4, 4, i < 22 ? 0x93C9B8 : COL_ACCENT, -1);
+        volume_text =
+            caption(pill(180, 262, 268, 52, COL_CARD, -1), 0, 0, "", ROUND_FONT(14), COL_TEXT);
+        heading(310, T(ROUND_TRAFFIC), font_body, COL_MUTED);
+        render_speed();
+    } else if (kind == CLIENTS) {
+        panel_header(T(ROUND_DEVICES));
+        transfer_client clients[TRANSFER_CLIENTS];
+        int n = transfer_snapshot(clients), count = 0;
+        for (int i = 0; i < n; i++) {
+            int j = 0;
+            while (j < count && strcmp(clients[j].ip, clients[i].ip))
+                j++;
+            if (j == count)
+                clients[count++] = clients[i];
+        }
+        if (client_page * 3 >= count)
+            client_page = 0;
+        heading(98, "HTTP / HTTPS", ROUND_FONT(14), COL_MUTED);
+        if (!count)
+            heading(180, T(ROUND_EMPTY), font_title, COL_MUTED);
+        for (int i = 0; i < 3 && i + client_page * 3 < count; i++)
+            caption(pill(180, 142 + i * 52, 238, 44, COL_CARD, -1), 0, 0,
+                    clients[i + client_page * 3].ip, ROUND_FONT(20), COL_TEXT);
+        caption(pill(180, 301, 96, 44, COL_CARD_HI, CLIENTS), 0, 0, LV_SYMBOL_REFRESH,
+                ROUND_FONT(20), COL_ACCENT);
+        if (count > 3)
+            for (int j = -1; j <= 1; j += 2)
+                caption(pill(180 + j * 79, 294, 44, 44, COL_CARD_HI, j < 0 ? PREVIOUS : NEXT), 0, 0,
+                        j < 0 ? LV_SYMBOL_LEFT : LV_SYMBOL_RIGHT, ROUND_FONT(14), COL_ACCENT);
+    } else if (kind == NETWORK) {
+        panel_header("Wi-Fi");
+        caption(pill(180, 131, 76, 76, COL_CARD_HI, -1), 0, 0, LV_SYMBOL_WIFI, ROUND_FONT(40),
+                COL_ACCENT);
+        snprintf(panel_ip, sizeof(panel_ip), "%s", current_ip);
+        heading(203, *panel_ip ? panel_ip : T(WIFI_NOT_CONNECTED), font_title, COL_TEXT);
+        if (*panel_ip && link_settings_enabled(LINK_MDNS))
+            heading(239, "fiio-host.local", ROUND_FONT(14), COL_ACCENT);
+        caption(pill(180, 291, 186, 44, COL_CARD_HI, *panel_ip ? SETTINGS : RETRY), 0, 0,
+                *panel_ip ? T(SETTINGS) : (T(ROUND_RETRY)), font_title, COL_ACCENT);
+    } else if (kind == ZOOM) {
+        snprintf(zoom_url, sizeof(zoom_url), "%s", qr_http_url);
+        lv_obj_t *image = lv_img_create(round_panel);
+        lv_img_set_src(image, &qr_descriptor);
+        lv_img_set_zoom(image, 374);
+        lv_img_set_antialias(image, false);
+        lv_obj_center(image);
+        lv_obj_add_event_cb(round_panel, round_clicked, LV_EVENT_CLICKED, (void *)HOME);
+        heading(322, LV_SYMBOL_CLOSE, ROUND_FONT(20), COL_ACCENT);
+    }
+}
+
+void ui_key(int delta)
+{
+    power_manager_notify_input();
+    if (!lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN)) {
+        hide_exit_dialog();
+        return;
+    }
+    if (drawer_shown || on_updates_screen) {
+        if (!delta)
+            navigate_back(NULL);
+        return;
+    }
+    if (!delta) {
+        if (panel_kind == MENU)
+            round_dispatch(selection);
+        else if (panel_kind == MODES) {
+            round_close();
+            if ((int)servers_get_mode() != selection)
+                servers_set_mode(selection);
+            update_mode_pill();
+            update_connection();
+        } else if (round_panel)
+            round_close();
+        else {
+            selection = 0;
+            round_open(MENU);
+        }
+    } else if (panel_kind == MENU) {
+        selection = (selection + delta + 6) % 6;
+        round_open(MENU);
+    } else if (panel_kind == CLIENTS) {
+        if (client_page + delta >= 0)
+            client_page += delta;
+        round_open(CLIENTS);
+    } else if (!round_panel || panel_kind == MODES) {
+        if (!round_panel)
+            selection = servers_get_mode();
+        selection = (selection + delta + SERVER_MODE_COUNT) % SERVER_MODE_COUNT;
+        round_open(MODES);
+    }
+}
+
+static void round_sync(void)
+{
+    if (panel_kind == ZOOM) {
+        if (lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN))
+            round_close();
+        else if (strcmp(zoom_url, qr_http_url))
+            round_open(ZOOM);
+    } else if (panel_kind == NETWORK && strcmp(panel_ip, current_ip)) {
+        round_open(NETWORK);
+    }
+}
+
+static void round_dispatch(int action)
+{
+    power_manager_notify_input();
+    switch (action) {
+    case HOME:
+        round_close();
+        break;
+    case SETTINGS:
+        round_close();
+        drawer_set_view(DRAWER_VIEW_MAIN);
+        drawer_animate(true, false);
+        break;
+    case EXIT_APP:
+        round_close();
+        show_exit_dialog();
+        break;
+    case MASK_PIN:
+        pin_hidden = !pin_hidden;
+        update_cred_label();
+        break;
+    case PREVIOUS:
+        ui_key(-1);
+        break;
+    case NEXT:
+        ui_key(1);
+        break;
+    case CONFIRM:
+        ui_key(0);
+        break;
+    case MODES:
+        selection = servers_get_mode();
+        round_open(MODES);
+        break;
+    case RESTART:
+        if (servers_get_mode() == SERVER_MODE_HTTP && !link_settings_enabled(LINK_HTTP)) {
+            drawer_set_view(DRAWER_VIEW_LINKS);
+            drawer_animate(true, false);
+        } else {
+            servers_set_mode(servers_get_mode());
+            update_connection();
+        }
+        break;
+    case RETRY:
+        radio_ui_retry();
+        round_close();
+        break;
+    case CLIENTS:
+        client_page = 0;
+        round_open(CLIENTS);
+        break;
+    default:
+        round_open(action);
+        break;
+    }
+}
+#undef ROUND_FONT

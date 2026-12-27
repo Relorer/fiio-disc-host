@@ -24,6 +24,23 @@ typedef enum {
     POWER_MODE_ECO,
 } power_mode_t;
 
+typedef struct {
+    unsigned wifi_minutes, off_minutes;
+    bool wifi_due, off_due;
+} network_policy;
+
+/* Both deadlines are measured from the same last activity timestamp. */
+static inline network_policy network_deadlines(unsigned wifi, unsigned off, uint64_t elapsed_ms)
+{
+    network_policy policy = {wifi, off, wifi && elapsed_ms >= wifi * 60000ULL,
+                              off && elapsed_ms >= off * 60000ULL};
+    return policy;
+}
+
+network_policy power_network_policy(void);
+bool power_network_save(unsigned wifi, unsigned off);
+void power_network_activity(void);
+int power_activity_writer(void);
 void power_manager_init(void);
 void power_manager_set_mode(power_mode_t mode);
 power_mode_t power_manager_mode(void);

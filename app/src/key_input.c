@@ -8,7 +8,7 @@
 #include "disc_hw.h"
 #include "power_manager.h"
 #include "screen_control.h"
-#include "servers.h"
+#include "ui.h"
 
 static int key_fd = -1;
 
@@ -53,10 +53,13 @@ void key_input_poll(void)
             screen_control_toggle();
             continue;
         }
-        power_manager_notify_input();
-        if (code == 251)
-            servers_cycle_mode(1);
-        else if (code == 252)
-            servers_cycle_mode(-1);
+        if (code == 251 || key == DISC_HW_KEY_VOLUME_UP)
+            ui_key(1);
+        else if (code == 252 || key == DISC_HW_KEY_VOLUME_DOWN)
+            ui_key(-1);
+        else if (code == 250 || key == DISC_HW_KEY_PLAY)
+            ui_key(0);
+        else
+            power_manager_notify_input();
     }
 }

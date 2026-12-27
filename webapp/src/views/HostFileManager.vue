@@ -12,6 +12,7 @@ import { downloadFromPlayer } from '../stores/download'
 import { getManifest, manifestSnapshot } from '../stores/manifestStore'
 import { startUpload, type UploadItemWithHandle } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
+import FolderPickerDialog from './FolderPickerDialog.vue'
 
 const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp)$/i
 const VID_EXT = /\.(mp4|m4v|mkv|webm|avi|mov)$/i
@@ -25,6 +26,8 @@ const loading = ref(false)
 const error = ref('')
 const note = ref('')
 const newFolder = ref('')
+const pickingDestination = ref(false)
+const moving = ref(false)
 const previewItem = ref<ManifestEntry | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const dirInput = ref<HTMLInputElement | null>(null)
@@ -178,6 +181,49 @@ async function createDir(): Promise<void> {
   }
 }
 
+function invalidDestination(folder: string): boolean {
+  if (folder === currentPath.value) return true
+  for (const path of selected.value) {
+    if (folder === path || folder.startsWith(path + '/')) return true
+  }
+  return false
+}
+
+async function moveSelected(folder: string): Promise<void> {
+  if (moving.value || !selected.value.size || invalidDestination(folder)) return
+  const targets = [...selected.value]
+  const moved = new Map<string, string>()
+  const failures: string[] = []
+  moving.value = true
+  error.value = note.value = ''
+  try {
+    for (const path of targets) {
+      const name = path.slice(path.lastIndexOf('/') + 1)
+      const dest = (folder === '/' ? '' : folder) + '/' + name
+      try {
+        const res = await fetch(fileUrl(path), {
+          method: 'MOVE',
+          headers: { Destination: fileUrl(dest), Overwrite: 'F' },
+        })
+        if (res.ok) moved.set(path, dest)
+        else failures.push(name + (res.status === 412 ? ' (already exists)' : ` (HTTP ${res.status})`))
+      } catch {
+        failures.push(name + ' (network error)')
+      }
+    }
+    for (const path of moved.keys()) selected.value.delete(path)
+    if (moved.size) {
+      note.value = `Moved ${moved.size} to ${folder}`
+      await refreshCardAfterChange(new Set([...moved.keys(), ...moved.values()]))
+    }
+  } catch {
+    failures.push('Refresh the card to see the changes.')
+  } finally {
+    if (failures.length) error.value = failures.join(', ')
+    moving.value = false
+  }
+}
+
 async function deleteSelected(): Promise<void> {
   const targets = [...selected.value]
   if (!targets.length) return
@@ -308,6 +354,15 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="flex min-w-0 flex-col gap-12">
+    <FolderPickerDialog
+      :open="pickingDestination"
+      :initial-path="currentPath"
+      :title="`Move selected items (${selected.size})`"
+      confirm-label="Move here"
+      :is-disabled="invalidDestination"
+      @close="pickingDestination = false"
+      @select="moveSelected"
+    />
     <!-- Toolbar -->
     <div class="flex flex-wrap items-center gap-8 border-b border-line pb-12">
       <nav class="flex min-w-0 flex-1 flex-wrap items-center gap-4 text-footnote">
@@ -385,7 +440,15 @@ onBeforeUnmount(() => {
 
       <button
         type="button"
-        :disabled="!selected.size"
+        :disabled="moving || !selected.size"
+        class="rounded-full border border-line bg-surface px-12 py-5 text-caption font-medium hover:bg-hover disabled:opacity-45"
+        @click="pickingDestination = true"
+      >
+        {{ moving ? 'Moving…' : 'Move…' }}
+      </button>
+      <button
+        type="button"
+        :disabled="moving || !selected.size"
         class="inline-flex shrink-0 items-center gap-6 rounded-full border px-12 py-5 text-caption font-medium transition-opacity"
         :class="
           selected.size
@@ -428,6 +491,7 @@ onBeforeUnmount(() => {
           type="button"
           class="absolute top-4 right-4 z-10 grid size-20 place-items-center rounded-full bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-accent"
           aria-label="Delete"
+          :disabled="moving"
           @click.stop="deleteSingle(entry)"
         >
           <UiIcon name="trash" class="size-11" />

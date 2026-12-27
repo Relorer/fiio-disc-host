@@ -193,7 +193,11 @@ const emit = defineEmits<{
       @click="emit('navigate')"
       >{{ playback.track.album }}</RouterLink
     >
-    <p v-if="context" class="-mt-14 mb-22 flex min-w-0 items-center gap-6 text-footnote text-muted">
+    <p
+      v-if="context"
+      :class="playback.track?.album ? '-mt-14' : 'mt-10'"
+      class="mb-22 flex min-w-0 items-center gap-6 text-footnote text-muted"
+    >
       <UiIcon name="queue" class="size-12 shrink-0" />
       <span class="shrink-0">{{ labels.playingFrom }} ·</span>
       <RouterLink

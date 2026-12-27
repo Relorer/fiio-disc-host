@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -17,6 +18,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #ifndef _WIN32
 #include <sys/sendfile.h>
@@ -36,6 +38,8 @@
 #include "ws_server.h"
 
 #define HTTP_MAX_WORKERS 8
+/* Serialize HTTP publishers on older kernels without RENAME_NOREPLACE. */
+static pthread_mutex_t publish_lock = PTHREAD_MUTEX_INITIALIZER;
 #define HTTP_HEADER_LIMIT (16 * 1024)
 #define HTTP_COPY_SIZE (64 * 1024)
 #define HTTP_TIMEOUT_SEC 300
@@ -1239,6 +1243,7 @@ static void zip_add_file(zip_writer *zip, const char *full_path, const char *ent
         if (send_all(zip->fd, chunk, (size_t)got) < 0)
             break;
         transfer_stats_add_download((uint64_t)got);
+        power_network_activity();
         remaining -= (size_t)got;
     }
     close(file);
@@ -1425,7 +1430,7 @@ static void handle_zip(int fd, const char *root, const char *query, bool head_on
 /* ------------------------------------------------------------------ */
 
 static bool send_file_range(int fd, int file, off_t start, long long length,
-                            uint64_t *sent_out)
+                            uint64_t *sent_out, bool user_request)
 {
     long long remaining = length;
     off_t offset = start;
@@ -1438,6 +1443,7 @@ static bool send_file_range(int fd, int file, off_t start, long long length,
         ssize_t sent = sendfile(fd, file, &offset, want);
         if (sent > 0) {
             transfer_stats_add_download((uint64_t)sent);
+            if (user_request) power_network_activity();
             sent_total += (uint64_t)sent;
             remaining -= sent;
             continue;
@@ -1487,6 +1493,7 @@ static bool send_file_range(int fd, int file, off_t start, long long length,
             break;
         }
         transfer_stats_add_download((uint64_t)got);
+        if (user_request) power_network_activity();
         sent_total += (uint64_t)got;
         remaining -= got;
     }
@@ -1505,6 +1512,7 @@ typedef struct {
     bool keep_alive;
     bool allow_gzip;
     bool client_accepts_gzip;
+    bool background;
 } serve_opts_t;
 
 static bool serve_file_ex(struct http_server *server, int fd, const char *full_path,
@@ -1653,7 +1661,7 @@ static bool serve_file_ex(struct http_server *server, int fd, const char *full_p
     bool ok = true;
     uint64_t sent_bytes = 0;
     if (!opts->head_only && total > 0)
-        ok = send_file_range(fd, file, (off_t)start, end - start + 1, &sent_bytes);
+        ok = send_file_range(fd, file, (off_t)start, end - start + 1, &sent_bytes, !opts->background);
 
     close(file);
     note_response(server, sent_bytes, using_gzip, false, false, false);
@@ -1729,8 +1737,11 @@ static bool handle_put(int fd, const char *full_path, long long body_length,
             break;
         }
         transfer_stats_add_upload((uint64_t)written);
+        power_network_activity();
         remaining -= got;
+        transfer_progress(fd, body_length - remaining, body_length);
     }
+    transfer_progress(fd, 0, 0);
     close(file);
     free(chunk);
     if (consumed_from_buffered)
@@ -1741,7 +1752,10 @@ static bool handle_put(int fd, const char *full_path, long long body_length,
         send_simple_conn(fd, 400, "Bad Request", "Upload was interrupted.", false);
         return false;
     }
-    if (rename(part_path, full_path) != 0) {
+    pthread_mutex_lock(&publish_lock);
+    int published = rename(part_path, full_path);
+    pthread_mutex_unlock(&publish_lock);
+    if (published != 0) {
         unlink(part_path);
         send_simple_conn(fd, 500, "Internal Server Error", "Cannot finish the upload.", false);
         return false;
@@ -2170,6 +2184,8 @@ static bool send_json_buf(int fd, int status, const char *reason, const char *js
     return keep_alive;
 }
 
+#include "torrent_bridge.h"
+
 static bool handle_podcast_download(int fd, const char *root, long long body_length,
                                     const char *buffered, size_t buffered_length,
                                     size_t *consumed_body, bool keep_alive)
@@ -2296,6 +2312,23 @@ static bool handle_library_index_put(int fd, const char *root, long long body_le
                       consumed_from_buffered, keep_alive, &dummy);
 }
 
+static int move_without_replace(const char *from, const char *to)
+{
+#ifdef SYS_renameat2
+    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1 /* RENAME_NOREPLACE */) == 0)
+        return 0;
+    if (errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP)
+        return errno;
+#endif
+    struct stat st;
+    pthread_mutex_lock(&publish_lock);
+    int error = lstat(to, &st) == 0 ? EEXIST : errno;
+    if (error == ENOENT)
+        error = rename(from, to) == 0 ? 0 : errno;
+    pthread_mutex_unlock(&publish_lock);
+    return error;
+}
+
 /* Handles one request parsed from headers/request_headers.
  * Returns true if the connection should stay open for another request. */
 static bool handle_request(struct http_server *server, int fd, const char *root,
@@ -2331,16 +2364,16 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
     bool method_known =
         strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 ||
         strcmp(method, "PUT") == 0 || strcmp(method, "POST") == 0 ||
-        strcmp(method, "DELETE") == 0 ||
+        strcmp(method, "DELETE") == 0 || strcmp(method, "MOVE") == 0 ||
         strcmp(method, "MKCOL") == 0 || strcmp(method, "OPTIONS") == 0;
     if (!method_known) {
         send_status_conn(fd, 405, "Method Not Allowed", "text/plain", 0,
-                         "Allow: GET, HEAD, PUT, DELETE, MKCOL, OPTIONS\r\n", keep_alive);
+                         "Allow: GET, HEAD, PUT, DELETE, MOVE, MKCOL, OPTIONS\r\n", keep_alive);
         return keep_alive;
     }
     if (strcmp(method, "OPTIONS") == 0) {
         send_status_conn(fd, 200, "OK", "text/plain", 0,
-                         "Allow: GET, HEAD, PUT, DELETE, MKCOL, OPTIONS\r\n", keep_alive);
+                         "Allow: GET, HEAD, PUT, DELETE, MOVE, MKCOL, OPTIONS\r\n", keep_alive);
         return keep_alive;
     }
 
@@ -2418,6 +2451,32 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return send_json_buf(fd, 200, "OK", status, false, keep_alive);
     }
 #endif
+    bool is_get_or_head = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
+    /* Read-only queue, library, USB and status polls run unattended.
+     * The torrent worker reports mutations and peer payload separately. */
+    bool user_request = strcmp(vpath, "/api/torrents") &&
+        (strncmp(vpath, "/api/", 5) || !is_get_or_head || !strcmp(vpath, "/api/podcasts/proxy") ||
+         (!strcmp(vpath, "/api/manifest") && query && !strcmp(query, "refresh=1")));
+    if (user_request) power_network_activity();
+
+    if (!strcmp(vpath, "/api/power")) {
+        if (!strcmp(method, "PUT")) {
+            char values[32], tail;
+            unsigned wifi, off;
+            if (!header_value(request_headers, "X-Idle-Minutes", values, sizeof(values)) ||
+                sscanf(values, "%4u,%4u%c", &wifi, &off, &tail) != 2 || !power_network_save(wifi, off)) {
+                send_simple_conn(fd, 400, "Bad Request", "Cannot save idle timers.", false);
+                return false;
+            }
+        } else if (strcmp(method, "GET")) {
+            send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", false);
+            return false;
+        }
+        network_policy policy = power_network_policy();
+        char json[80];
+        snprintf(json, sizeof(json), "{\"wifi\":%u,\"off\":%u}", policy.wifi_minutes, policy.off_minutes);
+        return send_json_buf(fd, 200, "OK", json, false, keep_alive);
+    }
     if (!strcmp(vpath, "/api/shares")) {
         share_settings cfg;
         share_load(&cfg);
@@ -2471,7 +2530,6 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return keep_alive;
     }
 
-    bool is_get_or_head = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
     bool head_only = strcmp(method, "HEAD") == 0;
 
     if (strcmp(vpath, "/") == 0 || strcmp(vpath, "/index.html") == 0) {
@@ -2517,6 +2575,7 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                 return keep_alive;
             }
             serve_opts_t opts = {
+                .background = true,
                 .range = range,
                 .if_none_match = if_none_match,
                 .cache_control = "no-cache",
@@ -2545,6 +2604,7 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                 return keep_alive;
             }
             serve_opts_t opts = {
+                .background = true,
                 .range = range,
                 .if_none_match = if_none_match,
                 .cache_control = "no-store",
@@ -2613,6 +2673,17 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return keep_alive;
     }
 
+#ifdef __linux__
+    if (!strcmp(vpath, "/api/torrents")) {
+        char marker[8];
+        if (strcmp(method, "POST") || !header_value(request_headers, "X-Disc-Torrent", marker, sizeof(marker)) ||
+            strcmp(marker, "1")) {
+            send_simple_conn(fd, 403, "Forbidden", "Invalid torrent request.", false);
+            return false;
+        }
+        return torrent_request(fd, root, strtoll(content_length, NULL, 10), buffered_body, buffered_body_length);
+    }
+#endif
     if (strcmp(vpath, "/api/podcasts/detect") == 0) {
         if (is_get_or_head) {
             char resp[256];
@@ -2833,6 +2904,33 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return ok;
     }
 
+    if (strcmp(method, "MOVE") == 0) {
+        char encoded[PATH_MAX], dest[PATH_MAX], to[PATH_MAX];
+        size_t prefix = strlen(root);
+        /* Require canonical card paths with the same leaf name. Reject links,
+         * dot segments and truncated URLs instead of moving a different item. */
+        if (strlen(target) == sizeof(target) - 1 || strstr(target, "%00") ||
+            !header_value(request_headers, "Destination", encoded, sizeof(encoded)) ||
+            strlen(encoded) == sizeof(encoded) - 1 || strstr(encoded, "%00") ||
+            !url_decode(encoded, dest, sizeof(dest)) || strncmp(dest, "/files/", 7) ||
+            !pathutil_resolve(root, dest + 6, to, sizeof(to)) ||
+            !full[prefix] || !to[prefix] || strcmp(full + prefix, share_vpath) ||
+            strcmp(to + prefix, dest + 6) || strcmp(strrchr(full, '/'), strrchr(to, '/'))) {
+            send_simple_conn(fd, 403, "Forbidden", "Invalid card move.", keep_alive);
+            return keep_alive;
+        }
+        int error = move_without_replace(full, to);
+        if (!error) {
+            manifest_cache_invalidate();
+            send_status_conn(fd, 201, "Created", NULL, 0, NULL, keep_alive);
+        } else if (error == EEXIST || error == ENOTEMPTY) {
+            send_simple_conn(fd, 412, "Precondition Failed", "Name already exists.", keep_alive);
+        } else {
+            send_simple_conn(fd, 409, "Conflict", strerror(error), keep_alive);
+        }
+        return keep_alive;
+    }
+
     if (strcmp(method, "DELETE") == 0) {
         if (strcmp(full, root) == 0) {
             send_simple_conn(fd, 403, "Forbidden", "The share root cannot be deleted.", keep_alive);
@@ -2856,7 +2954,10 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
     }
 
     if (strcmp(method, "MKCOL") == 0) {
-        if (mkdir(full, 0755) == 0) {
+        pthread_mutex_lock(&publish_lock);
+        int created = mkdir(full, 0755);
+        pthread_mutex_unlock(&publish_lock);
+        if (created == 0) {
             manifest_cache_invalidate();
             send_status_conn(fd, 201, "Created", NULL, 0, NULL, keep_alive);
         } else if (errno == EEXIST) {
@@ -2957,6 +3058,12 @@ static void *worker_thread(void *argument)
 {
     worker_arg *arg = (worker_arg *)argument;
     struct http_server *server = arg->server;
+    struct sockaddr_in peer;
+    socklen_t len = sizeof(peer);
+    char ip[INET_ADDRSTRLEN];
+    if (!getpeername(arg->fd, (struct sockaddr *)&peer, &len) && peer.sin_family == AF_INET &&
+        inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip)))
+        transfer_connected(arg->fd, ip);
 #ifdef DISC_USB
     set_timeouts_sec(arg->fd, 8, 8);
     if (!server->secure || tls_accept_client(arg->fd))
@@ -2973,6 +3080,7 @@ static void *worker_thread(void *argument)
         }
     bool last = server->released && !server->workers;
     pthread_mutex_unlock(&server->lock);
+    transfer_disconnected(arg->fd);
     close(arg->fd);
     free(arg);
     if (last) {
@@ -3133,7 +3241,17 @@ static http_server *start_listener(const char *root, int port, char *error, size
 
 http_server *http_server_start(const char *root, int port, char *error, size_t error_size)
 {
-    return start_listener(root, port, error, error_size, false);
+    http_server *server = start_listener(root, port, error, error_size, false);
+#ifdef __linux__
+    char state[PATH_MAX];
+    if (server && snprintf(state, sizeof(state), "%s/.fiio-disc-host/torrents", server->root) < (int)sizeof(state)
+        && access(state, F_OK) == 0) {
+        pthread_mutex_lock(&torrent_lock);
+        torrent_open(server->root);
+        pthread_mutex_unlock(&torrent_lock);
+    }
+#endif
+    return server;
 }
 
 #ifdef DISC_USB
@@ -3147,6 +3265,13 @@ void http_server_stop(http_server *server)
 {
     if (!server)
         return;
+#ifdef __linux__
+    if (!server->secure) {
+        pthread_mutex_lock(&torrent_lock);
+        torrent_close();
+        pthread_mutex_unlock(&torrent_lock);
+    }
+#endif
     server->stopping = true;
     if (server->wake_pipe[1] >= 0) {
         char byte = 1;

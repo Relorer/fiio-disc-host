@@ -6,6 +6,9 @@
 #include "servers.h"
 #include "net_info.h"
 #include "transfer_stats.h"
+#include "pathutil.h"
+#include "power_manager.h"
+#include "secure_usb.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -147,6 +150,9 @@ EXPORT const void *preview_step(unsigned ms)
     return pixels;
 }
 
+EXPORT void preview_key(int delta) { ui_key(delta); }
+EXPORT int preview_mode(void) { return servers_get_mode(); }
+
 EXPORT void preview_scroll(int delta)
 {
     lv_obj_t *obj = lv_indev_search_obj(lv_scr_act(), &mouse.point);
@@ -177,3 +183,48 @@ EXPORT void preview_exit(int open)
     ui_preview_exit(open);
 }
 #endif
+/* Match the device API without opening network listeners or changing power state. */
+void power_manager_notify_input(void) {}
+void power_network_activity(void) {}
+void servers_sync_usb(void) {}
+const char *secure_usb_display(void) { return ""; }
+bool secure_usb_status(char *out, size_t size, bool secure) { return false; }
+static bool usb_connected;
+int wlan0_up(void) { return !usb_connected; }
+void ui_preview_usb(bool connected);
+EXPORT void preview_usb(int on)
+{
+    usb_connected = on != 0;
+    ui_preview_usb(usb_connected);
+}
+void power_manager_notify_transfer(void) {}
+bool pathutil_resolve(const char *root, const char *name, char *out, size_t size) { return false; }
+servers_mode_t servers_get_mode(void) { return stub_servers.mode; }
+const char *servers_mode_name(servers_mode_t mode)
+{
+    static const char *names[] = {"HTTP", "DLNA", "SMB", "SFTP"};
+    return names[mode];
+}
+void servers_set_mode(servers_mode_t mode)
+{
+    stub_servers.mode = mode;
+    stub_servers.http_running = mode == SERVER_MODE_HTTP && stub_servers.http_enabled;
+    stub_servers.smb_running = mode == SERVER_MODE_SMB;
+    stub_servers.dlna_running = mode == SERVER_MODE_DLNA;
+    stub_servers.sftp_running = mode == SERVER_MODE_SFTP;
+    stub_servers.dlna_port = 8200;
+    stub_servers.sftp_port = 2222;
+}
+void servers_cycle_mode(int delta)
+{
+    servers_set_mode((stub_servers.mode + SERVER_MODE_COUNT + delta) % SERVER_MODE_COUNT);
+}
+EXPORT void preview_transfer(int percent)
+{
+    transfer_disconnected(10);
+    transfer_disconnected(11);
+    if (percent < 0) return;
+    transfer_connected(10, "192.168.1.12");
+    transfer_connected(11, "192.168.1.23");
+    transfer_progress(10, percent * 1048576ULL, 100 * 1048576ULL);
+}

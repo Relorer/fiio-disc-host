@@ -4,6 +4,7 @@
 #include <sys/types.h>
 
 #ifdef DISC_USB
+#define USB_TRANSFER_FLAG "/tmp/disc-usb-transfer"
 bool secure_usb_authorized(int fd, const char *value);
 void secure_usb_enable(bool on, const char *root, int port);
 const char *secure_usb_display(void);

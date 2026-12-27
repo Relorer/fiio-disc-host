@@ -159,6 +159,22 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -X MKCOL "$H/files/NewDir/")
 [ "$CODE" = "201" ] && ok "MKCOL 201"                    || bad "MKCOL (got $CODE)"
 [ -d "$SHARE/NewDir" ] && ok "MKCOL created directory"   || bad "MKCOL created directory"
 
+echo "== http: MOVE under /files =="
+move_card() {
+    curl -s -o /dev/null -w '%{http_code}' -X MOVE "$H/files/$1" -H "Destination: /files/$2" -H 'Overwrite: F'
+}
+mkdir -p "$SHARE/Album/sub"
+echo music > "$SHARE/a b"
+[ "$(move_card a%20b Album/a%20b)" = 201 ] && [ ! -e "$SHARE/a b" ] &&
+    grep -q music "$SHARE/Album/a b" && ok "move file" || bad "move file"
+echo original > "$SHARE/a b"
+[ "$(move_card Album/a%20b a%20b)" = 412 ] && grep -q original "$SHARE/a b" &&
+    ok "no overwrite" || bad "no overwrite"
+[ "$(move_card Album Album/sub/Album)" = 409 ] && ok "reject descendant" || bad "reject descendant"
+[ "$(move_card Album ../Album)" = 403 ] && ok "reject traversal" || bad "reject traversal"
+[ "$(move_card Album NewDir/Album)" = 201 ] && [ ! -e "$SHARE/Album" ] &&
+    grep -q music "$SHARE/NewDir/Album/a b" && ok "move directory" || bad "move directory"
+
 echo "== http: traversal blocked =="
 CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H/files/../../etc/passwd")
 { [ "$CODE" = "403" ] || [ "$CODE" = "404" ] || [ "$CODE" = "400" ]; } \

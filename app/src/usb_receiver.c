@@ -250,6 +250,13 @@ static void session(int in, int out) {
     while (!stop && !all(in,&pkt,BLOCK,0)) {
         if (paired && pkt.op != 1 && pkt.op != 9)
             utimensat(AT_FDCWD, USB_PAIRED_FLAG, NULL, 0);
+        /* Direct file operations bypass HTTP. Ignore pairing and heartbeats. */
+        if (paired && pkt.magic == MAGIC && pkt.op >= 2 && pkt.op <= 7) {
+            if (utimensat(AT_FDCWD, USB_TRANSFER_FLAG, NULL, 0) < 0 && errno == ENOENT) {
+                int marker = open(USB_TRANSFER_FLAG, O_WRONLY | O_CREAT | O_EXCL, 0600);
+                if (marker >= 0) close(marker);
+            }
+        }
         // Keep individual FunctionFS reads small for the 4.4 UDC. One browser
         // transfer carries up to 16 aligned blocks, with a single acknowledgement.
         if (pkt.op == 3 || pkt.op == 8 || pkt.op == 10) {

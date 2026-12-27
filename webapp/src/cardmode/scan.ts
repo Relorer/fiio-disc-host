@@ -393,7 +393,24 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
     let tail: Uint8Array | null = null
     let tags = await parseTagsOffThread(format, head, null, { skipCover: true })
 
-    if (format === 'mp3') {
+    if (format === 'wav' && tags.hasCover && !tags.durationMs) {
+      // Skip a large embedded picture and read just the following data header.
+      const view = new DataView(head.buffer, head.byteOffset, head.length)
+      let offset = 12
+      while (offset + 8 <= head.length) {
+        const size = view.getUint32(offset + 4, true)
+        offset += 8 + size + (size & 1)
+      }
+      if (offset + 8 <= entry.size && view.getUint32(12) === 0x666d7420) {
+        const header = await fetchRange(url, offset, offset + 7, fetchImpl, signal)
+        if (header && header.length >= 8) {
+          const data = new DataView(header.buffer, header.byteOffset, header.length)
+          const rate = view.getUint32(28, true)
+          if (rate && data.getUint32(0) === 0x64617461)
+            tags.durationMs = Math.round((data.getUint32(4, true) * 1000) / rate)
+        }
+      }
+    } else if (format === 'mp3') {
       const id3Size = probeId3v2Size(head)
       // If ID3v2 extends past the 16 KiB head window and ANY core text tag is still
       // missing (e.g. a podcast APIC cover sits before TPE1/TALB/TCON), jump to the
@@ -498,16 +515,11 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
       }
     } else if (format === 'mp4') {
       const moov = probeMp4MoovRange(head)
-      if (
-        moov &&
-        moov.offset + moov.size > head.length &&
-        moov.size <= MAX_EXTENDED_BYTES &&
-        entry.size > head.length
-      ) {
-        const wantEnd = Math.min(entry.size - 1, moov.offset + moov.size - 1)
+      if (moov && moov.offset + moov.size > head.length && entry.size > head.length) {
+        const wantEnd = Math.min(entry.size - 1, moov.offset + Math.min(moov.size, MAX_EXTENDED_BYTES) - 1)
         const moovBytes = await fetchRange(url, moov.offset, wantEnd, fetchImpl, signal)
         if (moovBytes)
-          tags = await parseTagsOffThread(format, concatBytes(head.subarray(0, 12), moovBytes), null, {
+          tags = await parseTagsOffThread(format, moovBytes, null, {
             skipCover: true,
           })
       } else if (!moov && entry.size > head.length) {
@@ -535,8 +547,7 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
               signal,
             )
             if (moovBytes) {
-              const ftyp = head.subarray(0, 12)
-              tags = await parseTagsOffThread(format, concatBytes(ftyp, moovBytes), null, { skipCover: true })
+              tags = await parseTagsOffThread(format, moovBytes, null, { skipCover: true })
             }
             break
           }

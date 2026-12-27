@@ -11,7 +11,7 @@
  * settings, and the last selected profile is restored on reload and used by
  * My Wave and k-means playlists.
  */
-import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, reactive, shallowRef, watch } from 'vue'
 import { t } from '../i18n'
 import { ClapAudioReader, ClapConnectionError } from './clapAudio'
 import {
@@ -125,7 +125,7 @@ interface ClapAudioModel {
 
 /** Reactive map of profileKey -> isolated bucket of embeddings. */
 const buckets = shallowRef<Map<string, ProfileBucket>>(new Map())
-const hydrated = ref(false)
+let hydration: Promise<void> | undefined
 
 export type ClapConcurrencyMode = 0 | 1 | 2 | 3 | 4 | 6
 
@@ -187,18 +187,6 @@ let autoIndexTimer: ReturnType<typeof setTimeout> | null = null
 let autoIndexWatcherReady = false
 let inferQueue: Promise<void> = Promise.resolve()
 
-function hasPendingUnindexedTrack(): boolean {
-  const map = activeEntries.value
-  const failed = activeFailed.value
-  for (const track of playableMusicTracks.value) {
-    const p = track.path
-    if (!p || failed.has(p)) continue
-    const existing = map.get(p)
-    if (!existing || existing.sig !== trackSignature(track)) return true
-  }
-  return false
-}
-
 function scheduleAutoIndexCheck(delayMs = 2000): void {
   if (autoIndexTimer) {
     clearTimeout(autoIndexTimer)
@@ -208,8 +196,8 @@ function scheduleAutoIndexCheck(delayMs = 2000): void {
   autoIndexTimer = setTimeout(() => {
     autoIndexTimer = null
     if (!clapState.autoIndexNew || loopRunning || stopRequested || clapState.status === 'paused') return
-    if (hasPendingUnindexedTrack()) {
-      void startClapIndexing()
+    if (clapStats.value.remaining > 0) {
+      void startClapIndexing('missing')
     }
   }, delayMs)
 }
@@ -237,8 +225,10 @@ export function setClapAutoIndexNew(enabled: boolean): void {
   }
   if (enabled) {
     stopRequested = false
-    ensureAutoIndexWatcher()
-    void hydrateClapIndex().then(() => scheduleAutoIndexCheck(500))
+    void hydrateClapIndex().then(() => {
+      ensureAutoIndexWatcher()
+      scheduleAutoIndexCheck(500)
+    })
   } else if (autoIndexTimer) {
     clearTimeout(autoIndexTimer)
     autoIndexTimer = null
@@ -389,10 +379,13 @@ function hydrateEntries(raw: Record<string, Partial<StoredClapEntry> | null> | u
 }
 
 /** Load cached profile buckets from IndexedDB once (migrating v1 if present). */
-export async function hydrateClapIndex(): Promise<void> {
-  if (hydrated.value) return
-  hydrated.value = true
-  if (clapState.autoIndexNew) ensureAutoIndexWatcher()
+export function hydrateClapIndex(): Promise<void> {
+  return hydration ??= restoreClapIndex().then(() => {
+    if (clapState.autoIndexNew) ensureAutoIndexWatcher()
+  })
+}
+
+async function restoreClapIndex(): Promise<void> {
 
   // Previously saved buckets can be incomplete. Validate before restoring.
   const rawV2 = await cacheGet<{
@@ -429,7 +422,6 @@ export async function hydrateClapIndex(): Promise<void> {
       clapState.dtype = restored.dtype
       clapState.windowsPerTrack = restored.windows
     }
-    if (clapState.autoIndexNew) scheduleAutoIndexCheck(2500)
     return
   }
 
@@ -708,9 +700,10 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** Manually load the model and start gentle background indexing for the active profile. */
-export async function startClapIndexing(): Promise<void> {
+export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh'): Promise<void> {
   await hydrateClapIndex()
   if (loopRunning) return
+  if (mode === 'missing' && (!clapState.autoIndexNew || stopRequested || clapStats.value.remaining === 0)) return
   stopRequested = false
   loopRunning = true
   audioReader = new ClapAudioReader()
@@ -763,7 +756,7 @@ export async function startClapIndexing(): Promise<void> {
         const p = t.path
         if (!p || inFlightPaths.has(p)) return false
         const existing = bucket.entries.get(p)
-        if (existing && existing.sig === trackSignature(t)) return false
+        if (existing && (mode === 'missing' || existing.sig === trackSignature(t))) return false
         if (bucket.failed.has(p)) return false
         return true
       })

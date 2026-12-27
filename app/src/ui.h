@@ -10,17 +10,19 @@
  * LVGL round-screen UI of fiio-disc-host (360x360).
  *
  * The main screen shows the HTTP link as a QR code, the address row and the
- * live transfer speed whenever bytes are flowing. Tapping the Wi-Fi row
- * opens the radio_ui page. ui_poll() is called from the main loop every
+ * live transfer speed whenever bytes are flowing. Tap Wi-Fi for network details or
+ * the address to switch between the hostname and IP. ui_poll() is called from the main loop every
  * iteration: it refreshes the IP, the server state and the speed estimate.
  */
 
 void ui_add_back_arrow(lv_obj_t *screen);
 
+void ui_key(int delta); /* -1 / +1 navigate, 0 confirms */
 void ui_create(void);
 void ui_destroy(void);
 void ui_poll(uint32_t dt_ms);
 #ifdef DISC_USB
+void ui_network_idle(bool due);
 bool ui_poll_usb_wifi(uint32_t now);
 #endif
 void ui_on_wake(void);

@@ -20,6 +20,7 @@
  * links libcurl; other builds fall back to demo releases so the whole flow
  * stays exercisable (Windows preview, syntax checks). */
 #include "updates_backend.h"
+#include "power_manager.h"
 
 #include "app.h"
 #include "localization.h"
@@ -519,6 +520,9 @@ static int progress_hook(void *userdata, curl_off_t dltotal, curl_off_t download
 
 static size_t file_write(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
+#ifdef DISC_USB
+    if (size && nmemb) power_network_activity();
+#endif
     return fwrite(ptr, size, nmemb, (FILE *)userdata);
 }
 
@@ -620,6 +624,9 @@ static bool curl_fetch_once(const char *url, sink_t *body, FILE *file, unsigned 
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, sink_write);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
     }
+#ifdef DISC_USB
+    power_network_activity();
+#endif
     CURLcode code = curl_easy_perform(curl);
     long http = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);

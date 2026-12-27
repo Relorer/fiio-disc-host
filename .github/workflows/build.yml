@@ -44,11 +44,20 @@ jobs:
       - name: Install host test dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: torrent/go.mod
+          cache-dependency-path: torrent/go.sum
+      - name: Test BitTorrent transfers
+        run: cd torrent && CGO_ENABLED=0 go test ./...
+
       - name: Test the C side
         env:
           FIO_DISC_HOST_SDK: ${{ runner.temp }}/fiio-env/sdk
         run: |
           sh scripts/check_sources.sh
+          gcc -Wall -Werror -Iapp/src scripts/tests/test_network_idle.c -o "$RUNNER_TEMP/idle"
+          "$RUNNER_TEMP/idle"
           bash scripts/tests/run_web_bundle_tests.sh
           bash scripts/tests/run_updates_parser_tests.sh
           bash scripts/tests/run_server_tests.sh

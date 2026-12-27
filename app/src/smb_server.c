@@ -23,6 +23,7 @@
 #include "link_settings.h"
 #include "pathutil.h"
 #include "transfer_stats.h"
+#include "power_manager.h"
 
 #define SMB_HANDLES 64
 #define SMB_MAX_MESSAGE (4u * 1024 * 1024)
@@ -1835,6 +1836,7 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
     }
     smb_dbg("recv cmd=0x%04x msg_len=%zu session_id=0x%llx tree_id=0x%x",
             command, msg_len, (unsigned long long)conn->session_id, rd32(msg + 36));
+    if (command != CMD_ECHO) power_network_activity();
     switch (command) {
     case CMD_NEGOTIATE:
         build_negotiate(ob, conn->message_id);

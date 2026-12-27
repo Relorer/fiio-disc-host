@@ -1,13 +1,8 @@
-/**
- * Settings' parts (owner, 2026-10-02: more settings will come): the appearance
- * of this browser, and the outside sources the page may ask, which the player
- * keeps. A pure media server (this fork's Host app) stores nothing on the card
- * and keeps no choice, so it offers Appearance only.
- */
+/** Host settings include device-wide network and power controls. */
 import type { MessageKey } from '../i18n'
 
 export interface SettingsPart {
-  id: 'appearance' | 'media' | 'sources' | 'modes'
+  id: 'appearance' | 'media' | 'sources' | 'modes' | 'power'
   title: MessageKey
   note: MessageKey
 }
@@ -23,6 +18,7 @@ export function settingsParts(mediaServer: boolean): SettingsPart[] {
   return mediaServer
     ? [
         ...SETTINGS_PARTS.filter((part) => part.id !== 'sources'),
+        { id: 'power', title: 'idle_power', note: 'idle_note' },
         { id: 'modes', title: 'server_modes', note: 'server_modes_note' },
       ]
     : [...SETTINGS_PARTS]
