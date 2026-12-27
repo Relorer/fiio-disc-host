@@ -15,7 +15,7 @@
  * asset (see web_bundle.h), so one update replaces both halves of the app.
  * From v0.1.2 on it can also carry the app icon, which the card's file browser
  * reads next to app.json; a release without that asset keeps the icon already
- * on the card. */
+ * on the card. Releases can also carry the BitTorrent worker ("transfer"). */
 
 typedef struct {
     char tag[24], notes[1024], digest[72];
@@ -28,6 +28,9 @@ typedef struct {
      * the icon on the card is left alone. */
     char icon_digest[72];
     unsigned icon_size;
+    /* The release's BitTorrent worker: transfer_size 0 when absent. */
+    char transfer_digest[72];
+    unsigned transfer_size;
     bool available;
 } release_t;
 

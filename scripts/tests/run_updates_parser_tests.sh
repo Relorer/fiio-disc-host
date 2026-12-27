@@ -112,14 +112,15 @@ int main(void)
         memset(bad + 4, '9', 67); /* right length, wrong prefix: refused */
         bad[71] = '\0';
 
-        char rel_full[768], rel_old[768], rel_split[768], payload[2560];
+        char rel_full[1024], rel_old[768], rel_split[768], payload[3072];
         snprintf(rel_full, sizeof(rel_full),
                  "{\"tag_name\":\"v9.9.9\",\"assets\":["
                  "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"%s\"},"
                  "{\"name\":\"" APP_UPDATE_WEB_ASSET "\",\"size\":1050000,\"digest\":\"%s\"},"
                  "{\"name\":\"" APP_UPDATE_ICON_ASSET "\",\"size\":16000,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_TRANSFER_ASSET "\",\"size\":15500000,\"digest\":\"%s\"},"
                  "{\"name\":\"fiio-disc-host.zip\",\"size\":1300000,\"digest\":\"%s\"}]}",
-                 dig[0], dig[1], dig[2], dig[3]);
+                 dig[0], dig[1], dig[2], dig[0], dig[3]);
         snprintf(rel_old, sizeof(rel_old),
                  "{\"tag_name\":\"v0.0.1\",\"assets\":["
                  "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"\"},"
@@ -141,6 +142,7 @@ int main(void)
         expect(full->size == 1700000u && full->digest[7] == 'a', "binary asset kept");
         expect(full->web_size == 1050000u && full->web_digest[7] == 'b', "web asset kept");
         expect(full->icon_size == 16000u && full->icon_digest[7] == 'c', "icon asset kept");
+        expect(full->transfer_size == 15500000u && full->transfer_digest[7] == 'a', "transfer asset kept");
 
         const release_t *old = &pending.items[1];
         expect(!old->available, "older release not offered");
@@ -148,7 +150,8 @@ int main(void)
         expect(old->icon_size == 0, "icon above the size cap refused");
 
         const release_t *split = &pending.items[2];
-        expect(split->available && split->web_size == 0 && split->icon_size == 0,
+        expect(split->available && split->web_size == 0 && split->icon_size == 0 &&
+               split->transfer_size == 0,
                "binary-only release carries the binary alone");
         json_free(&releases);
     }

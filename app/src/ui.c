@@ -553,6 +553,7 @@ static void read_connection(void)
          * address row on every tick. */
         update_link_label();
 #ifdef DISC_USB
+        usb_link_state = read_usb_paired_flag();
         if (servers.mode == SERVER_MODE_HTTP && usb_link_state) {
             lv_label_set_text(wifi_text, usb_link_state == 1 ? "USB Web + Wi-Fi" : "USB files + Wi-Fi");
         }
@@ -612,24 +613,30 @@ static int read_usb_paired_flag(void)
 {
     struct stat st;
     if (servers_get_mode() != SERVER_MODE_HTTP || !link_settings_enabled(LINK_USB) ||
-        stat(USB_PAIRED_FLAG, &st) || time(NULL) - st.st_mtime > 90)
-        return false;
+        stat(USB_PAIRED_FLAG, &st))
+        return 0;
+    time_t age = time(NULL) - st.st_mtime;
+    if (age > 90)
+        return 0;
     /* An endpoint read can stay blocked after unplug on the vendor kernel.
-     * Check the controller too. Suspend is still a connected cable. */
+     * Check the controller state too: only "configured" is guaranteed active,
+     * and the vendor kernel may report "not attached", "disconnected",
+     * "attached", "powered", or stale "suspended" after the cable is pulled. */
     FILE *udc = fopen("/sys/class/udc/13500000.otg_new/state", "r");
     if (udc) {
         char state[48] = {0};
         if (fgets(state, sizeof(state), udc))
             state[strcspn(state, "\r\n")] = 0;
         fclose(udc);
-        if (!strcmp(state, "not attached") || !strcmp(state, "disconnected")) {
+        if (strcmp(state, "configured") != 0 &&
+            (strcmp(state, "suspended") != 0 || age > 25)) {
             unlink(USB_PAIRED_FLAG);
-            return false;
+            return 0;
         }
     }
     FILE *f = fopen(USB_PAIRED_FLAG, "r");
     if (!f)
-        return false;
+        return 0;
     int ch = fgetc(f);
     fclose(f);
     return ch == '1' ? 1 : ch == '2' ? 2 : 0;
@@ -640,6 +647,7 @@ static void wifi_resume_clicked(lv_event_t *e)
     (void)e;
     power_network_activity();
     wifi_manual_override = true;
+    usb_link_state = read_usb_paired_flag();
     if (wifi_suspended_by_usb || wifi_suspended_by_idle) {
         if (!set_wlan0_up(true)) return;
         wifi_suspended_by_idle = false;

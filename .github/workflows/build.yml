@@ -91,6 +91,9 @@ jobs:
           # next to app.json too, so the picture on the player follows the
           # release (updates_backend.c, install_icon).
           cp fiio-disc-host/icon.png "$GITHUB_WORKSPACE/fiio-disc-host-icon.png"
+          # The isolated BitTorrent worker as its own release asset so OTA
+          # updates install or refresh it next to fiio-disc-host.
+          cp fiio-disc-host/transfer "$GITHUB_WORKSPACE/fiio-disc-host-transfer-fw273-v1.bin"
           zip -r -X "$GITHUB_WORKSPACE/fiio-disc-host.zip" fiio-disc-host
           unzip -l "$GITHUB_WORKSPACE/fiio-disc-host.zip"
 
@@ -102,6 +105,7 @@ jobs:
             fiio-disc-host.zip
             fiio-disc-host-web.tar
             fiio-disc-host-icon.png
+            fiio-disc-host-transfer-fw273-v1.bin
           if-no-files-found: error
 
       - name: Create GitHub Release
@@ -122,12 +126,14 @@ jobs:
                 "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
                 "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" \
                 "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" \
-                "$GITHUB_WORKSPACE/fiio-disc-host-icon.png" --clobber
+                "$GITHUB_WORKSPACE/fiio-disc-host-icon.png" \
+                "$GITHUB_WORKSPACE/fiio-disc-host-transfer-fw273-v1.bin" --clobber
               exit 0
           fi
           gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
             "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" \
             "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" \
             "$GITHUB_WORKSPACE/fiio-disc-host-icon.png" \
+            "$GITHUB_WORKSPACE/fiio-disc-host-transfer-fw273-v1.bin" \
             --title "fiio-disc-host $GITHUB_REF_NAME" \
             --verify-tag --notes-file "$RUNNER_TEMP/changes.md"

@@ -83,6 +83,10 @@ static void update_log(const char *fmt, ...)
 #ifndef APP_UPDATE_ICON_ASSET
 #define APP_UPDATE_ICON_ASSET "fiio-disc-host-icon.png"
 #endif
+/* The same release's isolated BitTorrent worker binary ("transfer"). */
+#ifndef APP_UPDATE_TRANSFER_ASSET
+#define APP_UPDATE_TRANSFER_ASSET "fiio-disc-host-transfer-fw273-v1.bin"
+#endif
 
 /* Canonical status keys: they must match status_translations[] in
  * localization.c so localization_status() can translate them. */
@@ -727,13 +731,14 @@ static void fill_releases(const json_val *root)
             bool binary = !strcmp(name->str, APP_UPDATE_ASSET);
             bool web = !strcmp(name->str, APP_UPDATE_WEB_ASSET);
             bool icon = !strcmp(name->str, APP_UPDATE_ICON_ASSET);
-            if (!binary && !web && !icon)
+            bool transfer = !strcmp(name->str, APP_UPDATE_TRANSFER_ASSET);
+            if (!binary && !web && !icon && !transfer)
                 continue;
             unsigned bytes = (unsigned)size->num;
             /* GitHub adds the digest only once an upload finished, so an
              * asset without one, or outside the card's limits, is skipped. The
              * icon is a small PNG, so its tight cap refuses a wrong upload. */
-            unsigned lowest = binary ? 4096u : 1024u;
+            unsigned lowest = (binary || transfer) ? 4096u : 1024u;
             unsigned highest = icon ? 512u * 1024u : 32u * 1024u * 1024u;
             bool usable = strlen(digest->str) == 71 && !strncmp(digest->str, "sha256:", 7) &&
                           bytes >= lowest && bytes <= highest;
@@ -750,6 +755,9 @@ static void fill_releases(const json_val *root)
             } else if (usable && icon) {
                 item->icon_size = bytes;
                 copy_str(item->icon_digest, sizeof(item->icon_digest), digest->str);
+            } else if (usable && transfer) {
+                item->transfer_size = bytes;
+                copy_str(item->transfer_digest, sizeof(item->transfer_digest), digest->str);
             }
         }
     }
@@ -990,6 +998,43 @@ static bool install_icon(const release_t *release)
     return true;
 }
 
+static bool install_transfer(const release_t *release)
+{
+    char path[192], part[200], url[352];
+    snprintf(path, sizeof(path), APP_TF_ROOT "/apps/fiio-disc-host/transfer");
+    snprintf(part, sizeof(part), "%s.part", path);
+    snprintf(url, sizeof(url),
+             "https://github.com/%s/releases/download/%s/%s", repo_name(), release->tag,
+             APP_UPDATE_TRANSFER_ASSET);
+    update_log("transfer: start size=%u url=%s", release->transfer_size, url);
+    FILE *file = fopen(part, "w+b");
+    if (!file) {
+        update_log("transfer: cannot create %s (%s)", part, strerror(errno));
+        return false;
+    }
+    bool downloaded = curl_fetch(url, NULL, file, release->transfer_size, NULL);
+    bool verified = downloaded &&
+                    verify_download(file, release->transfer_size, release->transfer_digest, ASSET_BINARY);
+    int access_ok = access(part, X_OK) == 0;
+    int chmod_result = access_ok ? 0 : fchmod(fileno(file), 0755);
+    if (!access_ok && chmod_result)
+        update_log("transfer: fchmod failed (%s)", strerror(errno));
+    bool ok = downloaded && verified && (access_ok || !chmod_result);
+    if (fclose(file))
+        ok = false;
+    if (ok && rename(part, path)) {
+        update_log("transfer: rename failed (%s)", strerror(errno));
+        ok = false;
+    }
+    if (!ok) {
+        remove(part);
+        update_log("transfer: not installed");
+        return false;
+    }
+    sync();
+    return true;
+}
+
 static bool install_release(void)
 {
     const release_t *release = &updates.items[release_index];
@@ -1037,6 +1082,8 @@ static bool install_release(void)
          * worked, so its result is just logged. */
         if (release->icon_size && !install_icon(release))
             update_log("icon: the card keeps the icon it has");
+        if (release->transfer_size && !install_transfer(release))
+            update_log("transfer: the card keeps the transfer worker it has");
         update_log("install: done");
         return true;
     }
