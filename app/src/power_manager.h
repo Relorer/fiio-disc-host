@@ -43,6 +43,7 @@ bool power_network_save(unsigned wifi, unsigned off);
 void power_network_activity(void);
 int power_activity_writer(void);
 void power_manager_init(void);
+void power_manager_shutdown(void);
 bool power_debug_json(char *out, size_t capacity);
 void power_manager_set_mode(power_mode_t mode);
 power_mode_t power_manager_mode(void);

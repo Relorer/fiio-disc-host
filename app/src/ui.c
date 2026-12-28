@@ -1901,10 +1901,19 @@ static void release_clicked(lv_event_t *event)
     updates_redraw = true;
 }
 
+/* The disabled button turns light; its white label would vanish on it. */
+static void updates_disable_install(lv_obj_t *btn)
+{
+    lv_obj_add_state(btn, LV_STATE_DISABLED);
+    lv_obj_t *label = lv_obj_get_child(btn, 0);
+    if (label)
+        lv_obj_set_style_text_color(label, lv_color_hex(COL_MUTED), 0);
+}
+
 static void install_clicked(lv_event_t *event)
 {
     lv_obj_t *btn = (lv_obj_t *)lv_event_get_current_target(event);
-    lv_obj_add_state(btn, LV_STATE_DISABLED);
+    updates_disable_install(btn);
     updates_backend_install(updates_release_index);
     updates_release_index = -1;
     updates_redraw = true;
@@ -2109,7 +2118,7 @@ static void render_updates(void)
         lv_label_set_text(label, r->available ? (localization_language() == LANG_RU ? "Установить" : "Install") : r->tag);
         lv_obj_set_style_text_font(label, font_body, 0);
         lv_obj_set_style_text_color(label,
-                                    lv_color_hex(r->available ? COL_INK : COL_TEXT), 0);
+                                    lv_color_hex(r->available ? (u->busy ? COL_MUTED : COL_INK) : COL_TEXT), 0);
         lv_obj_center(label);
         return;
     }

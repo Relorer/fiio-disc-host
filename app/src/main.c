@@ -314,6 +314,7 @@ cleanup:
     ui_destroy();
     mdns_stop();
     servers_stop();
+    power_manager_shutdown();
     evdev_close();
     fbdev_exit();
     if (ioctl(framebuffer, FBIOPAN_DISPLAY, &original) < 0) {

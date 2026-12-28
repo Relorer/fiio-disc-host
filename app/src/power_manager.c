@@ -5,6 +5,7 @@
 #endif
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <errno.h>
 
 #include <pthread.h>
 #include <stdio.h>
@@ -43,7 +44,13 @@ static uint64_t last_input_ms;
 static uint64_t last_transfer_ms;
 static uint64_t loop_iterations;
 static uint64_t wakeups;
-static bool wifi_ps_supported = true;
+static bool wifi_stopping;
+static pthread_cond_t wifi_done = PTHREAD_COND_INITIALIZER;
+static int wifi_error;
+static bool wifi_wext;
+static uint64_t wifi_verify_ms;
+static int wifi_original = -1;
+static bool wifi_changed;
 static bool wifi_ps_applied;
 static bool wifi_ps_enabled;
 static bool wifi_ps_desired;
@@ -91,9 +98,45 @@ static const char *iw_path(void)
 }
 #endif
 
-/* Single-executor sync: callers update state under `lock`, then call this.
- * Only one thread invokes `iw` at a time and loops if `wifi_ps_desired`
- * changed while the command was running. */
+#ifdef __linux__
+/* Use a fresh request for SET: GET can return driver-specific timeout flags
+ * which must not be sent back when toggling only the power-save switch. */
+static int wext_read(int fd, bool *enabled)
+{
+    struct iwreq req = {0};
+    strcpy(req.ifr_name, "wlan0");
+    if (ioctl(fd, SIOCGIWPOWER, &req) < 0) return errno;
+    *enabled = !req.u.power.disabled;
+    return 0;
+}
+
+static int wext_apply(bool target, int *original, bool *changed)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return errno;
+    bool current;
+    int err = wext_read(fd, &current);
+    if (!err && *original < 0) *original = current;
+    if (!err && current != target) {
+        struct iwreq req = {0};
+        strcpy(req.ifr_name, "wlan0");
+        req.u.power.flags = IW_POWER_ON;
+        req.u.power.disabled = !target;
+        if (ioctl(fd, SIOCSIWPOWER, &req) < 0) {
+            err = errno;
+        } else {
+            *changed = true;
+            err = wext_read(fd, &current);
+            if (!err && current != target) err = EIO;
+        }
+    }
+    close(fd);
+    return err;
+}
+#endif
+
+/* Only the executor touches the driver. Other callers can publish a new
+ * target while an ioctl or iw is running without blocking the UI lock. */
 static void sync_wifi_power_save(uint64_t now)
 {
 #ifdef _WIN32
@@ -101,50 +144,72 @@ static void sync_wifi_power_save(uint64_t now)
 #else
     pthread_mutex_lock(&lock);
     bool desired = desired_wifi_ps_locked(now);
-    if (desired != wifi_ps_desired)
-        wifi_retry_ms = 0;
+    if (desired != wifi_ps_desired) wifi_retry_ms = 0;
     wifi_ps_desired = desired;
-    if (!wifi_ps_supported || wifi_ps_applying || now < wifi_retry_ms) {
+    if (wifi_stopping || wifi_ps_applying || now < wifi_retry_ms) {
         pthread_mutex_unlock(&lock);
         return;
     }
     wifi_ps_applying = true;
-    for (;;) {
+    while (!wifi_stopping) {
         bool target = wifi_ps_desired;
-        if (!wifi_ps_supported || (wifi_ps_applied && wifi_ps_enabled == target))
-            break;
+        if (wifi_ps_applied && wifi_ps_enabled == target &&
+            (!wifi_wext || now < wifi_verify_ms)) break;
+        int original = wifi_original;
+        bool changed = wifi_changed;
         pthread_mutex_unlock(&lock);
 
         const char *iw = iw_path();
-        if (!iw) {
-            pthread_mutex_lock(&lock);
-            wifi_ps_supported = false;
-            break;
+        int err = ENOSYS;
+        if (iw) {
+            char cmd[96];
+            snprintf(cmd, sizeof(cmd), "%s dev wlan0 set power_save %s >/dev/null 2>&1",
+                     iw, target ? "on" : "off");
+            err = system(cmd) == 0 ? 0 : EIO;
         }
-        char cmd[96];
-        snprintf(cmd, sizeof(cmd), "%s dev wlan0 set power_save %s >/dev/null 2>&1",
-                 iw, target ? "on" : "off");
-        int rc = system(cmd);
-
+#ifdef __linux__
+        else {
+            err = wext_apply(target, &original, &changed);
+        }
+#endif
         pthread_mutex_lock(&lock);
-        if (rc == 0) {
-            wifi_retry_ms = 0;
-            wifi_ps_applied = true;
+        wifi_original = original;
+        wifi_changed = changed;
+        wifi_wext = !iw;
+        wifi_error = err;
+        wifi_ps_applied = !err;
+        wifi_retry_ms = 0;
+        now = monotonic_ms64();
+        if (!err) {
             wifi_ps_enabled = target;
-        } else {
-            /* wlan0 can be down for minutes. Avoid spawning a shell per frame. */
-            wifi_ps_applied = false;
-            if (wifi_ps_desired != target)
-                continue;
-            wifi_retry_ms = monotonic_ms64() + 30000u;
-            break;
+            /* Association changes can reset the driver's power setting. */
+            wifi_verify_ms = now + 60000u;
+        } else if (wifi_ps_desired == target) {
+            wifi_retry_ms = now + 30000u;
         }
-        /* Loop only if another caller flipped desired state during `system()`. */
-        if (wifi_ps_desired == target)
-            break;
+        if (wifi_ps_desired == target) break;
     }
     wifi_ps_applying = false;
+    if (wifi_stopping) pthread_cond_broadcast(&wifi_done);
     pthread_mutex_unlock(&lock);
+#endif
+}
+
+void power_manager_shutdown(void)
+{
+    pthread_mutex_lock(&lock);
+    wifi_stopping = true;
+    while (wifi_ps_applying) pthread_cond_wait(&wifi_done, &lock);
+#ifdef __linux__
+    int original = wifi_original;
+    bool changed = wifi_changed;
+#endif
+    pthread_mutex_unlock(&lock);
+#ifdef __linux__
+    if (changed && original >= 0) {
+        int err = wext_apply(original != 0, &original, &changed);
+        if (err) fprintf(stderr, "Cannot restore WLAN power save: %s\n", strerror(err));
+    }
 #endif
 }
 
@@ -258,7 +323,11 @@ void power_manager_init(void)
     last_transfer_ms = 0;
     loop_iterations = 0;
     wakeups = 0;
-    wifi_ps_supported = true;
+    wifi_stopping = false;
+    wifi_original = -1;
+    wifi_changed = wifi_wext = false;
+    wifi_error = 0;
+    wifi_verify_ms = 0;
     wifi_retry_ms = 0;
     wifi_ps_applied = false;
     wifi_ps_enabled = false;
@@ -302,7 +371,9 @@ void power_manager_notify_transfer(void)
     uint64_t now = monotonic_ms64();
     pthread_mutex_lock(&lock);
     last_transfer_ms = now;
+    bool wake = current_mode == POWER_MODE_BALANCED && wifi_ps_desired;
     pthread_mutex_unlock(&lock);
+    if (wake) sync_wifi_power_save(now);
 }
 
 void power_manager_set_screen(bool enabled)
@@ -529,10 +600,8 @@ static bool debug_kernel(char **out, size_t *left)
     const char *save = "null";
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd >= 0) {
-        struct iwreq req = {0};
-        strcpy(req.ifr_name, "wlan0");
-        if (!ioctl(fd, SIOCGIWPOWER, &req))
-            save = req.u.power.disabled ? "false" : "true";
+        bool enabled;
+        if (!wext_read(fd, &enabled)) save = enabled ? "true" : "false";
         close(fd);
     }
     if (!debug_append(out, left, ",\"wifiSaveWext\":%s,\"iwFound\":%s", save,
@@ -558,13 +627,16 @@ bool power_debug_json(char *out, size_t capacity)
     bool ok = debug_append(&out, &capacity,
         "{\"monotonicMs\":%llu,\"state\":\"%s\",\"screenOn\":%s,"
         "\"loopIterations\":%llu,\"wakeups\":%llu,\"httpTransfers\":%d,"
-        "\"wifiSaveRequested\":%s,\"wifiSaveLastApplied\":%s,\"iwRetryPending\":%s",
+        "\"wifiSaveRequested\":%s,\"wifiSaveLastApplied\":%s,\"iwRetryPending\":%s,"
+        "\"wifiBackend\":\"%s\",\"wifiErrno\":%d,\"wifiOriginal\":%s",
         (unsigned long long)now, power_manager_state_name(compute_state_locked(now)),
         screen_enabled ? "true" : "false", (unsigned long long)loop_iterations,
         (unsigned long long)wakeups, active_transfers,
         wifi_ps_desired ? "true" : "false",
         !wifi_ps_applied ? "null" : wifi_ps_enabled ? "true" : "false",
-        wifi_retry_ms > now ? "true" : "false");
+        wifi_retry_ms > now ? "true" : "false",
+        wifi_wext ? "wext" : wifi_ps_applied || wifi_error ? "iw" : "none", wifi_error,
+        wifi_original < 0 ? "null" : wifi_original ? "true" : "false");
     pthread_mutex_unlock(&lock);
     if (!ok) return false;
 #ifdef __linux__
