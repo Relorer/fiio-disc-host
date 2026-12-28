@@ -30,7 +30,7 @@ function onError(): void {
     v-if="cover && !failed"
     :blob="cover"
     :tone="tone"
-    class="group-hover:scale-[1.035] group-focus-visible:scale-[1.035] motion-reduce:group-hover:scale-100"
+    class="group-hover:scale-[1.035] group-focus-visible:scale-[1.035] motion-reduce:group-hover:scale-100 motion-reduce:group-focus-visible:scale-100"
     @tone="(colours) => emit('tone', colours)"
     @error="onError"
   />

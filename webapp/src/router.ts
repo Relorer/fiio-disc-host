@@ -10,17 +10,17 @@ import type { IconName } from './ui/icons'
 export const SECTIONS = [
   { name: 'home', path: '/', icon: 'home', title: 'home' },
   { name: 'wave', path: '/wave', icon: 'visualizer', title: 'my_wave' },
-  { name: 'new', path: '/new', icon: 'clock', title: 'new_section' },
   { name: 'albums', path: '/albums', icon: 'album', title: 'albums' },
   { name: 'artists', path: '/artists', icon: 'artist', title: 'artists' },
   { name: 'genres', path: '/genres', icon: 'genre', title: 'genres', phone: false },
   { name: 'tracks', path: '/tracks', icon: 'music', title: 'tracks' },
-  { name: 'podcasts', path: '/podcasts', icon: 'karaoke', title: 'podcasts' },
-  { name: 'torrents', path: '/torrents', icon: 'download', title: 'torrents' },
-  { name: 'youtube', path: '/youtube', icon: 'youtube', title: 'youtube', phone: false },
   { name: 'movies', path: '/movies', icon: 'film', title: 'movies', phone: false },
   { name: 'series', path: '/series', icon: 'tv', title: 'series', phone: false },
   { name: 'photos', path: '/photos', icon: 'image', title: 'photos', phone: false },
+  { name: 'podcasts', path: '/podcasts', icon: 'karaoke', title: 'podcasts' },
+  { name: 'transfers', path: '/transfers', icon: 'download', title: 'transfers' },
+  { name: 'torrents', path: '/torrents', icon: 'download', title: 'torrents' },
+  { name: 'youtube', path: '/youtube', icon: 'youtube', title: 'youtube', phone: false },
   { name: 'favorites', path: '/favorites', icon: 'heart', title: 'favorites' },
   { name: 'playlists', path: '/playlists', icon: 'playlist', title: 'playlists' },
   { name: 'stats', path: '/stats', icon: 'clock', title: 'stats', phone: false },
@@ -33,6 +33,18 @@ export const SECTIONS = [
 
 export type SectionName = (typeof SECTIONS)[number]['name']
 
+const musicNames: readonly SectionName[] = ['albums', 'artists', 'genres', 'tracks', 'playlists', 'youtube']
+export const musicSections = SECTIONS.filter(({ name }) => musicNames.includes(name))
+const mediaNames: readonly SectionName[] = ['movies', 'series', 'photos', 'podcasts']
+export const mediaSections = SECTIONS.filter(({ name }) => mediaNames.includes(name))
+
+export function navigationSection(name: unknown) {
+  const section = sectionOf(name)
+  if (section === 'uploads' || section === 'torrents') return 'transfers'
+  if (section && mediaNames.includes(section)) return 'media'
+  return section && musicNames.includes(section) ? 'music' : section
+}
+
 /** Routes available only on a paired stock player; Host mode now supports Favorites & Playlists directly. */
 export function visibleSections(mediaServer?: boolean): (typeof SECTIONS)[number][] {
   return mediaServer ? [...SECTIONS] : [...SECTIONS]
@@ -43,41 +55,46 @@ export const MEDIA_SERVER_ROUTES: readonly string[] = []
 
 /** The section a route belongs to (detail pages highlight their list); the search page belongs to none. */
 export function sectionOf(name: unknown): SectionName | null {
+  if(name==='podcastDownloads')return 'transfers'
   if (name === 'search') return null
   if (name === 'album') return 'albums'
   if (name === 'artist') return 'artists'
-  if (name === 'playlist' || name === 'list' || name === 'mix') return 'playlists'
+  if (name === 'hostPlaylist' || name === 'playlist' || name === 'list' || name === 'mix') return 'playlists'
   if (name === 'genre') return 'genres'
   if (name === 'cardFiles' || name === 'cardTrash' || name === 'cardState') return 'card'
-  if (name === 'disliked') return 'favorites'
+  if (name === 'disliked' || name === 'favorites') return 'tracks'
   if (name === 'clap') return 'wave'
   return SECTIONS.find((section) => section.name === name)?.name ?? 'home'
 }
 
+const transfersView = () => import('./views/TransfersView.vue')
 const routes: RouteRecordRaw[] = [
   { path: '/', name: 'home', component: () => import('./views/HomeView.vue') },
   { path: '/wave', name: 'wave', component: () => import('./views/WaveView.vue') },
   { path: '/clap', name: 'clap', component: () => import('./views/ClapView.vue') },
-  { path: '/new', name: 'new', component: () => import('./views/NewView.vue') },
+  { path: '/new', redirect: '/albums' },
   { path: '/albums', name: 'albums', component: () => import('./views/AlbumsView.vue') },
   { path: '/artists', name: 'artists', component: () => import('./views/ArtistsView.vue') },
   { path: '/genres', name: 'genres', component: () => import('./views/GenresView.vue') },
   { path: '/genre/:name', name: 'genre', component: () => import('./views/GenreView.vue') },
   { path: '/tracks', name: 'tracks', component: () => import('./views/TracksView.vue') },
-  { path: '/torrents', name: 'torrents', component: () => import('./views/TorrentsView.vue') },
+  {path:'/podcast-downloads',name:'podcastDownloads',component:transfersView,props:{tab:'podcasts'}},
+  { path: '/transfers', name: 'transfers', component: transfersView, props: { tab: 'transfers' } },
+  { path: '/torrents', name: 'torrents', component: transfersView, props: { tab: 'torrents' } },
   { path: '/podcasts', name: 'podcasts', component: () => import('./views/PodcastsView.vue') },
   { path: '/youtube', name: 'youtube', component: () => import('./views/YouTubeView.vue') },
   { path: '/movies', name: 'movies', component: () => import('./views/MoviesView.vue') },
   { path: '/series', name: 'series', component: () => import('./views/SeriesView.vue') },
   { path: '/photos', name: 'photos', component: () => import('./views/PhotosView.vue') },
-  { path: '/favorites', name: 'favorites', component: () => import('./views/FavoritesView.vue') },
+  { path: '/favorites', redirect: { path: '/tracks', query: { favorites: '1' } } },
   { path: '/disliked', name: 'disliked', component: () => import('./views/DislikedView.vue') },
+  { path: '/playlists/:id', name: 'hostPlaylist', props: true, component: () => import('./views/HostPlaylistView.vue') },
   { path: '/playlists', name: 'playlists', component: () => import('./views/PlaylistsView.vue') },
   { path: '/stats', name: 'stats', component: () => import('./views/StatsView.vue') },
   // The global search's page (owner, 2026-09-30): #/search?q=…&from=albums.
   { path: '/search', name: 'search', component: () => import('./views/SearchView.vue') },
   { path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue') },
-  { path: '/uploads', name: 'uploads', component: () => import('./views/UploadsView.vue') },
+  { path: '/uploads', name: 'uploads', component: transfersView, props: { tab: 'uploads' } },
   { path: '/card', name: 'card', component: () => import('./views/CardView.vue') },
   { path: '/card/files', name: 'cardFiles', component: () => import('./views/CardFilesView.vue') },
   { path: '/card/trash', name: 'cardTrash', component: () => import('./views/CardTrashView.vue') },

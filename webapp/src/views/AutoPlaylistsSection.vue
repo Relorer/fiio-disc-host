@@ -77,7 +77,7 @@ const updated = computed(() =>
       <li
         v-for="row in rows"
         :key="row.list?.name ?? row.kind ?? ''"
-        class="flex items-center gap-14 border-b border-line py-9 last:border-b-0"
+        class="ui-line ui-media-row flex"
         :class="CARD_ROW"
         :data-kind="row.kind ?? 'artist_most_played'"
       >

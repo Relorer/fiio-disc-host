@@ -39,7 +39,7 @@ export type SelectionTarget =
   /** The tracks of an album title that carry this genre. */
   | { kind: 'genreAlbum'; genre: string; album: string; track?: TrackKey }
   | { kind: 'library'; track: TrackKey }
-  | { kind: 'favorites'; track: TrackKey }
+  | { kind: 'favorites'; track: TrackKey & { path?: string | null }; genre?: string | null }
   | { kind: 'playlist'; name: string; track?: TrackKey }
   /** A card folder (relative to the card root): from its first audio file, or one file of it. */
   | { kind: 'folder'; folder: string; file?: string }

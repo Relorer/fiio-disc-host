@@ -101,7 +101,7 @@ function handleReset(): void {
     <button
       v-if="allItems.length"
       type="button"
-      class="inline-flex items-center gap-6 self-end rounded-full border border-line bg-raised px-14 py-7 text-footnote text-muted hover:bg-hover hover:text-accent"
+      class="ui-action self-end hover:text-accent"
       @click="handleReset"
     >
       <UiIcon name="trash" class="size-14" />
@@ -110,33 +110,33 @@ function handleReset(): void {
   </ViewHeading>
 
   <!-- KPI Summary Cards -->
-  <section class="mb-22 grid grid-cols-4 gap-12 compact:grid-cols-2">
-    <div class="rounded-14 border border-line bg-raised p-16">
+  <section class="ui-stack-gap grid grid-cols-4 gap-12 compact:grid-cols-2">
+    <div class="ui-panel">
       <p class="m-0 text-caption text-muted">Total time</p>
       <p class="mt-6 mb-0 text-title1 font-bold text-ink tabular-nums">{{ formatListenTime(totalListeningMs) }}</p>
     </div>
-    <div class="rounded-14 border border-line bg-raised p-16">
+    <div class="ui-panel">
       <p class="m-0 text-caption text-muted">Total plays</p>
       <p class="mt-6 mb-0 text-title1 font-bold text-ink tabular-nums">{{ totalPlays }}</p>
     </div>
-    <div class="rounded-14 border border-line bg-raised p-16">
+    <div class="ui-panel">
       <p class="m-0 text-caption text-muted">Unique tracks</p>
       <p class="mt-6 mb-0 text-title1 font-bold text-ink tabular-nums">{{ uniqueTracksPlayed }}</p>
     </div>
-    <div class="rounded-14 border border-line bg-raised p-16">
+    <div class="ui-panel">
       <p class="m-0 text-caption text-muted">Active days</p>
       <p class="mt-6 mb-0 text-title1 font-bold text-ink tabular-nums">{{ activeDaysCount }}</p>
     </div>
   </section>
 
-  <div v-if="!allItems.length" class="max-w-640 rounded-14 border border-line bg-raised p-24 text-body text-muted">
+  <div v-if="!allItems.length" class="ui-empty">
     No listening history yet. Play any track for at least 30 seconds (or 80% of its length) to start building your
     statistics.
   </div>
 
   <template v-else>
     <!-- 14-day activity bar chart -->
-    <section class="mb-22 rounded-14 border border-line bg-raised p-18">
+    <section class="ui-stack-gap ui-panel">
       <div class="mb-14 flex items-baseline justify-between">
         <h2 class="m-0 text-callout font-semibold">Activity (last 14 days)</h2>
         <span class="text-caption text-muted">Hover bars for details</span>
@@ -162,7 +162,7 @@ function handleReset(): void {
     <!-- Two-column breakdown -->
     <div class="grid grid-cols-2 gap-18 compact:grid-cols-1">
       <!-- Top Songs -->
-      <section class="rounded-14 border border-line bg-raised p-18">
+      <section class="ui-panel">
         <h2 class="mt-0 mb-14 text-callout font-semibold">Top Songs</h2>
         <div class="grid gap-10">
           <div v-for="(s, i) in topSongs" :key="s.path" class="flex items-center gap-10">
@@ -190,7 +190,7 @@ function handleReset(): void {
       </section>
 
       <!-- Top Artists -->
-      <section class="rounded-14 border border-line bg-raised p-18">
+      <section class="ui-panel">
         <h2 class="mt-0 mb-14 text-callout font-semibold">Top Artists</h2>
         <p v-if="!topArtists.length" class="m-0 text-footnote text-muted">No artist tags yet.</p>
         <div v-else class="grid gap-12">
@@ -214,7 +214,7 @@ function handleReset(): void {
       </section>
 
       <!-- Top Albums -->
-      <section class="rounded-14 border border-line bg-raised p-18">
+      <section class="ui-panel">
         <h2 class="mt-0 mb-14 text-callout font-semibold">Top Albums</h2>
         <p v-if="!topAlbums.length" class="m-0 text-footnote text-muted">No album tags yet.</p>
         <div v-else class="grid gap-10">
@@ -241,7 +241,7 @@ function handleReset(): void {
       </section>
 
       <!-- Top Genres -->
-      <section class="rounded-14 border border-line bg-raised p-18">
+      <section class="ui-panel">
         <h2 class="mt-0 mb-14 text-callout font-semibold">Top Genres</h2>
         <p v-if="!topGenres.length" class="m-0 text-footnote text-muted">No genre tags yet.</p>
         <div v-else class="grid gap-10">
@@ -273,7 +273,7 @@ function handleReset(): void {
     </div>
 
     <!-- Recent plays -->
-    <section class="mt-18 rounded-14 border border-line bg-raised p-18">
+    <section class="mt-18 ui-panel">
       <h2 class="mt-0 mb-12 text-callout font-semibold">Recently played</h2>
       <div class="divide-y divide-line">
         <div v-for="r in recentItems" :key="r.path" class="flex items-center gap-10 py-8">

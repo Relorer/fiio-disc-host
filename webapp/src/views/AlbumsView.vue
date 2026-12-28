@@ -2,13 +2,12 @@
 import { computed } from 'vue'
 import CoverCard from '../components/collection/CoverCard.vue'
 import CoverCardSkeleton from '../components/collection/CoverCardSkeleton.vue'
-import CoverGrid from '../components/collection/CoverGrid.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
-import { ALBUM_SORTS, albumScope, albumTracks, sortAlbums, type Album } from '../domain/album'
+import LibraryGrid from '../components/collection/LibraryGrid.vue'
+import CollectionHeading from './CollectionHeading.vue'
+import { albumScope, albumTracks, sortAlbums, type Album } from '../domain/album'
 import { findGenre, genreAlbums } from '../domain/genre'
 import { locale, t } from '../i18n'
 import { albumSort } from '../stores/preferences'
-import UiChips from '../ui/UiChips.vue'
 import { albumCover } from '../stores/enrichment'
 import { albums, genres, tracks } from '../stores/library'
 import { albumPinnedAt, isPinnedAlbum, pinnedFirst } from '../stores/pins'
@@ -18,10 +17,8 @@ import { playAlbumCard, playFrom } from './playAlbum'
 import CollectionGate from './CollectionGate.vue'
 import { useGenreFilter } from './genreFilter'
 import { useProgressiveList } from './useProgressiveList'
-import GenreFilter from '../components/genre/GenreFilter.vue'
-import UiTextButton from '../ui/UiTextButton.vue'
 
-const { genre, options } = useGenreFilter()
+const { genre } = useGenreFilter()
 const current = computed(() => (genre.value ? findGenre(genres.value, genre.value) : null))
 const source = computed(() =>
   genre.value ? (current.value ? genreAlbums(albums.value, current.value) : []) : albums.value,
@@ -33,36 +30,17 @@ const mixed = (album: Album) =>
 // Pinned albums lead the list (combined-008), each order kept below them.
 const items = computed(() => pinnedFirst(sortAlbums(source.value, albumSort.value, locale.value), albumPinnedAt))
 const { visible: shownItems, sentinel, hasMore } = useProgressiveList(items, 48)
-const sorts = computed(() => ALBUM_SORTS.map((value) => ({ value, text: t(`sort_${value}`) })))
 </script>
 
 <template>
   <CollectionGate :count="items.length">
     <template #heading="{ loading }">
-      <ViewHeading
-        :eyebrow="t('my_collection')"
-        :title="t('albums')"
-        :meta="loading ? null : countLine(genre !== null, items.length)"
-      >
-        <div class="flex flex-wrap items-center gap-x-16 gap-y-10 self-end">
-          <GenreFilter
-            v-if="options.length"
-            v-model="genre"
-            :label="t('genre_filter')"
-            :all-label="t('all_genres')"
-            :options="options"
-          />
-          <span class="hidden phone:contents">
-            <UiTextButton icon="arrow" @click="$router.push('/genres')">{{ t('genres') }}</UiTextButton>
-          </span>
-          <UiChips v-model="albumSort" :label="t('sort_by')" :options="sorts" />
-        </div>
-      </ViewHeading>
+      <CollectionHeading :title="t('albums')" :meta="loading ? null : countLine(genre !== null, items.length)" />
     </template>
     <template #skeleton>
-      <CoverGrid><CoverCardSkeleton v-for="n in 8" :key="n" /></CoverGrid>
+      <LibraryGrid><CoverCardSkeleton v-for="n in 10" :key="n" /></LibraryGrid>
     </template>
-    <CoverGrid>
+    <LibraryGrid>
       <CoverCard
         v-for="album in shownItems"
         :key="album.key"
@@ -77,7 +55,7 @@ const sorts = computed(() => ALBUM_SORTS.map((value) => ({ value, text: t(`sort_
           genre && mixed(album) ? playFrom({ kind: 'genreAlbum', genre, album: album.title }) : playAlbumCard(album)
         "
       />
-    </CoverGrid>
+    </LibraryGrid>
     <div v-if="hasMore" ref="sentinel" aria-hidden="true" class="h-1" />
   </CollectionGate>
 </template>

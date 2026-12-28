@@ -23,7 +23,7 @@ onMounted(() => void load())
 <template>
   <form
     v-if="timers"
-    class="grid max-w-720 gap-16 rounded-12 border border-line bg-raised p-20"
+    class="grid max-w-720 gap-16 ui-panel"
     @submit.prevent="load(timers)"
     @input="status = undefined"
   >
@@ -41,7 +41,7 @@ onMounted(() => void load())
         max="1440"
         step="1"
         :disabled="busy"
-        class="w-116 rounded-10 border border-line bg-raised p-10 text-ink"
+        class="w-116 ui-field"
       />
     </label>
     <p class="text-footnote text-secondary">{{ t('idle_hint') }}</p>

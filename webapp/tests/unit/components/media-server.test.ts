@@ -16,7 +16,6 @@ describe('sections of a media server', () => {
       expect.arrayContaining([
         'home',
         'wave',
-        'new',
         'albums',
         'artists',
         'tracks',

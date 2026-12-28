@@ -1,0 +1,86 @@
+import { expect, test } from '@playwright/test'
+
+test('Home shows one recently played shelf and opens My Wave', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
+  await page.goto('/#/')
+  await expect(page.getByRole('region', { name: /^(Recently played|Недавно слушали)$/ })).toHaveCount(1)
+  await expect(page.locator('main h2').last()).toHaveText(/^(Recently added|Недавно добавленное)$/)
+  const wave = page.getByRole('region', { name: 'My Wave', exact: true })
+  const rings = wave.locator('.wave-motion span').first()
+  await expect(rings).toHaveCSS('animation-duration', '12s')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(rings).toHaveCSS('animation-name', 'none')
+  await wave.getByRole('link').click()
+  await expect(page).toHaveURL(/#\/wave$/)
+})
+
+test('starts and pauses My Wave without leaving Home', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
+  await page.goto('/#/')
+  const wave = page.getByRole('region', { name: 'My Wave', exact: true })
+  const play = wave.getByRole('button', { name: /^(Play My Wave|Слушать Мою волну)$/ })
+  const pause = wave.getByRole('button', { name: /^(Pause|Пауза)$/ })
+  await play.click()
+  await expect(pause).toBeVisible()
+  await expect(page).toHaveURL(/#\/$/)
+  await pause.click()
+  await expect(play).toBeVisible()
+  await play.click()
+  await expect(pause).toBeVisible()
+})
+
+test('keeps global search within reach when scrolling the collection', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
+  await page.setViewportSize({ width: page.viewportSize()?.width ?? 375, height: 480 })
+  await page.goto('/#/albums')
+  await expect(page.locator('.album-grid article').first()).toBeVisible()
+  await page.evaluate(() => window.scrollTo(0, 180))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+  const search = page.getByRole('banner').getByRole('button', { name: /^(Search|Поиск)$/ })
+  await expect(search).toBeInViewport()
+})
+
+test('section switches keep shared navigation and controls in place', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
+  // The mock supplies the display language with the initial collection.
+  await page.goto('/#/albums')
+  await expect(page.locator('.album-grid article').first()).toBeVisible()
+  const groups = [
+    ['albums', 'artists', 'tracks', 'genres', 'playlists'],
+    ['movies', 'series', 'photos', 'podcasts'],
+    ['transfers', 'uploads', 'torrents', 'podcast-downloads'],
+    ['card', 'card/files'],
+    ['settings', 'settings?part=media'],
+  ]
+  let titlePosition: number[] | undefined
+  for (const group of groups) {
+    let positions: number[][] | undefined
+    for (const route of group) {
+      await page.goto('/#/' + route)
+      const nav = page.locator('main .ui-stack-gap > nav.ui-tabs')
+      await expect(nav.locator('a[aria-current="page"]')).toHaveAttribute('href', '#/' + route)
+      const result = await page.evaluate(() => {
+        const main = document.querySelector('main')
+        const element = main?.querySelector('.ui-stack-gap > nav.ui-tabs')
+        const title = main?.querySelector('h1')
+        if (!main || !element || !title) throw new Error('Missing section header')
+        const bounds = (el: Element) => {
+          const box = el.getBoundingClientRect()
+          return [box.x, box.y, box.width, box.height].map(Math.round)
+        }
+        return {
+          heading: [...bounds(title).slice(0, 2), main.clientWidth],
+          tabs: [...element.querySelectorAll('a')].map(bounds),
+          overflow: main.scrollWidth - main.clientWidth,
+          shadows: [...element.children].filter((el) => getComputedStyle(el).boxShadow !== 'none').length,
+        }
+      })
+      titlePosition ??= result.heading
+      positions ??= result.tabs
+      expect(result.heading, route).toEqual(titlePosition)
+      expect(result.tabs, route).toEqual(positions)
+      expect(result.overflow, route).toBe(0)
+      expect(result.shadows, route).toBe(0)
+    }
+  }
+})

@@ -101,9 +101,9 @@ async function drop(event: DragEvent): Promise<void> {
   addSelection(files, folder)
 }
 
-function openNew(): void {
+function openTracks(): void {
   closeDialog()
-  void router.push('/new')
+  void router.push('/tracks')
 }
 </script>
 
@@ -317,8 +317,8 @@ function openNew(): void {
             @click="refreshCollection"
             >{{ t('import_refresh_now') }}</UiPillButton
           >
-          <UiPillButton v-if="importFlow.step === 3" icon="arrow" @click="openNew">{{
-            t('import_open_new')
+          <UiPillButton v-if="importFlow.step === 3" icon="arrow" @click="openTracks">{{
+            t('import_open_tracks')
           }}</UiPillButton>
         </div>
       </div>

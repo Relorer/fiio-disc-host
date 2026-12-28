@@ -68,7 +68,7 @@ const band = computed(() => background.value !== null || artistImagesAllowed())
  * and always on touch screens, which have no hover. A click on the image still opens it in full size.
  */
 const CHIP =
-  'absolute inline-flex items-center gap-6 rounded-20 border border-line/60 bg-paper/90 text-footnote font-medium text-ink shadow-[0_4px_14px_#0000001f] backdrop-blur-[8px] transition-opacity duration-150 focus-visible:opacity-100 disabled:opacity-60 motion-reduce:transition-none [@media(hover:none)]:opacity-100 [&>svg]:size-15'
+  'absolute inline-flex items-center gap-6 rounded-20 border border-line/60 bg-paper/90 text-footnote font-medium text-ink backdrop-blur-[8px] transition-opacity duration-150 focus-visible:opacity-100 disabled:opacity-60 motion-reduce:transition-none [@media(hover:none)]:opacity-100 [&>svg]:size-15'
 
 /* Where the album's cover lies on the card, read when the sheet shows the album. */
 const onCard = ref<CoverOnCard | null>(null)
@@ -268,7 +268,7 @@ const settingsNeeded = computed(
       <div data-testid="info-artist-images">
         <div
           v-if="band"
-          class="group/background relative aspect-[16/9] w-full overflow-hidden rounded-14 bg-soft shadow-[0_12px_28px_#07100820]"
+          class="group/background relative aspect-[16/9] w-full overflow-hidden rounded-14 bg-soft"
           data-testid="info-background-image"
         >
           <button
@@ -302,7 +302,7 @@ const settingsNeeded = computed(
         >
           <button
             type="button"
-            class="block size-full overflow-hidden rounded-full bg-soft p-0 text-ink shadow-[0_12px_28px_#07100820] disabled:cursor-default"
+            class="block size-full overflow-hidden rounded-full bg-soft p-0 text-ink disabled:cursor-default"
             :class="{ 'ring-4 ring-raised': band }"
             :aria-label="t('cover_full_size', { name: artistName })"
             :disabled="!photo"
@@ -334,7 +334,7 @@ const settingsNeeded = computed(
       <div class="group/cover relative mx-auto aspect-square w-full phone:w-[min(100%,30dvh)]">
         <button
           type="button"
-          class="block size-full overflow-hidden rounded-14 bg-soft p-0 text-ink shadow-[0_12px_28px_#07100820] disabled:cursor-default"
+          class="block size-full overflow-hidden rounded-14 bg-soft p-0 text-ink disabled:cursor-default"
           :aria-label="t('cover_full_size', { name: album.title })"
           :disabled="!cover"
           @click="cover && album && showCover(cover, album.title)"

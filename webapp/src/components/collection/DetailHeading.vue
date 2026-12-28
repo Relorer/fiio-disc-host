@@ -166,7 +166,7 @@ function toTop(): void {
       />
     </Teleport>
     <div
-      class="aspect-square w-220 shrink-0 overflow-hidden shadow-[0_12px_40px_#25341515] rail:w-165 phone:mx-auto phone:mb-25 phone:w-200"
+      class="aspect-square w-220 shrink-0 overflow-hidden rail:w-165 phone:mx-auto phone:mb-25 phone:w-200"
       :class="artist ? 'rounded-full' : 'rounded-12'"
     >
       <slot name="artwork">
@@ -229,7 +229,7 @@ function toTop(): void {
           role="region"
           :aria-label="title"
           data-testid="sticky-heading"
-          class="sticky-colours fixed top-0 right-0 left-(--sidebar) z-20 border-b border-line shadow-[0_6px_22px_#0000000f] backdrop-blur-[14px] listening:right-380"
+          class="sticky-colours fixed top-0 right-0 left-(--sidebar) z-20 border-b border-line backdrop-blur-[14px] listening:right-380"
           :style="colours"
         >
           <div

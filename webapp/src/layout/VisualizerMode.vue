@@ -289,7 +289,7 @@ onBeforeUnmount(() => {
       <!-- Left column: larger square cover, inline timeline, clean Apple Music controls. -->
       <div class="flex w-full max-w-500 flex-col items-stretch">
         <div
-          class="aspect-square w-full overflow-hidden rounded-14 bg-white/5 shadow-[0_32px_80px_rgba(0,0,0,0.6)] transition-transform duration-500 ease-out"
+          class="aspect-square w-full overflow-hidden rounded-14 bg-white/5 transition-transform duration-500 ease-out"
           :class="playing ? 'scale-100' : 'scale-[0.94]'"
         >
           <Artwork :title="track?.title ?? ''" :cover="cover" class="size-full" />

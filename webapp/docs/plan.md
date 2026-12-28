@@ -1,5 +1,40 @@
 # Plan
 
+- [x] Start and pause My Wave from Home using the shared playback queue. Keep recent additions at the end of Home. See tests/e2e/layout.spec.ts.
+- [x] Home combines the featured album, My Wave and podcast resume with a single playlist shelf. See tests/e2e/podcasts.spec.ts and tests/e2e/layout.spec.ts.
+- [x] Compact navigation and artwork-led Home and My Wave banners, with reduced-motion support. See tests/e2e/layout.spec.ts.
+- [x] Shared control sizes, flat surfaces, aligned section tabs and consistent media rows. See src/styles/elements.css and tests/e2e/layout.spec.ts.
+- [x] Editable torrent selection, sequential files, priority and persisted download slots. See ../torrent/main_test.go and tests/e2e/torrents.spec.ts.
+- [x] Compact transfer queues, searchable torrent details, progress per file and folder selection. See tests/e2e/torrents.spec.ts.
+
+- [x] Keep scan progress in the sidebar and along the phone navigation edge, outside the page layout. See tests/e2e/sidebar-scan.spec.ts.
+
+- [x] Align YouTube with collection search and track rows, keeping original links and downloads without browser previews. See tests/e2e/youtube.spec.ts.
+
+- [x] Put configured YouTube search in Music and offer it from global search. See tests/e2e/youtube.spec.ts.
+
+- [x] Track new podcast releases and six-hour per-feed checks on the Host. See tests/e2e/podcasts.spec.ts.
+
+- [x] Persist subscription descriptions on the Host and reserve header space while RSS loads. See tests/e2e/podcasts.spec.ts.
+
+- [x] Load RSS through the Host before trying a direct browser request. Cover both paths in tests/e2e/podcasts.spec.ts.
+
+- [x] Unify podcast shows and RSS discovery, move downloads to Transfers and add browser progress, speed, sleep and opt-in polling. See tests/e2e/podcasts.spec.ts.
+
+- [x] Move Favorites into Tracks as a filter and preserve old links. See tests/e2e/player.spec.ts.
+
+- [x] Simplify artist and track controls, show playlist covers and support adding from track menus and playlist search. See tests/e2e/host-playlists.spec.ts and tests/e2e/player.spec.ts.
+
+- [x] Combine torrents and background uploads in Transfers while keeping direct queue links. See tests/e2e/torrents.spec.ts.
+
+- [x] Group movies, series, photos and podcasts under Media on desktop and phone. See tests/e2e/player.spec.ts.
+
+- [x] Retire New and redirect its bookmarks to Albums. See tests/e2e/player.spec.ts.
+
+- [x] Group six music routes under one navigation entry with shared page tabs. See tests/e2e/player.spec.ts.
+
+- [x] Responsive torrent queue with status filters and searchable file selection. See tests/e2e/torrents.spec.ts.
+
 - [x] Host idle timers, low-battery torrent pause and temporary speed limits. See tests/unit/power.test.ts, tests/e2e/torrents.spec.ts, ../scripts/tests/test_network_idle.c and ../torrent/main_test.go. Device shutdown and radio control need hardware validation.
 
 - [x] Host torrent queue and selective downloads. See tests/unit/torrents.test.ts, tests/e2e/torrents.spec.ts and ../torrent/main_test.go. Device power sensing still needs hardware validation.

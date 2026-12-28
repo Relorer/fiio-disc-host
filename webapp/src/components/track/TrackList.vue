@@ -269,7 +269,7 @@ function contextMenu(event: MouseEvent, index: number): void {
           TRACK_ROW,
           ROW_DIVIDER,
           TRACK_COLUMNS,
-          soloArtist ? 'min-h-46' : 'min-h-59',
+          soloArtist ? 'min-h-46' : '',
           { 'bg-selected hover:bg-selected': isCurrent(track) },
         ]"
         :style="columns"

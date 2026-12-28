@@ -14,7 +14,8 @@ import { readCardFolder } from '../gateway/card'
 import { readList } from '../gateway/lists'
 import type { SelectionTarget, TrackKey } from '../gateway/selection'
 import { http } from './connection'
-import { favorites, library, loadPlaylistTracks, trackByPath, tracks } from './library'
+import { favoriteTracks } from './favoriteTracks'
+import { library, loadPlaylistTracks, trackByPath, tracks } from './library'
 
 type QueueTrack = Pick<Track, 'path' | 'title' | 'artist' | 'album' | 'durationMs' | 'cue' | 'cueOffsetMs'>
 
@@ -93,8 +94,11 @@ export async function browserQueueFor(target: SelectionTarget): Promise<BrowserQ
       played = context(list, { type: 1 })
       break
     case 'favorites':
-      list = [...favorites.value]
-      from = positionOf(list, target.track)
+      list = favoriteTracks(target.genre).filter((track) => track.path && trackByPath.value.has(track.path))
+      from = target.track.path
+        ? list.findIndex((track) => track.path === target.track.path && track.title === target.track.title)
+        : positionOf(list, target.track)
+      if (from < 0) return null
       played = context(list, { type: null })
       break
     case 'playlist': {

@@ -396,7 +396,7 @@ onBeforeUnmount(() => {
       />
       <button
         type="button"
-        class="inline-flex items-center gap-6 rounded-full border border-line bg-surface px-12 py-6 text-footnote hover:bg-hover"
+        class="ui-action"
         @click="fileInput?.click()"
       >
         <UiIcon name="upload" class="size-14" />
@@ -404,7 +404,7 @@ onBeforeUnmount(() => {
       </button>
       <button
         type="button"
-        class="inline-flex items-center gap-6 rounded-full border border-line bg-surface px-12 py-6 text-footnote hover:bg-hover"
+        class="ui-action"
         @click="dirInput?.click()"
       >
         <UiIcon name="folder" class="size-14" />
@@ -412,7 +412,7 @@ onBeforeUnmount(() => {
       </button>
       <button
         type="button"
-        class="grid size-30 place-items-center rounded-full border border-line bg-surface text-muted hover:bg-hover hover:text-ink"
+        class="grid size-(--ui-compact) place-items-center rounded-full border border-line bg-surface text-muted hover:bg-hover hover:text-ink"
         title="Refresh"
         @click="load(true)"
       >
@@ -427,12 +427,12 @@ onBeforeUnmount(() => {
           v-model="newFolder"
           type="text"
           placeholder="New folder name…"
-          class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-10 py-6 text-footnote text-ink"
+          class="min-w-0 flex-1 ui-field"
         />
         <button
           type="submit"
           :disabled="!newFolder.trim()"
-          class="shrink-0 rounded-8 border border-line bg-surface px-12 py-6 text-footnote hover:bg-hover disabled:opacity-40"
+          class="shrink-0 ui-action disabled:opacity-40"
         >
           + Folder
         </button>
@@ -471,7 +471,7 @@ onBeforeUnmount(() => {
     <p v-if="note" class="m-0 mb-10 text-footnote text-muted">{{ note }}</p>
 
     <p v-if="loading" class="m-0 text-footnote text-muted">Loading…</p>
-    <p v-else-if="!itemsHere.length" class="m-0 py-20 text-center text-footnote text-muted">
+    <p v-else-if="!itemsHere.length" class="ui-empty">
       Empty folder. Drag &amp; drop files or folders here to upload.
     </p>
     <div v-else class="grid grid-cols-6 gap-12 wide:grid-cols-8 compact:grid-cols-4 phone:grid-cols-2">

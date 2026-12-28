@@ -19,7 +19,10 @@ import { library, loadCollection, loadLibraryFacts } from '../stores/library'
 import { openDialog } from '../stores/ui'
 import UiPillButton from '../ui/UiPillButton.vue'
 
-const props = withDefaults(defineProps<{ count: number; ready?: boolean }>(), { ready: true })
+const props = withDefaults(defineProps<{ count: number; ready?: boolean; emptyText?: string }>(), {
+  ready: true,
+  emptyText: '',
+})
 const retrying = ref(false)
 const savedText = computed(() =>
   library.savedAt === null
@@ -89,8 +92,9 @@ const loading = computed(
       @retry="retry"
     />
     <slot name="heading" :loading="false" />
+    <p v-if="!count && emptyText" class="ui-empty">{{ emptyText }}</p>
     <EmptyState
-      v-if="!count"
+      v-else-if="!count"
       icon="music"
       :title="t('a_little_quiet_here')"
       :text="t('collection_appears_after_adding_music')"

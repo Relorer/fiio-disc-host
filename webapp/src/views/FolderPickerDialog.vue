@@ -137,7 +137,7 @@ onMounted(() => {
       class="fixed inset-0 z-100 grid place-items-center bg-black/50 p-16 backdrop-blur-xs"
       @click.self="emit('close')"
     >
-      <div class="flex max-h-[82vh] w-full max-w-520 flex-col overflow-hidden rounded-16 border border-line bg-paper text-ink shadow-2xl">
+      <div class="flex max-h-[82vh] w-full max-w-520 flex-col overflow-hidden rounded-16 border border-line bg-paper text-ink">
         <header class="flex items-center justify-between gap-10 border-b border-line px-18 py-14">
           <strong class="truncate text-callout font-semibold">{{ title || 'Choose folder on SD card' }}</strong>
           <button

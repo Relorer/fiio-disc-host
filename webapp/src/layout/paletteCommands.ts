@@ -14,6 +14,7 @@ import { switchSide } from '../stores/handoff'
 import { setImportDestination } from '../stores/imports'
 import { library, loadCollection } from '../stores/library'
 import { nowPlaying, output } from '../stores/output'
+import { youtubeConfigured } from '../stores/youtube'
 import { openDialog } from '../stores/ui'
 import type { IconName } from '../ui/icons'
 import { miniPlayerOpen, miniPlayerSupported, toggleMiniPlayer } from './miniPlayer'
@@ -33,6 +34,7 @@ export const commands = computed<Command[]>(() => [
     id: `go:${section.name}`,
     label: t('go_to_section', { name: t(section.title) }),
     icon: section.icon,
+    enabled: section.name !== 'youtube' || youtubeConfigured.value,
     // Settings is also found by what it holds.
     words: section.name === 'settings' ? `${t('language')} ${t('appearance')}` : undefined,
     run: (router) => void router.push(section.path),

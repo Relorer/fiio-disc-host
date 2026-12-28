@@ -1,5 +1,5 @@
 /**
- * Client-side YouTube (Invidious) download queue & preview state.
+ * Client-side YouTube (Invidious) download queue.
  *
  * Downloads audio from configured Invidious mirrors (using `local=true`
  * proxies), optionally converts non-M4A streams (e.g. WebM/Opus) to 16-bit

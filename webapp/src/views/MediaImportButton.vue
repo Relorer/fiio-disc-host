@@ -5,6 +5,7 @@
  * so switching pages never interrupts the upload or its library refresh.
  */
 import { ref } from 'vue'
+import { t } from '../i18n'
 import { useRouter } from 'vue-router'
 import { hasActiveUploads, startUpload } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
@@ -44,7 +45,7 @@ function runUpload(files: FileList | null): void {
 </script>
 
 <template>
-  <div class="inline-flex flex-wrap items-center gap-8">
+  <div class="ui-toolbar">
     <input
       ref="fileInput"
       type="file"
@@ -64,7 +65,7 @@ function runUpload(files: FileList | null): void {
     />
     <button
       type="button"
-      class="inline-flex items-center gap-6 rounded-full border border-line bg-raised px-14 py-7 text-footnote font-medium text-ink hover:bg-hover"
+      class="ui-action"
       @click="fileInput?.click()"
     >
       <UiIcon name="upload" class="size-14" />
@@ -73,19 +74,19 @@ function runUpload(files: FileList | null): void {
     <button
       v-if="allowFolder"
       type="button"
-      class="inline-flex items-center gap-6 rounded-full border border-line bg-raised px-12 py-7 text-footnote text-secondary hover:bg-hover hover:text-ink"
+      class="ui-action"
       @click="dirInput?.click()"
     >
       <UiIcon name="folder" class="size-14" />
-      <span>Folder</span>
+      <span>{{ t('fact_folder') }}</span>
     </button>
     <button
       v-if="hasActiveUploads"
       type="button"
-      class="inline-flex items-center gap-6 rounded-full border border-accent/40 bg-accent/10 px-12 py-7 text-footnote font-medium text-accent hover:bg-accent/18"
+      class="ui-action border-accent/40 bg-accent/10 text-accent hover:bg-accent/18"
       @click="router.push('/uploads')"
     >
-      <span>View uploads</span>
+      <span>{{ t('uploads') }}</span>
     </button>
   </div>
 </template>

@@ -89,15 +89,43 @@ func TestTransfer(t *testing.T) {
 	if _, err = e.handle(request{Op: "pause", ID: j.ID}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = e.handle(request{Op: "update", ID: j.ID, Selected: []int{1}, Sequential: true, Priority: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.handle(request{Op: "slots", MaxActive: 1}); err != nil {
+		t.Fatal(err)
+	}
 	e.jobs = map[string]*job{}
+	e.maxActive = 0
 	e.restore()
 	j = e.jobs[source.ID]
+	if e.slots() != 1 || !j.Sequential || j.Priority != 1 || j.Files[0].Wanted || !j.Files[1].Wanted {
+		t.Fatal("settings lost")
+	}
 	for _, v := range []bool{false, true} {
 		e.powered = v
 		e.tick(j)
 		if j.Status != "paused" || j.active != nil {
 			t.Fatal("manual pause lost")
 		}
+	}
+	if _, err = e.root.Stat("Music/Album/2"); !os.IsNotExist(err) {
+		t.Fatal("unwanted file")
+	}
+	if _, err = e.handle(request{Op: "update", ID: j.ID, Selected: []int{0, 1}, Sequential: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.handle(request{Op: "resume", ID: j.ID}); err != nil {
+		t.Fatal(err)
+	}
+	j = e.jobs[source.ID]
+	j.active.AddClientPeer(seed.client)
+	waitFor(t, e, j, "seeding")
+	if got, err := e.root.ReadFile("Music/Album/2"); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("second file", err)
+	}
+	if _, err = e.handle(request{Op: "update", ID: j.ID, Selected: []int{0}}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err = e.handle(request{Op: "remove", ID: j.ID}); err != nil {
 		t.Fatal(err)
@@ -106,15 +134,76 @@ func TestTransfer(t *testing.T) {
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatal("missing data", err)
 	}
-	if _, err = e.root.Stat("Music/Album/2"); !os.IsNotExist(err) {
-		t.Fatal("unwanted file")
+	if got, err := e.root.ReadFile("Music/Album/2"); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("deselection deleted data")
 	}
 	if _, err = e.handle(q); err == nil {
 		t.Fatal("overwrite")
 	}
+	q.Dir = "/Sequential"
+	q.Selected = []int{0, 1}
+	q.Sequential = true
+	if _, err = e.handle(q); err != nil {
+		t.Fatal(err)
+	}
+	j = e.jobs[source.ID]
+	j.active.AddClientPeer(seed.client)
+	waitFor(t, e, j, "seeding")
+	for _, name := range []string{"1", "2"} {
+		got, err := e.root.ReadFile("Sequential/Album/" + name)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatal("sequential transfer", name, err)
+		}
+	}
 	q.Dir = "../escape"
 	if _, err = parse(q); err == nil {
 		t.Fatal("traversal")
+	}
+}
+
+func TestQueue(t *testing.T) {
+	e := local(t)
+	if _, err := e.handle(request{Op: "slots", MaxActive: 1}); err != nil {
+		t.Fatal(err)
+	}
+	add := func(name string, priority int) *job {
+		info := metainfo.Info{Name: name, PieceLength: 16384, Pieces: make([]byte, 40), Files: []metainfo.FileInfo{{Path: []string{"one"}, Length: 16384}, {Path: []string{"two"}, Length: 16384}}}
+		raw, _ := bencode.Marshal(info)
+		mi := metainfo.MetaInfo{InfoBytes: raw}
+		var b bytes.Buffer
+		mi.Write(&b)
+		if _, err := e.handle(request{Op: "add", Data: b.Bytes(), Selected: []int{0, 1}, Sequential: true, Priority: priority}); err != nil {
+			t.Fatal(err)
+		}
+		return e.jobs[mi.HashInfoBytes().HexString()]
+	}
+	a := add("a", 0)
+	if a.active.Files()[1].Priority() != bt.PiecePriorityNone {
+		t.Fatal("parallel request")
+	}
+	a.Files[0].Done = 16384
+	a.nextFile()
+	if a.active.Files()[1].Priority() == bt.PiecePriorityNone {
+		t.Fatal("next file")
+	}
+	b := add("b", 1)
+	if a.Status != "queued" || a.active != nil || b.active == nil {
+		t.Fatal("preemption")
+	}
+	if _, err := e.handle(request{Op: "update", ID: b.ID, Selected: []int{0, 1}, Priority: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if b.Status != "queued" || a.active == nil {
+		t.Fatal("priority change")
+	}
+	e.handle(request{Op: "pause", ID: a.ID})
+	if b.active == nil {
+		t.Fatal("slot not released")
+	}
+	for _, q := range []request{{Op: "slots", MaxActive: 9}, {Op: "update", ID: b.ID}, {Op: "update", ID: b.ID, Selected: []int{2}}, {Op: "update", ID: b.ID, Selected: []int{0}, Priority: 2}} {
+		if _, err := e.handle(q); err == nil {
+			t.Fatal("invalid setting")
+		}
 	}
 }
 

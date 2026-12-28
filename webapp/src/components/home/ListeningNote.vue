@@ -9,7 +9,7 @@ defineProps<{ eyebrow: string; titleLines: [string, string]; lines: [string, str
     <p class="m-0 max-w-[65%] text-footnote leading-[1.55] text-muted">{{ lines[0] }}<br />{{ lines[1] }}</p>
     <span
       aria-hidden="true"
-      class="absolute top-60 -right-30 size-145 rounded-full border border-[var(--ring-edge)] shadow-[0_0_0_15px_var(--ring-a),0_0_0_16px_var(--ring-b),0_0_0_31px_var(--ring-c),0_0_0_32px_var(--ring-d)]"
+      class="absolute top-60 -right-30 size-145 rounded-full border border-[var(--ring-edge)] before:absolute before:-inset-16 before:rounded-full before:border before:border-(--ring-b) after:absolute after:-inset-32 after:rounded-full after:border after:border-(--ring-d)"
     />
   </div>
 </template>

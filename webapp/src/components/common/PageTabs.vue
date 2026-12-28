@@ -7,17 +7,15 @@
 import type { RouteLocationRaw } from 'vue-router'
 
 defineProps<{ label: string; tabs: readonly { to: RouteLocationRaw; text: string; current: boolean }[] }>()
-const TAB =
-  'rounded-20 px-14 py-7 text-footnote font-medium text-muted hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:text-ink'
 </script>
 
 <template>
-  <nav :aria-label="label" class="flex flex-wrap gap-6 rounded-24 bg-soft p-4">
+  <nav :aria-label="label" class="ui-tabs">
     <RouterLink
       v-for="tab in tabs"
       :key="tab.text"
       :to="tab.to"
-      :class="TAB"
+      class="ui-chip"
       :aria-current="tab.current ? 'page' : undefined"
       >{{ tab.text }}</RouterLink
     >

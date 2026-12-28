@@ -317,7 +317,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
     v-if="ui.panel"
     id="now-panel"
     :aria-label="details ? t('details_view') : ui.panel === 'queue' ? t('queue') : t('player_view')"
-    class="fixed top-0 right-0 bottom-(--player) z-25 flex w-380 animate-listening-enter flex-col border-l border-line bg-raised text-left shadow-[-15px_0_65px_#26301418] phone:bottom-0 phone:z-40 phone:w-full phone:border-l-0"
+    class="fixed top-0 right-0 bottom-(--player) z-25 flex w-380 animate-listening-enter flex-col border-l border-line bg-raised text-left phone:bottom-0 phone:z-40 phone:w-full phone:border-l-0"
     :class="{ 'on-cover': onCover }"
     :style="onCover ? nowColourStyle : undefined"
     :data-on-cover="onCover ? 'true' : undefined"

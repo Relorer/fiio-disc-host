@@ -218,7 +218,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
   />
 
   <!-- Summary & Controls -->
-  <section class="rounded-16 border border-line bg-raised p-24 phone:p-18">
+  <section class="ui-panel">
     <div class="flex flex-wrap items-start justify-between gap-16">
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-10">
@@ -292,7 +292,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
         <button
           type="button"
           :disabled="!clapStats.total"
-          class="inline-flex items-center gap-8 rounded-full bg-accent px-20 py-9 text-body font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+          class="ui-pill bg-strong text-strong-ink hover:bg-strong-hover disabled:opacity-40"
           @click="toggleRun"
         >
           <UiIcon :name="isClapBusy ? 'pause' : 'play'" filled class="size-15" />
@@ -301,7 +301,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
         <button
           v-if="clapStats.failed > 0"
           type="button"
-          class="inline-flex items-center gap-6 rounded-full border border-line bg-soft px-14 py-9 text-body text-ink hover:bg-hover"
+          class="ui-action"
           @click="onRetryFailed"
         >
           <UiIcon name="refresh" class="size-15" />
@@ -400,7 +400,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
           <select
             :value="clapState.dtype"
             :disabled="isClapBusy"
-            class="rounded-8 border border-line bg-soft px-8 py-4 text-footnote text-ink"
+            class="ui-field"
             @change="onDtypeChange"
           >
             <option value="q8">q8 (~163 MB)</option>
@@ -412,7 +412,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
           <select
             :value="clapState.windowsPerTrack"
             :disabled="isClapBusy"
-            class="rounded-8 border border-line bg-soft px-8 py-4 text-footnote text-ink"
+            class="ui-field"
             @change="onWindowsChange"
           >
             <option :value="1">1 × 10s (middle, fast)</option>
@@ -425,7 +425,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
           <span>Parallel:</span>
           <select
             v-model.number="clapState.concurrencyMode"
-            class="rounded-8 border border-line bg-soft px-8 py-4 text-footnote text-ink"
+            class="ui-field"
           >
             <option :value="0">Auto (adaptive)</option>
             <option :value="1">1×</option>
@@ -439,7 +439,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
           <span>Pause:</span>
           <select
             v-model.number="clapState.pacingMs"
-            class="rounded-8 border border-line bg-soft px-8 py-4 text-footnote text-ink"
+            class="ui-field"
           >
             <option :value="0">0 ms</option>
             <option :value="400">400 ms</option>
@@ -453,7 +453,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
         <button
           type="button"
           :disabled="!clapStats.totalStored"
-          class="inline-flex items-center gap-6 rounded-full border border-line px-12 py-6 text-footnote text-secondary hover:bg-hover hover:text-ink disabled:opacity-40"
+          class="ui-action disabled:opacity-40"
           @click="onExport"
         >
           <UiIcon name="download" class="size-14" />
@@ -461,7 +461,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-6 rounded-full border border-line px-12 py-6 text-footnote text-secondary hover:bg-hover hover:text-ink"
+          class="ui-action"
           @click="triggerImport"
         >
           <UiIcon name="upload" class="size-14" />
@@ -482,7 +482,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
   </section>
 
   <!-- Generated mixes now live on Home -->
-  <section class="mt-24 flex flex-wrap items-center justify-between gap-14 rounded-16 border border-line bg-raised p-24 phone:p-18">
+  <section class="mt-24 flex flex-wrap items-center justify-between gap-14 ui-panel">
     <div class="min-w-0">
       <h2 class="m-0 text-title3 font-bold tracking-heading">Generated Mixes</h2>
       <p class="mt-4 mb-0 text-footnote text-muted">

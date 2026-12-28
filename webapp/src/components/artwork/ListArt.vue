@@ -27,7 +27,7 @@ const size = computed(() => `${String(titleSize(props.title))}cqw`)
         >disc.</span
       >
       <span
-        class="absolute inset-x-[8cqw] top-1/2 -translate-y-1/2 text-center leading-[1.04] font-bold tracking-[-0.035em] text-balance [text-shadow:0_2px_14px_#0003]"
+        class="absolute inset-x-[8cqw] top-1/2 -translate-y-1/2 text-center leading-[1.04] font-bold tracking-[-0.035em] text-balance"
         :style="{ fontSize: size }"
         >{{ title }}</span
       >

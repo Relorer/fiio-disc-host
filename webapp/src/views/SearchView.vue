@@ -19,6 +19,7 @@ import TrackList from '../components/track/TrackList.vue'
 import { albumScope } from '../domain/album'
 import type { LibraryTrack } from '../domain/track'
 import { t } from '../i18n'
+import { youtubeConfigured } from '../stores/youtube'
 import { artistImage } from '../stores/artistPictures'
 import { albumCover } from '../stores/enrichment'
 import { isPinnedAlbum, isPinnedArtist } from '../stores/pins'
@@ -97,7 +98,7 @@ onMounted(() => {
     <template #heading>
       <ViewHeading :eyebrow="t('my_collection')" :title="t('search')" />
       <label
-        class="mb-10 flex max-w-640 items-center gap-12 rounded-12 bg-soft px-16 py-12 text-muted focus-within:shadow-[0_0_0_2px_var(--focus-ring)] phone:px-12 phone:py-10"
+        class="mb-10 flex min-h-(--ui-control) max-w-640 items-center gap-10 rounded-full bg-soft px-14 py-7 text-muted focus-within:outline-2 focus-within:outline-accent"
       >
         <UiIcon name="search" class="size-20 shrink-0" />
         <input
@@ -113,6 +114,14 @@ onMounted(() => {
           @input="onInput(($event.target as HTMLInputElement).value)"
         />
       </label>
+      <RouterLink
+        v-if="youtubeConfigured && text.trim()"
+        :to="{ name: 'youtube', query: { q: text.trim() } }"
+        class="mb-14 flex w-fit max-w-full items-center gap-8 rounded-full bg-soft px-14 py-9 text-footnote font-medium text-secondary hover:bg-hover hover:text-ink"
+      >
+        <UiIcon name="youtube" class="size-18 shrink-0" />
+        <span class="truncate">{{ t('search_youtube', { query: text.trim() }) }}</span>
+      </RouterLink>
     </template>
     <p v-if="!query.trim()" class="mt-18 text-footnote text-muted">{{ t('search_hint') }}</p>
     <EmptyState

@@ -54,7 +54,7 @@ const ORDER: readonly GroupKind[] = ['tracks', 'albums', 'artists', 'playlists',
 
 /** The kind a section lists: its results come first. */
 export function groupOf(section: SectionName | null): GroupKind | null {
-  if (section === 'albums' || section === 'new' || section === 'home') return 'albums'
+  if (section === 'albums' || section === 'home') return 'albums'
   if (section === 'artists' || section === 'genres' || section === 'playlists' || section === 'tracks') return section
   if (section === 'favorites') return 'tracks'
   return null

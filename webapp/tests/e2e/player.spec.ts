@@ -233,7 +233,7 @@ test('opens track actions and navigates from cards and menus', async ({ page }) 
   await expect(page.getByRole('heading', { level: 1, name: 'Mira Sol' })).toBeVisible()
 })
 
-test('lists the main artists by default, every artist on request, and filters them by genre', async ({ page }) => {
+test('keeps direct artist filters without showing the filter row', async ({ page }) => {
   test.skip(external, 'Needs the mock collection')
   await english(page)
   await page.goto('/#/artists')
@@ -241,23 +241,22 @@ test('lists the main artists by default, every artist on request, and filters th
   await expect(names.filter({ hasText: 'Sundial' })).toHaveCount(1)
   // A guest on one track of another's album shows under All only (owner, 2026-10-02).
   await expect(names.filter({ hasText: 'Lumi Vale' })).toHaveCount(0)
-  const shown = page.getByRole('group', { name: 'Which artists' })
-  await expect(shown.getByRole('button', { name: 'Main' })).toHaveAttribute('aria-pressed', 'true')
-  await shown.getByRole('button', { name: 'All', exact: true }).click()
-  await expect(page).toHaveURL(/[?&]all=1/)
+  await expect(page.getByRole('group', { name: 'Which artists' })).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: 'Genre' })).toHaveCount(0)
+  await page.goto('/#/artists?all=1')
   await expect(names.filter({ hasText: 'Lumi Vale' })).toHaveCount(1)
   // A genre keeps whom its page lists: anyone credited on its tracks, the guest too.
-  await page.getByRole('combobox', { name: 'Genre' }).selectOption('Alternative')
+  await page.goto('/#/artists?all=1&genre=Alternative')
   await expect(page).toHaveURL(/genre=Alternative/)
   await expect(names.filter({ hasText: 'Lumi Vale' })).toHaveCount(1)
   await expect(names.filter({ hasText: 'Kite Lines' })).toHaveCount(1)
   await expect(names.filter({ hasText: 'Forma' })).toHaveCount(0)
-  await shown.getByRole('button', { name: 'Main' }).click()
+  await page.goto('/#/artists?genre=Alternative')
   await expect(names.filter({ hasText: 'Lumi Vale' })).toHaveCount(0)
   await expect(names.filter({ hasText: 'Sundial' })).toHaveCount(1)
   // Both survive a reload, as the address holds them.
   await page.reload()
-  await expect(page.getByRole('combobox', { name: 'Genre' })).toHaveValue('Alternative')
+  await expect(page).toHaveURL(/genre=Alternative/)
   await expect(names.filter({ hasText: 'Forma' })).toHaveCount(0)
 })
 
@@ -331,7 +330,7 @@ test('browses genres, narrows mixed albums and filters tracks by genre', async (
   await page.goto('/#/tracks?genre=Jazz')
   // Seven Jazz tracks and the header row.
   await expect(page.getByRole('row')).toHaveCount(8)
-  await page.getByRole('combobox', { name: 'Genre' }).selectOption('Soul')
+  await page.goto('/#/tracks?genre=Soul')
   await expect(page).toHaveURL(/genre=Soul$/)
   await expect(page.getByRole('row')).toHaveCount(4)
 })
@@ -509,17 +508,30 @@ test('connects on the first Play when paired, then follows keyboard shortcuts', 
   expect(errors).toEqual([])
 })
 
-test('sorts albums with chips and remembers the choice', async ({ page }) => {
+test('shows compact albums directly below music tabs', async ({ page }, info) => {
   test.skip(external, 'Needs the mock collection')
   await english(page)
   await page.goto('/#/albums')
-  await page.getByRole('button', { name: 'Title' }).click()
-  const first = page.getByRole('article').first().getByRole('heading')
-  await expect(first).toHaveText('Afterglow')
-  await page.reload()
-  await expect(page.getByRole('button', { name: 'Title' })).toHaveAttribute('aria-pressed', 'true')
-  await page.getByRole('button', { name: 'Artist' }).click()
-  await expect(first).toHaveText('Inner Space')
+  const grid = page.locator('.album-grid').filter({ has: page.getByRole('article') })
+  await expect(grid).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Genre' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Recently added' })).toHaveCount(0)
+  const columns = await grid.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+  expect(columns).toBe(info.project.name === 'phone' ? 2 : 5)
+  const albumWidth = await grid
+    .locator('article')
+    .first()
+    .evaluate((el) => el.getBoundingClientRect().width)
+  await page.goto('/#/artists')
+  await expect(page.getByRole('heading', { name: 'Artists', level: 1 })).toBeVisible()
+  await expect
+    .poll(() =>
+      grid
+        .locator('article')
+        .first()
+        .evaluate((el) => el.getBoundingClientRect().width),
+    )
+    .toBe(albumWidth)
 })
 
 test.describe('player controls on the mock', () => {
@@ -591,7 +603,7 @@ test.describe('player controls on the mock', () => {
     }
     const title = (await page.getByTestId('track-title').textContent())?.trim() ?? ''
     // The tab's title names the track on either side, and its icon is the track's cover by the media route.
-    await expect(page).toHaveTitle(`${title} · Mira Sol — DISC`)
+    await expect(page).toHaveTitle(`${title} · Mira Sol`)
     const icon = page.locator('link[rel="icon"]')
     await expect(icon).toHaveAttribute('href', /\/api\/media\/cover\//, { timeout: 15_000 })
     await expect(icon).toHaveAttribute('type', 'image/png')
@@ -599,7 +611,7 @@ test.describe('player controls on the mock', () => {
     // The player paused first (a guarded, confirmed toggle); the same track sounds here.
     await expect.poll(async () => (await mock()).playing).toBe(false)
     await expect(page.getByTestId('track-title')).toHaveText(title)
-    await expect(page).toHaveTitle(`${title} · Mira Sol — DISC`)
+    await expect(page).toHaveTitle(`${title} · Mira Sol`)
     await expect(toggle).toHaveAttribute('aria-label', 'Pause', { timeout: 15_000 })
 
     // Back: the player plays the same track from its queue.
@@ -1361,7 +1373,7 @@ test.describe('player controls on the mock', () => {
     await dialog.getByRole('button', { name: 'Start scan' }).click()
     await expect(dialog.getByTestId('scan-status')).toContainText('Scan ended', { timeout: 20_000 })
     await expect(dialog.getByTestId('import-flow')).toHaveText(/collection is up to date/, { timeout: 20_000 })
-    await dialog.getByRole('button', { name: 'Open New' }).click()
+    await dialog.getByRole('button', { name: 'Open tracks' }).click()
     await expect(page.getByRole('button', { name: `Play Fresh Tune ${tag}` })).toBeVisible()
     await disconnect(page)
   })
@@ -1541,7 +1553,9 @@ test('shows what was played last as uniform tiles and a track history with its s
   await expect(page).toHaveURL(/#\/playlist\/\d+$/)
   await page.goto('/#/tracks')
   const sort = page.getByRole('group', { name: 'Sort tracks' })
-  await sort.getByRole('button', { name: 'Recently played' }).click()
+  const phoneSort = page.getByRole('combobox', { name: 'Sort tracks' })
+  if (info.project.name === 'phone') await phoneSort.selectOption('recent')
+  else await sort.getByRole('button', { name: 'Recently played' }).click()
   const rows = page.getByRole('table').getByRole('row')
   await expect(rows.nth(1)).toContainText('Weightless')
   if (info.project.name === 'desktop') {
@@ -1549,7 +1563,8 @@ test('shows what was played last as uniform tiles and a track history with its s
     await expect(rows.filter({ hasText: 'Almost Sunday' }).getByTestId('source-note')).toHaveText('Genre · Jazz')
     await expect(rows.filter({ hasText: 'First Light' }).getByTestId('source-note')).toHaveText('Playlist · Evening')
   }
-  await sort.getByRole('button', { name: 'Library order' }).click()
+  if (info.project.name === 'phone') await phoneSort.selectOption('library')
+  else await sort.getByRole('button', { name: 'Library order' }).click()
   await expect(rows.nth(1)).toContainText('First Light')
 })
 
@@ -1643,38 +1658,11 @@ test('links the featured album and its artist on Home without playing', async ({
   await expect(page).toHaveURL(/#\/artist\//)
 })
 
-test('New names the artists who first appeared with its latest albums', async ({ page }) => {
-  test.skip(external, 'Needs the mock collection')
+test('old New bookmarks open Albums without a separate navigation item', async ({ page }) => {
   await english(page)
   await page.goto('/#/new')
-  // Each debut with the album it came with, the latest first. An artist is on the shelf exactly when that album is
-  // among the new albums above it (earlier tests import files, whose albums can push the oldest ones off);
-  // the window opens with the oldest shown album's first track, as Night Drive's tracks reached the card over
-  // three seconds. Mira Sol, whose newest album is among the new ones, debuted with an older album: never here.
-  const debuts: [string, string][] = [
-    ['Поля', 'Лето внутри'],
-    ['Parallel Lines', 'Patterns'],
-    ['June & the City', 'Velvet Season'],
-    ['Forma', 'Inner Space'],
-    ['Берег', 'Тихий океан'],
-    ['Sundial', 'Quiet Meridian'],
-    ['Kite Lines', 'Two Rooms'],
-    ['Northline', 'Night Drive'],
-  ]
-  const albums = page.getByRole('list', { name: 'New albums' })
-  await expect(albums.getByRole('listitem').first()).toBeVisible()
-  const shown = await albums.getByRole('listitem').allInnerTexts()
-  const expected = debuts.filter(([, album]) => shown.some((text) => text.includes(album))).map(([name]) => name)
-  expect(expected.length).toBeGreaterThanOrEqual(5)
-  const shelf = page.getByRole('list', { name: 'New artists' })
-  const items = shelf.getByRole('listitem').filter({ hasNotText: 'Imported' })
-  await expect(items).toHaveCount(expected.length)
-  const names = (await items.allInnerTexts()).map((text) => debuts.find(([name]) => text.includes(name))?.[0] ?? text)
-  expect(names).toEqual(expected)
-  await expect(shelf).not.toContainText('Mira Sol')
-  await shelf.getByRole('link', { name: 'Open Forma' }).click()
-  await expect(page).toHaveURL(/#\/artist\/Forma/)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Forma')
+  await expect(page).toHaveURL(/#\/albums$/)
+  await expect(page.locator('aside a[href="#/new"]')).toHaveCount(0)
 })
 
 test('places the favorite heart in its own column right before the duration', async ({ page }, info) => {
@@ -1774,16 +1762,12 @@ test('gives Japanese and Korean names their language and isolates every inline n
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
 })
 
-test('draws select arrows inside the rounded edge', async ({ page }) => {
+test('tracks keep sorting without the genre dropdown', async ({ page }, info) => {
   await english(page)
   await page.goto('/#/tracks')
-  for (const select of [page.getByRole('combobox', { name: 'Genre' })]) {
-    await expect(select).toHaveCSS('appearance', 'none')
-    const box = await select.boundingBox()
-    const arrow = await select.locator('xpath=following-sibling::*[1]').boundingBox()
-    expect(box && arrow && box.x + box.width - (arrow.x + arrow.width)).toBeGreaterThanOrEqual(6)
-    expect(box && arrow && arrow.x - box.x).toBeGreaterThan(0)
-  }
+  await expect(page.getByRole('heading', { name: 'Tracks', level: 1 })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Genre' })).toHaveCount(0)
+  await expect(page.getByRole(info.project.name === 'phone' ? 'combobox' : 'group', { name: 'Sort tracks' })).toBeVisible()
 })
 
 test('collapses the sidebar to its icon rail and remembers it', async ({ page }, info) => {
@@ -1804,14 +1788,14 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   const expand = await page.getByRole('button', { name: 'Expand sidebar' }).boundingBox()
   const home = await sidebar.getByRole('link', { name: 'Home', exact: true }).boundingBox()
   expect(expand && home && home.y - (expand.y + expand.height)).toBeGreaterThanOrEqual(8)
-  await expect(sidebar.getByRole('link', { name: 'Albums' })).toHaveAttribute('title', 'Albums')
+  await expect(sidebar.getByRole('link', { name: 'Music' })).toHaveAttribute('title', 'Music')
   await page.reload()
   // Applied before paint by theme.js, then kept by the store.
   await expect(page.locator('html')).toHaveAttribute('data-sidebar', 'rail')
   await expect.poll(width).toBe(74)
   await page.getByRole('button', { name: 'Expand sidebar' }).click()
   await expect.poll(width).toBe(full)
-  await expect(sidebar.getByRole('link', { name: 'Albums' })).not.toHaveAttribute('title', /.*/)
+  await expect(sidebar.getByRole('link', { name: 'Music' })).not.toHaveAttribute('title', /.*/)
   // Narrow windows always show the rail and need no toggle.
   await page.setViewportSize({ width: 760, height: 800 })
   await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeHidden()
@@ -1966,7 +1950,7 @@ test("opens the search page from the phone's top bar", async ({ page }, info) =>
 test('reads the collection again from the connection dialog', async ({ page }) => {
   test.skip(external, 'Needs the mock gateway')
   await english(page)
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'Albums' }).first()).toBeVisible()
+  await expect(page.getByRole('navigation').getByRole('link', { name: 'Music' }).first()).toBeVisible()
   await openConnection(page)
   const read = page.waitForRequest((request) => request.url().includes('/api/data/'))
   await page.getByRole('dialog').getByTestId('refresh-collection').click()
@@ -3346,7 +3330,7 @@ test('counts the tracks while the summary answers busy, and reads the summary ag
   await request.post('/__mock/summary-busy?times=1000')
   try {
     await english(page)
-    await expect(page.getByRole('navigation').getByRole('link', { name: 'Albums' }).first()).toBeVisible()
+    await expect(page.getByRole('navigation').getByRole('link', { name: 'Music' }).first()).toBeVisible()
     await openConnection(page)
     const tracksFact = page.getByRole('dialog').getByTestId('player-facts').locator('div').filter({ hasText: 'Tracks' })
     await expect(tracksFact).toContainText(/\d+/, { timeout: 30_000 })
@@ -3390,10 +3374,64 @@ test('reads no queue while stock has dropped its queue table, and shows none', a
   }
 })
 
+test('Media groups movies, series, photos and podcasts', async ({ page }) => {
+  await english(page)
+  const media = page.locator('aside').getByRole('link', { name: 'Media', exact: true })
+  await media.click()
+  await expect(page).toHaveURL(/#\/movies$/)
+  const tabs = page.getByRole('navigation', { name: 'Media', exact: true })
+  await expect(tabs.getByRole('link')).toHaveCount(4)
+  for (const name of ['movies', 'series', 'photos', 'podcasts']) {
+    const tab = tabs.locator(`[href="#/${name}"]`)
+    await tab.click()
+    await expect(tab).toHaveAttribute('aria-current', 'page')
+    await expect(media).toHaveAttribute('aria-current', 'page')
+  }
+  await page.goBack()
+  await expect(page).toHaveURL(/#\/photos$/)
+  await page.reload()
+  await expect(tabs.locator('[aria-current="page"]')).toHaveAttribute('href', '#/photos')
+})
+
+test('Music groups collection links and keeps their direct routes', async ({ page }) => {
+  await english(page)
+  const music = page.locator('aside').getByRole('link', { name: 'Music', exact: true })
+  await music.click()
+  const tabs = page.getByRole('navigation', { name: 'Music', exact: true })
+  await expect(tabs.getByRole('link')).toHaveCount(5)
+  const heading = await page.getByRole('heading', { name: 'Albums', level: 1 }).boundingBox()
+  const bar = await tabs.boundingBox()
+  expect(heading && bar && heading.y + heading.height <= bar.y).toBe(true)
+  for (const name of ['albums', 'artists', 'genres', 'tracks', 'playlists']) {
+    const tab = tabs.locator(`[href="#/${name}"]`)
+    await tab.click()
+    await expect(tab).toHaveAttribute('aria-current', 'page')
+    await expect(music).toHaveAttribute('aria-current', 'page')
+  }
+  await page.goBack()
+  await expect(page).toHaveURL(/#\/tracks$/)
+})
+
+test('Favorites only filters Tracks and survives reload', async ({ page }) => {
+  test.skip(external, 'Needs the mock collection')
+  await english(page)
+  await page.goto('/#/tracks')
+  const filter = page.getByRole('button', { name: 'Favorites only' })
+  const gone = page.getByRole('row').filter({ hasText: 'Gone Song' })
+  await expect(filter).toHaveAttribute('aria-pressed', 'false')
+  await filter.click()
+  await expect(gone).toBeVisible()
+  await page.reload()
+  await expect(filter).toHaveAttribute('aria-pressed', 'true')
+  await filter.click()
+  await expect(gone).toHaveCount(0)
+  await expect(page).toHaveURL(/#\/tracks$/)
+})
+
 test('keeps the reference layout on a phone without horizontal scrolling', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 })
   await english(page)
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'Albums' })).toBeVisible()
+  await expect(page.getByRole('navigation').getByRole('link', { name: 'Music' })).toBeVisible()
   const overflow = () =>
     page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(await overflow()).toBeLessThanOrEqual(0)

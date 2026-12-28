@@ -184,7 +184,7 @@ async function save(): Promise<void> {
 
 <template>
   <form class="grid max-w-720 gap-18" @submit.prevent="save">
-    <div class="grid gap-14 rounded-12 border border-line bg-raised p-18">
+    <div class="grid gap-14 ui-panel">
       <h3 class="m-0 text-callout font-semibold">Podcast rules</h3>
       <p class="m-0 -mt-8 text-caption text-muted">
         Audio files matching these genres or inside these folders appear under Podcasts (grouped by album) and are
@@ -195,7 +195,7 @@ async function save(): Promise<void> {
         <input
           v-model="podcastGenres"
           type="text"
-          class="rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+          class="ui-field"
           placeholder="podcast, podcasts, подкаст"
         />
       </label>
@@ -206,7 +206,7 @@ async function save(): Promise<void> {
           <input
             v-model="podcastFolders[idx]"
             type="text"
-            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-8 text-body text-ink"
+            class="min-w-0 flex-1 ui-field"
             placeholder="/Podcasts"
           />
           <button
@@ -228,7 +228,7 @@ async function save(): Promise<void> {
         </div>
         <button
           type="button"
-          class="inline-flex w-fit items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote text-ink hover:bg-hover"
+          class="ui-action w-fit"
           @click="addFolderRow('podcastFolders', 'Add podcast folder')"
         >
           <span>+ Add folder</span>
@@ -236,7 +236,7 @@ async function save(): Promise<void> {
       </div>
     </div>
 
-    <div class="grid gap-14 rounded-12 border border-line bg-raised p-18">
+    <div class="grid gap-14 ui-panel">
       <h3 class="m-0 text-callout font-semibold">Video libraries</h3>
 
       <div class="grid gap-8">
@@ -245,7 +245,7 @@ async function save(): Promise<void> {
           <input
             v-model="movieFolders[idx]"
             type="text"
-            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-8 text-body text-ink"
+            class="min-w-0 flex-1 ui-field"
             placeholder="/Movies"
           />
           <button
@@ -267,7 +267,7 @@ async function save(): Promise<void> {
         </div>
         <button
           type="button"
-          class="inline-flex w-fit items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote text-ink hover:bg-hover"
+          class="ui-action w-fit"
           @click="addFolderRow('movieFolders', 'Add movies folder')"
         >
           <span>+ Add folder</span>
@@ -280,7 +280,7 @@ async function save(): Promise<void> {
           <input
             v-model="seriesFolders[idx]"
             type="text"
-            class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-8 text-body text-ink"
+            class="min-w-0 flex-1 ui-field"
             placeholder="/Series"
           />
           <button
@@ -302,7 +302,7 @@ async function save(): Promise<void> {
         </div>
         <button
           type="button"
-          class="inline-flex w-fit items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote text-ink hover:bg-hover"
+          class="ui-action w-fit"
           @click="addFolderRow('seriesFolders', 'Add series folder')"
         >
           <span>+ Add folder</span>
@@ -310,7 +310,7 @@ async function save(): Promise<void> {
       </div>
     </div>
 
-    <div class="grid gap-14 rounded-12 border border-line bg-raised p-18">
+    <div class="grid gap-14 ui-panel">
       <h3 class="m-0 text-callout font-semibold">Import &amp; download destinations</h3>
       <div class="grid grid-cols-2 gap-12 phone:grid-cols-1">
         <label class="grid gap-6 text-footnote text-muted">
@@ -319,7 +319,7 @@ async function save(): Promise<void> {
             <input
               v-model="musicImportFolder"
               type="text"
-              class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+              class="min-w-0 flex-1 ui-field"
             />
             <button
               type="button"
@@ -337,7 +337,7 @@ async function save(): Promise<void> {
             <input
               v-model="podcastImportFolder"
               type="text"
-              class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+              class="min-w-0 flex-1 ui-field"
             />
             <button
               type="button"
@@ -355,7 +355,7 @@ async function save(): Promise<void> {
             <input
               v-model="movieImportFolder"
               type="text"
-              class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+              class="min-w-0 flex-1 ui-field"
             />
             <button
               type="button"
@@ -373,7 +373,7 @@ async function save(): Promise<void> {
             <input
               v-model="seriesImportFolder"
               type="text"
-              class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+              class="min-w-0 flex-1 ui-field"
             />
             <button
               type="button"
@@ -391,7 +391,7 @@ async function save(): Promise<void> {
             <input
               v-model="photoImportFolder"
               type="text"
-              class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+              class="min-w-0 flex-1 ui-field"
             />
             <button
               type="button"
@@ -406,7 +406,7 @@ async function save(): Promise<void> {
       </div>
     </div>
 
-    <div class="rounded-12 border border-line bg-raised p-18">
+    <div class="ui-panel">
       <label class="flex items-start gap-10 text-body text-ink">
         <input v-model="autoSaveOnlineMedia" type="checkbox" class="mt-4 accent-progress-fill" />
         <span>
@@ -419,7 +419,7 @@ async function save(): Promise<void> {
       </label>
     </div>
 
-    <div class="rounded-12 border border-line bg-raised p-18">
+    <div class="ui-panel">
       <label class="flex items-start gap-10 text-body text-ink">
         <input v-model="crossfadeOn" type="checkbox" class="mt-4 accent-progress-fill" />
         <span class="min-w-0 flex-1">
@@ -445,7 +445,7 @@ async function save(): Promise<void> {
       </div>
     </div>
 
-    <div class="rounded-12 border border-line bg-raised p-18">
+    <div class="ui-panel">
       <label class="flex items-start gap-10 text-body text-ink">
         <input
           v-model="localAiChecked"
@@ -513,7 +513,7 @@ async function save(): Promise<void> {
       </label>
     </div>
 
-    <div class="grid gap-14 rounded-12 border border-line bg-raised p-18">
+    <div class="grid gap-14 ui-panel">
       <h3 class="m-0 text-callout font-semibold">YouTube (Invidious)</h3>
       <p class="m-0 -mt-8 text-caption text-muted">
         Optional. Add one or more Invidious mirror URLs (including a local server like
@@ -526,7 +526,7 @@ async function save(): Promise<void> {
             <input
               v-model="invidiousMirrors[idx]"
               type="url"
-              class="min-w-0 flex-1 rounded-8 border border-line bg-surface px-12 py-8 text-body text-ink"
+              class="min-w-0 flex-1 ui-field"
               placeholder="http://192.168.1.158:3000"
             />
             <button
@@ -564,7 +564,7 @@ async function save(): Promise<void> {
         </div>
         <button
           type="button"
-          class="inline-flex w-fit items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote text-ink hover:bg-hover"
+          class="ui-action w-fit"
           @click="addMirrorRow"
         >
           <span>+ Add mirror</span>
@@ -574,7 +574,7 @@ async function save(): Promise<void> {
         Download quality &amp; format
         <select
           v-model="invidiousQuality"
-          class="rounded-8 border border-line bg-surface px-12 py-9 text-body text-ink"
+          class="ui-field"
         >
           <option value="m4a">Best compatible (M4A / AAC)</option>
           <option value="highest-wav">Highest bitrate (convert to WAV in browser)</option>

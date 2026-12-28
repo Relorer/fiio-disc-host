@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 /* Alternative palettes (data-light-palette, data-dark-palette); their selectors outrank the defaults. */
 @import './palettes.css';
+@import './elements.css';
 
 /*
  * Design system ported from the reference DISC Web stylesheet
@@ -27,8 +28,8 @@
 @custom-variant sheet (@media (max-width: 700px));
 @custom-variant narrow (@media (max-width: 600px));
 @custom-variant phone (@media (max-width: 540px));
-/* Short desktop windows: the sidebar drops its note so the device card stays above the player. */
-@custom-variant short (@media (max-height: 760px) and (min-width: 541px));
+/* Keep sidebar navigation and scan progress above the player on shorter desktops. */
+@custom-variant short (@media (max-height: 840px) and (min-width: 541px));
 /* The listening panel reserves space from 1200px (plan M3). */
 @custom-variant listening {
   @media (min-width: 1200px) {
@@ -74,7 +75,7 @@
    * headings, page titles. */
   --tracking-caps: 0.08em;
   --tracking-heading: -0.012em;
-  --tracking-title: -0.025em;
+  --tracking-title: -0.04em;
 
   --radius-3: 3px;
   --radius-4: 4px;
@@ -103,11 +104,9 @@
   @keyframes content-in {
     from {
       opacity: 0;
-      transform: translateY(6px);
     }
     to {
       opacity: 1;
-      transform: none;
     }
   }
   @keyframes now-halo {
@@ -317,7 +316,7 @@
   /* Text without a role of its own (the navigation, buttons) is body text. */
   font-size: var(--text-body);
   /* Heading sizes per screen width (below) and their step with the text size. */
-  --title1: 32px;
+  --title1: clamp(32px, 3vw, 44px);
   --large: 44px;
   --display: 44px;
   --heading-step: 0px;
@@ -426,7 +425,7 @@
 
 @media (min-width: 1500px) {
   :root {
-    --sidebar: 250px;
+    --sidebar: 224px;
   }
 }
 
@@ -563,7 +562,7 @@
   html {
     scrollbar-gutter: stable;
     /* Scrolling to an element (focus, anchors) keeps it clear of the fixed player bar and navigation. */
-    scroll-padding-bottom: var(--player);
+    scroll-padding-block: var(--ui-topbar) var(--player);
     /* Grayscale antialiasing everywhere, as Apple Music and Spotify set it: without it only some
      * labels were thinner on macOS. */
     @apply bg-paper font-sans text-ink antialiased;
@@ -648,16 +647,13 @@
     border-radius: 50%;
     background: var(--progress-fill);
     margin-top: -4px;
-    transition:
-      transform 0.15s ease-out,
-      box-shadow 0.15s ease-out;
+    transition: transform 0.15s ease-out;
   }
   /* The thumb grows under the pointer and while dragged. */
   &:hover:not(:disabled)::-webkit-slider-thumb,
   &:active:not(:disabled)::-webkit-slider-thumb,
   &:focus-visible::-webkit-slider-thumb {
     transform: scale(1.4);
-    box-shadow: 0 0 0 4px color-mix(in oklab, var(--progress-fill) 18%, transparent);
   }
   &::-moz-range-track {
     height: 3px;

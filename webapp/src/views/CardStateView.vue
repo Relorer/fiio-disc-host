@@ -13,7 +13,7 @@
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import CardTabs from '../components/card/CardTabs.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
+import UiPageHeading from '../ui/UiPageHeading.vue'
 import { relativeFolder } from '../domain/files'
 import { libraryState, unknownTagFolders, type UnknownTagFolder } from '../domain/libraryState'
 import { duplicates } from '../domain/space'
@@ -327,11 +327,11 @@ const sourcesMeta = computed(() =>
 <template>
   <CollectionGate :count="tracks.length">
     <template #heading>
-      <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="sourcesMeta">
-        <div class="flex flex-wrap items-center gap-12 self-end">
-          <CardTabs current="state" :trash="connection.trash" :management="!connection.mediaServer" />
-        </div>
-      </ViewHeading>
+      <UiPageHeading :title="t('card_section')" :meta="sourcesMeta">
+        <template #tabs
+          ><CardTabs current="state" :trash="connection.trash" :management="!connection.mediaServer"
+        /></template>
+      </UiPageHeading>
     </template>
 
     <div data-testid="card-state">

@@ -56,7 +56,13 @@ export interface PodcastSubscription {
   title: string
   author: string
   imageUrl: string
+  description?: string
   addedAt: number
+  lastCheckedAt?: number
+  lastOpenedAt?: number
+  latestPublishedAt?: number
+  latestEpisodeId?: string
+  hasNewEpisodes?: boolean
 }
 
 export interface ListeningStatsPayload {
@@ -128,6 +134,7 @@ const initialOverrides: Record<string, TrackMetaOverride> = {}
 const state = reactive({
   loaded: false,
   saving: false,
+  playlistSyncFailed: false,
   settings: { ...DEFAULT_HOST_SETTINGS },
   likes: [] as string[],
   playlists: [] as HostPlaylist[],
@@ -243,6 +250,7 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
         name: p.name,
         paths: Array.isArray(p.paths) ? p.paths.filter((x): x is string => typeof x === 'string') : [],
         updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
+        ...(p.generated && typeof p.mixId === 'string' ? { generated: true, mixId: p.mixId } : {}),
       }))
   }
   if (raw.trackOverrides && typeof raw.trackOverrides === 'object') {
@@ -264,6 +272,12 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
       .map((s) => ({
         feedUrl: s.feedUrl.trim(),
         title: typeof s.title === 'string' ? s.title : s.feedUrl,
+        description: typeof s.description === 'string' ? podcastDescription(s.description) : undefined,
+        lastCheckedAt: timestamp(s.lastCheckedAt),
+        lastOpenedAt: timestamp(s.lastOpenedAt),
+        latestPublishedAt: timestamp(s.latestPublishedAt),
+        latestEpisodeId: typeof s.latestEpisodeId === 'string' ? s.latestEpisodeId : undefined,
+        hasNewEpisodes: s.hasNewEpisodes === true,
         author: typeof s.author === 'string' ? s.author : '',
         imageUrl: typeof s.imageUrl === 'string' ? s.imageUrl : '',
         addedAt: typeof s.addedAt === 'number' ? s.addedAt : Date.now(),
@@ -491,10 +505,30 @@ export async function setTrackMetaOverride(
   await saveHostState()
 }
 
+// The Host stores all subscriptions in a shared 4 MiB state file.
+function podcastDescription(text?: string) {
+  return text?.trim().slice(0, 4096) || undefined
+}
+
+function timestamp(value?: number) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+type PodcastUpdate = Partial<Pick<PodcastSubscription,
+  'description' | 'lastCheckedAt' | 'lastOpenedAt' | 'latestPublishedAt' | 'latestEpisodeId' | 'hasNewEpisodes'>>
+
+export async function updatePodcastState(feedUrl: string, patch: PodcastUpdate) {
+  const sub = state.podcastSubscriptions.find((s) => s.feedUrl === feedUrl)
+  if (!sub) return
+  Object.assign(sub, patch)
+  sub.description = podcastDescription(sub.description)
+  await saveHostState()
+}
+
 export async function subscribePodcast(sub: Omit<PodcastSubscription, 'addedAt'>): Promise<void> {
   if (!sub.feedUrl) return
   if (state.podcastSubscriptions.some((s) => s.feedUrl === sub.feedUrl)) return
-  state.podcastSubscriptions.unshift({ ...sub, addedAt: Date.now() })
+  state.podcastSubscriptions.unshift({ ...sub, description: podcastDescription(sub.description), addedAt: Date.now() })
   await saveHostState()
 }
 
@@ -619,7 +653,7 @@ export async function toggleLike(path: string | null | undefined): Promise<boole
 
 /* -------------------------------------------------- Playlists & M3U8 */
 
-function safePlaylistFilename(name: string): string {
+export function safePlaylistFilename(name: string): string {
   const cleaned = name.replace(/[\\/:*?"<>|]+/g, '_').trim()
   return `${cleaned || 'playlist'}.m3u8`
 }
@@ -684,17 +718,17 @@ async function exportPlaylistM3u8(playlist: HostPlaylist): Promise<void> {
   }
 }
 
-export async function createHostPlaylist(name: string): Promise<HostPlaylist | null> {
+export async function createHostPlaylist(name: string, paths: readonly string[] = []): Promise<HostPlaylist | null> {
   const trimmed = name.trim()
   if (!trimmed) return null
   const playlist: HostPlaylist = {
     id: `pl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     name: trimmed,
-    paths: [],
+    paths: paths.filter(Boolean),
     updatedAt: Date.now(),
   }
   state.playlists.push(playlist)
-  await saveHostState()
+  state.playlistSyncFailed = !(await saveHostState())
   void exportPlaylistM3u8(playlist)
   return playlist
 }
@@ -706,7 +740,7 @@ export async function renameHostPlaylist(id: string, name: string): Promise<void
   const oldName = pl.name
   pl.name = trimmed
   pl.updatedAt = Date.now()
-  await saveHostState()
+  state.playlistSyncFailed = !(await saveHostState())
   if (safePlaylistFilename(oldName) !== safePlaylistFilename(trimmed)) {
     void deletePlaylistM3u8(oldName)
   }
@@ -717,7 +751,7 @@ export async function deleteHostPlaylist(id: string): Promise<void> {
   const idx = state.playlists.findIndex((p) => p.id === id)
   if (idx < 0) return
   const [removed] = state.playlists.splice(idx, 1)
-  await saveHostState()
+  state.playlistSyncFailed = !(await saveHostState())
   if (removed) void deletePlaylistM3u8(removed.name)
 }
 
@@ -786,15 +820,22 @@ export async function syncGeneratedHostPlaylists(
     }
   }
 
-  if (changed) await saveHostState()
+  if (changed) state.playlistSyncFailed = !(await saveHostState())
 }
 
-export async function addTrackToHostPlaylist(id: string, path: string): Promise<void> {
+export function addTrackToHostPlaylist(id: string, path: string): Promise<void> {
+  return addTracksToHostPlaylist(id, [path])
+}
+
+export async function addTracksToHostPlaylist(id: string, paths: readonly string[]): Promise<void> {
   const pl = state.playlists.find((p) => p.id === id)
-  if (!pl || !path || pl.paths.includes(path)) return
-  pl.paths.push(path)
+  if (!pl) return
+  const present = new Set(pl.paths)
+  const additions = [...new Set(paths)].filter((path) => path && !present.has(path))
+  if (!additions.length) return
+  pl.paths.push(...additions)
   pl.updatedAt = Date.now()
-  await saveHostState()
+  state.playlistSyncFailed = !(await saveHostState())
   void exportPlaylistM3u8(pl)
 }
 
@@ -805,7 +846,7 @@ export async function removeTrackFromHostPlaylist(id: string, path: string): Pro
   if (idx < 0) return
   pl.paths.splice(idx, 1)
   pl.updatedAt = Date.now()
-  await saveHostState()
+  state.playlistSyncFailed = !(await saveHostState())
   void exportPlaylistM3u8(pl)
 }
 
@@ -816,7 +857,7 @@ export async function moveTrackInHostPlaylist(id: string, from: number, to: numb
   if (!moved) return
   pl.paths.splice(to, 0, moved)
   pl.updatedAt = Date.now()
-  await saveHostState()
+  state.playlistSyncFailed = !(await saveHostState())
   void exportPlaylistM3u8(pl)
 }
 

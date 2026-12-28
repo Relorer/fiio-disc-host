@@ -239,7 +239,7 @@ async function chooseRole(event: Event, role: ImageRole): Promise<void> {
         <article
           v-for="source in group.sources"
           :key="source.name"
-          class="rounded-12 border border-line px-16 py-14"
+          class="ui-panel"
           :data-testid="`source-${source.name}`"
         >
           <h4 class="m-0 flex flex-wrap items-baseline gap-x-8 text-callout font-semibold">
@@ -333,7 +333,7 @@ async function chooseRole(event: Event, role: ImageRole): Promise<void> {
                   spellcheck="false"
                   :disabled="frozen(source.name)"
                   :aria-invalid="malformed[source.name] === true"
-                  class="w-full min-w-0 rounded-10 border border-line bg-raised p-12 text-body text-ink outline-offset-3 focus:border-secondary disabled:opacity-60 aria-invalid:border-accent"
+                  class="w-full min-w-0 ui-field outline-offset-3 focus:border-secondary disabled:opacity-60 aria-invalid:border-accent"
                 />
               </label>
               <p class="m-0 text-caption leading-[1.5] text-muted">

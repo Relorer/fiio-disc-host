@@ -17,7 +17,8 @@ enum round_action {
     CONFIRM,
     RETRY,
     RESTART,
-    USB_MODE
+    USB_MODE,
+    WIFI_IDLE
 };
 static int panel_kind, selection, client_page;
 static lv_obj_t *rate_value, *rate_unit, *volume_text, *progress_arc, *history_bars[31];
@@ -147,17 +148,18 @@ static void round_home(void)
     lv_obj_set_width(pin_label, 120);
     lv_label_set_long_mode(pin_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(pin_label, LV_TEXT_ALIGN_CENTER, 0);
-    speed_label = heading(280, "", ROUND_FONT(12), COL_ACCENT);
-    lv_obj_add_flag(speed_label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_ext_click_area(speed_label, 7);
-    lv_obj_add_event_cb(speed_label, round_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)STATS);
+}
+
+static bool round_is_wifi_suspended(void)
+{
+    return panel_kind == USB_MODE || panel_kind == WIFI_IDLE;
 }
 
 static void round_close(void)
 {
     if (!round_panel)
         return;
-    if (panel_kind == USB_MODE) {
+    if (round_is_wifi_suspended()) {
         lv_obj_clear_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
@@ -235,11 +237,11 @@ static void round_open(int kind)
 {
     round_close();
     round_panel = pill(180, 180, 360, 360, kind == ZOOM ? COL_CARD : COL_BG, -1);
-    if (kind == USB_MODE)
+    panel_kind = kind;
+    if (round_is_wifi_suspended())
         lv_obj_set_style_bg_opa(round_panel, LV_OPA_TRANSP, 0);
     lv_obj_set_style_radius(round_panel, 0, 0);
     lv_obj_add_flag(round_panel, LV_OBJ_FLAG_CLICKABLE);
-    panel_kind = kind;
     if (kind == MENU) {
         const char *icons[] = {LV_SYMBOL_HOME, LV_SYMBOL_SETTINGS, LV_SYMBOL_POWER,
                                LV_SYMBOL_WIFI, LV_SYMBOL_LIST,     LV_SYMBOL_REFRESH};
@@ -309,7 +311,7 @@ static void round_open(int kind)
             for (int j = -1; j <= 1; j += 2)
                 caption(pill(180 + j * 79, 294, 44, 44, COL_CARD_HI, j < 0 ? PREVIOUS : NEXT), 0, 0,
                         j < 0 ? LV_SYMBOL_LEFT : LV_SYMBOL_RIGHT, ROUND_FONT(14), COL_ACCENT);
-    } else if (kind == USB_MODE) {
+    } else if (round_is_wifi_suspended()) {
         lv_obj_clear_flag(round_panel, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
@@ -317,12 +319,16 @@ static void round_open(int kind)
         lv_obj_set_style_text_color(wifi_icon, lv_color_hex(COL_MUTED), 0);
         lv_obj_t *card = pill(180, 169, 190, 190, COL_BG, -1);
         lv_obj_set_style_radius(card, 23, 0);
-        caption(pill(180, 134, 76, 76, COL_CARD_HI, -1), 0, 0, LV_SYMBOL_USB, ROUND_FONT(40),
-                COL_ACCENT);
-        heading(198, localization_language() == LANG_RU ? "USB подключён" : "USB connected",
-                font_title, COL_TEXT);
-        heading(228, localization_language() == LANG_RU ? "Wi-Fi выключен" : "Wi-Fi off",
-                font_small, COL_MUTED);
+        bool usb = kind == USB_MODE;
+        caption(pill(180, 134, 76, 76, COL_CARD_HI, -1), 0, 0,
+                usb ? LV_SYMBOL_USB : LV_SYMBOL_WIFI, ROUND_FONT(40), COL_ACCENT);
+        if (usb) {
+            heading(198, localization_language() == LANG_RU ? "USB подключён" : "USB connected",
+                    font_title, COL_TEXT);
+            heading(228, T(WIFI_DISABLED), font_small, COL_MUTED);
+        } else {
+            heading(198, T(WIFI_DISABLED), font_title, COL_TEXT);
+        }
         lv_obj_t *conn = pill(180, 316, 136, 40, COL_ACCENT, RETRY);
         caption(conn, 0, 0, localization_language() == LANG_RU ? "Включить" : "Turn on",
                 font_title, COL_INK);
@@ -420,15 +426,23 @@ void ui_key(int delta)
     }
 }
 
-static bool round_is_usb(void) { return panel_kind == USB_MODE; }
-static void round_close_usb(void)
+#ifdef DISC_USB
+static void round_show_wifi_suspended(bool idle)
 {
-    if (panel_kind == USB_MODE)
+    int kind = idle ? WIFI_IDLE : USB_MODE;
+    if (panel_kind != kind)
+        round_open(kind);
+}
+
+static void round_close_wifi_suspended(void)
+{
+    if (round_is_wifi_suspended())
         round_close();
 }
+#endif
 static void round_sync(void)
 {
-    if (panel_kind == USB_MODE) {
+    if (round_is_wifi_suspended()) {
         lv_obj_add_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);

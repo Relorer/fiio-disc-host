@@ -55,7 +55,7 @@ const cards = computed(() =>
         <RouterLink
           :to="card.to"
           :aria-label="t('open_item', { name: card.title })"
-          class="group block aspect-[3/4] overflow-hidden rounded-14 shadow-[0_12px_32px_#1a22141f]"
+          class="group block aspect-[3/4] overflow-hidden rounded-14"
         >
           <ListArt :title="card.title" :background="card.background" :artists="card.artists" />
         </RouterLink>
@@ -63,7 +63,7 @@ const cards = computed(() =>
           type="button"
           :aria-label="t('play_item', { name: card.title })"
           :title="t('play_item', { name: card.title })"
-          class="absolute right-12 bottom-12 grid size-40 translate-y-4 place-items-center rounded-full border border-[#ffffff40] bg-[#ffffff2e] p-0 text-white opacity-0 shadow-[0_6px_18px_#0003] backdrop-blur-[12px] transition-[opacity,translate,scale,background-color] duration-200 group-focus-within/card:translate-y-0 group-focus-within/card:opacity-100 group-hover/card:translate-y-0 group-hover/card:opacity-100 hover:scale-[1.06] hover:bg-[#ffffff45] motion-reduce:translate-y-0 motion-reduce:transition-none [@media(hover:none)]:hidden"
+          class="absolute right-12 bottom-12 grid size-40 translate-y-4 place-items-center rounded-full border border-[#ffffff40] bg-[#ffffff2e] p-0 text-white opacity-0 backdrop-blur-[12px] transition-[opacity,translate,scale,background-color] duration-200 group-focus-within/card:translate-y-0 group-focus-within/card:opacity-100 group-hover/card:translate-y-0 group-hover/card:opacity-100 hover:scale-[1.06] hover:bg-[#ffffff45] motion-reduce:translate-y-0 motion-reduce:transition-none [@media(hover:none)]:hidden"
           @click="listenToKind(card.kind)"
         >
           <UiIcon name="play" filled class="size-16 translate-x-1" />

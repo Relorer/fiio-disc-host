@@ -2,7 +2,7 @@
  * Invidious REST API client with multi-mirror failover and client-side audio
  * format conversion (WebM/Opus -> 16-bit PCM WAV via Web Audio API).
  *
- * Uses `local=true` stream endpoints so the browser can preview and download
+ * Uses `local=true` stream endpoints so the browser can download
  * audio without CORS blocks from `googlevideo.com`.
  */
 import { normalizeMirrorUrl } from '../stores/hostState'

@@ -48,7 +48,7 @@ const PLACES = {
       :cover="record.cover"
       :style="sleeveColours(record.title)"
       data-testid="genre-record"
-      class="absolute shadow-[0_0_0_2px_var(--ground)] transition-transform duration-500 ease-[cubic-bezier(.22,.61,.36,1)] motion-reduce:transition-none"
+      class="absolute outline-2 outline-(--ground) transition-transform duration-500 ease-[cubic-bezier(.22,.61,.36,1)] motion-reduce:transition-none"
       :class="PLACES[layout][record.index]"
     />
   </span>

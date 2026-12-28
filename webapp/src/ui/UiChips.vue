@@ -5,13 +5,13 @@ defineProps<{ label: string; options: readonly { value: T; text: string }[] }>()
 </script>
 
 <template>
-  <div role="group" :aria-label="label" class="flex flex-wrap gap-6">
+  <div role="group" :aria-label="label" class="ui-tabs">
     <button
       v-for="option in options"
       :key="option.value"
       type="button"
       :aria-pressed="model === option.value"
-      class="rounded-20 border border-line px-15 py-8 text-footnote text-muted hover:text-ink aria-pressed:border-chip-on aria-pressed:bg-chip-on aria-pressed:text-chip-on-ink"
+      class="ui-chip"
       @click="model = option.value"
     >
       {{ option.text }}

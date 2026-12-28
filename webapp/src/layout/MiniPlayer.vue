@@ -50,7 +50,7 @@ const quality = computed<AudioQuality>(() => ({
       data-testid="mini-player"
     >
       <div
-        class="mx-auto mb-16 aspect-square w-[min(100%,46dvh)] overflow-hidden rounded-14 shadow-[0_12px_28px_#07100820]"
+        class="mx-auto mb-16 aspect-square w-[min(100%,46dvh)] overflow-hidden rounded-14"
       >
         <Artwork :title="track?.title ?? null" :cover="cover" />
       </div>

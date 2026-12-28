@@ -10,7 +10,7 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import PageTabs from '../components/common/PageTabs.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
+import UiPageHeading from '../ui/UiPageHeading.vue'
 import { t } from '../i18n'
 import { connection } from '../stores/connection'
 import AppearanceSettings from './AppearanceSettings.vue'
@@ -33,9 +33,9 @@ const tabs = computed(() =>
 </script>
 
 <template>
-  <ViewHeading :eyebrow="t('your_player')" :title="t('settings')">
-    <div class="self-end"><PageTabs :label="t('settings_parts')" :tabs="tabs" /></div>
-  </ViewHeading>
+  <UiPageHeading :title="t('settings')">
+    <template #tabs><PageTabs :label="t('settings_parts')" :tabs="tabs" /></template>
+  </UiPageHeading>
   <section :aria-label="t(part.title)">
     <p class="mt-0 mb-20 max-w-720 text-footnote leading-[1.55] text-muted">{{ t(part.note) }}</p>
     <AppearanceSettings v-if="part.id === 'appearance'" />

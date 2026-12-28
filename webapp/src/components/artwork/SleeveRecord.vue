@@ -14,8 +14,8 @@ defineProps<{ letters?: string | null; cover?: Blob | null }>()
 
 <template>
   <span class="@container grid aspect-square place-items-center rounded-full bg-(--vinyl)">
-    <span class="absolute inset-[9%] rounded-full shadow-[0_0_0_1px_var(--groove)]" />
-    <span class="absolute inset-[20%] rounded-full shadow-[0_0_0_1px_var(--groove)]" />
+    <span class="absolute inset-[9%] rounded-full outline-1 outline-(--groove)" />
+    <span class="absolute inset-[20%] rounded-full outline-1 outline-(--groove)" />
     <span
       class="relative grid size-[40%] place-items-center overflow-hidden rounded-full bg-(--label) text-[13cqw] leading-none font-bold tracking-[-0.02em] text-(--label-ink)"
     >

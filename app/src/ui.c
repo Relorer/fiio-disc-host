@@ -85,7 +85,6 @@ static lv_obj_t *wifi_icon;
 static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
 static lv_obj_t *pin_label;
-static lv_obj_t *speed_label;
 static lv_obj_t *mode_pill_label, *qr_plate, *pin_chip, *shortcuts[4], *sectors[4];
 static bool pin_hidden;
 static void round_home(void);
@@ -438,21 +437,23 @@ static void update_cred_label(void)
     lv_obj_clear_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
 }
 
-static bool round_is_usb(void);
-static void round_close_usb(void);
+static bool round_is_wifi_suspended(void);
+#ifdef DISC_USB
+static void round_show_wifi_suspended(bool idle);
+static void round_close_wifi_suspended(void);
+#endif
 static void read_connection(void);
 static void round_sync(void);
 static void update_connection(void)
 {
     read_connection();
     round_sync();
-    if (!shown_has_ip || round_is_usb()) {
+    if (!shown_has_ip || round_is_wifi_suspended()) {
         lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
-    } else if (lv_obj_has_flag(speed_label, LV_OBJ_FLAG_HIDDEN)) {
+    } else {
         lv_obj_clear_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
     }
-    bool visible = !lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN) && !round_is_usb();
+    bool visible = !lv_obj_has_flag(qr_image, LV_OBJ_FLAG_HIDDEN) && !round_is_wifi_suspended();
     if (visible) {
         lv_obj_clear_flag(qr_plate, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
@@ -489,11 +490,10 @@ static void read_connection(void)
         lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(usb_wifi_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(usb_icon, LV_OBJ_FLAG_HIDDEN);
-        if (!round_is_usb())
-            ui_open_usb();
+        round_show_wifi_suspended(wifi_suspended_by_idle);
         return;
     }
-    round_close_usb();
+    round_close_wifi_suspended();
 #endif
     if (has_ip && !shown_has_ip && servers.mode == SERVER_MODE_DLNA && !servers.dlna_running) {
         servers_set_mode(SERVER_MODE_DLNA);
@@ -671,8 +671,6 @@ void ui_network_idle(bool due)
         wifi_suspended_by_idle = true;
         current_ip[0] = 0;
         update_connection();
-        if (!round_is_usb())
-            lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
     } else if (!due && wifi_suspended_by_idle) {
         if (!set_wlan0_up(true)) return;
         wifi_suspended_by_idle = false;
@@ -713,7 +711,7 @@ static void update_usb_wifi_auto_off(uint32_t now)
     }
     if (wifi_manual_override || wifi_suspended_by_usb) {
         if (wifi_resume_btn) {
-            if (wifi_suspended_by_usb && !round_is_usb())
+            if (wifi_suspended_by_usb && !round_is_wifi_suspended())
                 lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
             else
                 lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
@@ -737,7 +735,7 @@ static void update_usb_wifi_auto_off(uint32_t now)
         wifi_suspended_by_usb = true;
         current_ip[0] = 0;
         update_connection();
-        if (wifi_resume_btn && !round_is_usb())
+        if (wifi_resume_btn && !round_is_wifi_suspended())
             lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -801,28 +799,6 @@ static void update_speed(void)
     }
 
     round_speed(ema_down, ema_up);
-    bool show = shown_has_ip && ema_down + ema_up >= 1.0;
-    if (!show) {
-        lv_obj_add_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
-        if (shown_has_ip && !round_is_usb()) lv_obj_clear_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-    char text[96];
-    char rate_down[24] = {0};
-    char rate_up[24] = {0};
-    text[0] = '\0';
-    size_t used = 0;
-    if (ema_down >= 1.0) {
-        format_rate(ema_down, rate_down, sizeof(rate_down));
-        used += (size_t)snprintf(text + used, sizeof(text) - used, LV_SYMBOL_DOWNLOAD " %s", rate_down);
-    }
-    if (ema_up >= 1.0) {
-        format_rate(ema_up, rate_up, sizeof(rate_up));
-        used += (size_t)snprintf(text + used, sizeof(text) - used, "   " LV_SYMBOL_UPLOAD " %s", rate_up);
-    }
-    lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(speed_label, text);
-    lv_obj_clear_flag(speed_label, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2583,7 +2559,7 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 void ui_preview_usb(bool connected)
 {
     wifi_suspended_by_usb = connected;
-    if (connected && !round_is_usb()) lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+    if (connected && !round_is_wifi_suspended()) lv_obj_clear_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
     update_connection();
 }

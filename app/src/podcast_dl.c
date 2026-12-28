@@ -17,7 +17,7 @@
 #endif
 
 #define MAX_PODCAST_JOBS 16
-#define MAX_PROXY_BYTES (2 * 1024 * 1024)
+#define MAX_PROXY_BYTES (4 * 1024 * 1024 + 1) /* includes trailing NUL */
 
 typedef enum {
     PDL_QUEUED = 0,
@@ -495,19 +495,24 @@ void podcast_dl_list_json(char *out, size_t out_size)
     snprintf(out + pos, out_size - pos, "]}");
 }
 
-int podcast_dl_proxy(const char *url, char **out_body, size_t *out_len)
+int podcast_dl_proxy(const char *root, const char *url, char **out_body, size_t *out_len)
 {
     *out_body = NULL;
     *out_len = 0;
     if (!is_web_url(url))
         return 400;
 #ifndef UPDATES_HAVE_CURL
+    (void)root;
     return 501;
 #else
     CURL *curl = curl_easy_init();
     if (!curl)
         return 500;
     mem_sink_t sink = { 0 };
+    char ca_buf[PATH_MAX];
+    const char *ca = find_ca_bundle(root, ca_buf, sizeof(ca_buf));
+    if (ca)
+        curl_easy_setopt(curl, CURLOPT_CAINFO, ca);
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 6L);
@@ -523,6 +528,10 @@ int podcast_dl_proxy(const char *url, char **out_body, size_t *out_len)
     curl_easy_cleanup(curl);
     if (res != CURLE_OK || sink.overflow || !sink.buf) {
         free(sink.buf);
+        if (sink.overflow)
+            return 413;
+        if (res == CURLE_OPERATION_TIMEDOUT)
+            return 504;
         return 502;
     }
     *out_body = sink.buf;

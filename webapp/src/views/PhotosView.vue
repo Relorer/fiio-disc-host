@@ -103,7 +103,7 @@ function guessTakenAt(name: string, album: string, mtime: number): number {
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { encodeCardPath, type Manifest } from '../cardmode/scan'
-import ViewHeading from '../components/common/ViewHeading.vue'
+import CollectionHeading from './CollectionHeading.vue'
 import { locale, t } from '../i18n'
 import { deleteCardFile, hostState, normalizeFolder } from '../stores/hostState'
 import { getManifest, manifestSnapshot } from '../stores/manifestStore'
@@ -774,7 +774,6 @@ watch(sentinel, (el) => {
   sentinelObserver.observe(el)
 })
 onMounted(() => {
-  document.documentElement.classList.add('photos-hide-scrollbar')
   void load(false)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('scroll', onWindowScroll, { passive: true })
@@ -784,7 +783,6 @@ onBeforeUnmount(() => {
   nearby.clear()
   mountedCells.clear()
   clearTimeout(hydrationTimer)
-  document.documentElement.classList.remove('photos-hide-scrollbar')
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('scroll', onWindowScroll)
   if (scrollHideTimer) clearTimeout(scrollHideTimer)
@@ -794,35 +792,30 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <ViewHeading
-    eyebrow="GOOGLE PHOTOS"
+  <CollectionHeading
     :title="selectedAlbum ?? t('photos')"
     :meta="`${items.length} items`"
   >
-    <div class="flex flex-wrap items-center gap-10 self-end">
-      <nav class="flex flex-wrap gap-4 rounded-24 bg-soft p-4">
-        <button
-          v-for="id in (['timeline', 'albums', 'favorites', 'trash'] as Tab[])"
-          :key="id"
-          type="button"
-          class="rounded-20 px-12 py-6 text-footnote font-medium capitalize transition-colors"
-          :class="
-            tab === id && !selectedAlbum
-              ? 'bg-selected text-ink'
-              : 'text-muted hover:bg-hover hover:text-ink'
-          "
-          @click="selectTab(id)"
-        >
-          {{ id === 'timeline' ? 'Photos' : id === 'albums' ? 'Albums' : id === 'favorites' ? 'Favorites' : 'Archive / Bin' }}
-        </button>
-      </nav>
+    <div class="ui-toolbar">
       <MediaImportButton
         :target-folder="importFolder"
         accept="image/*,video/*,.json"
         label="Import photos"
       />
+      <nav class="ui-tabs">
+        <button
+          v-for="id in (['timeline', 'albums', 'favorites', 'trash'] as Tab[])"
+          :key="id"
+          type="button"
+          class="ui-chip capitalize"
+          :aria-pressed="tab === id && !selectedAlbum"
+          @click="selectTab(id)"
+        >
+          {{ id === 'timeline' ? 'Photos' : id === 'albums' ? 'Albums' : id === 'favorites' ? 'Favorites' : 'Archive / Bin' }}
+        </button>
+      </nav>
     </div>
-  </ViewHeading>
+  </CollectionHeading>
 
   <button
     v-if="selectedAlbum"
@@ -837,7 +830,7 @@ onBeforeUnmount(() => {
   <p v-if="loading" class="text-body text-muted">Loading photos…</p>
   <div
     v-else-if="!items.length"
-    class="max-w-680 rounded-14 border border-line bg-raised p-24 text-body text-muted"
+    class="ui-empty"
   >
     No photos found in <code>{{ folders.join(', ') }}</code>. Copy your <strong>Google Photos</strong> Takeout folder
     to the card or use <strong>Import photos</strong>. Folder paths can be changed in <strong>Settings → Media</strong>.
@@ -846,7 +839,7 @@ onBeforeUnmount(() => {
   <!-- Albums grid -->
   <div
     v-else-if="tab === 'albums' && !selectedAlbum"
-    class="grid grid-cols-5 gap-16 wide:grid-cols-6 compact:grid-cols-3 phone:grid-cols-2"
+    class="library-tiles"
   >
     <button
       v-for="album in albums"
@@ -886,7 +879,7 @@ onBeforeUnmount(() => {
       {{ t('photo_previous') }}
     </button>
     <section v-for="group in groupedTimeline" :id="`photo-month-${group.key}`" :key="group.key">
-      <h2 class="sticky top-0 z-10 m-0 mb-10 bg-paper/90 py-6 text-callout font-semibold capitalize text-ink backdrop-blur-sm">
+      <h2 class="sticky top-(--ui-topbar) z-9 m-0 mb-10 bg-paper/90 py-6 text-callout font-semibold capitalize text-ink backdrop-blur-sm">
         {{ group.label }}
       </h2>
       <div class="flex flex-wrap gap-4 after:grow-[999999999] after:content-['']">
@@ -954,7 +947,7 @@ onBeforeUnmount(() => {
         >
           <span
             v-if="tick.showYear"
-            class="block translate-x-8 rounded-[10px] border border-neutral-200/90 bg-white/85 px-8 text-[12px] leading-[16px] font-medium whitespace-nowrap tracking-[0.008em] text-neutral-800 shadow-xs dark:border-white/10 dark:bg-[#131314]/70 dark:text-[#e3e3e3]"
+            class="block translate-x-8 rounded-[10px] border border-neutral-200/90 bg-white/85 px-8 text-[12px] leading-[16px] font-medium whitespace-nowrap tracking-[0.008em] text-neutral-800 dark:border-white/10 dark:bg-[#131314]/70 dark:text-[#e3e3e3]"
           >
             {{ tick.year }}
           </span>
@@ -979,7 +972,7 @@ onBeforeUnmount(() => {
             :style="{ top: `${hoverRatio * 100}%` }"
           >
             <div
-              class="box-border h-26 min-w-72 rounded-tl-[4px] border-b-2 border-[#1a73e8] bg-white/95 px-8 py-2 text-center text-[14px] leading-[20px] font-medium whitespace-nowrap text-neutral-900 ring-1 ring-neutral-200/90 shadow-[0_1px_2px_rgba(0,0,0,0.12),0_2px_6px_2px_rgba(0,0,0,0.08)] dark:border-[#a8c7fa] dark:bg-[#131314]/90 dark:text-[#e3e3e3] dark:ring-white/10 dark:shadow-[0_1px_2px_rgba(0,0,0,0.3),0_2px_6px_2px_rgba(0,0,0,0.15)]"
+              class="box-border h-26 min-w-72 rounded-tl-[4px] border-b-2 border-[#1a73e8] bg-white/95 px-8 py-2 text-center text-[14px] leading-[20px] font-medium whitespace-nowrap text-neutral-900 ring-1 ring-neutral-200/90 dark:border-[#a8c7fa] dark:bg-[#131314]/90 dark:text-[#e3e3e3] dark:ring-white/10"
             >
               {{ hoverLabel }}
             </div>
@@ -1192,14 +1185,3 @@ onBeforeUnmount(() => {
     </div>
   </Teleport>
 </template>
-
-<style>
-html.photos-hide-scrollbar,
-html.photos-hide-scrollbar body {
-  scrollbar-width: none;
-}
-html.photos-hide-scrollbar::-webkit-scrollbar,
-html.photos-hide-scrollbar body::-webkit-scrollbar {
-  display: none;
-}
-</style>

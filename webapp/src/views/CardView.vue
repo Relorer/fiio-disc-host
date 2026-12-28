@@ -10,7 +10,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import Artwork from '../components/artwork/Artwork.vue'
 import SectionHeading from '../components/common/SectionHeading.vue'
 import CardTabs from '../components/card/CardTabs.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
+import UiPageHeading from '../ui/UiPageHeading.vue'
 import type { Album } from '../domain/album'
 import { cardSpace, formatBytes } from '../domain/device'
 import { relativeFolder } from '../domain/files'
@@ -104,11 +104,16 @@ const displayMusicBytes = computed(() =>
 const categoryRows = computed(() => {
   const b = mediaBreakdown.value
   const total = usage.value?.total ?? Math.max(1, breakdownTotal.value)
-  const usedMedia =
-    displayMusicBytes.value + b.podcasts.bytes + b.photos.bytes + b.movies.bytes + b.series.bytes
+  const usedMedia = displayMusicBytes.value + b.podcasts.bytes + b.photos.bytes + b.movies.bytes + b.series.bytes
   const otherBytes = usage.value ? Math.max(0, usage.value.total - usage.value.free - usedMedia) : 0
   return [
-    { key: 'music', label: t('space_music'), color: 'var(--progress-fill)', bytes: displayMusicBytes.value, files: b.music.files || measuredFiles.value.length },
+    {
+      key: 'music',
+      label: t('space_music'),
+      color: 'var(--progress-fill)',
+      bytes: displayMusicBytes.value,
+      files: b.music.files || measuredFiles.value.length,
+    },
     { key: 'podcasts', label: t('podcasts'), color: '#7c8cf8', bytes: b.podcasts.bytes, files: b.podcasts.files },
     { key: 'photos', label: t('photos'), color: '#34d399', bytes: b.photos.bytes, files: b.photos.files },
     { key: 'movies', label: t('movies'), color: '#f59e0b', bytes: b.movies.bytes, files: b.movies.files },
@@ -279,21 +284,18 @@ watch(
 <template>
   <CollectionGate :count="withPath.length">
     <template #heading="{ loading }">
-      <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="loading ? null : meta">
-        <div class="flex flex-wrap items-center gap-12 self-end">
-          <!-- Uploading needs the player's import routes: not offered on a
+      <UiPageHeading :title="t('card_section')" :meta="loading ? null : meta">
+        <template #tabs
+          ><CardTabs current="space" :trash="connection.trash" :management="!connection.mediaServer"
+        /></template>
+        <template v-if="!connection.mediaServer" #default
+          ><!-- Uploading needs the player's import routes: not offered on a
                pure media server (the Host app). -->
-          <UiPillButton
-            v-if="!connection.mediaServer"
-            icon="add-music"
-            variant="secondary"
-            data-testid="card-add-music"
-            @click="addMusic"
-            >{{ t('import_music') }}</UiPillButton
-          >
-          <CardTabs current="space" :trash="connection.trash" :management="!connection.mediaServer" />
-        </div>
-      </ViewHeading>
+          <UiPillButton icon="add-music" variant="secondary" data-testid="card-add-music" @click="addMusic">{{
+            t('import_music')
+          }}</UiPillButton></template
+        >
+      </UiPageHeading>
     </template>
     <template #skeleton>
       <UiSkeleton class="h-120 rounded-14" />
@@ -386,7 +388,7 @@ watch(
         <li
           v-for="entry in shownAlbums"
           :key="entry.album.key"
-          class="flex items-center gap-14 border-b border-line py-9 last:border-b-0"
+          class="ui-line ui-media-row flex"
           :class="CARD_ROW"
         >
           <RouterLink
@@ -440,7 +442,7 @@ watch(
         <li
           v-for="artist in shownArtists"
           :key="artist.name ?? ''"
-          class="flex items-center gap-14 border-b border-line py-9 last:border-b-0"
+          class="ui-line ui-media-row flex"
           :class="CARD_ROW"
         >
           <RouterLink

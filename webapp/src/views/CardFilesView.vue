@@ -13,7 +13,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Artwork from '../components/artwork/Artwork.vue'
 import CardTabs from '../components/card/CardTabs.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
+import UiPageHeading from '../ui/UiPageHeading.vue'
 import { formatBytes } from '../domain/device'
 import {
   folderFacts,
@@ -250,9 +250,7 @@ function fileIcon(entry: Row['entry']): 'album' | 'lyrics' | 'playlist' | 'card'
   return 'music'
 }
 const cardMeta = computed(() => {
-  const uniquePaths = [
-    ...new Set(tracks.value.flatMap((track) => (track.path ? [track.path] : []))),
-  ]
+  const uniquePaths = [...new Set(tracks.value.flatMap((track) => (track.path ? [track.path] : [])))]
   const total = uniquePaths.length
   if (!total) return t('space_measured', { done: 0, total: 0 })
   const done = uniquePaths.filter((p) => Boolean(enrichment.files[p])).length
@@ -340,236 +338,253 @@ function addHere(): void {
 </script>
 
 <template>
-  <ViewHeading :eyebrow="t('your_player')" :title="connection.mediaServer ? t('files_tab') : t('card_section')" :meta="connection.mediaServer ? cardMeta : meta">
-    <CardTabs current="files" :trash="connection.trash" :management="!connection.mediaServer" />
-  </ViewHeading>
+  <UiPageHeading
+    :title="connection.mediaServer ? t('files_tab') : t('card_section')"
+    :meta="connection.mediaServer ? cardMeta : meta"
+  >
+    <template #tabs
+      ><CardTabs current="files" :trash="connection.trash" :management="!connection.mediaServer"
+    /></template>
+  </UiPageHeading>
 
   <HostFileManager v-if="connection.mediaServer" />
   <template v-else>
-  <RescanNote />
-  <nav
-    :aria-label="t('files_breadcrumbs')"
-    class="mb-14 flex flex-wrap items-center gap-4 text-body"
-    data-testid="files-path"
-  >
-    <template v-for="(crumb, index) in breadcrumbs(folder)" :key="crumb.folder">
-      <span v-if="index" aria-hidden="true" class="text-muted">/</span>
-      <RouterLink
-        v-if="crumb.folder !== folder"
-        :to="folderTo(crumb.folder)"
-        class="rounded-6 px-4 py-2 text-secondary hover:bg-hover hover:text-ink"
-        >{{ crumb.name ?? t('files_root') }}</RouterLink
-      >
-      <strong v-else class="px-4 py-2 font-semibold" aria-current="page">{{ crumb.name ?? t('files_root') }}</strong>
-    </template>
-  </nav>
-
-  <p
-    v-if="factsLine.length"
-    class="-mt-6 mb-14 flex flex-wrap items-center text-footnote text-muted"
-    data-testid="files-facts"
-  >
-    <span>{{ t('track_count', { count: facts.tracks }) }}</span>
-    <template v-if="factsAlbum">
-      <span aria-hidden="true">&nbsp;·&nbsp;</span>
-      <RouterLink :to="albumRoute(factsAlbum.title, factsAlbum.artist)" class="hover:text-ink hover:underline">{{
-        t('files_album', { name: factsAlbum.title })
-      }}</RouterLink>
-    </template>
-    <template v-for="part in factsLine" :key="part">
-      <span aria-hidden="true">&nbsp;·&nbsp;</span>
-      <span>{{ part }}</span>
-    </template>
-  </p>
-
-  <div v-if="albumChips || artistChips" class="mb-16 grid gap-8" data-testid="files-chips">
-    <template
-      v-for="row in [
-        albumChips && { kind: 'albums', options: albumChips },
-        artistChips && { kind: 'artists', options: artistChips },
-      ]"
-      :key="row ? row.kind : ''"
+    <RescanNote />
+    <nav
+      :aria-label="t('files_breadcrumbs')"
+      class="mb-14 flex flex-wrap items-center gap-4 text-body"
+      data-testid="files-path"
     >
-      <div v-if="row" class="grid grid-cols-[56px_minmax(0,1fr)] items-start gap-x-12">
-        <span class="pt-11 text-caption2 font-semibold tracking-caps text-muted uppercase">{{
-          t(row.kind === 'albums' ? 'files_albums' : 'files_artists')
-        }}</span>
-        <UiChips
-          v-if="row.options.length <= MAX_CHIPS + 1"
-          :model-value="row.kind === 'albums' ? chosenAlbum : chosenArtist"
-          :label="t(row.kind === 'albums' ? 'files_albums_here' : 'files_artists_here')"
-          :options="row.options"
-          @update:model-value="(value) => (row.kind === 'albums' ? (chosenAlbum = value) : (chosenArtist = value))"
-        />
-        <UiSelect v-else class="justify-self-start">
-          <select
-            :value="row.kind === 'albums' ? chosenAlbum : chosenArtist"
-            :aria-label="t(row.kind === 'albums' ? 'files_albums_here' : 'files_artists_here')"
-            class="rounded-18 border border-line bg-raised px-14 py-7 text-footnote text-ink"
-            @change="
-              (event) => {
-                const value = (event.target as HTMLSelectElement).value
-                if (row.kind === 'albums') chosenAlbum = value
-                else chosenArtist = value
-              }
-            "
-          >
-            <option v-for="option in row.options" :key="option.value" :value="option.value">{{ option.text }}</option>
-          </select>
-        </UiSelect>
-      </div>
-    </template>
-  </div>
-
-  <div class="mb-16 flex flex-wrap items-center gap-10">
-    <UiPillButton
-      icon="add-music"
-      :disabled="!ready || !writable || operation.busy"
-      data-testid="files-add"
-      @click="addHere"
-      >{{ t('files_add_here') }}</UiPillButton
-    >
-    <UiPillButton
-      v-if="!naming"
-      variant="secondary"
-      icon="folder"
-      :disabled="!ready || !writable || operation.busy"
-      @click="startNaming"
-      >{{ t('files_new_folder') }}</UiPillButton
-    >
-    <form v-else class="flex flex-wrap items-center gap-8" @submit.prevent="create">
-      <input
-        ref="nameInput"
-        v-model="name"
-        :aria-label="t('files_folder_name')"
-        :placeholder="t('files_folder_name')"
-        maxlength="120"
-        class="h-36 w-240 rounded-18 border border-line bg-raised px-14 text-body outline-none focus:border-secondary"
-        @keydown.esc.stop="naming = false"
-      />
-      <UiPillButton type="submit" :disabled="!name || problem !== null || operation.busy">{{
-        t('files_create')
-      }}</UiPillButton>
-      <UiTextButton class="text-footnote" @click="naming = false">{{ t('files_cancel') }}</UiTextButton>
-      <span v-if="problem" role="alert" class="w-full text-footnote text-notice">{{ t(PROBLEM[problem]) }}</span>
-    </form>
-  </div>
-  <p v-if="!ready" class="mt-0 mb-14 text-footnote text-muted">{{ t('files_pair') }}</p>
-
-  <div v-if="status === 'loading' && !listing" :aria-busy="true">
-    <div v-for="n in 6" :key="n" class="flex items-center gap-14 border-b border-line py-10">
-      <UiSkeleton class="size-36 rounded-6" /><UiSkeleton class="h-10 w-[40%]" />
-    </div>
-  </div>
-  <p v-else-if="status === 'failed'" role="status" class="text-footnote text-muted">
-    {{ t('files_failed') }} <UiTextButton class="text-footnote" @click="load">{{ t('refresh') }}</UiTextButton>
-  </p>
-  <p v-else-if="!rows.length" role="status" class="text-footnote text-muted" data-testid="files-empty">
-    {{ t('files_empty') }}
-  </p>
-  <ul v-else class="m-0 list-none p-0" data-testid="files-list" :aria-busy="status === 'loading'">
-    <li
-      v-for="row in rows"
-      :key="row.entry.name"
-      class="group/row flex items-center gap-14 border-b border-line py-9 transition-opacity duration-150 last:border-b-0 aria-disabled:opacity-40"
-      :class="[CARD_ROW, { [CARD_ROW_CURRENT]: isCurrent(row) }]"
-      :data-folder="row.entry.folder ? 'true' : undefined"
-      :aria-current="isCurrent(row) ? 'true' : undefined"
-      :aria-disabled="dimmed(row) ? 'true' : undefined"
-    >
-      <component
-        :is="canPlay(row) ? 'button' : 'span'"
-        :type="canPlay(row) ? 'button' : undefined"
-        :aria-label="canPlay(row) ? playLabel(row) : undefined"
-        :disabled="canPlay(row) ? !ready || dimmed(row) : undefined"
-        class="relative grid size-36 shrink-0 place-items-center overflow-hidden rounded-6 p-0"
-        :class="row.entry.folder || !row.track ? 'bg-soft text-secondary' : ''"
-        @click="canPlay(row) && activate(row)"
-      >
-        <UiIcon v-if="row.entry.folder" name="folder" class="size-18" />
-        <Artwork v-else-if="row.track" :title="row.track.album ?? row.track.title" :cover="coverFor(row.track)" />
-        <UiIcon v-else :name="fileIcon(row.entry)" class="size-16" />
-        <span
-          v-if="canPlay(row)"
-          aria-hidden="true"
-          class="absolute inset-0 grid place-items-center transition-opacity duration-200"
-          :class="[
-            hasCover(row) ? (isCurrent(row) ? 'bg-[#0004] text-white' : 'bg-[#0006] text-white') : 'bg-hover text-ink',
-            isCurrent(row) ? 'opacity-100' : 'opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100',
-          ]"
-        >
-          <template v-if="isCurrent(row)">
-            <UiNowPlaying :playing="isPlaying" class="group-focus-within/row:hidden group-hover/row:hidden" />
-            <UiIcon
-              filled
-              :name="isPlaying ? 'pause' : 'play'"
-              class="hidden size-16 group-focus-within/row:block group-hover/row:block"
-            />
-          </template>
-          <UiIcon v-else filled name="play" class="size-16" />
-        </span>
-      </component>
-      <div class="min-w-0 flex-1">
+      <template v-for="(crumb, index) in breadcrumbs(folder)" :key="crumb.folder">
+        <span v-if="index" aria-hidden="true" class="text-muted">/</span>
         <RouterLink
-          v-if="row.entry.folder"
-          :to="folderTo(row.path)"
-          class="block truncate text-body font-semibold hover:underline"
-          >{{ row.entry.name }}</RouterLink
+          v-if="crumb.folder !== folder"
+          :to="folderTo(crumb.folder)"
+          class="rounded-6 px-4 py-2 text-secondary hover:bg-hover hover:text-ink"
+          >{{ crumb.name ?? t('files_root') }}</RouterLink
         >
-        <button
-          v-else-if="row.track"
-          type="button"
-          class="block max-w-full truncate rounded-4 text-left text-body hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          :aria-label="t('files_details', { name: row.entry.name })"
-          :disabled="dimmed(row)"
-          data-testid="files-details"
-          @click="openDetails(row, $event)"
-        >
-          {{ row.entry.name }}
-        </button>
-        <span v-else class="block truncate text-body">{{ row.entry.name }}</span>
-        <p class="m-0 mt-2 truncate text-footnote text-muted">
-          <template v-if="row.stats">
-            <template v-if="row.stats.tracks">{{ t('track_count', { count: row.stats.tracks }) }}</template>
-            <template v-if="row.stats.album">
-              ·
-              <RouterLink :to="albumRoute(row.stats.album)" class="hover:text-ink hover:underline">{{
-                t('files_album', { name: row.stats.album })
-              }}</RouterLink>
-            </template>
-          </template>
-          <template v-else-if="row.track">
-            {{ row.track.title }}
-            <template v-if="row.track.album">
-              ·
-              <RouterLink
-                :to="albumRoute(row.track.album, row.track.artist || null)"
-                class="hover:text-ink hover:underline"
-                >{{ row.track.album }}</RouterLink
-              >
-            </template>
-          </template>
-        </p>
+        <strong v-else class="px-4 py-2 font-semibold" aria-current="page">{{ crumb.name ?? t('files_root') }}</strong>
+      </template>
+    </nav>
+
+    <p
+      v-if="factsLine.length"
+      class="-mt-6 mb-14 flex flex-wrap items-center text-footnote text-muted"
+      data-testid="files-facts"
+    >
+      <span>{{ t('track_count', { count: facts.tracks }) }}</span>
+      <template v-if="factsAlbum">
+        <span aria-hidden="true">&nbsp;·&nbsp;</span>
+        <RouterLink :to="albumRoute(factsAlbum.title, factsAlbum.artist)" class="hover:text-ink hover:underline">{{
+          t('files_album', { name: factsAlbum.title })
+        }}</RouterLink>
+      </template>
+      <template v-for="part in factsLine" :key="part">
+        <span aria-hidden="true">&nbsp;·&nbsp;</span>
+        <span>{{ part }}</span>
+      </template>
+    </p>
+
+    <div v-if="albumChips || artistChips" class="mb-16 grid gap-8" data-testid="files-chips">
+      <template
+        v-for="row in [
+          albumChips && { kind: 'albums', options: albumChips },
+          artistChips && { kind: 'artists', options: artistChips },
+        ]"
+        :key="row ? row.kind : ''"
+      >
+        <div v-if="row" class="grid grid-cols-[56px_minmax(0,1fr)] items-start gap-x-12">
+          <span class="pt-11 text-caption2 font-semibold tracking-caps text-muted uppercase">{{
+            t(row.kind === 'albums' ? 'files_albums' : 'files_artists')
+          }}</span>
+          <UiChips
+            v-if="row.options.length <= MAX_CHIPS + 1"
+            :model-value="row.kind === 'albums' ? chosenAlbum : chosenArtist"
+            :label="t(row.kind === 'albums' ? 'files_albums_here' : 'files_artists_here')"
+            :options="row.options"
+            @update:model-value="(value) => (row.kind === 'albums' ? (chosenAlbum = value) : (chosenArtist = value))"
+          />
+          <UiSelect v-else class="justify-self-start">
+            <select
+              :value="row.kind === 'albums' ? chosenAlbum : chosenArtist"
+              :aria-label="t(row.kind === 'albums' ? 'files_albums_here' : 'files_artists_here')"
+              class="rounded-18 border border-line bg-raised px-14 py-7 text-footnote text-ink"
+              @change="
+                (event) => {
+                  const value = (event.target as HTMLSelectElement).value
+                  if (row.kind === 'albums') chosenAlbum = value
+                  else chosenArtist = value
+                }
+              "
+            >
+              <option v-for="option in row.options" :key="option.value" :value="option.value">{{ option.text }}</option>
+            </select>
+          </UiSelect>
+        </div>
+      </template>
+    </div>
+
+    <div class="mb-16 flex flex-wrap items-center gap-10">
+      <UiPillButton
+        icon="add-music"
+        :disabled="!ready || !writable || operation.busy"
+        data-testid="files-add"
+        @click="addHere"
+        >{{ t('files_add_here') }}</UiPillButton
+      >
+      <UiPillButton
+        v-if="!naming"
+        variant="secondary"
+        icon="folder"
+        :disabled="!ready || !writable || operation.busy"
+        @click="startNaming"
+        >{{ t('files_new_folder') }}</UiPillButton
+      >
+      <form v-else class="flex flex-wrap items-center gap-8" @submit.prevent="create">
+        <input
+          ref="nameInput"
+          v-model="name"
+          :aria-label="t('files_folder_name')"
+          :placeholder="t('files_folder_name')"
+          maxlength="120"
+          class="h-36 w-240 rounded-18 border border-line bg-raised px-14 text-body outline-none focus:border-secondary"
+          @keydown.esc.stop="naming = false"
+        />
+        <UiPillButton type="submit" :disabled="!name || problem !== null || operation.busy">{{
+          t('files_create')
+        }}</UiPillButton>
+        <UiTextButton class="text-footnote" @click="naming = false">{{ t('files_cancel') }}</UiTextButton>
+        <span v-if="problem" role="alert" class="w-full text-footnote text-notice">{{ t(PROBLEM[problem]) }}</span>
+      </form>
+    </div>
+    <p v-if="!ready" class="mt-0 mb-14 text-footnote text-muted">{{ t('files_pair') }}</p>
+
+    <div v-if="status === 'loading' && !listing" :aria-busy="true">
+      <div v-for="n in 6" :key="n" class="ui-line ui-media-row flex">
+        <UiSkeleton class="size-36 rounded-6" /><UiSkeleton class="h-10 w-[40%]" />
       </div>
-      <span class="w-72 shrink-0 text-right text-body font-semibold text-secondary tabular-nums">
-        {{
-          row.stats ? (row.stats.measured ? bytes(row.stats.bytes) : '') : row.size !== null ? bytes(row.size ?? 0) : ''
-        }}
-      </span>
-      <UiIconButton
-        v-if="connection.trash && writable"
-        icon="trash"
-        :label="`${t('move_to_trash')}: ${row.entry.name}`"
-        :disabled="!ready || trash.busy || isCurrent(row) || dimmed(row)"
-        class="opacity-60 group-focus-within/row:opacity-100 group-hover/row:opacity-100 [&>svg]:size-16"
-        data-testid="files-trash"
-        @click="toTrash(row)"
-      />
-    </li>
-  </ul>
-  <p v-if="listing?.truncated" class="mt-12 text-footnote text-muted">
-    {{ t('files_truncated', { count: MAX_ENTRIES }) }}
-  </p>
-  <p class="mt-20 text-footnote leading-[1.55] text-muted">{{ t('files_note') }}</p>
+    </div>
+    <p v-else-if="status === 'failed'" role="status" class="text-footnote text-muted">
+      {{ t('files_failed') }} <UiTextButton class="text-footnote" @click="load">{{ t('refresh') }}</UiTextButton>
+    </p>
+    <p v-else-if="!rows.length" role="status" class="text-footnote text-muted" data-testid="files-empty">
+      {{ t('files_empty') }}
+    </p>
+    <ul v-else class="m-0 list-none p-0" data-testid="files-list" :aria-busy="status === 'loading'">
+      <li
+        v-for="row in rows"
+        :key="row.entry.name"
+        class="group/row ui-line ui-media-row flex transition-opacity duration-150 aria-disabled:opacity-40"
+        :class="[CARD_ROW, { [CARD_ROW_CURRENT]: isCurrent(row) }]"
+        :data-folder="row.entry.folder ? 'true' : undefined"
+        :aria-current="isCurrent(row) ? 'true' : undefined"
+        :aria-disabled="dimmed(row) ? 'true' : undefined"
+      >
+        <component
+          :is="canPlay(row) ? 'button' : 'span'"
+          :type="canPlay(row) ? 'button' : undefined"
+          :aria-label="canPlay(row) ? playLabel(row) : undefined"
+          :disabled="canPlay(row) ? !ready || dimmed(row) : undefined"
+          class="relative grid size-36 shrink-0 place-items-center overflow-hidden rounded-6 p-0"
+          :class="row.entry.folder || !row.track ? 'bg-soft text-secondary' : ''"
+          @click="canPlay(row) && activate(row)"
+        >
+          <UiIcon v-if="row.entry.folder" name="folder" class="size-18" />
+          <Artwork v-else-if="row.track" :title="row.track.album ?? row.track.title" :cover="coverFor(row.track)" />
+          <UiIcon v-else :name="fileIcon(row.entry)" class="size-16" />
+          <span
+            v-if="canPlay(row)"
+            aria-hidden="true"
+            class="absolute inset-0 grid place-items-center transition-opacity duration-200"
+            :class="[
+              hasCover(row)
+                ? isCurrent(row)
+                  ? 'bg-[#0004] text-white'
+                  : 'bg-[#0006] text-white'
+                : 'bg-hover text-ink',
+              isCurrent(row)
+                ? 'opacity-100'
+                : 'opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100',
+            ]"
+          >
+            <template v-if="isCurrent(row)">
+              <UiNowPlaying :playing="isPlaying" class="group-focus-within/row:hidden group-hover/row:hidden" />
+              <UiIcon
+                filled
+                :name="isPlaying ? 'pause' : 'play'"
+                class="hidden size-16 group-focus-within/row:block group-hover/row:block"
+              />
+            </template>
+            <UiIcon v-else filled name="play" class="size-16" />
+          </span>
+        </component>
+        <div class="min-w-0 flex-1">
+          <RouterLink
+            v-if="row.entry.folder"
+            :to="folderTo(row.path)"
+            class="block truncate text-body font-semibold hover:underline"
+            >{{ row.entry.name }}</RouterLink
+          >
+          <button
+            v-else-if="row.track"
+            type="button"
+            class="block max-w-full truncate rounded-4 text-left text-body hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            :aria-label="t('files_details', { name: row.entry.name })"
+            :disabled="dimmed(row)"
+            data-testid="files-details"
+            @click="openDetails(row, $event)"
+          >
+            {{ row.entry.name }}
+          </button>
+          <span v-else class="block truncate text-body">{{ row.entry.name }}</span>
+          <p class="m-0 mt-2 truncate text-footnote text-muted">
+            <template v-if="row.stats">
+              <template v-if="row.stats.tracks">{{ t('track_count', { count: row.stats.tracks }) }}</template>
+              <template v-if="row.stats.album">
+                ·
+                <RouterLink :to="albumRoute(row.stats.album)" class="hover:text-ink hover:underline">{{
+                  t('files_album', { name: row.stats.album })
+                }}</RouterLink>
+              </template>
+            </template>
+            <template v-else-if="row.track">
+              {{ row.track.title }}
+              <template v-if="row.track.album">
+                ·
+                <RouterLink
+                  :to="albumRoute(row.track.album, row.track.artist || null)"
+                  class="hover:text-ink hover:underline"
+                  >{{ row.track.album }}</RouterLink
+                >
+              </template>
+            </template>
+          </p>
+        </div>
+        <span class="w-72 shrink-0 text-right text-body font-semibold text-secondary tabular-nums">
+          {{
+            row.stats
+              ? row.stats.measured
+                ? bytes(row.stats.bytes)
+                : ''
+              : row.size !== null
+                ? bytes(row.size ?? 0)
+                : ''
+          }}
+        </span>
+        <UiIconButton
+          v-if="connection.trash && writable"
+          icon="trash"
+          :label="`${t('move_to_trash')}: ${row.entry.name}`"
+          :disabled="!ready || trash.busy || isCurrent(row) || dimmed(row)"
+          class="opacity-60 group-focus-within/row:opacity-100 group-hover/row:opacity-100 [&>svg]:size-16"
+          data-testid="files-trash"
+          @click="toTrash(row)"
+        />
+      </li>
+    </ul>
+    <p v-if="listing?.truncated" class="mt-12 text-footnote text-muted">
+      {{ t('files_truncated', { count: MAX_ENTRIES }) }}
+    </p>
+    <p class="mt-20 text-footnote leading-[1.55] text-muted">{{ t('files_note') }}</p>
   </template>
 </template>

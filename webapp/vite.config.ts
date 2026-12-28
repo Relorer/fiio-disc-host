@@ -5,6 +5,25 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 
+// Older players may lack the RSS CA bundle. Restrict the dev server to
+// known public feed providers, with no redirects or forwarded credentials.
+const providers = new Set(['cloud.mave.digital', 'podster.fm', 'feeds.podcastmirror.com'])
+async function localFeed(path: string) {
+  const url = new URL(new URL(path, 'http://localhost').searchParams.get('url') || '')
+  if (url.protocol !== 'https:' || url.port || !providers.has(url.hostname)) return null
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(12000) })
+  if (!response.ok || !response.body) return null
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for await (const chunk of response.body) {
+    size += chunk.length
+    if (size > 4 * 1024 * 1024) return null
+    chunks.push(chunk)
+  }
+  const xml = Buffer.concat(chunks)
+  return xml.includes('<channel') ? xml : null
+}
+
 // Development talks to a real gateway (the emulator or a player) through the
 // dev server, so the page stays same-origin. The gateway admits only its own
 // Host and Origin, which the proxy rewrites to the target.
@@ -29,12 +48,44 @@ function gatewayProxy(gateway: string): Record<string, ProxyOptions> {
 // only): relative references, no inlined assets (data: URLs are blocked), no
 // module-preload polyfill.
 export default defineConfig(({ mode }) => {
-  const gateway = loadEnv(mode, process.cwd(), 'DISC_').DISC_GATEWAY
+  const { DISC_GATEWAY: gateway, DISC_CARD_HOST } = loadEnv(mode, process.cwd(), 'DISC_')
+  const proxy = gateway ? gatewayProxy(gateway) : undefined
+  // The Host serves card files directly and identifies its HTML shell to registerCardMode.
+  const cardHost = DISC_CARD_HOST === '1' && !!proxy
+  if (cardHost) proxy['/files/'] = { ...proxy['/api'], ws: false }
   return {
     base: './',
     plugins: [
       vue(),
       tailwindcss(),
+      {
+        name: 'local-podcast-feeds',
+        apply: 'serve',
+        configureServer(server) {
+          if (!cardHost) return
+          server.middlewares.use('/api/podcasts/proxy', (req, res, next) => {
+            if (req.method !== 'GET') {
+              next()
+              return
+            }
+            void localFeed(req.url || '/').then(
+              (xml) => {
+                if (!xml) {
+                  next()
+                  return
+                }
+                res.writeHead(200, {
+                  'Content-Type': 'text/plain; charset=utf-8',
+                  'X-Content-Type-Options': 'nosniff',
+                  'Cache-Control': 'no-store',
+                })
+                res.end(xml)
+              },
+              () => next(),
+            )
+          })
+        },
+      },
       {
         name: 'usb-offline-shell',
         writeBundle(options, bundle) {
@@ -65,6 +116,6 @@ export default defineConfig(({ mode }) => {
       // Card mode runs inside the page (src/cardmode/client.ts), so the SPA
       // needs no second entry and works over plain HTTP without a service worker.
     },
-    server: gateway ? { proxy: gatewayProxy(gateway) } : {},
+    server: { proxy, headers: cardHost ? { 'X-Fio-Disc-Host': '1' } : undefined },
   }
 })

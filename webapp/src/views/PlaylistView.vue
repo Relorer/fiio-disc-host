@@ -3,6 +3,7 @@
 import { computed, ref, watch } from 'vue'
 import { useCrumbs } from './crumbs'
 import { useRoute } from 'vue-router'
+import PlaylistTrackPicker from './PlaylistTrackPicker.vue'
 import DetailHeading from '../components/collection/DetailHeading.vue'
 import TrackList from '../components/track/TrackList.vue'
 import TrackListSkeleton from '../components/track/TrackListSkeleton.vue'
@@ -18,6 +19,7 @@ import { playFrom } from './playAlbum'
 import CollectionGate from './CollectionGate.vue'
 import { onRowFavorite, onRowUnfavorite, trackRowProps } from './trackRows'
 
+const picking = ref(false)
 const route = useRoute()
 const id = computed(() => Number(route.params.id))
 const playlist = computed(() => library.playlists.find((item) => item.id === id.value) ?? null)
@@ -74,6 +76,9 @@ const unavailable = (track: { path: string | null }) =>
           @click="playlist && playFrom({ kind: 'playlist', name: playlist.name })"
           >{{ t('listen_playlist') }}</UiPillButton
         >
+        <UiPillButton icon="playlist" variant="secondary" :disabled="loading || !playlist" @click="picking = true">{{
+          t('pl_add_track')
+        }}</UiPillButton>
         <!-- Renaming and deleting are rare: behind "⋯" (owner, 2026-09-30). -->
         <UiActionMenu
           :label="t('more_actions')"
@@ -125,4 +130,10 @@ const unavailable = (track: { path: string | null }) =>
       @unfavorite="onRowUnfavorite"
     />
   </CollectionGate>
+  <PlaylistTrackPicker
+    v-if="picking && playlist"
+    :name="playlist.name"
+    :paths="items.flatMap((tr) => (tr.path ? [tr.path] : []))"
+    @close="picking = false"
+  />
 </template>

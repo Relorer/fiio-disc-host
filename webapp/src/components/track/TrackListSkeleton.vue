@@ -44,7 +44,7 @@ const WIDTHS = ['w-[62%]', 'w-[48%]', 'w-[71%]', 'w-[55%]', 'w-[66%]', 'w-[43%]'
     <div
       v-for="row in rows"
       :key="row"
-      :class="[TRACK_ROW, ROW_DIVIDER, TRACK_COLUMNS, lines === 1 ? 'min-h-46' : 'min-h-59']"
+      :class="[TRACK_ROW, ROW_DIVIDER, TRACK_COLUMNS, lines === 1 ? 'min-h-46' : '']"
       :style="trackColumns(lead, album, duration, actions, heart)"
     >
       <UiSkeleton v-if="lead === 'cover'" class="mx-auto size-40 rounded-6 phone:size-34" />

@@ -77,7 +77,7 @@ onBeforeUnmount(() => {
   >
     <figure v-if="ui.cover && size" class="m-0 flex flex-col items-center gap-10">
       <div
-        class="overflow-hidden rounded-8 shadow-[0_30px_100px_#0008]"
+        class="overflow-hidden rounded-8"
         :style="{
           aspectRatio: `${size.width} / ${size.height}`,
           width: `min(${size.width}px, 92vw, calc(84dvh * ${size.width} / ${size.height}))`,

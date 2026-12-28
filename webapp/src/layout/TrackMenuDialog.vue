@@ -56,17 +56,12 @@ const items = computed<{ id: string; icon: IconName; label: string; enabled: boo
     label: t('play_label'),
     enabled: menu.value?.play != null && onCard.value,
   },
-  // A pure media server keeps no playlists: adding to one is the player's work.
-  ...(connection.mediaServer
-    ? []
-    : [
-        {
-          id: 'add',
-          icon: 'playlist' as const,
-          label: t('add_to_playlist'),
-          enabled: Boolean(menu.value?.track.title) && onCard.value,
-        },
-      ]),
+  {
+    id: 'add',
+    icon: 'playlist',
+    label: t('add_to_playlist'),
+    enabled: Boolean(connection.mediaServer ? menu.value?.track.path : menu.value?.track.title) && onCard.value,
+  },
   { id: 'album', icon: 'album', label: t('go_to_album'), enabled: Boolean(menu.value?.track.album) },
   { id: 'artist', icon: 'artist', label: t('go_to_artist'), enabled: Boolean(menu.value?.track.artist) },
   // combined-008: the service's store and audio route.
@@ -236,7 +231,8 @@ async function choose(id: string): Promise<void> {
       },
       {
         force: true,
-        onCover: (blob) => void setCustomCover({ path, album: current.track.album, artist: current.track.artist }, blob),
+        onCover: (blob) =>
+          void setCustomCover({ path, album: current.track.album, artist: current.track.artist }, blob),
       },
     )
     if (res.coverFound || res.lyricsFound) toast('lyrics_saved')
@@ -306,7 +302,7 @@ onBeforeUnmount(() => cleanup())
     ref="dialog"
     :aria-label="t('track_actions')"
     :style="menu ? { '--menu-x': `${menu.x}px`, '--menu-y': `${menu.y}px` } : undefined"
-    class="fixed [inset:var(--menu-y)_auto_auto_var(--menu-x)] m-0 w-320 rounded-18 border border-line bg-paper p-12 text-ink shadow-[0_18px_70px_#0004] backdrop:bg-[#0002] sheet:[inset:auto_10px_12px] sheet:w-[calc(100%-20px)] sheet:max-w-none sheet:rounded-22 sheet:p-16"
+    class="fixed [inset:var(--menu-y)_auto_auto_var(--menu-x)] m-0 w-320 rounded-18 border border-line bg-paper p-8 text-ink backdrop:bg-[#0002] sheet:[inset:auto_10px_12px] sheet:w-[calc(100%-20px)] sheet:max-w-none sheet:rounded-22 sheet:p-12"
     @keydown="move"
   >
     <template v-if="menu">
@@ -328,7 +324,7 @@ onBeforeUnmount(() => cleanup())
           <input
             v-model="editArtist"
             type="text"
-            class="w-full rounded-8 border border-line bg-surface px-10 py-7 text-body text-ink"
+            class="w-full ui-field"
           />
         </label>
         <label class="grid gap-4 text-caption text-muted">
@@ -336,20 +332,20 @@ onBeforeUnmount(() => cleanup())
           <input
             v-model="editAlbum"
             type="text"
-            class="w-full rounded-8 border border-line bg-surface px-10 py-7 text-body text-ink"
+            class="w-full ui-field"
           />
         </label>
         <div class="mt-4 flex justify-end gap-8">
           <button
             type="button"
-            class="rounded-8 border border-line bg-surface px-12 py-6 text-footnote text-ink hover:bg-hover"
+            class="ui-action"
             @click="editingMeta = false"
           >
             Cancel
           </button>
           <button
             type="submit"
-            class="rounded-8 bg-accent px-14 py-6 text-footnote font-semibold text-white hover:opacity-90"
+            class="ui-pill bg-strong text-strong-ink hover:bg-strong-hover"
           >
             Save
           </button>
@@ -364,7 +360,7 @@ onBeforeUnmount(() => cleanup())
             type="button"
             role="menuitem"
             :disabled="!item.enabled"
-            class="flex w-full items-center gap-13 rounded-9 p-12 text-left text-body text-ink focus-visible:bg-hover hover:enabled:bg-hover disabled:cursor-not-allowed"
+            class="ui-menu-item"
             @click="choose(item.id)"
           >
             <UiIcon :name="item.icon" class="size-18" />{{ item.label }}

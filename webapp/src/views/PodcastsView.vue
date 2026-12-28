@@ -1,69 +1,80 @@
 <script setup lang="ts">
-/**
- * Podcasts section:
- *  - Library: downloaded episodes grouped by show (album name), with covers
- *  - Subscriptions: shows subscribed in Host (auto-detects fiio-disc-podcasts on card)
- *  - Search: client-side iTunes Search + direct RSS URL (minimal load on FiiO)
- *  - Downloads: episodes downloaded directly by the player (libcurl -> .part -> rename)
- *
- * Duplicate detection checks ALL tracks across ALL folders on the TF card so
- * already-downloaded episodes are never downloaded twice.
- */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import Artwork from '../components/artwork/Artwork.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
-import MediaImportButton from './MediaImportButton.vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { t, locale } from '../i18n'
 import {
-  buildEpisodeDest,
-  detectPodcastsApp,
-  fetchPodcastDownloads,
-  fetchPodcastFeed,
-  importPodcastsAppSubscriptions,
-  isEpisodeDownloaded,
-  queuePodcastDownload,
+  getCachedPodcastFeed,
+  PodcastFeedError,
   searchPodcasts,
-  type PodcastDownloadJob,
+  normKey,
   type PodcastEpisodeItem,
   type PodcastFeed,
   type PodcastSearchResult,
-  type PodcastsAppStatus,
 } from '../cardmode/podcasts'
-import { ensureScan } from '../cardmode/client'
 import { formatDuration, type LibraryTrack } from '../domain/track'
-import { playInBrowser } from '../stores/browser'
+import {
+  browserPlayback,
+  browserTrack,
+  playInBrowser,
+  toggleBrowser,
+  seekInBrowser,
+  setPodcastRate,
+  setPodcastTimer,
+  sleepUntil,
+} from '../stores/browser'
+import { podcastRate, rates, progress, markPlayed } from '../stores/podcastProgress'
+import {
+  jobsUnavailable,
+  activePodcastCount,
+  refreshJobs,
+  downloadEpisode,
+  destination,
+  downloading,
+  autoFeeds,
+  enableAuto,
+  disableAuto,
+  loadPodcast,
+  markShowOpened,
+  rememberSubscription,
+  subscriptionFor,
+  subscriptionFeeds,
+  nextPodcastCheck,
+} from '../stores/podcastDownloads'
 import { coverFor } from '../stores/enrichment'
 import {
   hostState,
   isLiked,
   isPodcastSubscribed,
-  setTrackMetaOverride,
   subscribePodcast,
   toggleLike,
   unsubscribePodcast,
 } from '../stores/hostState'
-import { allTracks, podcastTracks } from '../stores/library'
+import { podcastTracks, allTracks } from '../stores/library'
+import { connection } from '../stores/connection'
 import { openTrackMenu } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
-
-type Tab = 'library' | 'subscriptions' | 'search' | 'downloads'
-const tab = ref<Tab>('library')
-const selectedAlbum = ref<string | null>(null)
-const appStatus = ref<PodcastsAppStatus | null>(null)
-
-// Search & feed state
-const query = ref('')
-const searching = ref(false)
-const searchError = ref('')
-const results = ref<PodcastSearchResult[]>([])
-const activeFeed = ref<PodcastFeed | null>(null)
-const loadingFeed = ref(false)
-const loadingFeedUrl = ref('')
-const dlNote = ref('')
-const downloads = ref<PodcastDownloadJob[]>([])
-let dlTimer: ReturnType<typeof setInterval> | null = null
+import UiSkeleton from '../ui/UiSkeleton.vue'
+import UiChips from '../ui/UiChips.vue'
+import UiPillButton from '../ui/UiPillButton.vue'
+import UiTextField from '../ui/UiTextField.vue'
+import LibraryGrid from '../components/collection/LibraryGrid.vue'
+import PodcastCover from './PodcastCover.vue'
+import CollectionHeading from './CollectionHeading.vue'
+import MediaImportButton from './MediaImportButton.vue'
 
 const HOMOGLYPHS: Record<string, string> = {
-  a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у',
+  a: 'а',
+  b: 'в',
+  c: 'с',
+  e: 'е',
+  h: 'н',
+  k: 'к',
+  m: 'м',
+  o: 'о',
+  p: 'р',
+  t: 'т',
+  x: 'х',
+  y: 'у',
 }
 
 function normalizeShowKey(name: string): string {
@@ -95,589 +106,640 @@ function showNameFor(track: LibraryTrack): string {
   return 'Unknown album'
 }
 
-const grouped = computed(() => {
-  const map = new Map<string, { album: string; episodes: LibraryTrack[] }>()
-  for (const track of podcastTracks.value) {
-    const album = showNameFor(track)
-    const key = normalizeShowKey(album)
-    const existing = map.get(key)
-    if (existing) existing.episodes.push(track)
-    else map.set(key, { album, episodes: [track] })
+type Show = PodcastSearchResult & { tracks: LibraryTrack[] }
+interface Episode {
+  id: string
+  track?: LibraryTrack
+  item?: PodcastEpisodeItem
+  show: Show
+  date: number
+}
+const route = useRoute(),
+  router = useRouter()
+const query = ref(''),
+  searched = ref(''),
+  searching = ref(false),
+  searchError = ref(false),
+  adding = ref(false)
+const results = ref<PodcastSearchResult[]>([])
+const feed = ref<PodcastFeed | null>(null),
+  loading = ref(false),
+  failed = ref<'pc_error' | 'pc_large' | 'pc_timeout' | 'pc_proxy' | null>(null)
+const filter = ref('all'),
+  limit = ref(10)
+const filters = computed(() => [
+  { value: 'all', text: t('pc_all') },
+  { value: 'new', text: t('pc_unplayed') },
+  { value: 'saved', text: t('pc_downloaded') },
+])
+onMounted(refreshJobs)
+const shows = computed(() => {
+  const map = new Map<string, Show>()
+  for (const sub of hostState.podcastSubscriptions) map.set(sub.feedUrl, { ...sub, tracks: [] })
+  const names = new Map([...map.values()].map((s) => [normalizeShowKey(s.title), s]))
+  for (const tr of [...podcastTracks.value].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))) {
+    const title = showNameFor(tr),
+      key = normalizeShowKey(title)
+    let show = names.get(key)
+    if (!show) {
+      show = { title, author: tr.artist === title ? '' : tr.artist || '', imageUrl: '', feedUrl: '', tracks: [] }
+      map.set(key, show)
+      names.set(key, show)
+    }
+    show.tracks.push(tr)
   }
-  return [...map.values()].sort((a, b) => a.album.localeCompare(b.album))
+  return [...map.values()]
 })
-
-const shownGroups = computed(() =>
-  selectedAlbum.value ? grouped.value.filter((g) => g.album === selectedAlbum.value) : grouped.value,
+const cards = computed<Show[]>(() => {
+  if (!searched.value) return shows.value
+  const localResults = shows.value.filter((s) =>
+    s.title.toLocaleLowerCase().includes(searched.value.toLocaleLowerCase()),
+  )
+  const urls = new Set(localResults.map((s) => s.feedUrl))
+  return [...localResults, ...results.value.filter((s) => !urls.has(s.feedUrl)).map((s) => ({ ...s, tracks: [] }))]
+})
+const selected = computed(() => (route.name === 'podcasts' ? String(route.query.show || '') : ''))
+const keyOf = (s: PodcastSearchResult) => s.feedUrl || normalizeShowKey(s.title)
+const source = computed<Show | undefined>(() =>
+  [...shows.value, ...results.value.map((s) => ({ ...s, tracks: [] as LibraryTrack[] }))].find(
+    (s) => keyOf(s) === selected.value,
+  ),
 )
-
-function showCover(episodes: readonly LibraryTrack[]): Blob | null {
-  for (const ep of episodes) {
-    const cover = coverFor(ep)
-    if (cover) return cover
+const current = computed<Show | undefined>(() => {
+  const s = source.value,
+    f = feed.value
+  if (!f) return s
+  return {
+    ...f,
+    description: f.description || s?.description,
+    tracks: s?.tracks.length
+      ? s.tracks
+      : shows.value.find((x) => normalizeShowKey(x.title) === normalizeShowKey(f.title))?.tracks || [],
+  }
+})
+const refreshAt = ref(0)
+let refreshTimeout: ReturnType<typeof setTimeout> | undefined
+watch(
+  () => [selected.value, subscriptionFor(selected.value)?.lastCheckedAt] as const,
+  () => {
+    clearTimeout(refreshTimeout)
+    const next = nextPodcastCheck(selected.value)
+    refreshAt.value = next > Date.now() ? next : 0
+    if (refreshAt.value)
+      refreshTimeout = setTimeout(() => {
+        refreshAt.value = 0
+      }, next - Date.now())
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => clearTimeout(refreshTimeout))
+watch(
+  () => subscriptionFeeds.get(selected.value),
+  (data) => {
+    if (data && !loading.value) {
+      feed.value = data
+      failed.value = null
+      if (subscriptionFor(data.feedUrl)?.hasNewEpisodes) void markShowOpened(data.feedUrl)
+    }
+  },
+)
+let request = 0
+async function loadFeed(force = false) {
+  const id = ++request,
+    url = source.value?.feedUrl
+  failed.value = null
+  loading.value = !!url
+  if (!url) return
+  try {
+    const data = await loadPodcast(url, force)
+    if (id !== request) return
+    feed.value = data
+    if (!force || subscriptionFor(url)?.hasNewEpisodes) void markShowOpened(url)
+  } catch (error) {
+    if (id !== request) return
+    if (!force) void markShowOpened(url)
+    const code = error instanceof PodcastFeedError ? error.status : 0
+    failed.value =
+      code === 413 ? 'pc_large' : code === 504 ? 'pc_timeout' : code === 502 || code === 501 ? 'pc_proxy' : 'pc_error'
+  } finally {
+    if (id === request) loading.value = false
+  }
+}
+watch(
+  () => [selected.value, source.value?.feedUrl] as const,
+  ([key, url], prev) => {
+    if (prev && prev[0] === key && prev[1] === url) return
+    if (prev?.[0] === key && !url && feed.value?.feedUrl === key) return
+    feed.value = url ? getCachedPodcastFeed(url, true) : null
+    filter.value = 'all'
+    limit.value = 10
+    adding.value = false
+    void loadFeed()
+  },
+  { immediate: true },
+)
+function open(s: PodcastSearchResult) {
+  void router.push({ path: '/podcasts', query: { show: keyOf(s) } })
+}
+function back() {
+  void router.push('/podcasts')
+}
+let searchId = 0
+function clearSearch() {
+  searchId++
+  searching.value = false
+  query.value = searched.value = ''
+  results.value = []
+  searchError.value = false
+}
+function findShow(title: string) {
+  query.value = title
+  back()
+  void search()
+}
+async function search() {
+  const term = query.value.trim()
+  if (!term) {
+    clearSearch()
+    return
+  }
+  const id = ++searchId
+  searching.value = true
+  searchError.value = false
+  searched.value = term
+  results.value = []
+  try {
+    const list = await searchPodcasts(term)
+    if (id !== searchId) return
+    results.value = list
+    if (list[0] && list[0].feedUrl === term) {
+      searched.value = ''
+      open(list[0])
+    }
+  } catch {
+    if (id === searchId) searchError.value = true
+  } finally {
+    if (id === searchId) searching.value = false
+  }
+}
+function toggleSubscription(s: Show) {
+  const { feedUrl, title, author, imageUrl } = s
+  if (isPodcastSubscribed(feedUrl)) {
+    disableAuto(feedUrl)
+    void unsubscribePodcast(feedUrl)
+    back()
+  } else if (feed.value)
+    void subscribePodcast({ feedUrl, title, author, imageUrl, ...rememberSubscription(feed.value) })
+}
+function toggleAuto(url: string) {
+  if (autoFeeds.has(url)) disableAuto(url)
+  else if (feed.value?.feedUrl === url) enableAuto(feed.value)
+}
+const localEpisodes = computed(() =>
+  shows.value.flatMap((show) => show.tracks.map((track) => local(show, track))).sort((a, b) => b.date - a.date),
+)
+function local(show: Show, track: LibraryTrack): Episode {
+  const stamp = track.addedAt || 0
+  return { id: track.path || track.title, show, track, date: stamp < 1e12 ? stamp * 1000 : stamp }
+}
+const episodes = computed<Episode[]>(() => {
+  const show = current.value
+  if (!show) return localEpisodes.value
+  const matched = new Set<string>(),
+    rows: Episode[] = []
+  const paths = new Map(allTracks.value.map((tr) => [tr.path, tr]))
+  const titles = new Map(show.tracks.map((tr) => [normKey(tr.title), tr]))
+  for (const item of feed.value?.episodes || []) {
+    const dest = destination(show.title, item)
+    const track = paths.get(dest) || titles.get(normKey(item.title))
+    if (matched.has(track?.path || dest)) continue
+    matched.add(track?.path || dest)
+    rows.push({ show, item, track, id: track?.path || dest, date: Date.parse(item.pubDate) || 0 })
+  }
+  return [...rows, ...show.tracks.filter((tr) => !matched.has(tr.path || tr.title)).map((tr) => local(show, tr))].sort(
+    (a, b) => b.date - a.date,
+  )
+})
+const filtered = computed(() => {
+  // Keep the downloaded list in card order even when RSS adds publication dates.
+  if (filter.value === 'saved') {
+    return episodes.value.filter((ep) => ep.track).sort((a, b) => (b.track?.addedAt ?? 0) - (a.track?.addedAt ?? 0))
+  }
+  return filter.value === 'new' ? episodes.value.filter((ep) => !progress.get(ep.id)?.played) : episodes.value
+})
+const playing = (ep: Episode) => browserTrack.value?.path === ep.id && browserPlayback.playing
+const resume = computed(() => {
+  const active = episodes.value.find((ep) => ep.track && ep.id === browserTrack.value?.path)
+  if (active && (browserPlayback.playing || progress.get(active.id)?.position) && !progress.get(active.id)?.played)
+    return active
+  return episodes.value
+    .filter((ep) => ep.track && progress.get(ep.id)?.position)
+    .sort((a, b) => (progress.get(b.id)?.updated || 0) - (progress.get(a.id)?.updated || 0))[0]
+})
+const first = computed(
+  () =>
+    resume.value ||
+    episodes.value.find((e) => e.track && !progress.get(e.id)?.played) ||
+    episodes.value.find((e) => e.track),
+)
+function play(ep: Episode) {
+  if (!ep.track) return
+  if (browserTrack.value?.path === ep.id) {
+    toggleBrowser()
+    return
+  }
+  const queue = filtered.value.flatMap((e) => (e.track ? [e.track] : []))
+  const index = queue.findIndex((tr) => tr.path === ep.id)
+  if (index < 0) playInBrowser([ep.track])
+  else playInBrowser(queue, index)
+}
+function togglePlayed(ep: Episode) {
+  const played = !progress.get(ep.id)?.played
+  if (played && browserTrack.value?.path === ep.id) {
+    if (browserPlayback.playing) toggleBrowser()
+    seekInBrowser(0)
+  }
+  markPlayed(ep.id, played)
+}
+function skip(ms: number) {
+  seekInBrowser(Math.max(0, Math.min(browserPlayback.lengthMs || Infinity, browserPlayback.position + ms)))
+}
+function duration(ep: Episode) {
+  const d = ep.item?.durationText
+  return ep.track?.durationMs
+    ? formatDuration(ep.track.durationMs)
+    : d && /^\d+$/.test(d)
+      ? formatDuration(Number(d) * 1000)
+      : d || ''
+}
+function metadata(ep: Episode) {
+  return [
+    !current.value ? ep.show.title : '',
+    ep.date
+      ? new Date(ep.date).toLocaleDateString(locale.value, { day: 'numeric', month: 'short', year: 'numeric' })
+      : '',
+    duration(ep),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+function ratio(ep: Episode) {
+  const p = progress.get(ep.id)
+  return p?.duration ? Math.min(1, p.position / p.duration) : 0
+}
+function showCover(s: Show) {
+  for (const tr of s.tracks) {
+    const blob = coverFor(tr)
+    if (blob) return blob
   }
   return null
 }
-
-function playEpisode(episodes: LibraryTrack[], index: number): void {
-  playInBrowser(episodes, index)
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-const activeDlCount = computed(
-  () => downloads.value.filter((j) => j.state === 'queued' || j.state === 'downloading').length,
-)
-
-const seenDoneIds = new Set<number>()
-
-async function refreshDownloads(): Promise<void> {
-  const list = await fetchPodcastDownloads()
-  let newlyDone = false
-  for (const job of list) {
-    if (job.state === 'done' && !seenDoneIds.has(job.id)) {
-      seenDoneIds.add(job.id)
-      newlyDone = true
-    }
-  }
-  downloads.value = list
-  if (newlyDone) {
-    // Automatically refresh library scan so newly downloaded episodes appear right away.
-    void ensureScan(true)
-  }
-}
-
-async function runSearch(): Promise<void> {
-  if (!query.value.trim()) return
-  searching.value = true
-  searchError.value = ''
-  activeFeed.value = null
-  try {
-    results.value = await searchPodcasts(query.value)
-    if (!results.value.length) searchError.value = 'Nothing found.'
-  } catch {
-    searchError.value = 'Search failed. Check internet access.'
-  } finally {
-    searching.value = false
-  }
-}
-
-async function openFeed(feedUrl: string): Promise<void> {
-  loadingFeed.value = true
-  loadingFeedUrl.value = feedUrl
-  searchError.value = ''
-  dlNote.value = ''
-  activeFeed.value = null
-  try {
-    // Stay on the current tab (Subscriptions stays in Subscriptions, Search stays in Search).
-    activeFeed.value = await fetchPodcastFeed(feedUrl)
-  } catch {
-    searchError.value = 'Could not load RSS feed.'
-  } finally {
-    loadingFeed.value = false
-    loadingFeedUrl.value = ''
-  }
-}
-
-async function downloadEpisode(feed: PodcastFeed, ep: PodcastEpisodeItem): Promise<void> {
-  if (isEpisodeDownloaded(allTracks.value, feed.title, ep.title)) {
-    dlNote.value = `Already on card: ${ep.title}`
-    return
-  }
-  const dest = buildEpisodeDest(hostState.settings.podcastImportFolder, feed.title, ep.title, ep.audioUrl)
-  dlNote.value = `Starting download: ${ep.title}…`
-  const res = await queuePodcastDownload({
-    url: ep.audioUrl,
-    dest,
-    title: ep.title,
-    coverUrl: ep.imageUrl || feed.imageUrl,
-  })
-  if (res.alreadyExists) {
-    dlNote.value = `Already exists: ${dest}`
-  } else if (res.ok) {
-    dlNote.value = `Downloading on player: ${ep.title}`
-    // Store clean show/episode metadata override so it groups immediately once indexed.
-    void setTrackMetaOverride(dest, { title: ep.title, artist: feed.title, album: feed.title })
-    void refreshDownloads()
-  } else {
-    dlNote.value = res.error || 'Download failed'
-  }
-}
-
-async function syncFromPodcastsApp(): Promise<number> {
-  const subs = await importPodcastsAppSubscriptions()
-  let added = 0
-  for (const s of subs) {
-    if (!isPodcastSubscribed(s.feedUrl)) {
-      await subscribePodcast(s)
-      added++
-    }
-  }
-  return added
-}
-
-function onVisibilityChange(): void {
-  if (!document.hidden && (tab.value === 'downloads' || activeDlCount.value > 0)) {
-    void refreshDownloads()
-  }
-}
-
-onMounted(async () => {
-  appStatus.value = await detectPodcastsApp()
-  if (appStatus.value.installed && appStatus.value.hasLibrary) {
-    await syncFromPodcastsApp()
-  }
-  await refreshDownloads()
-  document.addEventListener('visibilitychange', onVisibilityChange)
-  dlTimer = setInterval(() => {
-    if (document.hidden) return
-    if (tab.value === 'downloads' || activeDlCount.value > 0) void refreshDownloads()
-  }, 2000)
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('visibilitychange', onVisibilityChange)
-  if (dlTimer) clearInterval(dlTimer)
-})
 </script>
-
 <template>
-  <ViewHeading eyebrow="AUDIO" title="Podcasts" :meta="`${podcastTracks.length} episodes · ${grouped.length} shows`">
-    <div class="flex flex-wrap items-center gap-12 self-end">
+  <CollectionHeading :title="t('podcasts')" />
+  <div class="grid min-w-0 gap-24">
+    <template v-if="!selected">
+      <form class="ui-toolbar" @submit.prevent="search">
+        <UiTextField
+          v-model="query"
+          class="min-w-0 flex-1 phone:basis-full"
+          variant="search"
+          :label="t('pc_query')"
+          @update:model-value="
+            (v) => {
+              if (!v) clearSearch()
+            }
+          "
+        />
+        <UiPillButton type="submit" :disabled="searching">{{ t('search') }}</UiPillButton>
+        <UiPillButton variant="secondary" icon="upload" :aria-expanded="adding" @click="adding = !adding">{{
+          t('pc_add')
+        }}</UiPillButton>
+        <RouterLink
+          class="ui-action"
+          to="/podcast-downloads"
+          :aria-label="t('pc_downloads')"
+          ><UiIcon name="download" class="size-18" /><span class="phone:hidden">{{ t('pc_downloads') }}</span
+          >{{ activePodcastCount || '' }}</RouterLink
+        >
+      </form>
       <MediaImportButton
+        v-if="adding"
         :target-folder="hostState.settings.podcastImportFolder"
-        accept="audio/*"
-        label="Import podcast"
+        accept="audio/*,.m4b,.opus,.flac"
+        :label="t('pc_files')"
+        @done="adding = false"
       />
-    </div>
-  </ViewHeading>
-
-  <!-- Subtle auto-detection note when fiio-disc-podcasts is installed -->
-  <p v-if="appStatus?.installed" class="mt-0 mb-14 text-caption text-muted">
-    Detected <strong>fiio-disc-podcasts</strong> on card · saving downloads to
-    <code class="text-ink">{{ hostState.settings.podcastImportFolder }}</code>
-  </p>
-
-  <!-- Section tabs -->
-  <div class="mb-18 flex flex-wrap gap-8">
-    <button
-      type="button"
-      class="rounded-full border px-14 py-6 text-footnote"
-      :class="tab === 'library' ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink hover:bg-soft'"
-      @click="tab = 'library'"
-    >
-      Library ({{ podcastTracks.length }})
-    </button>
-    <button
-      type="button"
-      class="rounded-full border px-14 py-6 text-footnote"
-      :class="
-        tab === 'subscriptions' ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink hover:bg-soft'
-      "
-      @click="tab = 'subscriptions'"
-    >
-      Subscriptions ({{ hostState.podcastSubscriptions.length }})
-    </button>
-    <button
-      type="button"
-      class="rounded-full border px-14 py-6 text-footnote"
-      :class="tab === 'search' ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink hover:bg-soft'"
-      @click="tab = 'search'"
-    >
-      Search &amp; RSS
-    </button>
-    <button
-      type="button"
-      class="rounded-full border px-14 py-6 text-footnote"
-      :class="
-        tab === 'downloads' ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink hover:bg-soft'
-      "
-      @click="tab = 'downloads'; refreshDownloads()"
-    >
-      Downloads<template v-if="activeDlCount"> ({{ activeDlCount }})</template>
-    </button>
-  </div>
-
-  <!-- TAB: LIBRARY -->
-  <template v-if="tab === 'library'">
-    <div v-if="!grouped.length" class="max-w-640 rounded-14 border border-line bg-raised p-24 text-body text-muted">
-      No podcast episodes found. Use <strong>Search &amp; RSS</strong> to find and download shows, or add audio files to
-      <code class="text-ink">{{ hostState.settings.podcastFolders.join(', ') }}</code>.
-    </div>
-    <template v-else>
-      <div v-if="grouped.length > 1" class="mb-18 flex flex-wrap gap-8">
-        <button
-          type="button"
-          class="rounded-full border px-14 py-6 text-footnote"
-          :class="selectedAlbum === null ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink'"
-          @click="selectedAlbum = null"
-        >
-          All ({{ grouped.length }})
-        </button>
-        <button
-          v-for="group in grouped"
-          :key="group.album"
-          type="button"
-          class="rounded-full border px-14 py-6 text-footnote"
-          :class="
-            selectedAlbum === group.album ? 'border-accent bg-accent text-white' : 'border-line bg-raised text-ink'
-          "
-          @click="selectedAlbum = group.album"
-        >
-          {{ group.album }} ({{ group.episodes.length }})
-        </button>
-      </div>
-
-      <div class="grid gap-24">
-        <section v-for="group in shownGroups" :key="group.album">
-          <div class="mb-12 flex items-center gap-14">
-            <div class="size-64 shrink-0 overflow-hidden rounded-10 bg-soft shadow-sm">
-              <Artwork :title="group.album" :cover="showCover(group.episodes)" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <h2 class="m-0 truncate text-title3 font-bold tracking-heading">{{ group.album }}</h2>
-              <p class="m-0 mt-2 text-footnote text-muted">{{ group.episodes.length }} episodes</p>
-            </div>
-          </div>
-          <div class="divide-y divide-line overflow-hidden rounded-12 border border-line bg-raised">
-            <div
-              v-for="(ep, idx) in group.episodes"
-              :key="ep.path ?? `${group.album}-${idx}`"
-              class="flex items-center gap-12 px-14 py-10 hover:bg-soft"
-            >
-              <div class="size-40 shrink-0 overflow-hidden rounded-6 bg-soft">
-                <Artwork :title="ep.title || group.album" :cover="coverFor(ep)" />
-              </div>
-              <button
-                type="button"
-                class="grid size-34 shrink-0 place-items-center rounded-full bg-soft text-ink hover:bg-accent hover:text-white"
-                :aria-label="`Play ${ep.title}`"
-                @click="playEpisode(group.episodes, idx)"
-              >
-                <UiIcon name="play" filled class="size-14" />
-              </button>
-              <div class="min-w-0 flex-1">
-                <p class="m-0 truncate text-body font-medium">{{ ep.title }}</p>
-                <p v-if="ep.artist" class="m-0 truncate text-caption text-muted">{{ ep.artist }}</p>
-              </div>
-              <button
-                v-if="ep.path"
-                type="button"
-                class="grid size-30 shrink-0 place-items-center rounded-full hover:bg-hover"
-                :class="isLiked(ep.path) ? 'text-accent' : 'text-muted'"
-                :aria-label="isLiked(ep.path) ? 'Unlike' : 'Like'"
-                @click="toggleLike(ep.path)"
-              >
-                <UiIcon name="heart" :filled="isLiked(ep.path)" class="size-16" />
-              </button>
-              <button
-                v-if="ep.path"
-                type="button"
-                class="grid size-30 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
-                aria-label="Track actions"
-                @click="(e) => openTrackMenu(ep, null, e.currentTarget as HTMLElement)"
-              >
-                <UiIcon name="more" class="size-16" />
-              </button>
-              <span class="w-44 shrink-0 text-right text-footnote text-muted tabular-nums">
-                {{ formatDuration(ep.durationMs) ?? '--:--' }}
-              </span>
-            </div>
-          </div>
-        </section>
-      </div>
     </template>
-  </template>
-
-  <!-- TAB: SUBSCRIPTIONS -->
-  <template v-else-if="tab === 'subscriptions'">
-    <p v-if="searchError" class="mb-14 text-footnote text-accent">{{ searchError }}</p>
-    <p v-if="dlNote" role="status" class="mb-14 text-footnote text-muted">{{ dlNote }}</p>
-
-    <div v-if="loadingFeed" class="mb-14 flex items-center gap-10 rounded-12 border border-line bg-raised p-16 text-body text-muted">
-      <UiIcon name="refresh" class="size-16 animate-spin text-accent" />
-      <span>Loading episodes…</span>
-    </div>
-
-    <section v-else-if="activeFeed" class="max-w-820">
-      <button type="button" class="mb-12 text-footnote text-muted hover:text-ink" @click="activeFeed = null">
-        ← Back to subscriptions
+    <template v-else>
+      <button
+        class="inline-flex items-center gap-8 justify-self-start text-footnote text-secondary hover:text-ink"
+        @click="back"
+      >
+        <UiIcon name="back" class="size-16" />{{ t(searched ? 'pc_results' : 'pc_shows') }}
       </button>
-      <div class="mb-16 flex flex-wrap items-center gap-16 rounded-14 border border-line bg-raised p-16">
-        <img
-          v-if="activeFeed.imageUrl"
-          :src="activeFeed.imageUrl"
-          alt=""
-          class="size-72 shrink-0 rounded-10 bg-soft object-cover"
+      <section v-if="current" class="flex min-w-0 items-center gap-24 phone:flex-col phone:gap-14 phone:text-center">
+        <PodcastCover
+          class="w-170 phone:w-120"
+          :title="source?.title || current.title || t('podcasts')"
+          :url="current.imageUrl"
+          :cover="showCover(current)"
         />
-        <div class="min-w-0 flex-1">
-          <h2 class="m-0 truncate text-title3 font-bold">{{ activeFeed.title }}</h2>
-          <p v-if="activeFeed.author" class="m-0 mt-2 truncate text-footnote text-muted">{{ activeFeed.author }}</p>
-        </div>
-        <button
-          type="button"
-          class="rounded-full border border-line bg-surface px-14 py-7 text-footnote text-accent hover:bg-hover"
-          @click="unsubscribePodcast(activeFeed.feedUrl); activeFeed = null"
-        >
-          Unsubscribe
-        </button>
-      </div>
-      <div class="divide-y divide-line overflow-hidden rounded-12 border border-line bg-raised">
-        <div
-          v-for="ep in activeFeed.episodes"
-          :key="ep.audioUrl"
-          class="flex items-center gap-12 px-14 py-10 hover:bg-soft"
-        >
-          <div class="min-w-0 flex-1">
-            <p class="m-0 truncate text-body font-medium">{{ ep.title }}</p>
-            <p class="m-0 truncate text-caption text-muted">
-              {{ [ep.pubDate, ep.durationText].filter(Boolean).join(' · ') }}
-            </p>
+        <div class="w-full min-w-0 space-y-10 wrap-anywhere">
+          <h2 class="text-title1 font-bold tracking-title">{{ source?.title || current.title || t('podcasts') }}</h2>
+          <div v-if="current.feedUrl" class="h-[4lh] max-w-720 overflow-y-auto text-footnote text-muted phone:mx-auto">
+            <p v-if="current.author" class="truncate font-medium text-secondary">{{ current.author }}</p>
+            <p v-if="current.description">{{ current.description }}</p>
+            <div v-else-if="loading" class="space-y-6 pt-4">
+              <UiSkeleton class="h-10 w-full" />
+              <UiSkeleton class="h-10 w-4/5" />
+            </div>
           </div>
-          <span
-            v-if="isEpisodeDownloaded(allTracks, activeFeed.title, ep.title)"
-            class="shrink-0 rounded-full bg-soft px-10 py-4 text-caption font-medium text-secondary"
-          >
-            On card
-          </span>
-          <button
-            v-else
-            type="button"
-            class="inline-flex shrink-0 items-center gap-6 rounded-full border border-line bg-surface px-12 py-6 text-footnote hover:bg-accent hover:text-white"
-            @click="downloadEpisode(activeFeed, ep)"
-          >
-            <UiIcon name="download" class="size-14" />
-            <span>Download</span>
-          </button>
+          <p v-else-if="current.author" class="text-secondary">{{ current.author }}</p>
+          <div class="flex flex-wrap items-center gap-8 phone:justify-center">
+            <UiPillButton v-if="first" :icon="playing(first) ? 'pause' : 'play'" @click="play(first)">{{
+              t(playing(first) ? 'pause' : resume ? 'pc_continue' : 'play_label')
+            }}</UiPillButton>
+            <template v-if="current.feedUrl">
+              <UiPillButton
+                :variant="first || isPodcastSubscribed(current.feedUrl) ? 'secondary' : 'primary'"
+                :disabled="!feed && !isPodcastSubscribed(current.feedUrl)"
+                @click="toggleSubscription(current)"
+                >{{ t(isPodcastSubscribed(current.feedUrl) ? 'pc_unsubscribe' : 'pc_subscribe') }}</UiPillButton
+              >
+              <button
+                class="tool disabled:opacity-60"
+                :disabled="loading || !!refreshAt"
+                :aria-label="t('refresh')"
+                :title="
+                  refreshAt
+                    ? t('pc_next_check', {
+                        time: new Date(refreshAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
+                      })
+                    : t('refresh')
+                "
+                @click="loadFeed(true)"
+              >
+                <UiIcon name="refresh" :class="{ 'animate-spin': loading }" />
+              </button>
+            </template>
+            <UiPillButton v-else variant="secondary" icon="search" @click="findShow(current.title)">{{
+              t('pc_find')
+            }}</UiPillButton>
+          </div>
+          <template v-if="isPodcastSubscribed(current.feedUrl)">
+            <button
+              class="inline-flex items-center gap-8 text-footnote text-secondary"
+              role="switch"
+              :aria-checked="autoFeeds.has(current.feedUrl)"
+              :disabled="!feed && !autoFeeds.has(current.feedUrl)"
+              @click="toggleAuto(current.feedUrl)"
+            >
+              <span
+                class="flex h-18 w-32 items-center rounded-full p-3"
+                :class="autoFeeds.has(current.feedUrl) ? 'justify-end bg-strong' : 'bg-muted'"
+                ><span class="size-12 rounded-full bg-surface" /></span
+              >{{ t('pc_auto') }}
+            </button>
+            <p v-if="autoFeeds.has(current.feedUrl)" class="text-caption text-muted">{{ t('pc_auto_hint') }}</p>
+          </template>
         </div>
-      </div>
-    </section>
-
-    <div
-      v-else-if="!hostState.podcastSubscriptions.length"
-      class="max-w-640 rounded-14 border border-line bg-raised p-24 text-body text-muted"
+      </section>
+      <p v-if="!current" role="status" class="text-muted">
+        {{ t(!hostState.loaded ? 'pc_loading' : 'pc_error') }}
+      </p>
+    </template>
+    <section
+      v-if="resume?.track && (selected || !searched)"
+      class="flex min-w-0 flex-wrap items-center gap-14 rounded-20 bg-soft p-16"
     >
-      No subscriptions yet. Open <strong>Search &amp; RSS</strong> to subscribe to podcasts.
-    </div>
-    <div v-else class="grid max-w-820 gap-10">
-      <div
-        v-for="sub in hostState.podcastSubscriptions"
-        :key="sub.feedUrl"
-        class="flex items-center gap-14 rounded-12 border border-line bg-raised p-12"
-      >
-        <img
-          v-if="sub.imageUrl"
-          :src="sub.imageUrl"
-          alt=""
-          class="size-52 shrink-0 rounded-8 bg-soft object-cover"
-        />
-        <div v-else class="grid size-52 shrink-0 place-items-center rounded-8 bg-soft text-muted">
-          <UiIcon name="karaoke" class="size-22" />
-        </div>
-        <div class="min-w-0 flex-1">
-          <p class="m-0 truncate text-body font-semibold">{{ sub.title }}</p>
-          <p v-if="sub.author" class="m-0 truncate text-caption text-muted">{{ sub.author }}</p>
-        </div>
-        <button
-          type="button"
-          :disabled="loadingFeed && loadingFeedUrl === sub.feedUrl"
-          class="inline-flex items-center gap-6 rounded-full border border-line bg-surface px-14 py-6 text-footnote hover:bg-hover disabled:opacity-60"
-          @click="openFeed(sub.feedUrl)"
-        >
-          <UiIcon v-if="loadingFeed && loadingFeedUrl === sub.feedUrl" name="refresh" class="size-13 animate-spin" />
-          <span>Episodes</span>
-        </button>
-        <button
-          type="button"
-          class="rounded-full border border-line bg-surface px-12 py-6 text-footnote text-accent hover:bg-hover"
-          @click="unsubscribePodcast(sub.feedUrl)"
-        >
-          Remove
-        </button>
-      </div>
-    </div>
-  </template>
-
-  <!-- TAB: SEARCH & RSS -->
-  <template v-else-if="tab === 'search'">
-    <form class="mb-18 flex max-w-640 gap-10" @submit.prevent="runSearch">
-      <input
-        v-model="query"
-        type="text"
-        placeholder="Podcast name or RSS feed URL…"
-        class="min-w-0 flex-1 rounded-10 border border-line bg-raised px-14 py-9 text-body text-ink"
+      <PodcastCover
+        :title="resume.show.title"
+        :url="resume.show.imageUrl"
+        :cover="coverFor(resume.track)"
+        class="w-72 phone:w-56"
       />
-      <button
-        type="submit"
-        :disabled="searching || !query.trim()"
-        class="rounded-full bg-accent px-18 py-8 text-footnote font-semibold text-white hover:opacity-90 disabled:opacity-40"
-      >
-        {{ searching ? 'Searching…' : 'Search' }}
-      </button>
-    </form>
-
-    <p v-if="searchError" class="mb-14 text-footnote text-accent">{{ searchError }}</p>
-    <p v-if="dlNote" role="status" class="mb-14 text-footnote text-muted">{{ dlNote }}</p>
-
-    <!-- Active RSS feed episodes -->
-    <div v-if="loadingFeed" class="text-body text-muted">Loading RSS feed…</div>
-    <section v-else-if="activeFeed" class="max-w-820">
-      <button
-        type="button"
-        class="mb-12 text-footnote text-muted hover:text-ink"
-        @click="activeFeed = null"
-      >
-        ← Back to results
-      </button>
-      <div class="mb-16 flex flex-wrap items-center gap-16 rounded-14 border border-line bg-raised p-16">
-        <img
-          v-if="activeFeed.imageUrl"
-          :src="activeFeed.imageUrl"
-          alt=""
-          class="size-72 shrink-0 rounded-10 bg-soft object-cover"
-        />
-        <div class="min-w-0 flex-1">
-          <h2 class="m-0 truncate text-title3 font-bold">{{ activeFeed.title }}</h2>
-          <p v-if="activeFeed.author" class="m-0 mt-2 truncate text-footnote text-muted">{{ activeFeed.author }}</p>
-        </div>
-        <button
-          type="button"
-          class="rounded-full px-16 py-8 text-footnote font-semibold"
-          :class="
-            isPodcastSubscribed(activeFeed.feedUrl)
-              ? 'border border-line bg-surface text-ink'
-              : 'bg-accent text-white'
-          "
-          @click="
-            isPodcastSubscribed(activeFeed.feedUrl)
-              ? unsubscribePodcast(activeFeed.feedUrl)
-              : subscribePodcast({
-                  feedUrl: activeFeed.feedUrl,
-                  title: activeFeed.title,
-                  author: activeFeed.author,
-                  imageUrl: activeFeed.imageUrl,
-                })
-          "
-        >
-          {{ isPodcastSubscribed(activeFeed.feedUrl) ? 'Subscribed' : 'Subscribe' }}
+      <div class="min-w-0 flex-1">
+        <p class="text-caption text-muted">
+          {{ t('pc_resume') }} · {{ formatDuration(progress.get(resume.id)?.position || 0) }}
+        </p>
+        <button class="block w-full truncate text-left font-semibold" @click="play(resume)">
+          {{ resume.track.title }}
         </button>
-      </div>
-
-      <div class="divide-y divide-line overflow-hidden rounded-12 border border-line bg-raised">
-        <div
-          v-for="ep in activeFeed.episodes"
-          :key="ep.audioUrl"
-          class="flex items-center gap-12 px-14 py-10 hover:bg-soft"
+        <button
+          v-if="!selected"
+          class="block w-full truncate text-left text-footnote text-secondary"
+          @click="open(resume.show)"
         >
-          <div class="min-w-0 flex-1">
-            <p class="m-0 truncate text-body font-medium">{{ ep.title }}</p>
-            <p class="m-0 truncate text-caption text-muted">
-              {{ [ep.pubDate, ep.durationText].filter(Boolean).join(' · ') }}
-            </p>
-          </div>
-          <span
-            v-if="isEpisodeDownloaded(allTracks, activeFeed.title, ep.title)"
-            class="shrink-0 rounded-full bg-soft px-10 py-4 text-caption font-medium text-secondary"
-          >
-            On card
-          </span>
-          <button
-            v-else
-            type="button"
-            class="inline-flex shrink-0 items-center gap-6 rounded-full border border-line bg-surface px-12 py-6 text-footnote hover:bg-accent hover:text-white"
-            @click="downloadEpisode(activeFeed, ep)"
-          >
-            <UiIcon name="download" class="size-14" />
-            <span>Download</span>
-          </button>
+          {{ resume.show.title }}
+        </button>
+        <div class="mt-8 h-4 overflow-hidden rounded-full bg-muted/20">
+          <div class="h-full bg-accent" :style="{ width: ratio(resume) * 100 + '%' }" />
         </div>
+      </div>
+      <button
+        class="grid size-44 place-items-center rounded-full bg-strong text-strong-ink"
+        :aria-label="t(playing(resume) ? 'pause' : 'play_label')"
+        @click="play(resume)"
+      >
+        <UiIcon :name="playing(resume) ? 'pause' : 'play'" filled class="size-18" />
+      </button>
+      <div v-if="browserTrack?.path === resume.id" class="flex flex-wrap items-center gap-8 text-footnote phone:w-full">
+        <button class="tool" :title="t('pc_back')" :aria-label="t('pc_back')" @click="skip(-15000)">−15</button>
+        <button class="tool" :title="t('pc_forward')" :aria-label="t('pc_forward')" @click="skip(30000)">+30</button>
+        <select
+          class="rounded-full bg-raised p-8"
+          :aria-label="t('pc_speed')"
+          :value="podcastRate"
+          @change="setPodcastRate(Number(($event.target as HTMLSelectElement).value))"
+        >
+          <option v-for="r in rates" :key="r" :value="r">{{ r }}×</option>
+        </select>
+        <select
+          :key="sleepUntil"
+          class="rounded-full bg-raised p-8"
+          :aria-label="t('pc_sleep')"
+          @change="setPodcastTimer(Number(($event.target as HTMLSelectElement).value))"
+        >
+          <option v-if="sleepUntil" selected disabled>
+            {{ new Date(sleepUntil).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) }}
+          </option>
+          <option value="0">{{ t('pc_sleep') }}</option>
+          <option v-for="n in [5, 15, 30, 45, 60]" :key="n" :value="n">{{ n }} {{ t('pc_min') }}</option>
+        </select>
       </div>
     </section>
-
-    <!-- Search results -->
-    <div v-else-if="results.length" class="grid max-w-820 gap-10">
-      <div
-        v-for="item in results"
-        :key="item.feedUrl"
-        class="flex items-center gap-14 rounded-12 border border-line bg-raised p-12"
-      >
-        <img
-          v-if="item.imageUrl"
-          :src="item.imageUrl"
-          alt=""
-          class="size-52 shrink-0 rounded-8 bg-soft object-cover"
-        />
-        <div v-else class="grid size-52 shrink-0 place-items-center rounded-8 bg-soft text-muted">
-          <UiIcon name="karaoke" class="size-22" />
-        </div>
-        <div class="min-w-0 flex-1">
-          <p class="m-0 truncate text-body font-semibold">{{ item.title }}</p>
-          <p v-if="item.author" class="m-0 truncate text-caption text-muted">{{ item.author }}</p>
-        </div>
-        <button
-          type="button"
-          class="rounded-full border border-line bg-surface px-12 py-6 text-footnote hover:bg-hover"
-          @click="openFeed(item.feedUrl)"
-        >
-          Episodes
-        </button>
-        <button
-          type="button"
-          class="rounded-full px-12 py-6 text-footnote font-medium"
-          :class="
-            isPodcastSubscribed(item.feedUrl)
-              ? 'border border-line bg-surface text-secondary'
-              : 'bg-accent text-white'
-          "
-          @click="
-            isPodcastSubscribed(item.feedUrl)
-              ? unsubscribePodcast(item.feedUrl)
-              : subscribePodcast({
-                  feedUrl: item.feedUrl,
-                  title: item.title,
-                  author: item.author,
-                  imageUrl: item.imageUrl,
-                })
-          "
-        >
-          {{ isPodcastSubscribed(item.feedUrl) ? 'Subscribed' : 'Subscribe' }}
+    <section v-if="!selected" class="min-w-0">
+      <div class="mb-14 flex items-center justify-between">
+        <h2 class="text-title2 font-semibold">{{ t(searched ? 'pc_results' : 'pc_shows') }}</h2>
+        <button v-if="searched" class="text-footnote text-secondary hover:text-ink" @click="clearSearch">
+          {{ t('close') }}
         </button>
       </div>
-    </div>
-  </template>
-
-  <!-- TAB: DOWNLOADS -->
-  <template v-else>
-    <div v-if="!downloads.length" class="max-w-640 rounded-14 border border-line bg-raised p-24 text-body text-muted">
-      No podcast downloads queued on the player yet.
-    </div>
-    <div v-else class="grid max-w-820 gap-10">
-      <div
-        v-for="job in downloads"
-        :key="job.id"
-        class="rounded-12 border border-line bg-raised p-14"
-      >
-        <div class="flex items-center justify-between gap-12">
-          <strong class="truncate text-body">{{ job.title || job.file }}</strong>
-          <span class="shrink-0 text-caption text-muted capitalize">{{ job.state }}</span>
-        </div>
-        <div v-if="job.total > 0" class="mt-8 h-6 overflow-hidden rounded-full bg-soft">
-          <div
-            class="h-full rounded-full bg-accent transition-[width] duration-200"
-            :style="{ width: `${Math.min(100, Math.round((job.downloaded / job.total) * 100))}%` }"
-          />
-        </div>
-        <p class="m-0 mt-6 flex justify-between text-caption text-muted tabular-nums">
-          <span>{{ job.error || job.file }}</span>
-          <span>
-            {{ formatBytes(job.downloaded) }}
-            <template v-if="job.total > 0"> / {{ formatBytes(job.total) }}</template>
-          </span>
-        </p>
+      <p v-if="!cards.length" role="status" class="ui-empty">
+        {{
+          searching
+            ? t('pc_loading')
+            : searchError
+              ? t('pc_error')
+              : searched
+                ? t('search_nothing', { query: searched })
+                : t(
+                    connection.gateway === false || jobsUnavailable
+                      ? 'pc_offline'
+                      : !hostState.loaded
+                        ? 'pc_loading'
+                        : 'pc_empty',
+                  )
+        }}
+      </p>
+      <LibraryGrid v-else>
+        <button v-for="s in cards" :key="keyOf(s)" class="group min-w-0 self-start text-left" @click="open(s)">
+          <PodcastCover :title="s.title" :url="s.imageUrl" :cover="showCover(s)" class="mb-10 w-full" />
+          <span class="flex items-center gap-6"
+            ><span
+              v-if="subscriptionFor(s.feedUrl)?.hasNewEpisodes"
+              class="size-7 shrink-0 rounded-full bg-accent"
+              role="img"
+              :aria-label="t('pc_new')"
+              :title="t('pc_new')"
+            /><span class="truncate font-semibold group-hover:underline" :title="s.title">{{ s.title }}</span></span
+          >
+          <span class="block truncate text-footnote text-muted">{{
+            [
+              isPodcastSubscribed(s.feedUrl) ? t('pc_subscribed') : '',
+              s.tracks.length ? t('pc_episodes') + ' · ' + s.tracks.length : s.author,
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          }}</span>
+        </button>
+      </LibraryGrid>
+    </section>
+    <section v-if="current || (!selected && !searched && episodes.length)" class="min-w-0">
+      <div class="mb-12 flex flex-wrap items-center justify-between gap-10">
+        <h2 class="text-title2 font-semibold">{{ t(current ? 'pc_episodes' : 'pc_latest') }}</h2>
+        <UiChips v-if="current" v-model="filter" :options="filters" :label="t('pc_episodes')" />
       </div>
-    </div>
-  </template>
+      <p v-if="failed" role="status" class="text-muted">{{ t(failed) }}</p>
+      <p v-else-if="refreshAt && !feed && !loading" class="text-muted">
+        {{
+          t('pc_next_check', {
+            time: new Date(refreshAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
+          })
+        }}
+      </p>
+      <p v-else-if="!filtered.length && !loading" class="text-muted">{{ t('pc_nothing') }}</p>
+      <div v-if="loading && !feed && filter !== 'saved'" role="status" :aria-label="t('pc_loading')">
+        <div v-for="i in 4" :key="i" class="ui-line ui-media-row flex">
+          <UiSkeleton class="size-38 rounded-full" />
+          <div class="flex-1 space-y-8"><UiSkeleton class="h-12 w-2/3" /><UiSkeleton class="h-9 w-1/3" /></div>
+        </div>
+      </div>
+      <template v-else>
+        <div
+          v-for="ep in filtered.slice(0, limit)"
+          :key="ep.id"
+          class="ui-line ui-media-row flex phone:gap-4"
+        >
+          <button
+            v-if="ep.track"
+            class="relative grid size-44 shrink-0 place-items-center overflow-hidden rounded-12 bg-soft"
+            :aria-label="t(playing(ep) ? 'pause' : 'play_label') + ' ' + ep.track.title"
+            @click="play(ep)"
+          >
+            <PodcastCover
+              v-if="!current"
+              class="absolute inset-0 size-full"
+              :cover="coverFor(ep.track)"
+              :title="ep.show.title"
+              :url="ep.show.imageUrl"
+            />
+            <span
+              class="absolute inset-0 grid place-items-center"
+              :class="!current ? 'bg-black/40 text-white' : 'text-ink'"
+              ><UiIcon :name="playing(ep) ? 'pause' : 'play'" filled class="size-16"
+            /></span>
+          </button>
+          <button
+            v-else-if="ep.item && feed"
+            class="tool"
+            :disabled="downloading(ep.id)"
+            :aria-label="t('pc_download') + ' ' + ep.item.title"
+            :title="t('pc_download')"
+            @click="downloadEpisode(feed, ep.item)"
+          >
+            <UiIcon
+              :name="downloading(ep.id) ? 'refresh' : 'download'"
+              :class="{ 'animate-spin': downloading(ep.id) }"
+            />
+          </button>
+          <div class="min-w-0 flex-1">
+            <button
+              v-if="ep.track"
+              class="line-clamp-2 text-left font-medium wrap-anywhere hover:underline"
+              :class="{ 'text-accent': playing(ep) }"
+              @click="play(ep)"
+            >
+              {{ ep.track.title }}
+            </button>
+            <p v-else class="line-clamp-2 font-medium wrap-anywhere">{{ ep.item?.title }}</p>
+            <p class="truncate text-caption text-muted">
+              {{ metadata(ep) }} <template v-if="downloading(ep.id)"> · {{ t('pc_downloading') }}</template>
+            </p>
+            <div v-if="ratio(ep)" class="mt-5 h-3 max-w-160 overflow-hidden rounded-full bg-soft">
+              <div class="h-full bg-accent" :style="{ width: ratio(ep) * 100 + '%' }" />
+            </div>
+          </div>
+          <button
+            class="tool"
+            :aria-pressed="!!progress.get(ep.id)?.played"
+            :aria-label="t(progress.get(ep.id)?.played ? 'pc_unmark' : 'pc_played')"
+            :title="t(progress.get(ep.id)?.played ? 'pc_unmark' : 'pc_played')"
+            @click="togglePlayed(ep)"
+          >
+            <UiIcon v-if="progress.get(ep.id)?.played" name="check" class="rounded-full bg-strong text-strong-ink" />
+            <span v-else class="size-18 rounded-full border border-muted/50" />
+          </button>
+          <template v-if="ep.track">
+            <button
+              class="tool"
+              :aria-label="t(isLiked(ep.id) ? 'remove_from_favorites' : 'add_to_favorites')"
+              @click="toggleLike(ep.id)"
+            >
+              <UiIcon name="heart" :filled="isLiked(ep.id)" :class="{ 'text-accent': isLiked(ep.id) }" />
+            </button>
+            <button
+              class="tool"
+              :aria-label="t('track_actions')"
+              @click="openTrackMenu(ep.track, null, $event.currentTarget as HTMLElement)"
+            >
+              <UiIcon name="more" />
+            </button>
+          </template>
+        </div>
+        <UiPillButton v-if="filtered.length > limit" variant="secondary" class="mt-14" @click="limit += 30">{{
+          t('pc_show_more')
+        }}</UiPillButton>
+      </template>
+    </section>
+  </div>
 </template>
+<style scoped>
+.tool {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  color: var(--color-secondary);
+}
+.tool:hover {
+  background: var(--color-hover);
+}
+.tool svg {
+  width: 18px;
+  height: 18px;
+}
+</style>

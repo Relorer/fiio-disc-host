@@ -3,7 +3,7 @@
 import { computed } from 'vue'
 import GenreGrid from '../components/genre/GenreGrid.vue'
 import GenreTile from '../components/genre/GenreTile.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
+import CollectionHeading from './CollectionHeading.vue'
 import { sortGenres } from '../domain/genre'
 import { locale, t } from '../i18n'
 import { genres } from '../stores/library'
@@ -19,8 +19,7 @@ const items = computed(() => sortGenres(genres.value, locale.value))
 <template>
   <CollectionGate :count="items.length">
     <template #heading="{ loading }">
-      <ViewHeading
-        :eyebrow="t('my_collection')"
+      <CollectionHeading
         :title="t('genres')"
         :meta="loading ? null : countLine(false, items.length)"
       />

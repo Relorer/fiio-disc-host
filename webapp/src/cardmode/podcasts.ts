@@ -6,6 +6,7 @@
  */
 
 export interface PodcastSearchResult {
+  description?: string
   feedUrl: string
   title: string
   author: string
@@ -13,6 +14,7 @@ export interface PodcastSearchResult {
 }
 
 export interface PodcastEpisodeItem {
+  guid?: string
   title: string
   audioUrl: string
   pubDate: string
@@ -21,6 +23,7 @@ export interface PodcastEpisodeItem {
 }
 
 export interface PodcastFeed {
+  description?: string
   feedUrl: string
   title: string
   author: string
@@ -52,7 +55,7 @@ export async function searchPodcasts(query: string): Promise<PodcastSearchResult
   const q = query.trim()
   if (!q) return []
   if (isWebUrl(q)) {
-    return [{ feedUrl: q, title: 'Open RSS feed', author: q, imageUrl: '' }]
+    return [{ feedUrl: q, title: '', author: '', imageUrl: '' }]
   }
   const url = `https://itunes.apple.com/search?media=podcast&entity=podcast&limit=16&term=${encodeURIComponent(q)}`
   const res = await fetch(url)
@@ -110,18 +113,29 @@ function parseRssXml(xml: string, feedUrl: string): PodcastFeed {
     const pubDate = textOf(item, ['pubDate'])
     const durationText = textOf(item, ['itunes:duration'])
     const epImg = item.getElementsByTagName('itunes:image')[0]?.getAttribute('href') ?? imageUrl
-    episodes.push({ title: epTitle, audioUrl, pubDate, durationText, imageUrl: epImg })
+    episodes.push({ guid: textOf(item, ['guid']), title: epTitle, audioUrl, pubDate, durationText, imageUrl: epImg })
   }
 
-  return { feedUrl, title, author, imageUrl, episodes }
+  const description = Array.from(channel.children)
+    .find((el) => el.tagName === 'description')
+    ?.textContent.replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return { feedUrl, title, author, imageUrl, episodes, description }
 }
 
 const feedCache = new Map<string, { feed: PodcastFeed; at: number }>()
 const FEED_CACHE_MS = 5 * 60 * 1000
 
-export function getCachedPodcastFeed(feedUrl: string): PodcastFeed | null {
+export function getCachedPodcastFeed(feedUrl: string, allowStale = false): PodcastFeed | null {
   const hit = feedCache.get(feedUrl)
-  return hit && Date.now() - hit.at < FEED_CACHE_MS ? hit.feed : null
+  return hit && (allowStale || Date.now() - hit.at < FEED_CACHE_MS) ? hit.feed : null
+}
+
+export class PodcastFeedError extends Error {
+  constructor(readonly status: number) {
+    super('RSS proxy failed (HTTP ' + String(status) + ')')
+  }
 }
 
 export async function fetchPodcastFeed(feedUrl: string, force = false): Promise<PodcastFeed> {
@@ -129,28 +143,27 @@ export async function fetchPodcastFeed(feedUrl: string, force = false): Promise<
     const cached = getCachedPodcastFeed(feedUrl)
     if (cached) return cached
   }
-  // Try direct browser fetch with a short timeout so slow CORS failures fail fast.
-  let xml = ''
-  try {
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 3500)
+  // Many publishers serve valid RSS without CORS headers. Prefer same-origin,
+  // then try the browser if the player is offline or running older firmware.
+  const proxy = '/api/podcasts/proxy?url=' + encodeURIComponent(feedUrl)
+  let status = 0
+  for (const url of [proxy, feedUrl]) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), url === proxy ? 32000 : 10000)
     try {
-      const res = await fetch(feedUrl, { signal: ctrl.signal })
-      if (res.ok) xml = await res.text()
+      const response = await fetch(url, { signal: controller.signal, cache: 'no-store' })
+      if (url === proxy) status = response.status
+      if (!response.ok) continue
+      const feed = parseRssXml(await response.text(), feedUrl)
+      feedCache.set(feedUrl, { feed, at: Date.now() })
+      return feed
+    } catch {
+      if (url === proxy && controller.signal.aborted) status = 504
     } finally {
       clearTimeout(timer)
     }
-  } catch {
-    // Fall back immediately to player RSS proxy.
   }
-  if (!xml) {
-    const proxyRes = await fetch(`/api/podcasts/proxy?url=${encodeURIComponent(feedUrl)}`, { cache: 'no-store' })
-    if (!proxyRes.ok) throw new Error('Unable to load RSS feed')
-    xml = await proxyRes.text()
-  }
-  const feed = parseRssXml(xml, feedUrl)
-  feedCache.set(feedUrl, { feed, at: Date.now() })
-  return feed
+  throw new PodcastFeedError(status)
 }
 
 export function safeFilePart(name: string): string {
@@ -174,15 +187,24 @@ function extensionFromUrl(url: string): string {
   return '.mp3'
 }
 
-export function buildEpisodeDest(baseFolder: string, showTitle: string, episodeTitle: string, audioUrl: string): string {
+export function buildEpisodeDest(
+  baseFolder: string,
+  showTitle: string,
+  episodeTitle: string,
+  audioUrl: string,
+): string {
   const base = (baseFolder || '/Podcasts').replace(/\/+$/, '')
   const showDir = safeFilePart(showTitle)
   const fileName = `${safeFilePart(episodeTitle)}${extensionFromUrl(audioUrl)}`
   return `${base}/${showDir}/${fileName}`
 }
 
-function normKey(s: string): string {
-  return s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+export function normKey(s: string): string {
+  return s
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
 }
 
 /**
@@ -235,14 +257,14 @@ export async function queuePodcastDownload(payload: {
   }
 }
 
-export async function fetchPodcastDownloads(): Promise<PodcastDownloadJob[]> {
+export async function fetchPodcastDownloads(): Promise<PodcastDownloadJob[] | null> {
   try {
     const res = await fetch('/api/podcasts/downloads', { cache: 'no-store' })
-    if (!res.ok) return []
+    if (!res.ok) return null
     const data = (await res.json()) as { jobs?: PodcastDownloadJob[] }
     return Array.isArray(data.jobs) ? data.jobs : []
   } catch {
-    return []
+    return null
   }
 }
 
@@ -288,7 +310,8 @@ export async function importPodcastsAppSubscriptions(): Promise<PodcastSearchRes
       const title = readCString(bytes, base + 4, 96) || feedUrl
       const author = readCString(bytes, base + 100, 64)
       const imageUrl = readCString(bytes, base + 1504, 192)
-      out.push({ feedUrl, title, author, imageUrl })
+      const description = readCString(bytes, base + 164, 220)
+      out.push({ feedUrl, title, author, imageUrl, description })
     }
     return out
   } catch {

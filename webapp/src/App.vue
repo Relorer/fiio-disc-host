@@ -6,6 +6,9 @@
  */
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { t } from './i18n'
+import { useRoute } from 'vue-router'
+import { navigationSection, sectionOf } from './router'
+import CollectionTabs from './layout/CollectionTabs.vue'
 import AppPlayerBar from './layout/AppPlayerBar.vue'
 import UsbSetup from './layout/UsbSetup.vue'
 import AppSidebar from './layout/AppSidebar.vue'
@@ -28,6 +31,7 @@ import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/po
 import { browserTrack, restoreBrowserSession } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
+import { checkSubscriptions } from './stores/podcastDownloads'
 import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
 import { startStatsTracker } from './stores/stats'
 import { autoResumeInterruptedUploads } from './stores/uploads'
@@ -47,17 +51,17 @@ const ImportDialog = defineAsyncComponent(() => import('./layout/ImportDialog.vu
 const KaraokeMode = defineAsyncComponent(() => import('./layout/KaraokeMode.vue'))
 const VisualizerMode = defineAsyncComponent(() => import('./layout/VisualizerMode.vue'))
 const CoverViewer = defineAsyncComponent(() => import('./layout/CoverViewer.vue'))
+const HostPlaylistDialog = defineAsyncComponent(() => import('./layout/HostPlaylistDialog.vue'))
 const PlaylistDialog = defineAsyncComponent(() => import('./layout/PlaylistDialog.vue'))
 const SearchPalette = defineAsyncComponent(() => import('./layout/SearchPalette.vue'))
 const SoundDialog = defineAsyncComponent(() => import('./layout/SoundDialog.vue'))
 const TrackMenuDialog = defineAsyncComponent(() => import('./layout/TrackMenuDialog.vue'))
 const SnowOverlay = defineAsyncComponent(() => import('./layout/SnowOverlay.vue'))
 
+const currentRoute = useRoute()
+
 const cardScan = ref<CardScanState>({ phase: 'idle', done: 0, total: 0, deviceId: '', cardId: '', revision: '' })
 let stopScanWatch: (() => void) | null = null
-const scanPercent = computed(() =>
-  cardScan.value.total > 0 ? Math.min(100, Math.round((cardScan.value.done / cardScan.value.total) * 100)) : 0,
-)
 
 /** The bar shows while the player has a track, and always on this browser's side: it holds the switch back. */
 const barVisible = computed(() => playerVisible.value || output.side === 'browser')
@@ -98,6 +102,10 @@ function skipToContent(event: MouseEvent): void {
   document.getElementById('main')?.focus()
 }
 
+function checkVisiblePodcasts(){
+  void checkSubscriptions()
+}
+let subscriptionTimer: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
   document.addEventListener('keydown', handleShortcut)
   let lastRefreshPhase: CardScanState['phase'] = 'idle'
@@ -143,6 +151,12 @@ onMounted(async () => {
     }
     await loadLibraryFacts()
     await loadCollection()
+    if (connection.mediaServer) {
+      await loadHostState()
+      void checkSubscriptions()
+      document.addEventListener('visibilitychange', checkVisiblePodcasts)
+      subscriptionTimer = setInterval(checkVisiblePodcasts, 60000)
+    }
   } else {
     // The player is unreachable: browse the saved copy, labelled with its date.
     await loadSavedCollection()
@@ -150,6 +164,8 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', handleShortcut)
+  document.removeEventListener('visibilitychange', checkVisiblePodcasts)
+  clearInterval(subscriptionTimer)
   stopScanWatch?.()
 })
 // The player's height drives the layout through --player (styles/main.css).
@@ -170,7 +186,7 @@ watchEffect(() => {
     @click="skipToContent"
     >{{ t('skip_to_content') }}</a
   >
-  <AppSidebar />
+  <AppSidebar :scan="cardScan" />
   <SidebarToggle />
   <div
     id="workspace"
@@ -181,23 +197,16 @@ watchEffect(() => {
     <main
       id="main"
       tabindex="-1"
-      class="mx-auto max-w-1680 px-44 pt-34 pb-44 outline-none wide:px-60 wide:pt-40 wide:pb-48 compact:px-26 compact:pt-28 phone:px-18 phone:pt-23 phone:pb-28 listening:px-30"
+      class="mx-auto max-w-1680 px-44 pt-14 pb-36 outline-none wide:px-60 wide:pt-18 wide:pb-48 compact:px-26 compact:pt-14 phone:px-18 phone:pt-10 phone:pb-28 listening:px-30"
     >
-      <div
-        v-if="cardScan.phase === 'scanning' && cardScan.total > 0"
-        role="status"
-        aria-live="polite"
-        class="mb-14 flex items-center gap-12 rounded-10 bg-soft px-14 py-8 text-footnote text-muted"
-      >
-        <span class="shrink-0 tabular-nums">{{ cardScan.done }} / {{ cardScan.total }} ({{ scanPercent }}%)</span>
-        <div class="h-4 min-w-0 flex-1 overflow-hidden rounded-full bg-line">
-          <div class="h-full bg-accent transition-[width] duration-200" :style="{ width: `${scanPercent}%` }" />
-        </div>
-      </div>
       <UsbSetup />
+      <CollectionTabs
+        class="ui-stack-gap"
+        v-if="navigationSection(currentRoute.name) === 'music' && sectionOf(currentRoute.name) !== currentRoute.name"
+      />
       <RouterView v-slot="{ Component, route }">
         <KeepAlive :max="12">
-          <component :is="Component" :key="route.path" />
+          <component :is="Component" :key="navigationSection(route.name) === 'transfers' ? '/transfers' : route.path" />
         </KeepAlive>
       </RouterView>
     </main>
@@ -209,7 +218,11 @@ watchEffect(() => {
   <TrackMenuDialog />
   <SoundDialog />
   <ImportDialog />
-  <PlaylistDialog />
+  <HostPlaylistDialog
+    v-if="connection.mediaServer && (ui.playlistDialog?.mode === 'add' || ui.playlistDialog?.mode === 'create')"
+    :dialog="ui.playlistDialog"
+  />
+  <PlaylistDialog v-else />
   <KaraokeMode v-if="ui.karaoke" />
   <VisualizerMode v-if="ui.visualizer" />
   <MiniPlayer />

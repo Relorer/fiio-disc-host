@@ -2734,11 +2734,14 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             }
             char *body = NULL;
             size_t body_len = 0;
-            int code = podcast_dl_proxy(target_url, &body, &body_len);
+            int code = podcast_dl_proxy(root, target_url, &body, &body_len);
             if (code != 200 || !body) {
-                const char *msg = code == 501 ? "libcurl not available." : "Feed fetch failed.";
-                send_simple_conn(fd, code, code == 501 ? "Not Implemented" : "Bad Gateway",
-                                 msg, keep_alive);
+                const char *reason = code == 413 ? "Payload Too Large" :
+                                     code == 504 ? "Gateway Timeout" :
+                                     code == 501 ? "Not Implemented" :
+                                     code == 400 ? "Bad Request" : "Bad Gateway";
+                send_simple_conn(fd, code, reason, code == 501 ? "libcurl not available." :
+                                 code == 413 ? "RSS feed exceeds 4 MiB." : "Feed fetch failed.", keep_alive);
                 return keep_alive;
             }
             send_status_conn(fd, 200, "OK", "application/xml; charset=utf-8",

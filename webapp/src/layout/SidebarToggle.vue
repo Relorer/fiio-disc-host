@@ -17,7 +17,7 @@ import UiIcon from '../ui/UiIcon.vue'
     :aria-label="t(sidebarRail ? 'sidebar_expand' : 'sidebar_collapse')"
     :title="t(sidebarRail ? 'sidebar_expand' : 'sidebar_collapse')"
     :aria-expanded="!sidebarRail"
-    class="fixed top-[85.5px] left-(--sidebar) z-21 grid size-32 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-line bg-paper text-secondary shadow-[0_2px_8px_#0000001f] transition-colors duration-150 hover:bg-hover hover:text-ink wide:top-[93.5px] rail:hidden"
+    class="fixed top-(--ui-topbar) left-(--sidebar) z-21 grid size-32 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-line bg-paper text-secondary transition-colors duration-150 hover:bg-hover hover:text-ink rail:hidden"
     data-testid="sidebar-toggle"
     @click="toggleSidebar"
   >

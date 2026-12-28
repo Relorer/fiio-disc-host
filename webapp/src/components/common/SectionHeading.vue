@@ -12,10 +12,10 @@ const hinted = ref(false)
 </script>
 
 <template>
-  <div class="mt-31 mb-18 flex items-center justify-between gap-10 wide:mt-38 phone:mt-26">
+  <div class="mt-26 mb-16 flex items-center justify-between gap-10 phone:mt-20 phone:mb-12">
     <div class="min-w-0">
       <div class="flex items-center gap-8">
-        <h2 class="m-0 text-title2 font-bold tracking-heading">{{ title }}</h2>
+        <h2 class="m-0 text-title2 font-bold tracking-heading phone:text-title3">{{ title }}</h2>
         <button
           v-if="hint"
           type="button"

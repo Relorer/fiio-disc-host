@@ -183,7 +183,7 @@ function addSimilarToPlaylist(): void {
   >
     <button
       type="button"
-      class="mx-auto block aspect-square w-full overflow-hidden rounded-14 bg-soft p-0 text-ink shadow-[0_12px_28px_#07100820] disabled:cursor-default phone:w-[min(100%,30dvh)]"
+      class="mx-auto block aspect-square w-full overflow-hidden rounded-14 bg-soft p-0 text-ink disabled:cursor-default phone:w-[min(100%,30dvh)]"
       :aria-label="t('cover_full_size', { name: track.album || track.title })"
       :disabled="!cover"
       @click="cover && showCover(cover, track.album || track.title)"
@@ -206,7 +206,6 @@ function addSimilarToPlaylist(): void {
         @click="play"
         >{{ playLabel }}</UiPillButton
       >
-      <!-- A pure media server keeps no favorites or playlists: it stores nothing. -->
       <template v-if="!connection.mediaServer">
         <UiCircleButton
           icon="heart"
@@ -217,14 +216,14 @@ function addSimilarToPlaylist(): void {
           data-testid="track-panel-heart"
           @click="heart?.()"
         />
-        <UiCircleButton
-          icon="playlist"
-          :label="t('add_to_playlist')"
-          :disabled="!onCard || !track.path"
-          data-testid="track-panel-add"
-          @click="addToPlaylist"
-        />
       </template>
+      <UiCircleButton
+        icon="playlist"
+        :label="t('add_to_playlist')"
+        :disabled="!onCard || !track.path"
+        data-testid="track-panel-add"
+        @click="addToPlaylist"
+      />
     </div>
     <TrackFacts
       v-if="facts"

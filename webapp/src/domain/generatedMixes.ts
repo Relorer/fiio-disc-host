@@ -76,6 +76,11 @@ export function weekKey(d = new Date()): string {
   return `${copy.getUTCFullYear()}-W${String(week).padStart(2, '0')}`
 }
 
+export function playlistCover(name: string) {
+  const seed = hashString(name)
+  return { seed, palette: PALETTES[seed % PALETTES.length] ?? PALETTES[0]! }
+}
+
 function hashString(input: string): number {
   let h = 2166136261
   for (let i = 0; i < input.length; i++) {

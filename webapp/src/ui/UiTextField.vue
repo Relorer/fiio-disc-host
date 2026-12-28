@@ -39,10 +39,10 @@ withDefaults(
       class="w-full text-ink placeholder:text-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       :class="
         variant === 'search'
-          ? 'rounded-full bg-soft py-7 pr-14 pl-34 text-footnote transition-colors duration-150 hover:bg-hover [&::-webkit-search-cancel-button]:appearance-none'
+          ? 'ui-search transition-colors duration-150 hover:bg-hover [&::-webkit-search-cancel-button]:appearance-none'
           : variant === 'pill'
-            ? 'rounded-full bg-soft px-16 py-12 text-body leading-none transition-colors duration-150 hover:bg-hover'
-            : ['rounded-xl border bg-surface px-3 py-2', invalid ? 'border-warn' : 'border-line']
+            ? 'min-h-(--ui-control) rounded-full bg-soft px-16 py-7 text-body transition-colors duration-150 hover:bg-hover'
+            : ['ui-field', invalid ? 'border-warn' : 'border-line']
       "
     />
   </label>

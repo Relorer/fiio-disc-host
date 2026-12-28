@@ -14,6 +14,7 @@ import Artwork from '../components/artwork/Artwork.vue'
 import { rank } from '../domain/globalSearch'
 import { t } from '../i18n'
 import { sectionOf } from '../router'
+import { youtubeConfigured } from '../stores/youtube'
 import { closePalette, ui } from '../stores/ui'
 import { backdropDismissal, trackOpen } from '../ui/dialogs'
 import UiIcon from '../ui/UiIcon.vue'
@@ -96,7 +97,21 @@ const sections = computed<Section[]>(() => {
   ]
   // A command named by the query comes before weaker matches in the collection.
   const commandsFirst = found[0] && found[0].score > (results.top?.score ?? 0)
-  return commandsFirst ? [...commandSection, ...collection] : [...collection, ...commandSection]
+  const groups = commandsFirst ? [...commandSection, ...collection] : [...collection, ...commandSection]
+  if (youtubeConfigured.value) {
+    const q = query.value.trim()
+    const command: Command = {
+      id: 'search-youtube',
+      icon: 'youtube',
+      label: t('search_youtube', { query: q }),
+      run: (router) => void router.push({ name: 'youtube', query: { q } }),
+    }
+    const option = { id: command.id, command }
+    const top = collection.find((group) => group.id === 'top')
+    if (top) top.options.push(option)
+    else groups.push({ id: 'youtube', title: t('youtube'), options: [option] })
+  }
+  return groups
 })
 const options = computed(() => sections.value.flatMap((section) => section.options))
 const optionId = (option: Option) => `palette-${option.command ? 'c' : 'h'}-${option.id}`
@@ -201,7 +216,7 @@ onBeforeUnmount(() => {
     ref="dialog"
     :aria-label="t('search')"
     data-testid="search-palette"
-    class="mx-auto mt-[12vh] max-h-[76dvh] w-[calc(100%-32px)] max-w-640 flex-col overflow-hidden rounded-18 border border-line bg-paper p-0 text-ink shadow-[0_30px_100px_#27341c30] backdrop:bg-black/30 backdrop:backdrop-blur-[5px] open:flex narrow:mt-10 narrow:max-h-[calc(100dvh-20px)] narrow:w-[calc(100vw-20px)]"
+    class="mx-auto mt-[12vh] max-h-[76dvh] w-[calc(100%-32px)] max-w-640 flex-col overflow-hidden rounded-18 border border-line bg-paper p-0 text-ink backdrop:bg-black/30 backdrop:backdrop-blur-[5px] open:flex narrow:mt-10 narrow:max-h-[calc(100dvh-20px)] narrow:w-[calc(100vw-20px)]"
   >
     <label class="flex items-center gap-12 border-b border-line px-20 py-16">
       <UiIcon name="search" class="size-20 shrink-0 text-muted" />

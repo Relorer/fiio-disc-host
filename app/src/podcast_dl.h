@@ -21,9 +21,9 @@ int podcast_dl_enqueue(const char *root, const char *url, const char *dest_rel,
 /* Writes JSON array of active and recent podcast download jobs. */
 void podcast_dl_list_json(char *out, size_t out_size);
 
-/* Proxies an http(s) RSS/XML feed up to 2 MiB (CORS bypass for the browser).
+/* Proxies an http(s) RSS/XML feed up to 4 MiB (CORS bypass for the browser).
  * Caller must free(*out_body) on HTTP 200. */
-int podcast_dl_proxy(const char *url, char **out_body, size_t *out_len);
+int podcast_dl_proxy(const char *root, const char *url, char **out_body, size_t *out_len);
 
 #ifdef __cplusplus
 }

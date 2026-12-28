@@ -27,6 +27,8 @@ const state = ".fiio-disc-host/torrents"
 var invalid = errors.New("invalid")
 
 type request struct {
+	Priority, MaxActive     int
+	Sequential              bool
 	Op, ID, Dir             string
 	Data                    []byte
 	Selected                []int
@@ -38,12 +40,16 @@ type file struct {
 	Wanted     bool
 }
 type summary struct {
+	Priority                        int
+	Sequential                      bool
 	ID, Name, Dir, Status           string
 	Added, Received, Sent, Down, Up int64
 	Peers, Seeds                    int
 	Files                           []file
 }
 type job struct {
+	reserved []bool
+	current  int
 	summary
 	req                request
 	spec               *bt.TorrentSpec
@@ -55,6 +61,7 @@ type job struct {
 	failed             *atomic.Bool
 }
 type engine struct {
+	maxActive     int
 	root          *os.Root
 	client        *bt.Client
 	privateClient *bt.Client
@@ -69,7 +76,7 @@ func valid(s string) bool {
 	return fs.ValidPath(s) && utf8.ValidString(s) && !strings.ContainsAny(s, "\\:\x00\r\n") && s != "." && !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, " ") && !strings.EqualFold(s, "apps") && !strings.HasPrefix(s, ".")
 }
 func parse(q request) (*job, error) {
-	if len(q.Data) > 2<<20 || len(q.Dir) > 1024 || len(q.Selected) > 2048 {
+	if q.Priority < -1 || q.Priority > 1 || len(q.Data) > 2<<20 || len(q.Dir) > 1024 || len(q.Selected) > 2048 {
 		return nil, invalid
 	}
 	mi, err := metainfo.Load(bytes.NewReader(q.Data))
@@ -81,6 +88,7 @@ func parse(q request) (*job, error) {
 		return nil, invalid
 	}
 	j := &job{req: q, private: i.Private != nil && *i.Private, pieceLength: i.PieceLength}
+	j.Priority, j.Sequential = q.Priority, q.Sequential
 	j.Status = "checking"
 	j.ID = mi.HashInfoBytes().HexString()
 	j.Name = i.BestName()
@@ -97,6 +105,9 @@ func parse(q request) (*job, error) {
 	}
 	selected := map[int]bool{}
 	for _, k := range q.Selected {
+		if selected[k] {
+			return nil, invalid
+		}
 		selected[k] = true
 	}
 	seen := map[string]bool{}
@@ -116,6 +127,7 @@ func parse(q request) (*job, error) {
 		seen[key] = true
 		size += f.Length
 		j.Files = append(j.Files, file{Name: name, Size: f.Length, Wanted: selected[k]})
+		j.reserved = append(j.reserved, selected[k])
 		delete(selected, k)
 	}
 	if (len(i.Files) > 0 && i.Length != 0) || size == 0 || len(selected) > 0 || (size+i.PieceLength-1)/i.PieceLength*20 != int64(len(i.Pieces)) {
@@ -197,6 +209,11 @@ func (e *engine) start(j *job) error {
 	j.active = t
 	j.last = time.Now()
 	j.Status = "checking"
+	j.current = -1
+	if j.Sequential {
+		j.nextFile()
+		return nil
+	}
 	for k, f := range t.Files() {
 		if j.Files[k].Wanted {
 			f.Download()
@@ -274,6 +291,8 @@ func (e *engine) tick(j *job) {
 	done := j.sample()
 	if j.failed.Load() {
 		j.stop("error")
+	} else if !done && j.Sequential {
+		j.nextFile()
 	} else if done {
 		if e.powered {
 			j.Status = "seeding"
@@ -284,6 +303,7 @@ func (e *engine) tick(j *job) {
 }
 
 type record struct {
+	Reserved              []bool
 	Request               request
 	Added, Received, Sent int64
 	Paused, Auto          bool
@@ -291,11 +311,13 @@ type record struct {
 }
 
 func (e *engine) save(j *job) error {
-	r := record{j.req, j.Added, j.Received, j.Sent, j.Status == "paused", j.Status == "auto" || j.Status == "seeding", nil}
+	r := record{j.reserved, j.req, j.Added, j.Received, j.Sent, j.Status == "paused", j.Status == "auto" || j.Status == "seeding", nil}
 	for _, f := range j.Files {
 		r.Progress = append(r.Progress, f.Done)
 	}
-	name := state + "/" + j.ID + ".json"
+	return e.writeState(state+"/"+j.ID+".json", r)
+}
+func (e *engine) writeState(name string, r any) error {
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -309,6 +331,12 @@ func (e *engine) save(j *job) error {
 	return e.root.Rename(name+".new", name)
 }
 func (e *engine) restore() {
+	if b, err := e.root.ReadFile(state + "/slots"); err == nil {
+		n, _ := strconv.Atoi(string(b))
+		if n >= 1 && n <= 8 {
+			e.maxActive = n
+		}
+	}
 	entries, _ := fs.ReadDir(e.root.FS(), state)
 	for _, entry := range entries {
 		if len(e.jobs) >= 8 || !strings.HasSuffix(entry.Name(), ".json") {
@@ -325,6 +353,14 @@ func (e *engine) restore() {
 		j, err := parse(r.Request)
 		if err != nil || entry.Name() != j.ID+".json" || len(r.Progress) != len(j.Files) {
 			continue
+		}
+		if len(r.Request.Selected) == 0 {
+			continue
+		}
+		for k, v := range r.Reserved {
+			if k < len(j.reserved) && v {
+				j.reserved[k] = true
+			}
 		}
 		j.Added = r.Added
 		j.Received = r.Received
@@ -346,6 +382,16 @@ func (e *engine) handle(q request) (any, error) {
 		e.activity()
 	}
 	switch q.Op {
+	case "slots":
+		if q.MaxActive < 1 || q.MaxActive > 8 {
+			return nil, invalid
+		}
+		if e.root.MkdirAll(state, 0700) != nil || e.writeState(state+"/slots", q.MaxActive) != nil {
+			return nil, errors.New("disk")
+		}
+		e.maxActive = q.MaxActive
+		e.schedule()
+		return true, nil
 	case "limit":
 		return true, e.limit.set(q.Minutes, q.DownKiB, q.UpKiB, time.Now())
 	case "list":
@@ -353,7 +399,7 @@ func (e *engine) handle(q request) (any, error) {
 		for _, j := range e.jobs {
 			jobs = append(jobs, j.summary)
 		}
-		return map[string]any{"jobs": jobs, "powered": e.powered, "low": e.low, "remaining": e.limit.remaining(time.Now()), "downKiB": e.limit.downKiB, "upKiB": e.limit.upKiB}, nil
+		return map[string]any{"maxActive": e.slots(), "jobs": jobs, "powered": e.powered, "low": e.low, "remaining": e.limit.remaining(time.Now()), "downKiB": e.limit.downKiB, "upKiB": e.limit.upKiB}, nil
 	case "dirs":
 		dir := strings.Trim(q.Dir, "/")
 		if dir == "" {
@@ -387,31 +433,14 @@ func (e *engine) handle(q request) (any, error) {
 		if len(e.jobs) >= 8 {
 			return nil, errors.New("limit")
 		}
-		occupied := map[string]bool{}
-		for _, other := range e.jobs {
-			for _, of := range other.Files {
-				if of.Wanted {
-					occupied[strings.ToLower(path.Join(other.Dir, of.Name))] = true
-				}
-			}
-		}
-		for _, f := range j.Files {
-			if !f.Wanted {
-				continue
-			}
-			dest := path.Join(j.Dir, f.Name)
-			if _, err := e.root.Lstat(dest); !os.IsNotExist(err) {
-				return nil, errors.New("exists")
-			}
-			if occupied[strings.ToLower(dest)] {
-				return nil, errors.New("exists")
-			}
+		if err := e.checkPaths(j, nil); err != nil {
+			return nil, err
 		}
 		if e.root.MkdirAll(state, 0700) != nil || e.root.MkdirAll(j.Dir, 0755) != nil || e.save(j) != nil {
 			return nil, errors.New("disk")
 		}
 		e.jobs[j.ID] = j
-		e.tick(j)
+		e.schedule()
 		return true, nil
 	}
 	j := e.jobs[q.ID]
@@ -419,12 +448,13 @@ func (e *engine) handle(q request) (any, error) {
 		return nil, invalid
 	}
 	switch q.Op {
+	case "update":
+		return true, e.update(j, q)
 	case "pause":
 		j.stop("paused")
 	case "resume":
 		if j.active == nil {
-			j.Status = ""
-			e.tick(j)
+			j.Status = "queued"
 		}
 	case "remove":
 		j.stop("paused")
@@ -433,10 +463,12 @@ func (e *engine) handle(q request) (any, error) {
 		}
 		delete(e.jobs, j.ID)
 		e.root.RemoveAll(state + "/" + j.ID)
+		e.schedule()
 		return true, nil
 	default:
 		return nil, invalid
 	}
+	e.schedule()
 	if e.save(j) != nil {
 		return nil, errors.New("disk")
 	}
@@ -513,11 +545,14 @@ func main() {
 			cycles++
 			e.refreshBattery()
 			e.limit.remaining(time.Now())
+			e.schedule()
 			var public, private bool
 			for _, j := range e.jobs {
 				old := j.Status
 				before := j.Received + j.Sent
-				e.tick(j)
+				if j.active != nil {
+					e.tick(j)
+				}
 				if j.Received+j.Sent > before {
 					e.activity()
 				}

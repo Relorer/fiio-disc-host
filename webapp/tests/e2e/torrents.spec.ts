@@ -1,4 +1,59 @@
 import { expect, test } from '@playwright/test'
+
+test('Transfers combines and separates both queues', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
+  await page.addInitScript(() => {
+    const upload = {
+      id: 'demo',
+      targetFolder: '/Music',
+      currentName: 'Demo.flac',
+      files: [{ name: 'Demo.flac', relPath: 'Demo.flac', size: 120, done: false }],
+      status: 'interrupted',
+      totalFiles: 1,
+      totalBytes: 120,
+      loadedBytes: 60,
+    }
+    localStorage.setItem('fiio-disc-host.uploads.v1', JSON.stringify([upload]))
+  })
+  await page.route('**/api/torrents', (route) =>
+    route.fulfill({
+      json: {
+        powered: true,
+        jobs: [
+          {
+            ID: 'torrent',
+            Name: 'Demo album',
+            Status: 'paused',
+            Files: [],
+            Down: 0,
+            Up: 0,
+            Dir: '.',
+            Added: 100,
+          },
+        ],
+      },
+    }),
+  )
+  await page.goto('/#/transfers')
+  const link = page.locator('aside a[href="#/transfers"]')
+  const tabs = page.locator('main nav').first()
+  const upload = page.getByText('Demo.flac')
+  const torrent = page.getByText('Demo album')
+  await expect(link).toBeVisible()
+  await expect(upload).toBeVisible()
+  await expect(torrent).toBeVisible()
+  await tabs.locator('a[href="#/uploads"]').click()
+  await expect(upload).toBeVisible()
+  await expect(torrent).toHaveCount(0)
+  await tabs.locator('a[href="#/torrents"]').click()
+  await expect(torrent).toBeVisible()
+  await expect(upload).toHaveCount(0)
+  await expect(link).toHaveAttribute('aria-current', 'page')
+  await link.click()
+  await expect(upload).toBeVisible()
+  await expect(torrent).toBeVisible()
+})
+
 test('select a folder and one file, pause and remove', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
   const job = {
@@ -13,12 +68,24 @@ test('select a folder and one file, pause and remove', async ({ page }) => {
     Up: 1,
     Peers: 2,
     Seeds: 1,
-    Files: ['A', 'B'].map((Name) => ({ Name, Size: 64, Done: 0, Wanted: Name === 'A' })),
+    Files: ['A', 'Disc/' + 'B'.repeat(160) + '.flac', 'Disc/C.flac'].map((Name) => ({
+      Name,
+      Size: 64,
+      Done: 0,
+      Wanted: Name === 'A',
+    })),
   }
   let added = false
+  let maxActive = 8
+  let updated = false
   await page.route('**/api/torrents', async (route) => {
-    const q = route.request().postDataJSON() as { Op: string; Dir: string; Selected: number[] }
-    if (q.Op === 'list') return route.fulfill({ json: { powered: false, jobs: added ? [job] : [] } })
+    const q = route.request().postDataJSON() as { Op: string; Dir: string; Selected: number[]; MaxActive: number }
+    if (q.Op === 'slots') maxActive = q.MaxActive
+    if (q.Op === 'update') {
+      expect(q).toMatchObject({ ID: 'demo', Selected: [2], Priority: 1, Sequential: true })
+      updated = true
+    }
+    if (q.Op === 'list') return route.fulfill({ json: { maxActive, powered: false, jobs: added ? [job] : [] } })
     if (q.Op === 'preview') return route.fulfill({ json: job })
     if (q.Op === 'dirs') return route.fulfill({ json: q.Dir === '/' ? ['Music'] : [] })
     if (q.Op === 'add') {
@@ -35,12 +102,56 @@ test('select a folder and one file, pause and remove', async ({ page }) => {
     .locator('input[accept*="torrent"]')
     .setInputFiles({ name: 'demo.torrent', mimeType: 'application/x-bittorrent', buffer: Buffer.from('fixture') })
   await page.locator('select').filter({ hasText: 'Music' }).selectOption('/Music')
-  await page.locator('section .file-list input').last().uncheck()
+  const modal = page.getByRole('dialog')
+  const list = modal.locator('.file-list')
+  await expect(list.getByRole('checkbox')).toHaveCount(4)
+  const folder = list.getByRole('checkbox', { name: /Disc\/ 2/ })
+  await folder.uncheck()
+  await expect(list.getByRole('checkbox', { name: /C.flac/ })).not.toBeChecked()
+  await list.getByRole('checkbox', { name: /C.flac/ }).check()
+  await expect(list.getByRole('checkbox').nth(1)).toHaveJSProperty('indeterminate', true)
+  await list.getByRole('checkbox').nth(1).check()
+  expect(
+    await list.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth &&
+        [...el.querySelectorAll('input')].every((input) => {
+          const box = input.getBoundingClientRect()
+          return box.left >= el.getBoundingClientRect().left && box.right <= el.getBoundingClientRect().right
+        }),
+    ),
+  ).toBe(true)
+  await modal.getByRole('searchbox').fill('FLAC')
+  const all = modal.locator('.file-row').first().getByRole('checkbox')
+  await all.uncheck()
+  await modal.getByRole('searchbox').clear()
+  await expect(all).toHaveJSProperty('indeterminate', true)
   await page.getByText(/Start download|Начать загрузку/).click()
   const item = page.locator('article').filter({ hasText: 'Album' })
-  await item.getByText(/Pause|Пауза/).click()
+  await expect(item).toBeVisible()
+  const search = page.locator('main').getByRole('searchbox')
+  await search.fill('missing')
+  await expect(item).toHaveCount(0)
+  await search.fill('album')
+  await expect(item).toBeVisible()
+  const slots = page.getByRole('combobox', { name: /Concurrent downloads|Одновременные загрузки/ })
+  await slots.selectOption('2')
+  await expect(slots).toHaveValue('2')
+  expect(maxActive).toBe(2)
+  await item.locator('summary').click()
+  await item.getByRole('button', { name: /Files and priority|Файлы и приоритет/ }).click()
+  await modal.getByRole('combobox').selectOption('1')
+  await modal.getByRole('checkbox', { name: /one at a time|по очереди/ }).check()
+  await list.getByRole('checkbox').first().uncheck()
+  await list.getByRole('checkbox', { name: /C.flac/ }).check()
+  await modal.getByRole('button', { name: /Save|Сохранить/ }).click()
+  await expect(modal).not.toBeVisible()
+  expect(updated).toBe(true)
+  await item.locator('summary').click()
+  await item.getByRole('button', { name: /Pause|Пауза/ }).click()
   await expect(item.getByText(/Resume|Возобновить/)).toBeVisible()
   page.on('dialog', (dialog) => void dialog.accept())
+  await item.locator('summary').click()
   await item.getByText(/Remove from list|Убрать из списка/).click()
   await expect(item).toHaveCount(0)
 })

@@ -8,8 +8,11 @@ withDefaults(defineProps<{ artist?: boolean; lines?: number }>(), { artist: fals
 
 <template>
   <div aria-hidden="true" class="min-w-0">
-    <UiSkeleton class="aspect-square w-full" :class="artist ? 'rounded-full' : 'rounded-11'" />
-    <div class="mt-12 mb-5 flex h-[1lh] items-center text-body" :class="{ 'justify-center': artist }">
+    <UiSkeleton class="aspect-square w-full" :class="artist ? 'rounded-full' : 'rounded-(--ui-tile)'" />
+    <div
+      class="mt-12 mb-5 flex items-start pt-[0.3em] text-body"
+      :class="artist ? 'h-[1lh] justify-center' : 'h-[2lh]'"
+    >
       <UiSkeleton class="h-[0.8em] w-[68%]" />
     </div>
     <div

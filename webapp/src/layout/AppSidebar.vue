@@ -7,23 +7,36 @@
  */
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import type { CardScanState } from '../cardmode/client'
 import BrandLogo from '../components/brand/BrandLogo.vue'
 import { t } from '../i18n'
-import { visibleSections, sectionOf } from '../router'
+import { visibleSections, navigationSection } from '../router'
 import { connect, connection } from '../stores/connection'
 import { imports } from '../stores/imports'
 import { runFlag } from '../stores/runFlag'
 import { railShown } from '../stores/sidebar'
 import { openDialog } from '../stores/ui'
-import { activeUploadCount, hasActiveUploads } from '../stores/uploads'
+import { activePodcastCount } from '../stores/podcastDownloads'
+import { activeUploadCount } from '../stores/uploads'
 import { activeYouTubeCount, youtubeConfigured } from '../stores/youtube'
 import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
 
+const props = defineProps<{ scan: CardScanState }>()
+const scanPercent = computed(() =>
+  props.scan.total > 0 ? Math.min(100, Math.floor((props.scan.done / props.scan.total) * 100)) : 0,
+)
 const route = useRoute()
-/** Hide YouTube until at least one Invidious mirror is configured so unconfigured UI is unchanged. */
 const sections = computed(() =>
-  visibleSections(connection.mediaServer).filter((section) => section.name !== 'youtube' || youtubeConfigured.value),
+  visibleSections(connection.mediaServer)
+    .filter(({ name }) => name === 'albums' || name === 'movies' || navigationSection(name) === name)
+    .map((section) => {
+      if (section.name === 'albums')
+        return { name: 'music', path: section.path, title: 'space_music', icon: 'music' } as const
+      if (section.name === 'movies')
+        return { name: 'media', path: section.path, title: 'media_section', icon: 'film' } as const
+      return section
+    }),
 )
 /**
  * Music on its way to the card or being scanned (it left the top bar, 2026-09-30), or the library's enrichment
@@ -58,27 +71,29 @@ async function connectFromCard(): Promise<void> {
 <template>
   <aside
     :aria-label="t('main_navigation')"
-    class="fixed top-0 bottom-(--player) left-0 z-15 flex w-(--sidebar) flex-col overflow-y-auto border-r border-line bg-surface px-20 pt-36 pb-18 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden compact:px-12 compact:pt-30 compact:pb-15 slim:px-10 slim:pt-26 phone:inset-x-0 phone:top-auto phone:bottom-0 phone:z-35 phone:block phone:h-58 phone:w-full phone:overflow-visible phone:border-t phone:border-r-0 phone:p-0"
+    class="app-navigation fixed top-0 bottom-(--player) left-0 z-15 flex w-(--sidebar) [scrollbar-width:none] flex-col overflow-y-auto border-r border-line bg-surface px-16 pt-26 pb-18 compact:px-12 compact:pt-30 compact:pb-15 slim:px-10 slim:pt-26 phone:inset-x-0 phone:top-auto phone:bottom-0 phone:z-35 phone:block phone:h-58 phone:w-full phone:overflow-visible phone:border-t phone:border-r-0 phone:p-0 [&::-webkit-scrollbar]:hidden"
   >
     <BrandLogo :label="t('disc_home')" />
     <span
-      class="px-12 pt-18 pb-38 text-[8px] font-bold tracking-[1.7px] text-muted compact:text-[7px] compact:tracking-[1px] slim:hidden"
+      class="px-12 pt-10 pb-18 text-[8px] font-bold tracking-[1.7px] text-muted compact:text-[7px] compact:tracking-[1px] slim:hidden short:pb-22"
       >YOUR MUSIC. YOUR SPACE.</span
     >
-    <nav class="slim:mt-55 wide:slim:mt-63 phone:m-0 phone:flex phone:h-full phone:justify-around">
+    <nav
+      class="[scrollbar-width:none] min-[541px]:overflow-y-auto slim:mt-55 wide:slim:mt-63 phone:m-0 phone:flex phone:h-full phone:justify-around short:slim:mt-44"
+    >
       <template v-for="section in sections" :key="section.name">
         <p
-          v-if="section.name === 'albums' || section.name === 'settings'"
-          class="mx-14 mt-30 mb-13 text-caption2 font-semibold tracking-caps text-muted slim:hidden phone:hidden"
+          v-if="section.name === 'music' || section.name === 'settings'"
+          class="mx-14 mt-20 mb-6 text-caption2 font-semibold tracking-caps text-muted slim:hidden phone:hidden short:mt-16 short:mb-8"
         >
           {{ t(section.name === 'settings' ? 'your_player' : 'my_collection') }}
         </p>
         <RouterLink
           :to="section.path"
           :title="railShown ? t(section.title) : undefined"
-          :aria-current="sectionOf(route.name) === section.name ? 'page' : undefined"
+          :aria-current="navigationSection(route.name) === section.name ? 'page' : undefined"
           :class="{ 'phone:hidden': 'phone' in section }"
-          class="group relative my-3 flex w-full items-center gap-12 rounded-9 px-14 py-13 text-left font-medium text-ink hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-ink slim:mb-10 slim:justify-center slim:gap-0 slim:p-14 slim:text-[0px] phone:m-0 phone:w-auto phone:flex-1 phone:flex-col phone:gap-4 phone:rounded-none phone:px-4 phone:py-8 phone:text-[10px] phone:font-medium phone:text-muted phone:aria-[current=page]:bg-transparent phone:aria-[current=page]:text-secondary"
+          class="group relative my-3 flex w-full items-center gap-12 rounded-12 px-14 py-11 text-left font-medium text-ink hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-ink slim:mb-10 slim:justify-center slim:gap-0 slim:p-14 slim:text-[0px] phone:m-0 phone:w-auto phone:flex-1 phone:flex-col phone:gap-4 phone:rounded-none phone:px-4 phone:py-8 phone:text-[10px] phone:font-medium phone:text-muted phone:aria-[current=page]:bg-transparent phone:aria-[current=page]:text-secondary short:py-9 short:slim:mb-6 short:slim:py-9"
         >
           <!-- Links in the ink, icons quieter, the current section's icon in the accent (owner, 2026-09-30, option B);
                the phone's tab bar keeps quiet labels. -->
@@ -87,18 +102,18 @@ async function connectFromCard(): Promise<void> {
             class="text-secondary group-aria-[current=page]:text-accent phone:size-19 phone:text-current"
           />
           <span>{{ t(section.title) }}</span>
-          <template v-if="section.name === 'youtube' && activeYouTubeCount">
+          <template v-if="section.name === 'music' && youtubeConfigured && activeYouTubeCount">
             <span
               class="ml-auto rounded-full bg-accent px-7 py-2 text-[10px] leading-none font-bold text-white tabular-nums slim:hidden"
             >
               {{ activeYouTubeCount }}
             </span>
           </template>
-          <template v-if="section.name === 'uploads' && hasActiveUploads">
+          <template v-if="section.name === 'transfers' && (activeUploadCount || activePodcastCount)">
             <span
               class="ml-auto rounded-full bg-accent px-7 py-2 text-[10px] leading-none font-bold text-white tabular-nums slim:hidden"
             >
-              {{ activeUploadCount }}
+              {{ activeUploadCount + activePodcastCount }}
             </span>
             <i
               aria-hidden="true"
@@ -116,6 +131,26 @@ async function connectFromCard(): Promise<void> {
         </RouterLink>
       </template>
     </nav>
+    <div
+      v-if="scan.phase === 'scanning' && scan.total > 0"
+      role="progressbar"
+      :aria-label="t('library_indexing')"
+      :aria-valuenow="scan.done"
+      :aria-valuemax="scan.total"
+      :title="`${t('library_indexing')} · ${scan.done} / ${scan.total}`"
+      class="mt-auto shrink-0 px-14 pt-16 pb-6 text-caption2 text-muted slim:px-5 phone:pointer-events-none phone:absolute phone:inset-x-0 phone:top-0 phone:p-0"
+    >
+      <div class="mb-6 flex items-center justify-between gap-6 slim:justify-center phone:hidden">
+        <span class="truncate slim:hidden">{{ t('library_indexing') }}</span>
+        <span class="tabular-nums">{{ scanPercent }}%</span>
+      </div>
+      <div class="h-3 overflow-hidden rounded-full bg-line phone:h-2 phone:rounded-none">
+        <div
+          class="h-full rounded-full bg-secondary/60 transition-[width] duration-300 motion-reduce:transition-none"
+          :style="{ width: `${scanPercent}%` }"
+        />
+      </div>
+    </div>
     <!-- The device card opens the dialog; hidden in Host media server mode. -->
     <div
       v-if="!connection.mediaServer"
@@ -148,7 +183,7 @@ async function connectFromCard(): Promise<void> {
         class="size-6 shrink-0 rounded-full slim:hidden"
         :class="
           connection.mediaServer || connection.connection === 'connected'
-            ? 'bg-[#82a773] shadow-[0_0_0_3px_var(--online-ring)]'
+            ? 'bg-[#82a773] outline-3 outline-(--online-ring)'
             : 'bg-[#a7a89e]'
         "
       />

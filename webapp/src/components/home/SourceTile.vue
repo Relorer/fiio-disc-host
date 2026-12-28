@@ -53,7 +53,7 @@ const emit = defineEmits<{ play: [] }>()
       :aria-label="playLabel"
       :title="playLabel"
       :disabled="playDisabled"
-      class="absolute right-10 grid size-32 place-items-center rounded-full bg-strong p-0 text-strong-ink opacity-0 shadow-[0_4px_12px_#0002] transition-opacity duration-150 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 hover:enabled:bg-strong-hover [@media(hover:none)]:hidden"
+      class="absolute right-10 grid size-32 place-items-center rounded-full bg-strong p-0 text-strong-ink opacity-0 transition-opacity duration-150 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 hover:enabled:bg-strong-hover [@media(hover:none)]:hidden"
       @click="emit('play')"
     >
       <UiIcon filled name="play" class="size-13 stroke-[1.5]" />

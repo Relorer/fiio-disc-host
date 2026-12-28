@@ -113,7 +113,7 @@ defineExpose({ open })
     ref="dialog"
     :aria-label="label"
     :style="{ '--menu-x': `${position.x}px`, '--menu-y': `${position.y}px` }"
-    class="fixed [inset:var(--menu-y)_auto_auto_var(--menu-x)] m-0 w-max max-w-320 min-w-240 rounded-18 border border-line bg-paper p-8 text-ink shadow-[0_18px_70px_#0004] backdrop:bg-[#0002] sheet:[inset:auto_10px_12px] sheet:w-[calc(100%-20px)] sheet:max-w-none sheet:rounded-22 sheet:p-12"
+    class="fixed [inset:var(--menu-y)_auto_auto_var(--menu-x)] m-0 w-max max-w-320 min-w-240 rounded-18 border border-line bg-paper p-8 text-ink backdrop:bg-[#0002] sheet:[inset:auto_10px_12px] sheet:w-[calc(100%-20px)] sheet:max-w-none sheet:rounded-22 sheet:p-12"
     @keydown="move"
   >
     <div role="menu" :aria-label="label">
@@ -127,7 +127,7 @@ defineExpose({ open })
           :role="item.checked === undefined ? 'menuitem' : 'menuitemradio'"
           :aria-checked="item.checked === undefined ? undefined : item.checked"
           :disabled="item.enabled === false"
-          class="flex w-full items-center gap-12 rounded-9 px-12 py-10 text-left text-body focus-visible:bg-hover hover:enabled:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+          class="ui-menu-item"
           :class="item.danger ? 'text-notice' : 'text-ink'"
           @click="choose(item.id)"
         >

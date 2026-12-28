@@ -16,7 +16,8 @@ let lastSeenManifestRev = -1
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import MediaImportButton from './MediaImportButton.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
+import { t } from '../i18n'
+import CollectionHeading from './CollectionHeading.vue'
 import { encodeCardPath } from '../cardmode/scan'
 import { MkvAudioController, type AudioTrackOption } from '../media/mkvAudioPlayer'
 import { loadVideosFromFolders, manifestRevision, type VideoItem as VideoEntry } from '../stores/hostState'
@@ -24,7 +25,6 @@ import UiIcon from '../ui/UiIcon.vue'
 
 const props = defineProps<{
   title: string
-  eyebrow: string
   folders: readonly string[]
   importFolder: string
   groupByFolder?: boolean
@@ -335,12 +335,17 @@ watch(manifestRevision, () => {
 </script>
 
 <template>
-  <ViewHeading :eyebrow="eyebrow" :title="title" :meta="`${videos.length} videos`">
-    <div class="flex flex-wrap items-center gap-10 self-end">
+  <CollectionHeading :title="title" :meta="`${videos.length} videos`">
+    <div class="ui-toolbar">
+      <MediaImportButton
+        :target-folder="importFolder"
+        accept="video/*,.mkv,.avi,.mov,.webm,.mp4,.m4v"
+        :label="t(groupByFolder ? 'import_series' : 'import_movies')"
+      />
       <button
         type="button"
         :disabled="!selectedPaths.size"
-        class="inline-flex shrink-0 items-center gap-6 rounded-full border px-14 py-7 text-footnote font-medium transition-opacity"
+        class="ui-action shrink-0 transition-opacity"
         :class="
           selectedPaths.size
             ? 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/20'
@@ -351,13 +356,8 @@ watch(manifestRevision, () => {
         <UiIcon name="trash" class="size-14" />
         <span>Delete{{ selectedPaths.size ? ` (${selectedPaths.size})` : '' }}</span>
       </button>
-      <MediaImportButton
-        :target-folder="importFolder"
-        accept="video/*,.mkv,.avi,.mov,.webm,.mp4,.m4v"
-        :label="`Import ${title.toLowerCase()}`"
-      />
     </div>
-  </ViewHeading>
+  </CollectionHeading>
 
   <div v-if="active" class="mb-24 overflow-hidden rounded-14 border border-line bg-black">
     <div class="flex items-center justify-between gap-12 bg-raised px-14 py-10">
@@ -426,7 +426,7 @@ watch(manifestRevision, () => {
   </div>
 
   <p v-if="loading" class="text-body text-muted">Loading…</p>
-  <div v-else-if="!videos.length" class="max-w-640 rounded-14 border border-line bg-raised p-24 text-body text-muted">
+  <div v-else-if="!videos.length" class="ui-empty">
     No video files found in
     <code class="text-ink">{{ folders.join(', ') }}</code>. Upload files here or change the folders in Settings →
     Media &amp; folders.

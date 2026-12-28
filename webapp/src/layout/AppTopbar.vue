@@ -1,19 +1,11 @@
 <script setup lang="ts">
-/**
- * Top bar (owner, 2026-09-30): breadcrumbs, the search palette's button and
- * settings; on phones the logo (on a section's own page), a search button
- * that opens the search page and the device button. The bar keeps the page's
- * column and gutters. The breadcrumbs replace the pages' back links: a page below a
- * section gives its place (views/crumbs.ts). Adding music went
- * to Card, the palette and the empty collection; refreshing to the palette and
- * the connection dialog; sound to the player; the language to Settings.
- * The sidebar toggle sits on the sidebar's edge (SidebarToggle).
- */
+/** Search and device actions share a row. Detail routes keep their own breadcrumb line. */
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BrandLogo from '../components/brand/BrandLogo.vue'
 import { t } from '../i18n'
 import { clapState, clapStats, hydrateClapIndex, isClapBusy } from '../stores/clap'
+import { chooseAppearance, darkActive } from '../stores/appearance'
 import { connection } from '../stores/connection'
 import { openDialog, openPalette, pageCrumbs, toast, type Crumb } from '../stores/ui'
 import { connectUSB, connectUsbWeb, fetchUSB, usbLastError, usbState, usbWebError, usbWebReady } from '../stores/usb'
@@ -102,58 +94,38 @@ async function onUsbClick(): Promise<void> {
 </script>
 
 <template>
-  <header class="h-86 border-b border-line wide:h-94 phone:h-65">
+  <header class="ui-glass-top h-(--ui-topbar)" :class="{ 'sticky top-0 z-10': !crumbs.length }">
     <!-- The page's own column and gutters, so the crumbs and the buttons line up with the content (owner, 2026-09-30). -->
     <div
-      class="mx-auto flex h-full max-w-1680 items-center gap-18 px-44 wide:px-60 compact:gap-14 compact:px-26 rail:gap-10 phone:gap-4 phone:px-18 listening:gap-12 listening:px-30"
+      class="mx-auto flex h-full max-w-1680 items-center gap-8 px-44 wide:px-60 compact:px-26 phone:gap-4 phone:px-18 listening:px-30"
     >
-      <!-- A section's own page has no trail: its heading names it. -->
-      <nav v-if="crumbs.length > 1" :aria-label="t('breadcrumbs')" class="min-w-0 flex-1" data-testid="crumbs">
-        <ol class="flex min-w-0 items-center gap-6 text-body phone:hidden">
-          <li
-            v-for="(crumb, index) in crumbs"
-            :key="index"
-            class="flex min-w-0 items-center gap-6"
-            :class="index === crumbs.length - 1 ? 'shrink' : 'shrink-[4]'"
-          >
-            <UiIcon v-if="index" name="chevron" aria-hidden="true" class="size-14 shrink-0 -rotate-90 text-muted" />
-            <RouterLink
-              v-if="crumb.to && index < crumbs.length - 1"
-              :to="crumb.to"
-              class="truncate rounded-4 text-secondary underline-offset-3 hover:text-ink hover:underline"
-              >{{ crumb.text }}</RouterLink
-            >
-            <span v-else aria-current="page" class="truncate font-semibold text-ink">{{ crumb.text }}</span>
-          </li>
-        </ol>
-        <!-- Phones show only the step back. -->
-        <RouterLink
-          v-if="parent?.to"
-          :to="parent.to"
-          class="hidden max-w-full items-center gap-4 text-body text-secondary phone:inline-flex"
-        >
-          <UiIcon name="chevron" aria-hidden="true" class="size-16 shrink-0 rotate-90" />
-          <span class="truncate">{{ parent.text }}</span>
-        </RouterLink>
-      </nav>
-      <!-- Phones have no sidebar logo: a section's own page shows it here. -->
-      <div v-else class="flex min-w-0 flex-1 items-center"><BrandLogo :label="t('disc_home')" place="topbar" /></div>
+      <BrandLogo
+        v-if="!crumbs.length"
+        :label="t('disc_home')"
+        place="topbar"
+        class="mr-6 shrink-0 [&>span:first-child]:hidden"
+      />
       <button
         type="button"
         data-testid="search-open"
         :aria-label="t('search')"
         :aria-keyshortcuts="'/ Meta+K Control+K'"
-        class="flex w-240 items-center gap-10 rounded-full bg-soft px-14 py-9 text-footnote text-muted transition-colors duration-150 hover:bg-hover hover:text-ink compact:w-180 rail:w-auto phone:hidden"
+        class="mr-auto flex min-h-(--ui-control) max-w-440 min-w-0 flex-1 items-center gap-10 rounded-full bg-soft px-14 py-9 text-body text-muted transition-colors duration-150 hover:bg-hover hover:text-ink phone:hidden"
         @click="openPalette"
       >
         <UiIcon name="search" class="size-16 shrink-0" />
-        <span class="flex-1 text-left rail:hidden">{{ t('search') }}</span>
-        <kbd class="rounded-4 border border-line px-5 py-1 font-[inherit] text-caption2 rail:hidden">{{
-          shortcut
-        }}</kbd>
+        <span class="flex-1 truncate text-left">{{ t('search_collection') }}</span>
+        <kbd class="font-[inherit] text-caption2 rail:hidden">{{ shortcut }}</kbd>
       </button>
       <span class="hidden phone:contents">
-        <UiIconButton icon="search" :label="t('search')" class="w-28" @click="$router.push({ name: 'search' })" />
+        <button
+          type="button"
+          class="mr-auto flex min-h-(--ui-control) min-w-0 flex-1 items-center gap-7 rounded-full bg-soft px-12 py-9 text-footnote text-muted hover:bg-hover"
+          :aria-label="t('search')"
+          @click="router.push({ name: 'search' })"
+        >
+          <UiIcon name="search" class="size-16" /><span class="truncate">{{ t('search') }}</span>
+        </button>
         <UiIconButton
           v-if="!connection.mediaServer"
           icon="device"
@@ -210,7 +182,47 @@ async function onUsbClick(): Promise<void> {
           <rect x="5.5" y="10.5" width="13" height="9.5" rx="2" fill="currentColor" />
         </svg>
       </button>
+      <UiIconButton
+        :icon="darkActive ? 'sun' : 'moon'"
+        :label="t(darkActive ? 'cmd_light_theme' : 'cmd_dark_theme')"
+        class="phone:w-28"
+        @click="chooseAppearance(darkActive ? 'light' : 'dark')"
+      />
       <UiIconButton icon="settings" :label="t('settings')" class="phone:w-28" @click="$router.push('/settings')" />
     </div>
+    <!-- A section's own page has no trail: its heading names it. -->
   </header>
+  <nav
+    v-if="crumbs.length > 1"
+    :aria-label="t('breadcrumbs')"
+    class="mx-auto max-w-1680 px-44 pt-16 wide:px-60 compact:px-26 phone:px-18 listening:px-30"
+    data-testid="crumbs"
+  >
+    <ol class="flex min-w-0 items-center gap-6 text-body phone:hidden">
+      <li
+        v-for="(crumb, index) in crumbs"
+        :key="index"
+        class="flex min-w-0 items-center gap-6"
+        :class="index === crumbs.length - 1 ? 'shrink' : 'shrink-[4]'"
+      >
+        <UiIcon v-if="index" name="chevron" aria-hidden="true" class="size-14 shrink-0 -rotate-90 text-muted" />
+        <RouterLink
+          v-if="crumb.to && index < crumbs.length - 1"
+          :to="crumb.to"
+          class="truncate rounded-4 text-secondary underline-offset-3 hover:text-ink hover:underline"
+          >{{ crumb.text }}</RouterLink
+        >
+        <span v-else aria-current="page" class="truncate font-semibold text-ink">{{ crumb.text }}</span>
+      </li>
+    </ol>
+    <!-- Phones show only the step back. -->
+    <RouterLink
+      v-if="parent?.to"
+      :to="parent.to"
+      class="hidden max-w-full items-center gap-4 text-body text-secondary phone:inline-flex"
+    >
+      <UiIcon name="chevron" aria-hidden="true" class="size-16 shrink-0 rotate-90" />
+      <span class="truncate">{{ parent.text }}</span>
+    </RouterLink>
+  </nav>
 </template>

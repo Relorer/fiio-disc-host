@@ -70,7 +70,7 @@ onMounted(() => void request())
             : 'Card-relative paths. / shares the entire card including subfolders.'
         }}
       </p>
-      <div v-for="(mode, i) in modes" :key="mode" class="grid gap-10 rounded-12 border border-line bg-raised p-18">
+      <div v-for="(mode, i) in modes" :key="mode" class="grid gap-10 ui-panel">
         <strong class="text-body text-ink">{{ mode }}</strong>
         <button
           v-if="i === 0 && isUsbConnected()"
@@ -108,7 +108,7 @@ onMounted(() => void request())
               required
               pattern="/.*"
               maxlength="255"
-              class="min-w-0 rounded-8 border border-line bg-transparent p-10 text-body text-ink"
+              class="min-w-0 ui-field"
             />
           </label>
           <UiPillButton v-if="config.folders[0] === '/'" type="button" @click="picker = i">{{
@@ -122,7 +122,7 @@ onMounted(() => void request())
               min="1"
               max="65535"
               type="number"
-              class="w-96 rounded-8 border border-line bg-transparent p-10 text-body text-ink"
+              class="w-96 ui-field"
             />
           </label>
         </div>

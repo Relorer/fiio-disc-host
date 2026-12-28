@@ -1,0 +1,220 @@
+/* Shared geometry. Use minimum heights so large text can grow naturally. */
+@layer components {
+  :root {
+    --ui-topbar: 78px;
+    --ui-control: 38px;
+    --ui-compact: 32px;
+    --ui-gap: 8px;
+    --ui-section: 20px;
+    --ui-row-x: 0px;
+    --ui-row-y: 10px;
+    --ui-tile: 14px;
+    --ui-panel: 16px;
+    --ui-hero: var(--hero);
+    --ui-hero-text: #f5f3e8;
+    --ui-hero-accent: var(--ui-hero-text);
+  }
+  .ui-hero {
+    @apply relative isolate flex min-h-242 items-center overflow-hidden rounded-24 px-34 py-26;
+    background: var(--ui-hero);
+    color: var(--ui-hero-text);
+  }
+  .ui-hero::after {
+    @apply pointer-events-none absolute inset-0 -z-10;
+    content: '';
+    background: linear-gradient(
+      90deg,
+      var(--ui-hero) 22%,
+      color-mix(in srgb, var(--ui-hero) 88%, transparent) 38%,
+      transparent 92%
+    );
+  }
+  .ui-hero-art {
+    @apply pointer-events-none absolute inset-y-0 right-0 -z-20 h-full w-[78%] object-cover;
+  }
+  .library-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
+    gap: 24px 20px;
+  }
+  .ui-glass {
+    background: var(--color-player-bg);
+  }
+  .ui-glass-top {
+    background: var(--paper);
+  }
+  @supports (backdrop-filter: blur(1px)) {
+    @media (prefers-reduced-transparency: no-preference) {
+      .ui-glass,
+      .ui-glass-top {
+        backdrop-filter: blur(26px) saturate(155%);
+      }
+      .ui-glass-top {
+        background: color-mix(in srgb, var(--paper) 89%, transparent);
+      }
+      .ui-glass {
+        background: color-mix(in srgb, var(--paper) 80%, transparent);
+        border-top-color: color-mix(in srgb, var(--ink) 14%, var(--line));
+      }
+      @media (max-width: 540px) {
+        .ui-glass,
+        .app-navigation {
+          background: color-mix(in srgb, var(--surface) 84%, transparent);
+          backdrop-filter: blur(26px) saturate(155%);
+        }
+      }
+    }
+  }
+  .ui-title {
+    @apply flex min-w-0 items-baseline gap-12;
+    margin-bottom: 18px;
+  }
+  .ui-title h1 {
+    @apply min-w-0 truncate text-title1 font-bold tracking-title;
+  }
+  .ui-title p {
+    @apply shrink-0 truncate text-footnote text-muted tabular-nums;
+    max-width: 46%;
+  }
+  .ui-tabs,
+  .ui-toolbar,
+  .ui-section-head {
+    @apply flex min-w-0 flex-wrap items-center;
+    gap: var(--ui-gap);
+  }
+  .ui-tabs {
+    gap: 6px;
+  }
+  .ui-section-head {
+    justify-content: space-between;
+    min-height: var(--ui-control);
+  }
+  .ui-stack-gap {
+    margin-bottom: var(--ui-section);
+  }
+  .ui-pill,
+  .ui-chip,
+  .ui-action {
+    @apply inline-flex items-center justify-center gap-6 rounded-full text-footnote font-medium transition-colors;
+    min-height: var(--ui-control);
+    padding: 6px 14px;
+  }
+  .ui-chip,
+  .ui-action {
+    @apply border border-line text-secondary;
+  }
+  .ui-chip:hover,
+  .ui-action:enabled:hover {
+    @apply bg-hover text-ink;
+  }
+  .ui-chip:is([aria-current='page'], [aria-pressed='true']) {
+    @apply border-chip-on bg-chip-on text-chip-on-ink;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .ui-pill:active:enabled,
+    .ui-action:active:enabled {
+      transform: scale(0.98);
+    }
+    .ui-pill,
+    .ui-action {
+      transition-property: background-color, border-color, color, transform;
+    }
+  }
+  .ui-chip,
+  .ui-media-row {
+    @apply transition-colors duration-150 motion-reduce:transition-none;
+  }
+  .ui-pill {
+    @apply gap-8 px-20 text-body font-semibold;
+  }
+  .ui-field,
+  .ui-search {
+    min-height: var(--ui-control);
+    min-width: 0;
+  }
+  .ui-field {
+    @apply rounded-10 border border-line bg-surface px-12 py-7 text-body text-ink;
+  }
+  .ui-search {
+    @apply rounded-full bg-soft py-7 pr-14 pl-34 text-footnote;
+  }
+  .ui-panel {
+    @apply border border-line bg-raised p-18;
+    border-radius: var(--ui-panel);
+  }
+  .ui-menu-item {
+    @apply flex w-full items-center gap-12 rounded-10 px-12 py-10 text-left text-body text-ink focus-visible:bg-hover hover:enabled:bg-hover disabled:cursor-not-allowed disabled:opacity-50;
+    min-height: var(--ui-control);
+  }
+  .ui-line {
+    @apply min-w-0 border-t border-line/70 first:border-t-0;
+    padding: var(--ui-row-y) var(--ui-row-x);
+  }
+  .ui-media-row {
+    @apply items-center gap-12;
+    min-height: 64px;
+  }
+  .ui-media-row:is(:hover, :focus-within):not([aria-current='true']) {
+    @apply bg-soft;
+  }
+  .ui-queue-row {
+    min-height: 76px;
+    padding-block: 14px;
+  }
+  .ui-progress {
+    @apply block h-5 w-full overflow-hidden rounded-full border-0 bg-progress-bg;
+  }
+  progress.ui-progress[value] {
+    appearance: none;
+  }
+  .ui-progress::-webkit-progress-bar {
+    background: var(--color-progress-bg);
+  }
+  .ui-progress::-webkit-progress-value {
+    background: var(--tone, var(--color-progress-fill));
+    border-radius: inherit;
+  }
+  .ui-progress::-moz-progress-bar {
+    background: var(--tone, var(--color-progress-fill));
+  }
+  .ui-empty {
+    @apply min-h-120 content-center bg-soft p-24 text-center text-footnote wrap-anywhere text-muted;
+    border-radius: var(--ui-panel);
+  }
+  @media (max-width: 540px) {
+    .ui-hero {
+      @apply min-h-214 px-20 py-22;
+    }
+    .ui-hero-art {
+      @apply w-full;
+    }
+    .ui-hero::after {
+      background: linear-gradient(
+        90deg,
+        var(--ui-hero),
+        color-mix(in srgb, var(--ui-hero) 76%, transparent) 62%,
+        color-mix(in srgb, var(--ui-hero) 40%, transparent)
+      );
+    }
+    :root {
+      --ui-topbar: 63px;
+    }
+    .library-tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 22px 15px;
+    }
+    .ui-chip,
+    .ui-action {
+      padding-inline: 10px;
+    }
+    .ui-pill {
+      padding-inline: 16px;
+    }
+    .ui-media-row {
+      gap: var(--ui-gap);
+    }
+    .ui-panel {
+      padding: 14px;
+    }
+  }
+}

@@ -8,7 +8,9 @@ export interface TorrentJob {
   ID: string
   Name: string
   Dir: string
-  Status: 'checking' | 'downloading' | 'seeding' | 'paused' | 'low' | 'auto' | 'error'
+  Priority?: number
+  Sequential?: boolean
+  Status: 'queued' | 'checking' | 'downloading' | 'seeding' | 'paused' | 'low' | 'auto' | 'error'
   Added: number
   Received: number
   Sent: number

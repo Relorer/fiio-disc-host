@@ -73,13 +73,13 @@ const bgGradient = computed(() => {
       <div class="pointer-events-none absolute -top-[18cqw] -right-[14cqw] size-[66cqw] rounded-full border border-white/15" />
       <div
         v-if="coverItems[1]"
-        class="pointer-events-none absolute top-[18cqw] right-[10cqw] size-[48cqw] rotate-8 overflow-hidden rounded-[6cqw] border border-white/25 opacity-82 shadow-[0_10px_24px_rgba(0,0,0,0.35)]"
+        class="pointer-events-none absolute top-[18cqw] right-[10cqw] size-[48cqw] rotate-8 overflow-hidden rounded-[6cqw] border border-white/25 opacity-82"
       >
         <Artwork :title="coverItems[1].title" :cover="coverItems[1].cover" class="size-full" />
       </div>
       <div
         v-if="coverItems[0]"
-        class="pointer-events-none absolute top-[26cqw] left-[12cqw] size-[54cqw] -rotate-6 overflow-hidden rounded-[7cqw] border border-white/30 shadow-[0_14px_30px_rgba(0,0,0,0.4)]"
+        class="pointer-events-none absolute top-[26cqw] left-[12cqw] size-[54cqw] -rotate-6 overflow-hidden rounded-[7cqw] border border-white/30"
       >
         <Artwork :title="coverItems[0].title" :cover="coverItems[0].cover" class="size-full" />
       </div>
@@ -91,7 +91,7 @@ const bgGradient = computed(() => {
       <div class="pointer-events-none absolute -top-[22cqw] -right-[18cqw] size-[78cqw] rounded-full border border-white/18" />
       <div class="pointer-events-none absolute -bottom-[28cqw] -left-[20cqw] size-[84cqw] rounded-full border border-white/14" />
       <div class="pointer-events-none absolute inset-0 grid place-items-center p-[10cqw] text-center">
-        <p class="m-0 overflow-visible pb-[0.12em] text-[13.5cqw] leading-[1.2] font-bold tracking-[-0.03em] text-balance [text-shadow:0_2px_12px_rgba(0,0,0,0.28)]">
+        <p class="m-0 overflow-visible pb-[0.12em] text-[13.5cqw] leading-[1.2] font-bold tracking-[-0.03em] text-balance">
           {{ title }}
         </p>
       </div>

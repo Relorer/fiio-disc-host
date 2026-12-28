@@ -7,7 +7,7 @@
  */
 import { computed, onMounted } from 'vue'
 import CardTabs from '../components/card/CardTabs.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
+import UiPageHeading from '../ui/UiPageHeading.vue'
 import { CARD_ROOT } from '../domain/imports'
 import { formatBytes } from '../domain/device'
 import { entryFolder, entryName, type TrashEntry } from '../domain/trash'
@@ -46,9 +46,11 @@ async function empty(): Promise<void> {
 </script>
 
 <template>
-  <ViewHeading :eyebrow="t('your_player')" :title="t('card_section')" :meta="meta">
-    <CardTabs current="trash" :trash="connection.trash" :management="!connection.mediaServer" />
-  </ViewHeading>
+  <UiPageHeading :title="t('card_section')" :meta="meta">
+    <template #tabs
+      ><CardTabs current="trash" :trash="connection.trash" :management="!connection.mediaServer"
+    /></template>
+  </UiPageHeading>
   <p v-if="!connection.trash" role="status" class="text-footnote text-muted">{{ t('about_unavailable') }}</p>
   <template v-else>
     <RescanNote />
@@ -72,7 +74,7 @@ async function empty(): Promise<void> {
         <li
           v-for="entry in entries"
           :key="entry.id"
-          class="flex flex-wrap items-center gap-14 border-b border-line py-10 last:border-b-0"
+          class="ui-line ui-media-row flex flex-wrap"
           :class="CARD_ROW"
         >
           <span class="grid size-36 shrink-0 place-items-center rounded-6 bg-soft text-secondary">

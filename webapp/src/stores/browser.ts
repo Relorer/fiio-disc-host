@@ -22,7 +22,7 @@
  * the queue it came from, the serial number and a fresh request ID. A report
  * is never sent again: its outcome may be uncertain.
  */
-import { computed, reactive, readonly } from 'vue'
+import { computed, reactive, readonly, ref } from 'vue'
 import { nextIndex, playableIn, previousIndex, type Repeat } from '../domain/browserQueue'
 import { playCounts, type PlayContext } from '../domain/history'
 import type { PlaybackSource } from '../domain/playback'
@@ -36,10 +36,13 @@ import { connection, http } from './connection'
 import { loadHistory } from './history'
 import { pairingToken } from './pairing'
 import { toast } from './ui'
+import { isPodcastTrack } from './hostState'
+import { flushProgress, markPlayed, podcastRate, progress, recordPosition, setRate } from './podcastProgress'
 
 export type { Repeat }
 
 export interface BrowserTrack {
+  podcast?: boolean
   /** Null for a row with no known file: it keeps its place and is skipped. */
   path: string | null
   title: string
@@ -122,7 +125,8 @@ export function restoreBrowserSession(): boolean {
     state.queue = data.queue
     state.repeat = data.repeat === 'one' || data.repeat === 'all' ? data.repeat : 'off'
     isWaveMode = Boolean(data.isWave)
-    load(idx, typeof data.position === 'number' ? Math.max(0, data.position) : 0, false)
+    const position = typeof data.position === 'number' ? Math.max(0, data.position) : 0
+    load(idx, current.podcast ? progress.get(current.path)?.position ?? position : position, false)
     return true
   } catch {
     return false
@@ -174,6 +178,20 @@ export const browserHasNext = computed(
 )
 
 let audio: HTMLAudioElement | null = null
+export const sleepUntil = ref(0)
+let sleepTimer: ReturnType<typeof setTimeout> | undefined
+export function setPodcastTimer(minutes: number) {
+  clearTimeout(sleepTimer)
+  sleepUntil.value = minutes ? Date.now() + minutes * 60000 : 0
+  if (minutes) sleepTimer = setTimeout(() => {
+    sleepUntil.value = 0
+    if (browserTrack.value?.podcast) pauseBrowser()
+  }, minutes * 60000)
+}
+export function setPodcastRate(value: number) {
+  setRate(value)
+  if (audio && browserTrack.value?.podcast) audio.playbackRate = podcastRate.value
+}
 let prefetchAudio: HTMLAudioElement | null = null
 let prefetchedUrl = ''
 let context: AudioContext | null = null
@@ -207,7 +225,7 @@ state.crossfadeSeconds = savedCrossfade.seconds
 let fadeTimer: ReturnType<typeof setInterval> | null = null
 let crossfading = false
 let crossfadeDeck: HTMLAudioElement | null = null
-let connectedDecks = new WeakSet<HTMLAudioElement>()
+const connectedDecks = new WeakSet<HTMLAudioElement>()
 
 function stopFade(): void {
   if (fadeTimer) {
@@ -434,6 +452,7 @@ function createDeck(): HTMLAudioElement {
   })
   el.addEventListener('pause', () => {
     if (el !== audio) return
+    if (browserTrack.value?.podcast) flushProgress()
     state.playing = false
     setSchedulerPlayback(false, false)
     saveSession(true)
@@ -443,12 +462,14 @@ function createDeck(): HTMLAudioElement {
     const current = browserTrack.value
     if (!current) return
     state.position = Math.max(0, el.currentTime * 1000 - current.offsetMs)
+    if (current.podcast && current.path && !el.paused && !el.ended)
+      recordPosition(current.path, state.position, state.lengthMs)
     state.positionAt = performance.now()
     listen()
     saveSession(false)
     // True overlapping dual-deck crossfade near the end of the track.
     const totalMs = current.durationMs ?? state.lengthMs
-    if (totalMs && totalMs > 12_000) {
+    if (!current.podcast && totalMs && totalMs > 12_000) {
       const remainingSec = (totalMs - state.position) / 1000
       if (remainingSec <= 12) preloadNextTrack()
       if (
@@ -477,6 +498,8 @@ function createDeck(): HTMLAudioElement {
   })
   el.addEventListener('ended', () => {
     if (el !== audio || crossfading) return
+    const current = browserTrack.value
+    if (current?.podcast && current.path) markPlayed(current.path, true)
     advance(false)
   })
   el.addEventListener('error', () => {
@@ -547,7 +570,7 @@ function classifyWaveOutcome(heard: number, duration: number | null, pressed: bo
   const ratio = duration && duration > 0 ? Math.max(0, Math.min(1, heard / duration)) : 0
   let outcome: WaveFeedback['outcome'] = 'partial'
   if (!pressed || ratio >= 0.85) outcome = 'finished'
-  else if (pressed && (heard < 20_000 || (ratio < 0.3 && heard < 45_000))) outcome = 'early_skip'
+  else if (heard < 20_000 || (ratio < 0.3 && heard < 45_000)) outcome = 'early_skip'
   return { path: '', outcome, ratio, heardMs: heard }
 }
 
@@ -562,6 +585,7 @@ function snapshotWaveFeedback(pressed: boolean): WaveFeedback | null {
 
 function toBrowserTrack(track: PlayableTrack | null): BrowserTrack {
   return {
+    podcast: !!track && isPodcastTrack(track),
     path: track?.path ?? null,
     title: track?.title ?? '',
     artist: track?.artist ?? null,
@@ -590,15 +614,18 @@ function topUpWaveIfNeeded(): void {
 }
 
 /** Loads a row and plays it from a position within the track. */
-function load(index: number, positionMs = 0, play = true, smoothMs = 0): void {
+function load(index: number, positionMs?: number, play = true, smoothMs = 0): void {
   const current = state.queue[index]
   if (!current?.path) return
+  positionMs ??= current.podcast ? progress.get(current.path)?.position ?? 0 : 0
+  if (!current.podcast && sleepUntil.value) setPodcastTimer(0)
   cancelCrossfade()
   state.index = index
   topUpWaveIfNeeded()
   const player = element()
   const url = /^https?:\/\//i.test(current.path) ? current.path : audioUrl(current.path)
   if (player.error || !player.src.endsWith(url)) player.src = url
+  player.defaultPlaybackRate = player.playbackRate = current.podcast ? podcastRate.value : 1
   player.currentTime = (current.offsetMs + Math.max(0, positionMs)) / 1000
   heardMs = 0
   lastTime = null
@@ -646,7 +673,7 @@ function advance(pressed: boolean): void {
       ? 180
       : Math.min(2400, state.crossfadeSeconds * 450)
     : 0
-  load(next, 0, true, smoothMs)
+  load(next, undefined, true, smoothMs)
   if (feedback && waveFeedbackListener) waveFeedbackListener(feedback)
 }
 
@@ -744,7 +771,7 @@ export function playInBrowser(
     toast('browser_play_unsupported', true)
     return false
   }
-  load(first, first === start ? (options.positionMs ?? 0) : 0)
+  load(first, first === start ? options.positionMs : undefined)
   unmuteBrowser()
   return true
 }
@@ -784,6 +811,7 @@ export function seekInBrowser(positionMs: number): void {
   cancelCrossfade()
   audio.currentTime = (current.offsetMs + Math.max(0, positionMs)) / 1000
   state.position = Math.max(0, positionMs)
+  if (current.podcast && current.path) recordPosition(current.path, state.position, state.lengthMs)
 }
 
 /** A row of this browser's queue, from its start. */

@@ -17,7 +17,7 @@ withDefaults(
     :aria-pressed="pressed"
     :disabled="disabled"
     class="inline-flex shrink-0 items-center justify-center rounded-full p-6 text-secondary hover:enabled:bg-hover hover:enabled:text-ink aria-pressed:text-accent aria-pressed:[&>svg]:stroke-2"
-    :class="small ? 'size-28 [&>svg]:size-16' : 'size-34'"
+    :class="small ? 'size-28 [&>svg]:size-16' : 'size-(--ui-compact)'"
   >
     <UiIcon :name="icon" />
   </button>

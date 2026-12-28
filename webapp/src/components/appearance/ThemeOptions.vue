@@ -25,7 +25,7 @@ const OPTIONS = computed<{ value: Appearance; swatch: string }[]>(() => [
     >
       <span
         aria-hidden="true"
-        class="relative mb-10 block aspect-[1.3] overflow-hidden rounded-6 border border-[#80808040] after:absolute after:top-[20%] after:left-[28%] after:h-[55%] after:w-[59%] after:rounded-4 after:bg-[#8a8a8a55] after:shadow-[0_20px_0_-5px_#8a8a8a30] after:content-['']"
+        class="relative mb-10 block aspect-[1.3] overflow-hidden rounded-6 border border-[#80808040] after:absolute after:top-[20%] after:left-[28%] after:h-[55%] after:w-[59%] after:rounded-4 after:bg-[#8a8a8a55] after:content-['']"
         :style="{ background: option.swatch }"
       />
       {{ labels[option.value] }}
