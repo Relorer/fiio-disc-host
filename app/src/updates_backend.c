@@ -19,6 +19,7 @@
  * The firmware-sysroot build (build_v273.sh) defines UPDATES_HAVE_CURL and
  * links libcurl; other builds fall back to demo releases so the whole flow
  * stays exercisable (Windows preview, syntax checks). */
+#include "thread_label.h"
 #include "updates_backend.h"
 #include "power_manager.h"
 
@@ -1147,6 +1148,7 @@ static void finish_job(void)
 #ifdef UPDATES_HAVE_CURL
 static void *worker_main(void *unused)
 {
+    thread_label("updates");
     (void)unused;
     run_job();
     __atomic_store_n(&finished, true, __ATOMIC_RELEASE);

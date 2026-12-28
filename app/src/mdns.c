@@ -4,6 +4,7 @@
  *
  * Scope kept small on purpose: answer PTR/SRV/TXT/A/ANY queries for our own
  * names, re-announce when the address changes, ignore everything else. */
+#include "thread_label.h"
 #include "mdns.h"
 
 #ifdef _WIN32
@@ -314,6 +315,7 @@ static bool answers_question(const char *question_name, unsigned question_type)
 
 static void *mdns_thread(void *unused)
 {
+    thread_label("mdns");
     (void)unused;
     char ip[48] = {0};
     char iface[16] = {0};
@@ -346,7 +348,11 @@ static void *mdns_thread(void *unused)
             ++nfds;
         }
         int ready = poll(fds, nfds, poll_timeout_ms);
-        if (!responder.running || (wake_idx >= 0 && (fds[wake_idx].revents & POLLIN))) {
+        if (ready < 0) {
+            if (errno != EINTR) usleep(250000);
+            continue;
+        }
+        if (!responder.running || (wake_idx >= 0 && fds[wake_idx].revents)) {
             if (wake_idx >= 0) {
                 char drain[16];
                 while (read(responder.wake_pipe[0], drain, sizeof(drain)) > 0) {
@@ -372,6 +378,16 @@ static void *mdns_thread(void *unused)
                 had_ip = false;
             }
         }
+        /* A pending UDP error is level-triggered. Clear it before
+         * polling again, otherwise a quiet network can spin a core. */
+        if (ready > 0 && (fds[0].revents & POLLERR)) {
+            int error;
+            socklen_t len = sizeof(error);
+            getsockopt(responder.socket_fd, SOL_SOCKET, SO_ERROR, &error, &len);
+        }
+        if (ready > 0 && (fds[0].revents & (POLLHUP | POLLNVAL))) break;
+        if ((fds[0].revents & POLLERR) && !(fds[0].revents & POLLIN))
+            usleep(250000);
         if (ready <= 0 || !(fds[0].revents & POLLIN))
             continue;
         struct sockaddr_in source;

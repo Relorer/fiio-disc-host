@@ -1,7 +1,8 @@
 <script setup lang="ts">
-/** Volume 0..120 (reference): dragging updates the number only, release sends
- * once; observed values do not move the slider while it has focus. The icon
- * mutes and unmutes (the store sends 0 and later restores the earlier level). */
+/** Volume 0..120 (reference): each input applies at once while dragging, not
+ * on release; observed values do not move the slider while it has focus. The
+ * icon mutes and unmutes (the store sends 0 and later restores the earlier
+ * level). */
 import { computed, ref, watch } from 'vue'
 import UiIcon from '../../ui/UiIcon.vue'
 
@@ -23,6 +24,11 @@ watch(
     if (!focused.value) shown.value = value
   },
 )
+function onInput(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  shown.value = value
+  emit('change', value)
+}
 </script>
 
 <template>
@@ -51,8 +57,7 @@ watch(
       :style="{ '--seek-fill': `${((shown ?? 0) / 120) * 100}%` }"
       @focus="focused = true"
       @blur="((focused = false), (shown = volume))"
-      @input="shown = Number(($event.target as HTMLInputElement).value)"
-      @change="emit('change', Number(($event.target as HTMLInputElement).value))"
+      @input="onInput"
     />
     <output class="min-w-19 text-caption2">{{ shown ?? '—' }}</output>
   </div>

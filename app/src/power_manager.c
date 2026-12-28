@@ -14,6 +14,10 @@
 #include <stdarg.h>
 #ifdef __linux__
 #include <sys/resource.h>
+#include <dirent.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <linux/wireless.h>
 #endif
 
 #ifndef _WIN32
@@ -77,6 +81,16 @@ static bool desired_wifi_ps_locked(uint64_t now)
     return true;
 }
 
+#ifndef _WIN32
+static const char *iw_path(void)
+{
+    static const char *paths[] = {"/usr/sbin/iw", "/sbin/iw", "/usr/bin/iw", "/bin/iw"};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i)
+        if (!access(paths[i], X_OK)) return paths[i];
+    return NULL;
+}
+#endif
+
 /* Single-executor sync: callers update state under `lock`, then call this.
  * Only one thread invokes `iw` at a time and loops if `wifi_ps_desired`
  * changed while the command was running. */
@@ -101,14 +115,15 @@ static void sync_wifi_power_save(uint64_t now)
             break;
         pthread_mutex_unlock(&lock);
 
-        if (access("/usr/sbin/iw", X_OK) != 0 && access("/sbin/iw", X_OK) != 0) {
+        const char *iw = iw_path();
+        if (!iw) {
             pthread_mutex_lock(&lock);
             wifi_ps_supported = false;
             break;
         }
-        const char *cmd = target
-            ? "iw dev wlan0 set power_save on >/dev/null 2>&1"
-            : "iw dev wlan0 set power_save off >/dev/null 2>&1";
+        char cmd[96];
+        snprintf(cmd, sizeof(cmd), "%s dev wlan0 set power_save %s >/dev/null 2>&1",
+                 iw, target ? "on" : "off");
         int rc = system(cmd);
 
         pthread_mutex_lock(&lock);
@@ -459,6 +474,83 @@ static bool debug_sensor(char **out, size_t *left, const char *name,
     return debug_append(out, left, ",\"%s\":null", name);
 }
 
+#ifdef __linux__
+/* Fields 14 and 15 of procfs stat. The comm in parentheses may itself
+ * contain spaces or parentheses. Skip workers which exited during sampling. */
+static bool debug_tasks(char **out, size_t *left)
+{
+    DIR *dir = opendir("/proc/self/task");
+    if (!dir) return debug_append(out, left, ",\"threads\":null");
+    bool ok = debug_append(out, left, ",\"ticksHz\":%ld,\"threads\":[", sysconf(_SC_CLK_TCK));
+    int count = 0;
+    struct dirent *entry;
+    while (ok && count < 48 && (entry = readdir(dir))) {
+        char *end;
+        long tid = strtol(entry->d_name, &end, 10);
+        if (tid <= 0 || *end) continue;
+        char path[80], line[768];
+        snprintf(path, sizeof(path), "/proc/self/task/%ld/stat", tid);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        bool got = fgets(line, sizeof(line), f) != NULL;
+        fclose(f);
+        if (!got) continue;
+        char *name = strchr(line, '(');
+        char *tail = strrchr(line, ')');
+        if (!name || !tail || tail <= name) continue;
+        *tail = 0;
+        ++name;
+        for (char *p = name; *p; ++p)
+            if (*p < 32 || *p > 126 || *p == '"' || *p == '\\') *p = '_';
+        unsigned long long user, system;
+        char state;
+        if (sscanf(tail + 1, " %c %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu %llu",
+                   &state, &user, &system) != 3) continue;
+        ok = debug_append(out, left,
+            "%s{\"tid\":%ld,\"name\":\"%.15s\",\"state\":\"%c\",\"user\":%llu,\"sys\":%llu",
+            count++ ? "," : "", tid, tid == getpid() ? "ui" : name, state, user, system);
+        snprintf(path, sizeof(path), "/proc/self/task/%ld/schedstat", tid);
+        f = fopen(path, "r");
+        if (f) {
+            unsigned long long runtime;
+            if (ok && fscanf(f, "%llu", &runtime) == 1)
+                ok = debug_append(out, left, ",\"runNs\":%llu", runtime);
+            fclose(f);
+        }
+        ok = ok && debug_append(out, left, "}");
+    }
+    closedir(dir);
+    return ok && debug_append(out, left, "]");
+}
+
+static bool debug_kernel(char **out, size_t *left)
+{
+    /* WEXT is optional. Unknown is distinct from a driver reporting off. */
+    const char *save = "null";
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd >= 0) {
+        struct iwreq req = {0};
+        strcpy(req.ifr_name, "wlan0");
+        if (!ioctl(fd, SIOCGIWPOWER, &req))
+            save = req.u.power.disabled ? "false" : "true";
+        close(fd);
+    }
+    if (!debug_append(out, left, ",\"wifiSaveWext\":%s,\"iwFound\":%s", save,
+                      iw_path() ? "true" : "false")) return false;
+    FILE *f = fopen("/proc/stat", "r");
+    if (f) {
+        unsigned long long u, n, s, idle, wait, irq, soft, steal;
+        int got = fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                         &u, &n, &s, &idle, &wait, &irq, &soft, &steal);
+        fclose(f);
+        if (got == 8 && !debug_append(out, left,
+                ",\"systemTicks\":%llu,\"idleTicks\":%llu,\"ioWaitTicks\":%llu",
+                u+n+s+idle+wait+irq+soft+steal, idle, wait)) return false;
+    }
+    return debug_tasks(out, left);
+}
+#endif
+
 bool power_debug_json(char *out, size_t capacity)
 {
     pthread_mutex_lock(&lock);
@@ -476,6 +568,7 @@ bool power_debug_json(char *out, size_t capacity)
     pthread_mutex_unlock(&lock);
     if (!ok) return false;
 #ifdef __linux__
+    if (!debug_kernel(&out, &capacity)) return false;
     struct rusage r;
     if (!getrusage(RUSAGE_SELF, &r)) {
         long long us = (long long)r.ru_utime.tv_sec * 1000000 + r.ru_utime.tv_usec

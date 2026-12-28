@@ -8,6 +8,29 @@ import time
 from urllib.parse import urlsplit
 
 
+def cpu_details(first, last, ms):
+    result = {}
+    total = last.get("systemTicks", 0) - first.get("systemTicks", 0)
+    if total > 0 and "idleTicks" in first and "idleTicks" in last:
+        result["systemIdlePercent"] = round(100 * (last["idleTicks"] - first["idleTicks"]) / total, 2)
+    before = {t["tid"]: t for t in first.get("threads") or []}
+    threads = []
+    for t in last.get("threads") or []:
+        prev = before.get(t["tid"])
+        if not prev or prev["name"] != t["name"]:
+            continue
+        row = {"name": t["name"], "tid": t["tid"]}
+        hz = last.get("ticksHz", 0)
+        if hz > 0:
+            ticks = t["user"] + t["sys"] - prev["user"] - prev["sys"]
+            row["cpuPercent"] = round(ticks * 100000 / (ms * hz), 3)
+        if "runNs" in t and "runNs" in prev:
+            row["schedulerPercent"] = round((t["runNs"] - prev["runNs"]) / (ms * 10000), 3)
+        threads.append(row)
+    result["persistentThreads"] = threads
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url")
@@ -34,7 +57,7 @@ def main():
                     continue
                 if response.status != 200:
                     raise SystemExit(f"HTTP {response.status}")
-                return json.loads(response.read(4096))
+                return json.loads(response.read(12288))
             finally:
                 client.close()
 
@@ -46,6 +69,7 @@ def main():
         raise SystemExit("Player or Host restarted during measurement")
     print(json.dumps({
         "first": first, "last": last,
+        **cpu_details(first, last, ms),
         "hostCpuPercentOfOneCore": round((last["hostCpuUs"] - first["hostCpuUs"]) / (10 * ms), 3),
         "uiLoopsPerSecond": round((last["loopIterations"] - first["loopIterations"]) * 1000 / ms, 3),
     }, indent=2))

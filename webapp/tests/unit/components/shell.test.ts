@@ -256,6 +256,21 @@ describe('VolumeControl', () => {
     expect(control.get('button').attributes('aria-pressed')).toBe('true')
   })
 
+  it('applies every input at once, not on release', async () => {
+    const control = mount(VolumeControl, { props: { ...props, volume: 40 } })
+    const slider = control.get('input')
+    ;(slider.element as HTMLInputElement).value = '65'
+    await slider.trigger('input')
+    expect(control.emitted('change')).toEqual([[65]])
+    ;(slider.element as HTMLInputElement).value = '80'
+    await slider.trigger('input')
+    expect(control.emitted('change')).toEqual([[65], [80]])
+    expect(control.get('output').text()).toBe('80')
+    // The browser's change event on release sends nothing more.
+    await slider.trigger('change')
+    expect(control.emitted('change')).toEqual([[65], [80]])
+  })
+
   it('cannot toggle an unknown volume', () => {
     const control = mount(VolumeControl, { props: { ...props, volume: null } })
     expect(control.get('button').attributes('disabled')).toBeDefined()

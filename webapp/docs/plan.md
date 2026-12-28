@@ -3246,6 +3246,16 @@ reaches) and against a compromised dependency reaching an unknown host.
   origins bound to the firmware profile; one entry today, the GitHub Pages
   prototype. Also no server release per host.
 
+## Live volume while dragging (owner, 2026-12-28), player-only
+
+- [x] Volume applies during the drag instead of on mouse release:
+      `VolumeControl` emits on every `input` and keeps applying to the player
+      bar, the phone's full-screen player and the browser side; the release's
+      `change` no longer sends a second time. On the player the existing
+      waiting-request rule keeps only the newest change. Evidence: component
+      test "applies every input at once, not on release"; e2e "volume, modes
+      and favorite are sent once and verified".
+
 ## Later
 
 - Writing tags from the page (owner, 2026-10-22): a route of the server

@@ -1,3 +1,4 @@
+#include "thread_label.h"
 #include "podcast_dl.h"
 #include "power_manager.h"
 #include "pathutil.h"
@@ -254,6 +255,7 @@ static bool curl_download_to_file(const char *root, const char *url, const char 
 
 static void *download_worker(void *arg)
 {
+    thread_label("podcast");
     (void)arg;
     for (;;) {
         unsigned int job_id = 0;

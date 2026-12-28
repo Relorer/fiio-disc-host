@@ -28,12 +28,17 @@ int main(void)
     assert(!desired_wifi_ps_locked(16000));
     current_mode = POWER_MODE_ECO;
     assert(desired_wifi_ps_locked(11001));
-    char json[4096];
+    char json[12288];
     assert(!power_debug_json(json, 8));
     assert(power_debug_json(json, sizeof(json)));
     assert(strstr(json, "\"screenOn\":false"));
     assert(strstr(json, "\"httpTransfers\":0"));
     assert(last_transfer_ms == 11000 && last_network_ms == 0);
+#ifdef __linux__
+    assert(strstr(json, "\"threads\":[{"));
+    assert(strstr(json, "\"name\":\"ui\""));
+    assert(strstr(json, "\"idleTicks\":"));
+#endif
     puts(json);
     return 0;
 }

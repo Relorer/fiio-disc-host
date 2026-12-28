@@ -49,6 +49,9 @@ there is no application server: the browser talks to the gateway directly.
   itself after an observed scan end (owner's proposals 3–5).
 - Mute from the volume icon (volume 0, earlier level remembered in the
   browser); the stock has no mute command.
+- Volume applies on every input while dragging, not on release: the browser
+  side changes its audio at once, and the player side queues the latest
+  change through the one-operation lease and pacing.
 - The current track is marked by a pulsing dot rather than an icon.
 - Rows lead with a cover that becomes the play button on hover; album pages
   lead with the track number. A favorite heart sits in the gutter left of the

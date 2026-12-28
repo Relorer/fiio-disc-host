@@ -1,3 +1,4 @@
+#include "thread_label.h"
 #include "http_server.h"
 #include "secure_usb.h"
 
@@ -2440,7 +2441,7 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or HEAD.", false);
             return false;
         }
-        char snapshot[4096];
+        char snapshot[12288];
         if (!power_debug_json(snapshot, sizeof(snapshot))) {
             send_simple_conn(fd, 500, "Internal Server Error", "Snapshot unavailable.", false);
             return false;
@@ -3062,6 +3063,7 @@ static void *worker_thread(void *argument)
 {
     worker_arg *arg = (worker_arg *)argument;
     struct http_server *server = arg->server;
+    thread_label(server->secure ? "https-worker" : "http-worker");
     struct sockaddr_in peer;
     socklen_t len = sizeof(peer);
     char ip[INET_ADDRSTRLEN];
@@ -3097,6 +3099,7 @@ static void *worker_thread(void *argument)
 static void *accept_thread(void *argument)
 {
     struct http_server *server = (struct http_server *)argument;
+    thread_label(server->secure ? "https-listen" : "http-listen");
     while (!server->stopping) {
         /* Block indefinitely on listen_fd and wake_pipe[0]: zero periodic timer
          * wakeups while idle, instant wakeup on shutdown. */
@@ -3120,8 +3123,15 @@ static void *accept_thread(void *argument)
                 continue;
             break;
         }
-        if (server->stopping || (wake_idx >= 0 && (fds[wake_idx].revents & POLLIN)))
+        if (server->stopping || (wake_idx >= 0 && fds[wake_idx].revents))
             break;
+        if (fds[0].revents & (POLLHUP | POLLNVAL)) break;
+        if (fds[0].revents & POLLERR) {
+            int error;
+            socklen_t len = sizeof(error);
+            getsockopt(server->listen_fd, SOL_SOCKET, SO_ERROR, &error, &len);
+            if (!(fds[0].revents & POLLIN)) usleep(250000);
+        }
         if (!(fds[0].revents & POLLIN))
             continue;
         int fd = accept4(server->listen_fd, NULL, NULL, SOCK_CLOEXEC);
