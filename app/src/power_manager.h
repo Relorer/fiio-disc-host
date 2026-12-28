@@ -2,6 +2,7 @@
 #define FIO_DISC_HOST_POWER_MANAGER_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Power state machine for fiio-disc-host.
@@ -42,6 +43,7 @@ bool power_network_save(unsigned wifi, unsigned off);
 void power_network_activity(void);
 int power_activity_writer(void);
 void power_manager_init(void);
+bool power_debug_json(char *out, size_t capacity);
 void power_manager_set_mode(power_mode_t mode);
 power_mode_t power_manager_mode(void);
 

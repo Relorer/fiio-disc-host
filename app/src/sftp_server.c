@@ -539,7 +539,8 @@ static bool rd_cstr(reader *r, char *out, size_t out_size)
 
 typedef struct sftp_server {
     int listen_fd;
-    volatile bool stopping;
+    _Atomic bool stopping;
+    int stop_pipe[2];
     pthread_t accept_thread;
     pthread_mutex_t lock;
     pthread_cond_t cond;
@@ -670,8 +671,13 @@ static bool fd_wait(ssh_conn *conn, short events)
     for (;;) {
         if (conn->server->stopping)
             return false;
-        struct pollfd pfd = {.fd = conn->fd, .events = events, .revents = 0};
-        int ready = poll(&pfd, 1, conn->graceful_wait ? 300 : 400);
+        struct pollfd fds[] = {
+            {.fd = conn->fd, .events = events},
+            {.fd = conn->server->stop_pipe[0], .events = POLLIN}
+        };
+        int ready = poll(fds, 2, conn->graceful_wait ? 300 : -1);
+        if (ready > 0 && fds[1].revents)
+            return false;
         if (ready > 0)
             return true;
         if (ready == 0 && conn->graceful_wait)
@@ -2338,8 +2344,8 @@ static void *sftp_accept_thread(void *argument)
     sftp_server *server = argument;
     while (!server->stopping) {
         struct pollfd pfd = {.fd = server->listen_fd, .events = POLLIN, .revents = 0};
-        int ready = poll(&pfd, 1, 400);
-        if (ready <= 0)
+        int ready = poll(&pfd, 1, -1);
+        if (ready <= 0 || server->stopping)
             continue;
         int fd = accept(server->listen_fd, NULL, NULL);
         if (fd < 0) {
@@ -2534,7 +2540,16 @@ sftp_server *sftp_server_start(const char *root, int port, char *error, size_t e
         return NULL;
     }
     server->listen_fd = fd;
-    if (pthread_create(&server->accept_thread, NULL, sftp_accept_thread, server) != 0) {
+    int start_error = pipe2(server->stop_pipe, O_CLOEXEC);
+    if (!start_error) {
+        start_error = pthread_create(&server->accept_thread, NULL, sftp_accept_thread, server);
+        if (start_error) {
+            close(server->stop_pipe[0]);
+            close(server->stop_pipe[1]);
+            errno = start_error;
+        }
+    }
+    if (start_error) {
         if (error && error_size)
             snprintf(error, error_size, "thread: %s", strerror(errno));
         close(fd);
@@ -2551,12 +2566,15 @@ void sftp_server_stop(sftp_server *server)
     if (!server)
         return;
     server->stopping = true;
+    /* Persistent POLLHUP wakes all workers, including late arrivals. */
+    close(server->stop_pipe[1]);
     shutdown(server->listen_fd, SHUT_RDWR);
     pthread_join(server->accept_thread, NULL);
     pthread_mutex_lock(&server->lock);
     while (server->workers > 0)
         pthread_cond_wait(&server->cond, &server->lock);
     pthread_mutex_unlock(&server->lock);
+    close(server->stop_pipe[0]);
     close(server->listen_fd);
     pthread_cond_destroy(&server->cond);
     pthread_mutex_destroy(&server->lock);

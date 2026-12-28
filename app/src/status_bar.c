@@ -14,6 +14,8 @@ static lv_obj_t *battery_bolt;
 static lv_obj_t *battery_label;
 static lv_obj_t *bar_obj;
 static uint32_t battery_updated_at;
+static int displayed_percent;
+static bool displayed_charging;
 
 /* 电量计只有 capacity，没有 status 节点。原厂界面把 current_now 大于 0 当作正在充电。 */
 static int read_battery_percent(bool *charging)
@@ -58,6 +60,7 @@ void status_bar_create(void)
     lv_obj_set_style_text_color(battery_bolt, lv_color_hex(COL_OK), 0);
     lv_obj_add_flag(battery_bolt, LV_OBJ_FLAG_HIDDEN);
 
+    displayed_percent = -2;
     battery_label = lv_label_create(bar);
     lv_obj_set_style_text_font(battery_label, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(battery_label, lv_color_hex(COL_TEXT), 0);
@@ -88,6 +91,10 @@ void status_bar_update(void)
 
     bool charging = false;
     int percent = read_battery_percent(&charging);
+    if (percent == displayed_percent && charging == displayed_charging)
+        return;
+    displayed_percent = percent;
+    displayed_charging = charging;
     if (percent < 0) {
         lv_obj_set_style_text_color(battery_label, lv_color_hex(COL_MUTED), 0);
         lv_label_set_text(battery_label, "--");

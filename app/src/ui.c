@@ -319,7 +319,11 @@ static void qr_refresh(const char *url)
 /* A standard port is implicit in every client, so it stays out of the URL. */
 static void url_port(char *out, size_t out_size, int port, int standard)
 {
-    snprintf(out, out_size, port == standard ? "" : ":%d", port);
+    if (port == standard) {
+        if (out_size) out[0] = 0;
+        return;
+    }
+    snprintf(out, out_size, ":%d", port);
 }
 
 /* ------------------------------------------------------------------ */
@@ -353,6 +357,19 @@ static void refresh_qr(void)
     }
 }
 
+/* Avoid invalidating the rotated framebuffer on each status tick. */
+static void set_label_if_changed(lv_obj_t *label, const char *text)
+{
+    if (strcmp(lv_label_get_text(label), text))
+        lv_label_set_text(label, text);
+}
+
+static void set_color_if_changed(lv_obj_t *obj, lv_color_t color)
+{
+    if (lv_obj_get_style_text_color(obj, LV_PART_MAIN).full != color.full)
+        lv_obj_set_style_text_color(obj, color, 0);
+}
+
 /* The address below the QR follows the active protocol. */
 static void update_link_label(void)
 {
@@ -364,8 +381,8 @@ static void update_link_label(void)
             snprintf(line, sizeof(line), "http://%s:%d/dlna/desc.xml", current_ip, servers.dlna_port);
         else
             snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "DLNA failed");
-        if (strcmp(lv_label_get_text(wifi_text), line)) lv_label_set_text(wifi_text, line);
-        lv_obj_set_style_text_color(wifi_text, lv_color_hex(servers.dlna_running ? COL_TEXT : COL_WARN), 0);
+        set_label_if_changed(wifi_text, line);
+        set_color_if_changed(wifi_text, lv_color_hex(servers.dlna_running ? COL_TEXT : COL_WARN));
         return;
     }
     if (servers.mode == SERVER_MODE_SMB) {
@@ -374,8 +391,8 @@ static void update_link_label(void)
             snprintf(line, sizeof(line), "\\\\%s\\Music", current_ip[0] ? current_ip : "fiio-host.local");
         else
             snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "SMB failed");
-        if (strcmp(lv_label_get_text(wifi_text), line)) lv_label_set_text(wifi_text, line);
-        lv_obj_set_style_text_color(wifi_text, lv_color_hex(servers.smb_running ? COL_TEXT : COL_WARN), 0);
+        set_label_if_changed(wifi_text, line);
+        set_color_if_changed(wifi_text, lv_color_hex(servers.smb_running ? COL_TEXT : COL_WARN));
         return;
     }
     if (servers.mode == SERVER_MODE_SFTP) {
@@ -384,21 +401,21 @@ static void update_link_label(void)
             snprintf(line, sizeof(line), "sftp://%s:%d", current_ip[0] ? current_ip : "fiio-host.local", servers.sftp_port);
         else
             snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "SFTP failed");
-        if (strcmp(lv_label_get_text(wifi_text), line)) lv_label_set_text(wifi_text, line);
-        lv_obj_set_style_text_color(wifi_text, lv_color_hex(servers.sftp_running ? COL_TEXT : COL_WARN), 0);
+        set_label_if_changed(wifi_text, line);
+        set_color_if_changed(wifi_text, lv_color_hex(servers.sftp_running ? COL_TEXT : COL_WARN));
         return;
     }
     if (!link_settings_enabled(LINK_HTTP)) {
-        lv_label_set_text(wifi_text, T(SERVERS_STOPPED));
-        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
+        set_label_if_changed(wifi_text, T(SERVERS_STOPPED));
+        set_color_if_changed(wifi_text, lv_color_hex(COL_MUTED));
         return;
     }
     if (servers.http_running) {
-        lv_label_set_text(wifi_text, !strncmp(http_url, "http://", 7) ? http_url + 7 : http_url);
-        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_TEXT), 0);
+        set_label_if_changed(wifi_text, !strncmp(http_url, "http://", 7) ? http_url + 7 : http_url);
+        set_color_if_changed(wifi_text, lv_color_hex(COL_TEXT));
     } else {
-        lv_label_set_text(wifi_text, servers.error[0] ? servers.error : T(HTTP_START_FAILED));
-        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_WARN), 0);
+        set_label_if_changed(wifi_text, servers.error[0] ? servers.error : T(HTTP_START_FAILED));
+        set_color_if_changed(wifi_text, lv_color_hex(COL_WARN));
     }
 }
 
@@ -537,11 +554,11 @@ static void read_connection(void)
         icon_color = radio_ui_connecting() ? COL_WARN : COL_OK;
     else if (radio_ui_connecting())
         icon_color = COL_WARN;
-    lv_obj_set_style_text_color(wifi_icon, lv_color_hex(icon_color), 0);
+    set_color_if_changed(wifi_icon, lv_color_hex(icon_color));
     if (!has_ip) {
         /* With an address present the row is owned by update_link_label(). */
-        lv_obj_set_style_text_color(wifi_text, lv_color_hex(COL_MUTED), 0);
-        lv_label_set_text(wifi_text,
+        set_color_if_changed(wifi_text, lv_color_hex(COL_MUTED));
+        set_label_if_changed(wifi_text,
                           radio_ui_connecting() ? T(CONNECTING) : T(WIFI_NOT_CONNECTED));
     }
 
@@ -552,13 +569,15 @@ static void read_connection(void)
         lv_obj_add_flag(servers_note, LV_OBJ_FLAG_HIDDEN);
         /* The host can change without the IP (mDNS toggle), so repaint the
          * address row on every tick. */
-        update_link_label();
 #ifdef DISC_USB
         usb_link_state = read_usb_paired_flag();
         if (servers.mode == SERVER_MODE_HTTP && usb_link_state) {
-            lv_label_set_text(wifi_text, usb_link_state == 1 ? "USB Web + Wi-Fi" : "USB files + Wi-Fi");
-        }
+            set_label_if_changed(wifi_text, usb_link_state == 1 ? "USB Web + Wi-Fi" : "USB files + Wi-Fi");
+            set_color_if_changed(wifi_text, lv_color_hex(!link_settings_enabled(LINK_HTTP) ?
+                                 COL_MUTED : servers.http_running ? COL_TEXT : COL_WARN));
+        } else
 #endif
+            update_link_label();
         refresh_qr();
     } else {
         lv_obj_clear_flag(no_ip_group, LV_OBJ_FLAG_HIDDEN);
@@ -576,9 +595,8 @@ static void read_connection(void)
             snprintf(note, sizeof(note), T(SERVERS_READY_HTTP), servers.http_port);
         else
             snprintf(note, sizeof(note), "%s", T(SERVERS_STARTING));
-        lv_label_set_text(servers_note, note);
-        lv_obj_set_style_text_color(servers_note,
-                                    lv_color_hex(servers_failed ? COL_WARN : COL_MUTED), 0);
+        set_label_if_changed(servers_note, note);
+        set_color_if_changed(servers_note, lv_color_hex(servers_failed ? COL_WARN : COL_MUTED));
     }
 }
 
@@ -740,15 +758,19 @@ static void update_usb_wifi_auto_off(uint32_t now)
     }
 }
 
-bool ui_poll_usb_wifi(uint32_t now)
+bool ui_poll_usb_wifi(uint32_t now, bool changed, bool have_events)
 {
     static uint32_t last_check;
     bool watch = wifi_suspended_by_usb || usb_paired_since_ms || usb_link_state || link_settings_enabled(LINK_USB);
-    if (watch && (!last_check || now - last_check >= 450)) {
+    bool paired = wifi_suspended_by_usb || usb_paired_since_ms || usb_link_state;
+    /* The receiver signals pairing. Keep the vendor UDC unplug check while
+     * connected and a slow fallback for missed events while disconnected. */
+    uint32_t interval = paired || !have_events ? 450 : 5000;
+    if (watch && (changed || !last_check || now - last_check >= interval)) {
         last_check = now;
         update_usb_wifi_auto_off(now);
     }
-    return watch;
+    return watch && (!have_events || wifi_suspended_by_usb || usb_paired_since_ms || usb_link_state);
 }
 #endif
 
@@ -2645,7 +2667,8 @@ void ui_on_wake(void)
 
 bool ui_has_active_work(void)
 {
-    return lv_anim_count_running() > 0 || on_updates_screen || touch_active;
+    /* ui_poll still samples update progress on the 250 ms idle tick. */
+    return lv_anim_count_running() > 0 || touch_active;
 }
 
 void ui_poll(uint32_t dt_ms)

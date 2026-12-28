@@ -67,7 +67,7 @@ usb_start() {
     mount -t functionfs hostusb "$work/ffs" || return 1
     ffs=yes
     exec 3<&0
-    "$receiver" --usb-receiver <&3 &
+    "$receiver" --usb-receiver ${3:+"$3"} <&3 &
     rx=$!
     i=0
     while [ ! -f ready ]; do
@@ -88,5 +88,5 @@ usb_start() {
     rx=
 }
 
-usb_start "$1" "$2" || exit 1
+usb_start "$1" "$2" "$3" || exit 1
 exit 0

@@ -230,3 +230,23 @@ func TestBatteryAndLimits(t *testing.T) {
 		t.Fatal("cancel")
 	}
 }
+
+func TestIdleTick(t *testing.T) {
+	e := engine{jobs: map[string]*job{}}
+	if e.needsTick() {
+		t.Fatal("empty engine needs no ticker")
+	}
+	j := &job{}
+	e.jobs["test"] = j
+	for status, want := range map[string]bool{"paused": false, "error": false, "auto": true, "queued": true, "seeding": true} {
+		j.Status = status
+		if e.needsTick() != want {
+			t.Errorf("wrong ticker state for %s", status)
+		}
+	}
+	j.Status = "paused"
+	e.client = &bt.Client{}
+	if !e.needsTick() {
+		t.Fatal("client cleanup must still run")
+	}
+}

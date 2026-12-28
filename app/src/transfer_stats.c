@@ -19,11 +19,16 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t download_bytes;
 static uint64_t upload_bytes;
 
-void transfer_stats_add_download(uint64_t bytes)
+void transfer_stats_count_download(uint64_t bytes)
 {
     pthread_mutex_lock(&lock);
     download_bytes += bytes;
     pthread_mutex_unlock(&lock);
+}
+
+void transfer_stats_add_download(uint64_t bytes)
+{
+    transfer_stats_count_download(bytes);
     power_manager_notify_transfer();
 }
 

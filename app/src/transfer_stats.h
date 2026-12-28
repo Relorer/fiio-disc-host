@@ -9,6 +9,9 @@
  * (HTTP PUT). Counters only ever grow; the UI derives the
  * current speed from the difference between two samples. */
 
+/* HTTP tracks foreground activity once per request. Background responses
+ * count towards throughput without extending the Wi-Fi awake interval. */
+void transfer_stats_count_download(uint64_t bytes);
 void transfer_stats_add_download(uint64_t bytes);
 void transfer_stats_add_upload(uint64_t bytes);
 

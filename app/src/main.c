@@ -36,6 +36,9 @@
 #define SCREEN_SIZE 360
 #define TOUCH_NAME "cst816t"
 
+/* Exported by the Disc SDK's evdev.c, shared with the LVGL reader. */
+extern int evdev_fd;
+
 static lv_color_t pixels[SCREEN_SIZE * SCREEN_SIZE];
 
 static void request_exit(int signal_number)
@@ -130,6 +133,10 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
     /* The HTTP server comes up with the app, before the UI is interactive.
      * The settings drawer can keep it switched off between launches; the
      * default is on (see link_settings.c). */
+#ifdef DISC_USB
+    int usb_fd = secure_usb_events_init();
+    bool usb_changed = false;
+#endif
     power_manager_init();
     link_settings_init();
     updates_backend_boot();
@@ -175,6 +182,7 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
     key_input_open();
     screen_control_init();
 
+    bool poll_touch = evdev_fd >= 0;
     bool was_screen_off = screen_control_is_off();
     uint32_t previous = monotonic_ms();
     while (!app_exiting() && fbdev_is_ready()) {
@@ -187,7 +195,8 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
         radio_ui_poll();
 #ifdef DISC_USB
         /* Cable removal must restore networking even while the panel sleeps. */
-        bool watch_usb = ui_poll_usb_wifi(now);
+        bool watch_usb = ui_poll_usb_wifi(now, usb_changed, usb_fd >= 0);
+        usb_changed = false;
         static uint32_t policy_check;
         if (!policy_check || now - policy_check >= 1000) {
             policy_check = now;
@@ -215,6 +224,7 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
         }
         was_screen_off = off;
 
+        bool wait_touch = false;
         uint32_t delay;
         if (off) {
             /* Panel is off: skip LVGL timers, status bar, speed and QR redraws. */
@@ -227,6 +237,10 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
             bool active_anim = ui_has_active_work();
             uint32_t pm_next = power_manager_next_timeout(active_anim);
             delay = active_anim ? LV_MIN(pm_next, lv_next) : pm_next;
+            /* Keep normal frame timing during gestures and redraws. */
+            wait_touch = poll_touch && !active_anim && power_manager_idle_ms() >= 1000;
+            if (wait_touch)
+                delay = 250;
             if (delay < 5)
                 delay = 5;
         }
@@ -243,7 +257,7 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
         uint32_t spent = monotonic_ms() - now;
         if (spent < delay) {
             int wait_ms = (int)(delay - spent);
-            struct pollfd fds[2];
+            struct pollfd fds[4];
             nfds_t nfds = 0;
             int kfd = key_input_fd();
             if (kfd >= 0) {
@@ -259,10 +273,33 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
                 fds[nfds].revents = 0;
                 ++nfds;
             }
+#ifdef DISC_USB
+            nfds_t usb_index = nfds;
+            if (usb_fd >= 0)
+                fds[nfds++] = (struct pollfd){.fd = usb_fd, .events = POLLIN};
+#endif
+            nfds_t touch_index = nfds;
+            if (wait_touch)
+                fds[nfds++] = (struct pollfd){.fd = evdev_fd, .events = POLLIN};
             if (nfds > 0) {
                 int ready = poll(fds, nfds, wait_ms);
-                if (ready > 0)
+                if (ready > 0) {
                     power_manager_note_wakeup();
+#ifdef DISC_USB
+                    if (usb_fd >= 0 && fds[usb_index].revents) {
+                        char events[64];
+                        if (read(usb_fd, events, sizeof(events)) > 0) usb_changed = true;
+                        else if (fds[usb_index].revents & (POLLERR | POLLHUP | POLLNVAL))
+                            usb_fd = -1;
+                    }
+#endif
+                    if (touch_index < nfds && fds[touch_index].revents) {
+                        if (fds[touch_index].revents & (POLLERR | POLLHUP | POLLNVAL))
+                            poll_touch = false;
+                        else
+                            lv_timer_ready(touch.read_timer);
+                    }
+                }
             } else {
                 usleep((useconds_t)wait_ms * 1000u);
             }
@@ -296,10 +333,11 @@ cleanup:
 int main(int argc, char **argv)
 {
 #ifdef DISC_USB
-    if (argc == 2 && !strcmp(argv[1], "--usb-receiver")) {
+    if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "--notify"))) &&
+        !strcmp(argv[1], "--usb-receiver")) {
         char token[65] = {0};
         if (read(STDIN_FILENO, token, 64) != 64) return 1;
-        return usb_receiver(token);
+        return usb_receiver(token, argc == 3 ? 4 : -1);
     }
 #endif
     static const struct option options[] = {

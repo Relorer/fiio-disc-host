@@ -490,6 +490,21 @@ func power() bool {
 	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	return n > 0
 }
+
+// Keep the clock running for seeding, queued jobs, low-battery recovery
+// and client cleanup. A paused or empty queue can sleep until the next RPC.
+func (e *engine) needsTick() bool {
+	if e.client != nil || e.privateClient != nil {
+		return true
+	}
+	for _, j := range e.jobs {
+		if j.active != nil || (j.Status != "paused" && j.Status != "error") {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	runtime.GOMAXPROCS(1)
 	debug.SetMemoryLimit(32 << 20)
@@ -520,9 +535,20 @@ func main() {
 		}
 	}()
 	out := json.NewEncoder(os.Stdout)
-	timer := time.NewTicker(2 * time.Second)
+	var timer *time.Ticker
+	var ticks <-chan time.Time
+	batteryAt := time.Now()
 	cycles := 0
 	for {
+		if e.needsTick() {
+			if timer == nil {
+				timer = time.NewTicker(2 * time.Second)
+				ticks = timer.C
+			}
+		} else if timer != nil {
+			timer.Stop()
+			timer, ticks = nil, nil
+		}
 		select {
 		case q, ok := <-input:
 			if !ok {
@@ -534,6 +560,14 @@ func main() {
 				}
 				return
 			}
+			if timer == nil {
+				now := time.Now()
+				e.limit.remaining(now)
+				if q.Op != "list" || now.Sub(batteryAt) >= 2*time.Second {
+					e.refreshBattery()
+					batteryAt = now
+				}
+			}
 			result, err := e.handle(q)
 			if err != nil {
 				result = map[string]string{"error": err.Error()}
@@ -541,7 +575,8 @@ func main() {
 			if out.Encode(result) != nil {
 				return
 			}
-		case <-timer.C:
+		case <-ticks:
+			batteryAt = time.Now()
 			cycles++
 			e.refreshBattery()
 			e.limit.remaining(time.Now())

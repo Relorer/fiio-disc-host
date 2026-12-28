@@ -2208,8 +2208,8 @@ static void *accept_thread(void *arg)
         pfd.fd = srv->listen_fd;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        int ready = poll(&pfd, 1, 200);
-        if (ready <= 0)
+        int ready = poll(&pfd, 1, -1); /* shutdown wakes the listener */
+        if (ready <= 0 || srv->stopping)
             continue;
         int fd = accept(srv->listen_fd, NULL, NULL);
         if (fd < 0) {

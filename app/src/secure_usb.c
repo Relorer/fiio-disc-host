@@ -29,6 +29,15 @@ static int der_size;
 static char fingerprint[180], token[65], serial_id[17];
 static pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
 static pid_t launcher;
+/* Created before the servers start. Keep both ends for the app lifetime
+ * so toggling HTTPS cannot invalidate the UI's poll descriptor. */
+static int usb_events[2] = {-1, -1};
+
+int secure_usb_events_init(void)
+{
+    if (pipe2(usb_events, O_NONBLOCK | O_CLOEXEC)) return -1;
+    return usb_events[0];
+}
 static const char launch_script[] =
 #include "usb_launch.inc"
 ;
@@ -225,7 +234,11 @@ void secure_usb_enable(bool on, const char *root, int port)
                     if (launcher==0) {
                         if (prctl(PR_SET_PDEATHSIG,SIGTERM) || getppid()==1) _exit(127);
                         if (dup2(auth[0],STDIN_FILENO)<0 || fcntl(STDIN_FILENO,F_SETFD,0)<0) _exit(127);
-                        execl("/bin/sh","sh","-c",launch_script,"disc-usb",path,serial_id,(char *)NULL);
+                        /* usb_launch.sh already uses fd 3 for the token. */
+                        bool notify = usb_events[1] >= 0 && dup2(usb_events[1], 4) >= 0 &&
+                                      fcntl(4, F_SETFD, 0) == 0;
+                        execl("/bin/sh","sh","-c",launch_script,"disc-usb",path,serial_id,
+                              notify ? "--notify" : "", (char *)NULL);
                         _exit(127);
                     }
                 }

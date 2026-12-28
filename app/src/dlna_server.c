@@ -16,6 +16,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/sendfile.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <time.h>
@@ -34,6 +35,7 @@ struct dlna_server {
     int port;
     int http_fd;
     int ssdp_fd;
+    int stop_pipe[2];
     _Atomic int stop;
     int client;
     pthread_mutex_t lock;
@@ -501,14 +503,26 @@ static void handle_dlna_client(struct dlna_server *srv, int fd)
         }
         if (hlen > 0) send_all_dlna(fd, hdr, (size_t)hlen);
         if (strcmp(method, "GET") == 0 && length > 0) {
-            if (start > 0) (void)lseek(f, (off_t)start, SEEK_SET);
+            off_t offset = (off_t)start;
+            bool buffered = false;
             char buf[32768];
             long long rem = length;
             while (rem > 0 && !srv->stop) {
-                size_t want = rem > (long long)sizeof(buf) ? sizeof(buf) : (size_t)rem;
-                ssize_t n = read(f, buf, want);
+                ssize_t n;
+                if (!buffered) {
+                    n = sendfile(fd, f, &offset, rem > 262144 ? 262144 : (size_t)rem);
+                    if (n < 0 && (errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP)) {
+                        buffered = true;
+                        continue;
+                    }
+                } else {
+                    size_t want = rem > (long long)sizeof(buf) ? sizeof(buf) : (size_t)rem;
+                    n = pread(f, buf, want, offset);
+                    if (n > 0 && !send_all_dlna(fd, buf, (size_t)n)) break;
+                    if (n > 0) offset += n;
+                }
+                if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) break;
-                if (!send_all_dlna(fd, buf, (size_t)n)) break;
                 power_network_activity();
                 transfer_stats_add_download((uint64_t)n);
                 rem -= n;
@@ -526,7 +540,7 @@ static void *dlna_http_loop(void *arg)
     struct dlna_server *srv = (struct dlna_server *)arg;
     while (!srv->stop) {
         struct pollfd pfd = {.fd = srv->http_fd, .events = POLLIN};
-        if (poll(&pfd, 1, 500) <= 0) continue;
+        if (poll(&pfd, 1, -1) <= 0 || srv->stop) continue;
         int cfd = accept(srv->http_fd, NULL, NULL);
         if (cfd < 0) continue;
         struct timeval timeout = { .tv_sec = 5 };
@@ -562,12 +576,18 @@ static void *dlna_ssdp_loop(void *arg)
     time_t next_announce = 0;
     for (;;) {
         bool goodbye = srv->stop;
-        bool announce = goodbye || time(NULL) >= next_announce;
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        bool announce = goodbye || now.tv_sec >= next_announce;
         struct sockaddr_in dest = mcast;
         const char *search = "ssdp:all";
         if (!announce) {
-            struct pollfd pfd = {.fd = srv->ssdp_fd, .events = POLLIN};
-            if (poll(&pfd, 1, 500) <= 0) continue;
+            struct pollfd fds[] = {
+                {.fd = srv->ssdp_fd, .events = POLLIN},
+                {.fd = srv->stop_pipe[0], .events = POLLIN}
+            };
+            int wait_ms = (next_announce - now.tv_sec) * 1000 - now.tv_nsec / 1000000;
+            if (poll(fds, 2, wait_ms) <= 0 || srv->stop) continue;
             socklen_t len = sizeof(dest);
             ssize_t n = recvfrom(srv->ssdp_fd, buf, sizeof(buf)-1, 0, (struct sockaddr *)&dest, &len);
             if (n <= 0) continue;
@@ -579,7 +599,7 @@ static void *dlna_ssdp_loop(void *arg)
             while (*search == ' ' || *search == '\t') search++;
             buf[(search - buf) + strcspn(search, "\r\n")] = 0;
         } else {
-            next_announce = time(NULL) + 60;
+            next_announce = now.tv_sec + 60;
         }
         get_local_ip(ip, sizeof(ip));
         for (size_t i = 0; i < sizeof(targets)/sizeof(targets[0]); ++i) {
@@ -656,8 +676,14 @@ dlna_server *dlna_server_start(const char *root, int http_port, char *error, siz
     }
 
     srv->client = -1;
-    if (srv->ssdp_fd < 0 || pthread_create(&srv->http_thread, NULL, dlna_http_loop, srv)) {
+    srv->stop_pipe[0] = -1;
+    if (srv->ssdp_fd < 0 || pipe2(srv->stop_pipe, O_CLOEXEC) ||
+        pthread_create(&srv->http_thread, NULL, dlna_http_loop, srv)) {
         if (error && error_size) snprintf(error, error_size, "DLNA discovery unavailable");
+        if (srv->stop_pipe[0] >= 0) {
+            close(srv->stop_pipe[0]);
+            close(srv->stop_pipe[1]);
+        }
         if (srv->ssdp_fd >= 0) close(srv->ssdp_fd);
         close(srv->http_fd);
         pthread_mutex_destroy(&srv->lock);
@@ -680,11 +706,14 @@ void dlna_server_stop(dlna_server *srv)
     srv->stop = 1;
     if (srv->client >= 0) shutdown(srv->client, SHUT_RDWR);
     pthread_mutex_unlock(&srv->lock);
+    close(srv->stop_pipe[1]);
+    shutdown(srv->http_fd, SHUT_RDWR);
     pthread_join(srv->http_thread, NULL);
     if (srv->ssdp_fd >= 0) {
         pthread_join(srv->ssdp_thread, NULL);
         close(srv->ssdp_fd);
     }
+    close(srv->stop_pipe[0]);
     close(srv->http_fd);
     pthread_mutex_destroy(&srv->lock);
     free(srv);

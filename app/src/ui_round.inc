@@ -188,6 +188,8 @@ static void render_speed(void)
             peak = samples[i];
     for (int i = 0; i < 31; i++) {
         int h = 3 + (int)(samples[i] * 38 / peak);
+        if (lv_obj_get_style_height(history_bars[i], LV_PART_MAIN) == h &&
+            lv_obj_get_style_y(history_bars[i], LV_PART_MAIN) == 218 - h) continue;
         lv_obj_set_height(history_bars[i], h);
         lv_obj_set_y(history_bars[i], 218 - h);
     }
@@ -196,11 +198,11 @@ static void render_speed(void)
     char *sp = strchr(rate, ' ');
     if (sp) {
         *sp = '\0';
-        lv_label_set_text(rate_value, rate);
-        lv_label_set_text(rate_unit, sp + 1);
+        set_label_if_changed(rate_value, rate);
+        set_label_if_changed(rate_unit, sp + 1);
     } else {
-        lv_label_set_text(rate_value, rate);
-        lv_label_set_text(rate_unit, "");
+        set_label_if_changed(rate_value, rate);
+        set_label_if_changed(rate_unit, "");
     }
     transfer_client clients[TRANSFER_CLIENTS];
     int n = transfer_snapshot(clients);
@@ -222,7 +224,7 @@ static void render_speed(void)
                  transfer_stats_download_total() / 1048576.);
         lv_obj_add_flag(progress_arc, LV_OBJ_FLAG_HIDDEN);
     }
-    lv_label_set_text(volume_text, text);
+    set_label_if_changed(volume_text, text);
 }
 
 static void panel_header(const char *text)

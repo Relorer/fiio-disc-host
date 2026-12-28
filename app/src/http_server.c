@@ -36,6 +36,7 @@
 #include "podcast_dl.h"
 #include "transfer_stats.h"
 #include "ws_server.h"
+#include "disc_crc32.h"
 
 #define HTTP_MAX_WORKERS 8
 /* Serialize HTTP publishers on older kernels without RENAME_NOREPLACE. */
@@ -1117,29 +1118,12 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
 /* ZIP download (/__zip?p=...): explorer-style multi-select download   */
 /* ------------------------------------------------------------------ */
 
-/* Standard CRC-32 (polynomial 0xEDB88320), table built lazily. */
-static uint32_t crc32_table[256];
-static bool crc32_ready;
+static disc_crc_table zip_crc;
+static pthread_once_t zip_crc_once = PTHREAD_ONCE_INIT;
 
 static void crc32_init(void)
 {
-    for (uint32_t i = 0; i < 256; ++i) {
-        uint32_t value = i;
-        for (int bit = 0; bit < 8; ++bit)
-            value = (value & 1) ? 0xEDB88320u ^ (value >> 1) : value >> 1;
-        crc32_table[i] = value;
-    }
-    crc32_ready = true;
-}
-
-static uint32_t crc32_update(uint32_t crc, const unsigned char *data, size_t length)
-{
-    if (!crc32_ready)
-        crc32_init();
-    crc = ~crc;
-    for (size_t i = 0; i < length; ++i)
-        crc = crc32_table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-    return ~crc;
+    disc_crc_init(&zip_crc);
 }
 
 static void buffer_put16(text_buffer *buffer, uint16_t value)
@@ -1239,10 +1223,10 @@ static void zip_add_file(zip_writer *zip, const char *full_path, const char *ent
         }
         if (got == 0)
             break;
-        crc = crc32_update(crc, (const unsigned char *)chunk, (size_t)got);
+        crc = ~disc_crc_feed(&zip_crc, ~crc, (const unsigned char *)chunk, (size_t)got);
         if (send_all(zip->fd, chunk, (size_t)got) < 0)
             break;
-        transfer_stats_add_download((uint64_t)got);
+        transfer_stats_count_download((uint64_t)got);
         power_network_activity();
         remaining -= (size_t)got;
     }
@@ -1335,7 +1319,7 @@ static void handle_zip(int fd, const char *root, const char *query, bool head_on
     if (head_only)
         return;
 
-    crc32_init();
+    pthread_once(&zip_crc_once, crc32_init);
     zip_writer zip = {.fd = fd};
     if (query) {
         const char *cursor = query;
@@ -1439,10 +1423,10 @@ static bool send_file_range(int fd, int file, off_t start, long long length,
 #ifndef _WIN32
     /* TLS must pass every byte through SSL_write. */
     while (!tls_active() && remaining > 0) {
-        size_t want = remaining > HTTP_COPY_SIZE ? HTTP_COPY_SIZE : (size_t)remaining;
+        size_t want = remaining > 262144 ? 262144 : (size_t)remaining;
         ssize_t sent = sendfile(fd, file, &offset, want);
         if (sent > 0) {
-            transfer_stats_add_download((uint64_t)sent);
+            transfer_stats_count_download((uint64_t)sent);
             if (user_request) power_network_activity();
             sent_total += (uint64_t)sent;
             remaining -= sent;
@@ -1492,7 +1476,7 @@ static bool send_file_range(int fd, int file, off_t start, long long length,
             ok = false;
             break;
         }
-        transfer_stats_add_download((uint64_t)got);
+        transfer_stats_count_download((uint64_t)got);
         if (user_request) power_network_activity();
         sent_total += (uint64_t)got;
         remaining -= got;
@@ -1824,7 +1808,7 @@ static bool handle_manifest(struct http_server *server, int fd, const char *root
             ok = false;
         else {
             sent = (uint64_t)snap->length;
-            transfer_stats_add_download(sent);
+            transfer_stats_count_download(sent);
         }
     }
     note_response(server, sent, false, false, true, false);
@@ -2334,7 +2318,7 @@ static int move_without_replace(const char *from, const char *to)
 static bool handle_request(struct http_server *server, int fd, const char *root,
                            char *headers, char *request_headers,
                            const char *buffered_body, size_t buffered_body_length,
-                           size_t *consumed_body, int req_count)
+                           size_t *consumed_body, int req_count, bool *transfer_started)
 {
     if (consumed_body)
         *consumed_body = 0;
@@ -2451,12 +2435,29 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return send_json_buf(fd, 200, "OK", status, false, keep_alive);
     }
 #endif
+    if (!strcmp(vpath, "/api/debug/power")) {
+        if (strcmp(method, "GET") && strcmp(method, "HEAD")) {
+            send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or HEAD.", false);
+            return false;
+        }
+        char snapshot[4096];
+        if (!power_debug_json(snapshot, sizeof(snapshot))) {
+            send_simple_conn(fd, 500, "Internal Server Error", "Snapshot unavailable.", false);
+            return false;
+        }
+        return send_json_buf(fd, 200, "OK", snapshot, !strcmp(method, "HEAD"), keep_alive);
+    }
     bool is_get_or_head = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
     /* Read-only queue, library, USB and status polls run unattended.
      * The torrent worker reports mutations and peer payload separately. */
     bool user_request = strcmp(vpath, "/api/torrents") &&
         (strncmp(vpath, "/api/", 5) || !is_get_or_head || !strcmp(vpath, "/api/podcasts/proxy") ||
          (!strcmp(vpath, "/api/manifest") && query && !strcmp(query, "refresh=1")));
+    /* Idle WebSockets and dashboard polls must not pin wlan0 awake. */
+    if (user_request || !is_get_or_head) {
+        power_manager_transfer_begin();
+        *transfer_started = true;
+    }
     if (user_request) power_network_activity();
 
     if (!strcmp(vpath, "/api/power")) {
@@ -3011,9 +3012,9 @@ static void handle_connection(struct http_server *server, int fd, const char *ro
         if (!complete)
             break;
 
-        /* Active request window: extend socket timeout and inform power manager. */
+        /* Active request window: extend socket timeout and let the route classify activity. */
         set_timeouts_sec(fd, HTTP_TIMEOUT_SEC, HTTP_TIMEOUT_SEC);
-        power_manager_transfer_begin();
+        bool transfer_started = false;
         note_request(server, req_count > 0);
 
         *body_start = '\0';
@@ -3026,8 +3027,8 @@ static void handle_connection(struct http_server *server, int fd, const char *ro
 
         bool keep_alive = handle_request(server, fd, root, headers, request_headers,
                                          buffered_body, buffered_body_length,
-                                         &consumed_body, req_count);
-        power_manager_transfer_end();
+                                         &consumed_body, req_count, &transfer_started);
+        if (transfer_started) power_manager_transfer_end();
 
         if (!keep_alive)
             break;

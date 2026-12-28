@@ -1,5 +1,6 @@
 #ifdef DISC_USB
 #include "secure_usb.h"
+#include "disc_crc32.h"
 #include "pathutil.h"
 #include <limits.h>
 #include <errno.h>
@@ -37,7 +38,8 @@ static struct {
     uint32_t magic, op, offset, n;
     unsigned char data[16*BLOCK-16];
 } pkt;
-static uint32_t table[256], crc;
+static disc_crc_table usb_crc;
+static uint32_t crc;
 static uint64_t total, done;
 static int file = -1;
 static int read_fd = -1;
@@ -50,6 +52,8 @@ static int bridge_ready;
 static volatile sig_atomic_t stop;
 static void quit(int sig) { (void)sig; stop = 1; }
 
+static int notify_ui = -1;
+
 static int write_paired_state(int on) {
     if (on == 1 && bridge_ready && utimensat(AT_FDCWD, USB_PAIRED_FLAG, NULL, 0) == 0) return 0;
     bridge_ready = 0;
@@ -61,6 +65,10 @@ static int write_paired_state(int on) {
         close(fd);
         if (n == 1) {
             bridge_ready = on == 1;
+            if (notify_ui >= 0) {
+                ssize_t sent;
+                do { sent = write(notify_ui, &state, 1); } while (sent < 0 && errno == EINTR);
+            }
             return 0;
         }
     }
@@ -230,8 +238,7 @@ static int process(void) {
     if (pkt.op == 3) {
         if (!pkt.n || pkt.n > sizeof(pkt.data) || (uint64_t)pkt.n > total-done) return 1;
         if (all(file,pkt.data,pkt.n,1)) return 4;
-        for (unsigned i=0; i<pkt.n; i++)
-            crc = table[(crc ^ pkt.data[i]) & 255] ^ (crc >> 8);
+        crc = disc_crc_feed(&usb_crc, crc, pkt.data, pkt.n);
         done += pkt.n;
         return 0;
     }
@@ -450,14 +457,11 @@ static int bulk(void) {
     return 0;
 }
 static void init_crc(void) {
-    for (unsigned i=0;i<256;i++) {
-        unsigned c=i;
-        for (int j=0;j<8;j++) c=(c>>1)^((c&1)?0xedb88320u:0);
-        table[i]=c;
-    }
+    disc_crc_init(&usb_crc);
 }
 
-int usb_receiver(const char *token) {
+int usb_receiver(const char *token, int notify_fd) {
+    notify_ui = notify_fd;
     /* Terminate on supervisor exit even if the UI process was interrupted. */
     if (prctl(PR_SET_PDEATHSIG,SIGTERM) || getppid()==1) return 1;
     if (getenv("DISC_SHARE_ROOT")) card_root = getenv("DISC_SHARE_ROOT");

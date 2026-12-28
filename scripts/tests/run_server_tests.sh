@@ -75,6 +75,14 @@ fi
 
 H="http://127.0.0.1:$HTTP_PORT"
 
+echo "== power debug =="
+curl -fsS "$H/api/debug/power" | python3 -c 'import json,sys
+s=json.load(sys.stdin)
+assert s["httpTransfers"] == 0 and s["hostCpuUs"] >= 0
+assert "currentNowRaw" in s and "thermal0Raw" in s' && ok "power snapshot" || bad "power snapshot"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT "$H/api/debug/power")" = 405 ] &&
+    ok "power debug is read only" || bad "power debug write"
+
 echo "== mode settings =="
 save_shares() {
     curl -s -o /dev/null -w '%{http_code}' -X PUT "$H/api/shares" \

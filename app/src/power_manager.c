@@ -10,6 +10,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include <string.h>
+#include <stdarg.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -39,6 +44,7 @@ static bool wifi_ps_applied;
 static bool wifi_ps_enabled;
 static bool wifi_ps_desired;
 static bool wifi_ps_applying;
+static uint64_t wifi_retry_ms;
 
 static uint64_t monotonic_ms64(void)
 {
@@ -47,20 +53,26 @@ static uint64_t monotonic_ms64(void)
     return (uint64_t)now.tv_sec * 1000u + (uint64_t)(now.tv_nsec / 1000000L);
 }
 
+/* Callers may sample the clock just before a worker updates the timestamp. */
+static bool recent_transfer_locked(uint64_t now)
+{
+    return last_transfer_ms && (now < last_transfer_ms ||
+                                now - last_transfer_ms < POWER_STREAM_TAIL_MS);
+}
+
 static bool desired_wifi_ps_locked(uint64_t now)
 {
     if (current_mode == POWER_MODE_PERFORMANCE)
         return false;
     if (current_mode == POWER_MODE_ECO)
         return true;
-    /* Balanced: keep Wi-Fi awake while screen is on, during active transfers,
-     * and during the short idle grace window after the last transfer so short
-     * polling/metadata requests never thrash `iw` off/on twice per request. */
-    if (screen_enabled)
+    /* Let the radio sleep on a static screen too. Keep it responsive
+     * during interaction and across short gaps in a transfer. */
+    if (screen_enabled && (now < last_input_ms || now - last_input_ms < POWER_IDLE_AFTER_MS))
         return false;
     if (active_transfers > 0)
         return false;
-    if (last_transfer_ms > 0 && now - last_transfer_ms < POWER_STREAM_TAIL_MS)
+    if (recent_transfer_locked(now))
         return false;
     return true;
 }
@@ -74,8 +86,11 @@ static void sync_wifi_power_save(uint64_t now)
     (void)now;
 #else
     pthread_mutex_lock(&lock);
-    wifi_ps_desired = desired_wifi_ps_locked(now);
-    if (!wifi_ps_supported || wifi_ps_applying) {
+    bool desired = desired_wifi_ps_locked(now);
+    if (desired != wifi_ps_desired)
+        wifi_retry_ms = 0;
+    wifi_ps_desired = desired;
+    if (!wifi_ps_supported || wifi_ps_applying || now < wifi_retry_ms) {
         pthread_mutex_unlock(&lock);
         return;
     }
@@ -98,11 +113,15 @@ static void sync_wifi_power_save(uint64_t now)
 
         pthread_mutex_lock(&lock);
         if (rc == 0) {
+            wifi_retry_ms = 0;
             wifi_ps_applied = true;
             wifi_ps_enabled = target;
         } else {
-            /* Command failed: stop retrying until next explicit state change. */
+            /* wlan0 can be down for minutes. Avoid spawning a shell per frame. */
             wifi_ps_applied = false;
+            if (wifi_ps_desired != target)
+                continue;
+            wifi_retry_ms = monotonic_ms64() + 30000u;
             break;
         }
         /* Loop only if another caller flipped desired state during `system()`. */
@@ -117,8 +136,7 @@ static void sync_wifi_power_save(uint64_t now)
 static power_state_t compute_state_locked(uint64_t now)
 {
     if (!screen_enabled) {
-        if (active_transfers > 0 ||
-            (last_transfer_ms > 0 && now - last_transfer_ms < POWER_STREAM_TAIL_MS))
+        if (active_transfers > 0 || recent_transfer_locked(now))
             return POWER_STREAMING;
         return POWER_STANDBY;
     }
@@ -226,6 +244,7 @@ void power_manager_init(void)
     loop_iterations = 0;
     wakeups = 0;
     wifi_ps_supported = true;
+    wifi_retry_ms = 0;
     wifi_ps_applied = false;
     wifi_ps_enabled = false;
     wifi_ps_desired = false;
@@ -289,7 +308,7 @@ void power_manager_transfer_begin(void)
     pthread_mutex_lock(&lock);
     ++active_transfers;
     last_transfer_ms = now;
-    if (current_mode == POWER_MODE_BALANCED && active_transfers == 1 && !screen_enabled)
+    if (current_mode == POWER_MODE_BALANCED && active_transfers == 1)
         need_wake = true;
     pthread_mutex_unlock(&lock);
     if (need_wake)
@@ -401,4 +420,116 @@ uint64_t power_manager_wakeups(void)
     uint64_t value = wakeups;
     pthread_mutex_unlock(&lock);
     return value;
+}
+
+/* Read only the fixed sensor list, only on request. Do not hold the power
+ * lock across driver calls or disturb the network inactivity deadlines. */
+static bool debug_append(char **out, size_t *left, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(*out, *left, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= *left) return false;
+    *left -= n;
+    *out += n;
+    return true;
+}
+
+static bool debug_sensor(char **out, size_t *left, const char *name,
+                         const char *path, bool numeric)
+{
+    char value[192] = {0};
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (!fgets(value, sizeof(value), f)) value[0] = 0;
+        fclose(f);
+    }
+    value[strcspn(value, "\r\n")] = 0;
+    if (numeric && value[0]) {
+        char *end;
+        long long v = strtoll(value, &end, 10);
+        if (end != value && !*end)
+            return debug_append(out, left, ",\"%s\":%lld", name, v);
+    } else if (value[0] && !numeric) {
+        for (char *p = value; *p; ++p)
+            if (*p < 32 || *p > 126 || *p == '"' || *p == '\\') *p = '_';
+        return debug_append(out, left, ",\"%s\":\"%s\"", name, value);
+    }
+    return debug_append(out, left, ",\"%s\":null", name);
+}
+
+bool power_debug_json(char *out, size_t capacity)
+{
+    pthread_mutex_lock(&lock);
+    uint64_t now = monotonic_ms64();
+    bool ok = debug_append(&out, &capacity,
+        "{\"monotonicMs\":%llu,\"state\":\"%s\",\"screenOn\":%s,"
+        "\"loopIterations\":%llu,\"wakeups\":%llu,\"httpTransfers\":%d,"
+        "\"wifiSaveRequested\":%s,\"wifiSaveLastApplied\":%s,\"iwRetryPending\":%s",
+        (unsigned long long)now, power_manager_state_name(compute_state_locked(now)),
+        screen_enabled ? "true" : "false", (unsigned long long)loop_iterations,
+        (unsigned long long)wakeups, active_transfers,
+        wifi_ps_desired ? "true" : "false",
+        !wifi_ps_applied ? "null" : wifi_ps_enabled ? "true" : "false",
+        wifi_retry_ms > now ? "true" : "false");
+    pthread_mutex_unlock(&lock);
+    if (!ok) return false;
+#ifdef __linux__
+    struct rusage r;
+    if (!getrusage(RUSAGE_SELF, &r)) {
+        long long us = (long long)r.ru_utime.tv_sec * 1000000 + r.ru_utime.tv_usec
+                     + (long long)r.ru_stime.tv_sec * 1000000 + r.ru_stime.tv_usec;
+        if (!debug_append(&out, &capacity, ",\"hostCpuUs\":%lld,\"voluntarySwitches\":%ld",
+                          us, r.ru_nvcsw)) return false;
+    }
+#endif
+#define BAT "/sys/class/power_supply/cw221X-bat/"
+#define CPU "/sys/devices/system/cpu/cpu0/cpufreq/"
+#define WLAN "/sys/class/net/wlan0/"
+    static const struct { const char *key, *path; bool numeric; } fields[] = {
+        {"batteryPercent", BAT "capacity", true},
+        {"currentNowRaw", BAT "current_now", true},
+        {"voltageNowRaw", BAT "voltage_now", true},
+        {"batteryTempRaw", BAT "temp", true},
+        {"cpuKHz", CPU "scaling_cur_freq", true},
+        {"minKHz", CPU "scaling_min_freq", true},
+        {"maxKHz", CPU "scaling_max_freq", true},
+        {"governor", CPU "scaling_governor", false},
+        {"governors", CPU "scaling_available_governors", false},
+        {"frequenciesKHz", CPU "scaling_available_frequencies", false},
+        {"wifiState", WLAN "operstate", false},
+        {"rxBytes", WLAN "statistics/rx_bytes", true},
+        {"txBytes", WLAN "statistics/tx_bytes", true},
+        {"rxPackets", WLAN "statistics/rx_packets", true},
+        {"txPackets", WLAN "statistics/tx_packets", true},
+    };
+#undef BAT
+#undef CPU
+#undef WLAN
+    for (size_t i = 0; i < sizeof(fields)/sizeof(fields[0]); ++i)
+        if (!debug_sensor(&out, &capacity, fields[i].key, fields[i].path, fields[i].numeric))
+            return false;
+    /* Cumulative counters include time between requests, unlike the
+     * instantaneous frequency sampled while serving this response. */
+    FILE *stats = fopen("/sys/devices/system/cpu/cpu0/cpufreq/stats/time_in_state", "r");
+    if (stats) {
+        unsigned khz;
+        unsigned long long ticks;
+        ok = debug_append(&out, &capacity, ",\"cpuTimeInState\":[");
+        for (int i = 0; ok && i < 32 && fscanf(stats, "%u %llu", &khz, &ticks) == 2; ++i)
+            ok = debug_append(&out, &capacity, "%s[%u,%llu]", i ? "," : "", khz, ticks);
+        fclose(stats);
+        if (!ok || !debug_append(&out, &capacity, "]")) return false;
+    }
+    for (int i = 0; i < 4; ++i) {
+        char key[32], path[96];
+        snprintf(key, sizeof(key), "thermal%dType", i);
+        snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/type", i);
+        if (!debug_sensor(&out, &capacity, key, path, false)) return false;
+        snprintf(key, sizeof(key), "thermal%dRaw", i);
+        snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/temp", i);
+        if (!debug_sensor(&out, &capacity, key, path, true)) return false;
+    }
+    return debug_append(&out, &capacity, "}");
 }
