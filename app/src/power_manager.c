@@ -71,6 +71,10 @@ static bool recent_transfer_locked(uint64_t now)
                                 now - last_transfer_ms < POWER_STREAM_TAIL_MS);
 }
 
+#ifdef DISC_WIFI_TRIAL
+#include "wifi_trial.inc"
+#endif
+
 static bool desired_wifi_ps_locked(uint64_t now)
 {
     if (current_mode == POWER_MODE_PERFORMANCE)
@@ -85,6 +89,9 @@ static bool desired_wifi_ps_locked(uint64_t now)
         return false;
     if (recent_transfer_locked(now))
         return false;
+#ifdef DISC_WIFI_TRIAL
+    if (!screen_enabled && trial_active()) return trial_save[trial.phase];
+#endif
     return true;
 }
 
@@ -109,6 +116,39 @@ static int wext_read(int fd, bool *enabled)
     *enabled = !req.u.power.disabled;
     return 0;
 }
+
+#ifdef DISC_WIFI_TRIAL
+static bool trial_read(int *current, bool *enabled, unsigned long long *rx, unsigned long long *tx)
+{
+    FILE *f = fopen("/sys/class/power_supply/cw221X-bat/current_now", "r");
+    if (!f) return false;
+    bool ok = fscanf(f, "%d", current) == 1;
+    fclose(f);
+    if (!ok) return false;
+    f = fopen("/sys/class/net/wlan0/operstate", "r");
+    if (!f) return false;
+    char state[16];
+    ok = fscanf(f, "%15s", state) == 1 && !strcmp(state, "up");
+    fclose(f);
+    if (!ok) return false;
+    f = fopen("/sys/class/net/wlan0/statistics/rx_bytes", "r");
+    if (!f) return false;
+    ok = fscanf(f, "%llu", rx) == 1;
+    fclose(f);
+    if (!ok) return false;
+    f = fopen("/sys/class/net/wlan0/statistics/tx_bytes", "r");
+    if (!f) return false;
+    ok = fscanf(f, "%llu", tx) == 1;
+    fclose(f);
+    if (!ok) return false;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    ok = wext_read(fd, enabled) == 0;
+    close(fd);
+    return ok;
+}
+
+#endif
 
 static int wext_apply(bool target, int *original, bool *changed)
 {
@@ -456,6 +496,9 @@ uint32_t power_manager_idle_ms(void)
 uint32_t power_manager_next_timeout(bool has_animation)
 {
     uint64_t now = monotonic_ms64();
+#ifdef DISC_WIFI_TRIAL
+    trial_tick(now, trial_read);
+#endif
     sync_wifi_power_save(now);
     pthread_mutex_lock(&lock);
     power_state_t state = compute_state_locked(now);
@@ -620,6 +663,26 @@ static bool debug_kernel(char **out, size_t *left)
 }
 #endif
 
+#ifdef DISC_WIFI_TRIAL
+static bool trial_json(char **out, size_t *left)
+{
+    const char *status = trial.failure ? trial.failure : trial.phase == TRIAL_PHASES ?
+                         "complete" : trial.started ? "running" : "waiting";
+    if (!debug_append(out, left, ",\"wifiTrial\":{\"status\":\"%s\",\"windows\":[", status))
+        return false;
+    for (unsigned i = 0; i < TRIAL_PHASES; ++i) {
+        const trial_window *w = &trial.windows[i];
+        if (!debug_append(out, left, "%s{\"save\":%s,\"rx\":%llu,\"tx\":%llu,\"currentRaw\":[",
+                          i ? "," : "", trial_save[i] ? "true" : "false", w->rx, w->tx))
+            return false;
+        for (unsigned j = 0; j < w->n; ++j)
+            if (!debug_append(out, left, "%s%d", j ? "," : "", w->current[j])) return false;
+        if (!debug_append(out, left, "]}")) return false;
+    }
+    return debug_append(out, left, "]}");
+}
+#endif
+
 bool power_debug_json(char *out, size_t capacity)
 {
     pthread_mutex_lock(&lock);
@@ -637,10 +700,32 @@ bool power_debug_json(char *out, size_t capacity)
         wifi_retry_ms > now ? "true" : "false",
         wifi_wext ? "wext" : wifi_ps_applied || wifi_error ? "iw" : "none", wifi_error,
         wifi_original < 0 ? "null" : wifi_original ? "true" : "false");
+#ifdef DISC_WIFI_TRIAL
+    if (ok) ok = trial_json(&out, &capacity);
+#endif
     pthread_mutex_unlock(&lock);
     if (!ok) return false;
 #ifdef __linux__
     if (!debug_kernel(&out, &capacity)) return false;
+    char driver[256];
+    ssize_t len = readlink("/sys/class/net/wlan0/device/driver", driver, sizeof(driver)-1);
+    if (len > 0) {
+        driver[len] = 0;
+        const char *base = strrchr(driver, '/');
+        base = base ? base + 1 : driver;
+        if (strspn(base, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:") == strlen(base)
+            && !debug_append(&out, &capacity, ",\"wifiDriver\":\"%.64s\"", base)) return false;
+    }
+    for (int i = 0; i < 4; ++i) {
+        char path[128], key[32];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cpuidle/state%d/name", i);
+        if (access(path, R_OK)) continue;
+        snprintf(key, sizeof(key), "idle%dName", i);
+        if (!debug_sensor(&out, &capacity, key, path, false)) return false;
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cpuidle/state%d/time", i);
+        snprintf(key, sizeof(key), "idle%dTimeUs", i);
+        if (!debug_sensor(&out, &capacity, key, path, true)) return false;
+    }
     struct rusage r;
     if (!getrusage(RUSAGE_SELF, &r)) {
         long long us = (long long)r.ru_utime.tv_sec * 1000000 + r.ru_utime.tv_usec
