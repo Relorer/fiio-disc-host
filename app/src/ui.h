@@ -24,6 +24,7 @@ void ui_destroy(void);
 void ui_poll(uint32_t dt_ms);
 #ifdef DISC_USB
 void ui_network_idle(bool due);
+void ui_wake_idle_wifi(void);
 bool ui_poll_usb_wifi(uint32_t now, bool changed, bool have_events);
 #endif
 void ui_on_wake(void);

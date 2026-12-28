@@ -49,6 +49,9 @@ void key_input_poll(void)
         disc_hw_key key = disc_hw_key_from_code(code);
         if (value != 1)
             continue;
+#ifdef DISC_USB
+        ui_wake_idle_wifi();
+#endif
         if (key == DISC_HW_KEY_POWER) {
             screen_control_toggle();
             continue;

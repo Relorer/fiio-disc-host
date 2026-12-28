@@ -48,6 +48,10 @@ static bool wifi_stopping;
 static pthread_cond_t wifi_done = PTHREAD_COND_INITIALIZER;
 static int wifi_error;
 static bool wifi_wext;
+static bool wifi_native;
+#ifndef _WIN32
+static const char *wifi_iw;
+#endif
 static uint64_t wifi_verify_ms;
 static int wifi_original = -1;
 static bool wifi_changed;
@@ -71,10 +75,6 @@ static bool recent_transfer_locked(uint64_t now)
                                 now - last_transfer_ms < POWER_STREAM_TAIL_MS);
 }
 
-#ifdef DISC_WIFI_TRIAL
-#include "wifi_trial.inc"
-#endif
-
 static bool desired_wifi_ps_locked(uint64_t now)
 {
     if (current_mode == POWER_MODE_PERFORMANCE)
@@ -89,9 +89,6 @@ static bool desired_wifi_ps_locked(uint64_t now)
         return false;
     if (recent_transfer_locked(now))
         return false;
-#ifdef DISC_WIFI_TRIAL
-    if (!screen_enabled && trial_active()) return trial_save[trial.phase];
-#endif
     return true;
 }
 
@@ -116,39 +113,6 @@ static int wext_read(int fd, bool *enabled)
     *enabled = !req.u.power.disabled;
     return 0;
 }
-
-#ifdef DISC_WIFI_TRIAL
-static bool trial_read(int *current, bool *enabled, unsigned long long *rx, unsigned long long *tx)
-{
-    FILE *f = fopen("/sys/class/power_supply/cw221X-bat/current_now", "r");
-    if (!f) return false;
-    bool ok = fscanf(f, "%d", current) == 1;
-    fclose(f);
-    if (!ok) return false;
-    f = fopen("/sys/class/net/wlan0/operstate", "r");
-    if (!f) return false;
-    char state[16];
-    ok = fscanf(f, "%15s", state) == 1 && !strcmp(state, "up");
-    fclose(f);
-    if (!ok) return false;
-    f = fopen("/sys/class/net/wlan0/statistics/rx_bytes", "r");
-    if (!f) return false;
-    ok = fscanf(f, "%llu", rx) == 1;
-    fclose(f);
-    if (!ok) return false;
-    f = fopen("/sys/class/net/wlan0/statistics/tx_bytes", "r");
-    if (!f) return false;
-    ok = fscanf(f, "%llu", tx) == 1;
-    fclose(f);
-    if (!ok) return false;
-    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return false;
-    ok = wext_read(fd, enabled) == 0;
-    close(fd);
-    return ok;
-}
-
-#endif
 
 static int wext_apply(bool target, int *original, bool *changed)
 {
@@ -183,8 +147,15 @@ static void sync_wifi_power_save(uint64_t now)
     (void)now;
 #else
     pthread_mutex_lock(&lock);
-    bool desired = desired_wifi_ps_locked(now);
-    if (desired != wifi_ps_desired) wifi_retry_ms = 0;
+    /* On the Disc, forcing WEXT on did not lower standby current.
+     * Leave the firmware setting alone outside explicit modes. */
+    bool native = false;
+#ifdef __linux__
+    native = !wifi_iw && current_mode == POWER_MODE_BALANCED;
+#endif
+    bool desired = !native && desired_wifi_ps_locked(now);
+    if (native != wifi_native || desired != wifi_ps_desired) wifi_retry_ms = 0;
+    wifi_native = native;
     wifi_ps_desired = desired;
     if (wifi_stopping || wifi_ps_applying || now < wifi_retry_ms) {
         pthread_mutex_unlock(&lock);
@@ -192,14 +163,21 @@ static void sync_wifi_power_save(uint64_t now)
     }
     wifi_ps_applying = true;
     while (!wifi_stopping) {
-        bool target = wifi_ps_desired;
-        if (wifi_ps_applied && wifi_ps_enabled == target &&
+        bool restore = wifi_native;
+        if (restore && !wifi_changed) {
+            wifi_ps_applied = wifi_wext = false;
+            wifi_original = -1;
+            wifi_error = 0;
+            break;
+        }
+        bool target = restore ? wifi_original == 1 : wifi_ps_desired;
+        if (!restore && wifi_ps_applied && wifi_ps_enabled == target &&
             (!wifi_wext || now < wifi_verify_ms)) break;
         int original = wifi_original;
         bool changed = wifi_changed;
         pthread_mutex_unlock(&lock);
 
-        const char *iw = iw_path();
+        const char *iw = wifi_iw;
         int err = ENOSYS;
         if (iw) {
             char cmd[96];
@@ -213,21 +191,26 @@ static void sync_wifi_power_save(uint64_t now)
         }
 #endif
         pthread_mutex_lock(&lock);
+        if (restore && !err) {
+            original = -1;
+            changed = false;
+        }
         wifi_original = original;
         wifi_changed = changed;
         wifi_wext = !iw;
         wifi_error = err;
-        wifi_ps_applied = !err;
+        wifi_ps_applied = !err && !restore;
+        bool same_request = wifi_native == restore && (restore || wifi_ps_desired == target);
         wifi_retry_ms = 0;
         now = monotonic_ms64();
         if (!err) {
             wifi_ps_enabled = target;
             /* Association changes can reset the driver's power setting. */
             wifi_verify_ms = now + 60000u;
-        } else if (wifi_ps_desired == target) {
+        } else if (same_request) {
             wifi_retry_ms = now + 30000u;
         }
-        if (wifi_ps_desired == target) break;
+        if (same_request) break;
     }
     wifi_ps_applying = false;
     if (wifi_stopping) pthread_cond_broadcast(&wifi_done);
@@ -269,7 +252,7 @@ static power_state_t compute_state_locked(uint64_t now)
  * polls keep a worker busy briefly but must not hold the radio awake. */
 #define IDLE_FILE APP_DATA_ROOT "/network_idle"
 static uint64_t last_network_ms;
-static unsigned wifi_minutes = 30, off_minutes = 60;
+static unsigned wifi_minutes = 10, off_minutes = 60;
 #ifdef __linux__
 static int activity_pipe[2] = {-1, -1};
 #endif
@@ -364,6 +347,13 @@ void power_manager_init(void)
     loop_iterations = 0;
     wakeups = 0;
     wifi_stopping = false;
+    wifi_native = false;
+#ifndef _WIN32
+    wifi_iw = iw_path();
+#endif
+#ifdef __linux__
+    wifi_native = !wifi_iw;
+#endif
     wifi_original = -1;
     wifi_changed = wifi_wext = false;
     wifi_error = 0;
@@ -496,9 +486,6 @@ uint32_t power_manager_idle_ms(void)
 uint32_t power_manager_next_timeout(bool has_animation)
 {
     uint64_t now = monotonic_ms64();
-#ifdef DISC_WIFI_TRIAL
-    trial_tick(now, trial_read);
-#endif
     sync_wifi_power_save(now);
     pthread_mutex_lock(&lock);
     power_state_t state = compute_state_locked(now);
@@ -663,26 +650,6 @@ static bool debug_kernel(char **out, size_t *left)
 }
 #endif
 
-#ifdef DISC_WIFI_TRIAL
-static bool trial_json(char **out, size_t *left)
-{
-    const char *status = trial.failure ? trial.failure : trial.phase == TRIAL_PHASES ?
-                         "complete" : trial.started ? "running" : "waiting";
-    if (!debug_append(out, left, ",\"wifiTrial\":{\"status\":\"%s\",\"windows\":[", status))
-        return false;
-    for (unsigned i = 0; i < TRIAL_PHASES; ++i) {
-        const trial_window *w = &trial.windows[i];
-        if (!debug_append(out, left, "%s{\"save\":%s,\"rx\":%llu,\"tx\":%llu,\"currentRaw\":[",
-                          i ? "," : "", trial_save[i] ? "true" : "false", w->rx, w->tx))
-            return false;
-        for (unsigned j = 0; j < w->n; ++j)
-            if (!debug_append(out, left, "%s%d", j ? "," : "", w->current[j])) return false;
-        if (!debug_append(out, left, "]}")) return false;
-    }
-    return debug_append(out, left, "]}");
-}
-#endif
-
 bool power_debug_json(char *out, size_t capacity)
 {
     pthread_mutex_lock(&lock);
@@ -695,14 +662,11 @@ bool power_debug_json(char *out, size_t capacity)
         (unsigned long long)now, power_manager_state_name(compute_state_locked(now)),
         screen_enabled ? "true" : "false", (unsigned long long)loop_iterations,
         (unsigned long long)wakeups, active_transfers,
-        wifi_ps_desired ? "true" : "false",
+        wifi_native ? "null" : wifi_ps_desired ? "true" : "false",
         !wifi_ps_applied ? "null" : wifi_ps_enabled ? "true" : "false",
         wifi_retry_ms > now ? "true" : "false",
-        wifi_wext ? "wext" : wifi_ps_applied || wifi_error ? "iw" : "none", wifi_error,
+        wifi_native ? "firmware" : wifi_wext ? "wext" : wifi_ps_applied || wifi_error ? "iw" : "none", wifi_error,
         wifi_original < 0 ? "null" : wifi_original ? "true" : "false");
-#ifdef DISC_WIFI_TRIAL
-    if (ok) ok = trial_json(&out, &capacity);
-#endif
     pthread_mutex_unlock(&lock);
     if (!ok) return false;
 #ifdef __linux__
