@@ -2,7 +2,7 @@
 enum round_action {
     HOME,
     SETTINGS,
-    EXIT_APP,
+    PODCASTS,
     NETWORK,
     CLIENTS,
     MODES,
@@ -119,14 +119,10 @@ static void round_home(void)
     caption(shortcuts[1], 0, 0, LV_SYMBOL_SETTINGS, ROUND_FONT(20), COL_ACCENT);
     shortcuts[2] = pill(49, 206, 46, 46, COL_CARD_HI, CLIENTS);
     caption(shortcuts[2], 0, 0, LV_SYMBOL_LIST, ROUND_FONT(20), COL_ACCENT);
-    shortcuts[3] = pill(311, 206, 46, 46, COL_CARD_HI, ZOOM);
-    for (int a = -1; a <= 1; a += 2)
-        for (int b = -1; b <= 1; b += 2) {
-            lv_obj_set_parent(pill(0, 0, 9, 3, COL_ACCENT, -1), shortcuts[3]);
-            lv_obj_align(lv_obj_get_child(shortcuts[3], -1), LV_ALIGN_CENTER, a * 7, b * 10);
-            lv_obj_set_parent(pill(0, 0, 3, 9, COL_ACCENT, -1), shortcuts[3]);
-            lv_obj_align(lv_obj_get_child(shortcuts[3], -1), LV_ALIGN_CENTER, a * 10, b * 7);
-        }
+    shortcuts[3] = pill(311, 206, 46, 46, COL_CARD_HI, PODCASTS);
+    lv_obj_t *pod_icon = lv_img_create(shortcuts[3]);
+    lv_img_set_src(pod_icon, &antenna);
+    lv_obj_center(pod_icon);
     server_warning = pill(180, 167, 174, 156, COL_CARD, RESTART);
     lv_obj_set_style_radius(server_warning, 26, 0);
     caption(server_warning, 0, -23, LV_SYMBOL_WARNING, ROUND_FONT(40), COL_ERR);
@@ -245,15 +241,22 @@ static void round_open(int kind)
     lv_obj_set_style_radius(round_panel, 0, 0);
     lv_obj_add_flag(round_panel, LV_OBJ_FLAG_CLICKABLE);
     if (kind == MENU) {
-        const char *icons[] = {LV_SYMBOL_HOME, LV_SYMBOL_SETTINGS, LV_SYMBOL_POWER,
+        const char *icons[] = {LV_SYMBOL_HOME, LV_SYMBOL_SETTINGS, NULL,
                                LV_SYMBOL_WIFI, LV_SYMBOL_LIST,     LV_SYMBOL_REFRESH};
-        const char *names[] = {T(ROUND_HOME), T(SETTINGS),      T(EXIT),
+        const char *names[] = {T(ROUND_HOME), T(SETTINGS),      T(APP_NAME),
                                "Wi-Fi",       T(ROUND_DEVICES), T(ROUND_MODE)};
         int x[] = {180, 283, 283, 180, 77, 77}, y[] = {60, 120, 240, 300, 240, 120};
         sectors_draw(6, selection);
-        for (int i = 0; i < 6; i++)
-            caption(pill(x[i], y[i], 58, 58, i == selection ? COL_ACCENT : COL_CARD, i), 0, 0,
-                    icons[i], ROUND_FONT(24), i == selection ? COL_INK : COL_ACCENT);
+        for (int i = 0; i < 6; i++) {
+            lv_obj_t *item = pill(x[i], y[i], 58, 58, i == selection ? COL_ACCENT : COL_CARD, i);
+            if (i == PODCASTS) {
+                lv_obj_t *icon = lv_img_create(item);
+                lv_img_set_src(icon, i == selection ? &antenna_selected : &antenna);
+                lv_obj_center(icon);
+            } else {
+                caption(item, 0, 0, icons[i], ROUND_FONT(24), i == selection ? COL_INK : COL_ACCENT);
+            }
+        }
         lv_obj_t *center = pill(180, 180, 150, 150, COL_CARD_HI, CONFIRM);
         lv_obj_t *name = caption(center, 0, -10, names[selection], font_title, COL_TEXT);
         fit_label_font(name, names[selection], font_title, font_body, 134);
@@ -393,11 +396,13 @@ void ui_key(int delta)
         hide_exit_dialog();
         return;
     }
-    if (drawer_shown || on_updates_screen) {
+    if (drawer_shown || on_updates_screen || on_podcasts_screen) {
         if (!delta)
             navigate_back(NULL);
         return;
     }
+    if (round_is_wifi_suspended())
+        return;
     if (!delta) {
         if (panel_kind == MENU)
             round_dispatch(selection);
@@ -476,9 +481,9 @@ static void round_dispatch(int action)
         drawer_set_view(DRAWER_VIEW_MAIN);
         drawer_animate(true, false);
         break;
-    case EXIT_APP:
+    case PODCASTS:
         round_close();
-        show_exit_dialog();
+        pod_open();
         break;
     case MASK_PIN:
         pin_hidden = !pin_hidden;

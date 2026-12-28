@@ -178,6 +178,11 @@ export const browserHasNext = computed(
 )
 
 let audio: HTMLAudioElement | null = null
+/** A passive copy keeps remote previews and the normal audio output independent of Web Audio. */
+export function capturePlayback(): MediaStream | undefined {
+  const deck: (HTMLAudioElement & { captureStream?: () => MediaStream }) | null = audio
+  return deck?.captureStream?.()
+}
 export const sleepUntil = ref(0)
 let sleepTimer: ReturnType<typeof setTimeout> | undefined
 export function setPodcastTimer(minutes: number) {

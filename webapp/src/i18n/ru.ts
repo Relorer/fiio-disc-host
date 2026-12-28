@@ -134,6 +134,8 @@ export const ru: Messages = {
   auto_name_daily_mix: 'Микс дня',
   home_play_wave: 'Слушать Мою волну',
   home_wave_description: 'Музыка из вашей коллекции в непрерывном потоке.',
+  home_all: 'Всё',
+  home_tune_wave: 'Настроить',
   home_open_wave: 'Открыть Мою волну',
   auto_name_my_wave: 'Моя волна',
   auto_name_recently_added: 'Недавно добавленное',

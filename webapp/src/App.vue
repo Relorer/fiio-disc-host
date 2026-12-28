@@ -14,6 +14,7 @@ import UsbSetup from './layout/UsbSetup.vue'
 import AppSidebar from './layout/AppSidebar.vue'
 import SidebarToggle from './layout/SidebarToggle.vue'
 import AppToast from './layout/AppToast.vue'
+import HomeBackdrop from './layout/HomeBackdrop.vue'
 import AppTopbar from './layout/AppTopbar.vue'
 import ListeningPanel from './layout/ListeningPanel.vue'
 import MiniPlayer from './layout/MiniPlayer.vue'
@@ -193,6 +194,7 @@ watchEffect(() => {
     class="relative isolate ml-(--sidebar) min-h-screen pb-(--player) listening:mr-380"
     :class="{ 'listening-open': ui.panel }"
   >
+    <HomeBackdrop v-if="currentRoute.name === 'home'" />
     <AppTopbar />
     <main
       id="main"

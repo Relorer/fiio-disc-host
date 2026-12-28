@@ -6,10 +6,8 @@ import CoverCardSkeleton from '../components/collection/CoverCardSkeleton.vue'
 import CoverGrid from '../components/collection/CoverGrid.vue'
 import CoverRow from '../components/collection/CoverRow.vue'
 import SectionHeading from '../components/common/SectionHeading.vue'
-import HomeHero from '../components/home/HomeHero.vue'
 import SourceTile from '../components/home/SourceTile.vue'
 import HomePodcasts from './HomePodcasts.vue'
-import WaveMotion from '../components/home/WaveMotion.vue'
 import UiIcon from '../ui/UiIcon.vue'
 import { recentAlbums, albumScope } from '../domain/album'
 import { creditLabel } from '../domain/artist'
@@ -20,20 +18,19 @@ import { browserIsWave, browserPlayback, browserTrack, toggleBrowser } from '../
 import { playableMusic, startWave } from '../stores/wavePlayback'
 import { autoPlaylists } from '../stores/autoPlaylists'
 import ForYouSection from './ForYouSection.vue'
-import GeneratedMixesSection from '../components/home/GeneratedMixesSection.vue'
+import GeneratedMixesSection from './GeneratedMixesSection.vue'
 import { albumCover } from '../stores/enrichment'
 import { history, loadHistory, recentSourcesShown } from '../stores/history'
-import { albums, featuredAlbum, tracks } from '../stores/library'
+import { albums, tracks } from '../stores/library'
 import { isPinnedAlbum, pins } from '../stores/pins'
 import UiTextButton from '../ui/UiTextButton.vue'
 import { albumCardRoute, albumLines, artistRoute } from './captions'
 import CollectionGate from './CollectionGate.vue'
 import { sourceTile } from './sourceTiles'
-import { playAlbumAction, playFrom, playAlbumCard } from './playAlbum'
+import { playFrom, playAlbumCard } from './playAlbum'
 
 const router = useRouter()
 const recent = computed(() => recentAlbums(albums.value, 5))
-const featured = featuredAlbum
 const waveActive = computed(() => !!browserTrack.value && browserIsWave())
 const wavePlaying = computed(() => waveActive.value && browserPlayback.playing)
 function toggleWave() {
@@ -68,57 +65,36 @@ onActivated(() => {
 
 <template>
   <CollectionGate :count="1">
-    <template #heading="{ loading }">
-      <div class="grid gap-14 min-[1000px]:grid-cols-[3fr_2fr]">
-        <HomeHero
-          :label="t('album_from_your_collection')"
-          :eyebrow="t(featured ? 'album_from_your_collection' : 'your_personal_collection')"
-          :title="t('on_your_wavelength')"
-          :description="t('your_favorite_records_all_in_one_place')"
-          :cover="featured ? albumCover(featured, albumScope(featured)) : null"
-          :featured="
-            featured
-              ? { title: featured.title, to: albumCardRoute(featured), credit: featured.artists[0] ?? null }
-              : null
-          "
-          :artist-to="artistRoute"
-          :action="t('play_album')"
-          :action-disabled="!featured"
-          :loading="loading"
-          @play="featured && playAlbumAction(featured.title, albumScope(featured))"
-        />
-        <section class="ui-hero home-wave" :aria-label="t('my_wave')">
-          <WaveMotion />
-          <div class="relative min-w-0">
-            <h2 class="text-large font-bold tracking-title">{{ t('my_wave') }}</h2>
-            <p class="mt-8 mb-18 max-w-220 text-footnote text-white/85">{{ t('home_wave_description') }}</p>
-            <div class="ui-toolbar">
-              <button
-                type="button"
-                class="ui-pill bg-[#f5f3e8] text-[#30362a] hover:enabled:bg-white disabled:opacity-50"
-                :disabled="!playableMusic.length && !waveActive"
-                @click="toggleWave"
-              >
-                <UiIcon :name="wavePlaying ? 'pause' : 'play'" class="size-15" filled />
-                {{ t(wavePlaying ? 'pause' : 'home_play_wave') }}
-              </button>
-              <RouterLink
-                to="/wave"
-                :aria-label="t('home_open_wave')"
-                :title="t('home_open_wave')"
-                class="ui-pill border border-white/30 text-white hover:bg-white/10"
-              >
-                <UiIcon name="arrow" class="size-15" />
-              </RouterLink>
-            </div>
-          </div>
-        </section>
-      </div>
+    <template #heading>
+      <section class="wave-stage" :aria-label="t('my_wave')">
+        <h1>{{ t('auto_name_my_wave') }}</h1>
+        <div class="wave-actions">
+          <button
+            type="button"
+            class="wave-start"
+            :disabled="!playableMusic.length && !waveActive"
+            :aria-label="t(wavePlaying ? 'pause' : 'home_play_wave')"
+            @click="toggleWave"
+          >
+            <UiIcon :name="wavePlaying ? 'pause' : 'play'" class="size-16" filled />
+            {{ t(wavePlaying ? 'pause' : 'listen') }}
+          </button>
+          <RouterLink to="/wave" class="wave-open" :title="t('home_open_wave')">
+            <UiIcon name="sliders" class="size-16 rotate-90" /> {{ t('home_tune_wave') }}
+          </RouterLink>
+        </div>
+        <p v-if="waveActive && browserTrack" class="wave-track">
+          {{ [browserTrack.title, browserTrack.artist].filter(Boolean).join(' · ') }}
+        </p>
+      </section>
     </template>
     <template #skeleton>
-      <SectionHeading :title="t('auto_name_recently_added')" />
-      <CoverGrid home><CoverCardSkeleton v-for="n in 5" :key="n" /></CoverGrid>
+      <div class="grid grid-cols-4 gap-18 phone:grid-cols-2"><CoverCardSkeleton v-for="n in 4" :key="n" /></div>
     </template>
+    <div class="home-mixes">
+      <ForYouSection v-if="autoPlaylists.available" />
+      <GeneratedMixesSection v-else />
+    </div>
     <section v-if="pinnedAlbums.length || pinnedArtists.length" :aria-label="t('pinned_section')" data-testid="pinned">
       <SectionHeading :title="t('pinned_section')" />
       <CoverRow v-if="pinnedAlbums.length" :label="t('pinned_section')">
@@ -149,13 +125,13 @@ onActivated(() => {
     >
       {{ t('history_writes_failing') }}
     </p>
-    <div class="mt-24 grid items-start gap-18 min-[1000px]:grid-cols-[3fr_2fr]">
+    <div class="grid min-w-0">
       <section v-if="tiles.length" class="min-w-0" :aria-label="t('recently_played')">
-        <SectionHeading class="mt-0!" :title="t('recently_played')" :subtitle="t('recently_played_subtitle')" />
+        <SectionHeading :title="t('recently_played')" :subtitle="t('recently_played_subtitle')" />
         <div
           role="list"
           :aria-label="t('recently_played')"
-          class="grid grid-cols-2 gap-10 phone:gap-8 phone:[&>*:nth-child(n+5)]:hidden compact:[&>*:nth-child(n+7)]:hidden"
+          class="grid grid-cols-2 gap-10 min-[1100px]:grid-cols-4 phone:gap-8 phone:[&>*:nth-child(n+5)]:hidden compact:[&>*:nth-child(n+7)]:hidden"
         >
           <SourceTile
             v-for="tile in tiles"
@@ -172,7 +148,7 @@ onActivated(() => {
         </div>
       </section>
       <section v-else-if="played.length" class="min-w-0" :aria-label="t('recently_played')">
-        <SectionHeading class="mt-0!" :title="t('recently_played')" :subtitle="t('recently_played_subtitle')" />
+        <SectionHeading :title="t('recently_played')" :subtitle="t('recently_played_subtitle')" />
         <CoverRow :label="t('recently_played')">
           <CoverCard
             v-for="album in played"
@@ -189,16 +165,14 @@ onActivated(() => {
           />
         </CoverRow>
       </section>
-      <HomePodcasts :class="{ 'col-span-full': !tiles.length && !played.length }" />
+      <HomePodcasts />
     </div>
-    <ForYouSection v-if="autoPlaylists.available" />
-    <GeneratedMixesSection v-else />
     <SectionHeading :title="t('auto_name_recently_added')">
       <UiTextButton icon="arrow" class="shrink-0 whitespace-nowrap" @click="router.push('/albums')">
         {{ t('all_albums') }}
       </UiTextButton>
     </SectionHeading>
-    <CoverGrid v-if="recent.length" home>
+    <CoverGrid v-if="recent.length" home data-testid="recent-albums">
       <CoverCard
         v-for="album in recent"
         :key="album.key"
@@ -217,11 +191,60 @@ onActivated(() => {
 </template>
 
 <style scoped>
-.home-wave {
-  min-height: 190px;
-  background: linear-gradient(130deg, #263631, #152e2d);
+.wave-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: var(--wave-height);
+  padding-block: 24px;
+  gap: 22px;
 }
-.home-wave::after {
-  content: none;
+.wave-stage h1 {
+  font-size: clamp(36px, 4.6vw, 72px);
+  font-weight: 700;
+  letter-spacing: -0.05em;
+  line-height: 1.08;
+}
+.wave-actions,
+.wave-start,
+.wave-open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.wave-start,
+.wave-open {
+  min-height: 44px;
+  border-radius: 30px;
+  padding: 0 clamp(14px, 1.6vw, 24px);
+  font-size: 15px;
+  font-weight: 600;
+}
+.wave-start {
+  background: var(--ink);
+  color: var(--paper);
+}
+.wave-start:enabled:hover {
+  opacity: 0.85;
+}
+.wave-start:disabled {
+  opacity: 0.6;
+}
+.wave-open {
+  background: color-mix(in srgb, var(--paper) 52%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  backdrop-filter: blur(14px);
+}
+.wave-open:hover {
+  background: var(--paper);
+}
+.wave-track {
+  max-width: 80%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
 }
 </style>

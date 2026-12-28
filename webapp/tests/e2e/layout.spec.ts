@@ -1,15 +1,26 @@
 import { expect, test } from '@playwright/test'
 
+test('Home backdrop stays on Home and respects increased contrast', async ({ page }) => {
+  await page.goto('/#/')
+  const backdrop = page.locator('.home-backdrop')
+  await expect(backdrop).toBeVisible()
+  await page.emulateMedia({ contrast: 'more' })
+  await expect(backdrop).toBeHidden()
+  await page.emulateMedia({ contrast: 'no-preference' })
+  await page.goto('/#/albums')
+  await expect(backdrop).toHaveCount(0)
+})
+
 test('Home shows one recently played shelf and opens My Wave', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
   await page.goto('/#/')
   await expect(page.getByRole('region', { name: /^(Recently played|Недавно слушали)$/ })).toHaveCount(1)
   await expect(page.locator('main h2').last()).toHaveText(/^(Recently added|Недавно добавленное)$/)
   const wave = page.getByRole('region', { name: 'My Wave', exact: true })
-  const rings = wave.locator('.wave-motion span').first()
-  await expect(rings).toHaveCSS('animation-duration', '12s')
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await expect(rings).toHaveCSS('animation-name', 'none')
+  await expect(page.locator('.home-title, .home-nav, .wave-art')).toHaveCount(0)
+  await expect(wave.getByRole('heading', { level: 1 })).toBeVisible()
+  await expect(page.locator('.home-backdrop canvas')).toBeVisible()
+  await expect(page.getByTestId('recent-albums')).toBeVisible()
   await wave.getByRole('link').click()
   await expect(page).toHaveURL(/#\/wave$/)
 })

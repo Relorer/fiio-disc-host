@@ -152,6 +152,8 @@ EXPORT const void *preview_step(unsigned ms)
 
 EXPORT void preview_open_usb(void) { ui_open_usb(); }
 EXPORT void preview_key(int delta) { ui_key(delta); }
+void ui_preview_podcast_fixture(bool enabled);
+EXPORT void preview_podcast_fixture(int enabled) { ui_preview_podcast_fixture(enabled != 0); }
 EXPORT int preview_mode(void) { return servers_get_mode(); }
 
 EXPORT void preview_scroll(int delta)

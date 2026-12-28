@@ -557,8 +557,8 @@ export async function initUSB() {
     const info = await status()
     if (!info.enabled) return
     if (location.protocol === 'http:') {
-      // Keep the local Vite session on its own origin while proxying the Host over HTTPS.
-      if (import.meta.env.DEV && location.hostname === '127.0.0.1') return
+      // Keep the Vite session on its own origin when proxying the Host.
+      if (import.meta.env.DEV) return
       if (new URLSearchParams(location.search).get('setup') === 'cert') {
         usbState.value = 'setup'
         return

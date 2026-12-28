@@ -15,7 +15,7 @@ FT = SDK / "freetype/source"
 HERE = Path(__file__).parent.resolve()
 SOURCES = [SRC / f"{name}.c" for name in ("app", "ui", "status_bar", "text_keyboard",
                                           "qr", "transfer_stats", "localization",
-                                          "updates_backend", "mdns", "link_settings")]
+                                          "updates_backend", "json_util", "podcast_store", "podcast_feed", "podcast_dl", "mdns", "link_settings")]
 SOURCES.append(HERE / "display.c")
 DLL = OUT / "preview.dll"
 
@@ -36,7 +36,8 @@ def build():
     files = sorted((LV / "src").rglob("*.c"))
     files.extend(FT / f for f in ft_files + ["src/base/ftsystem.c", "src/base/ftdebug.c"])
     headers = max([p.stat().st_mtime_ns for p in SRC.glob("*.h")] +
-                  [p.stat().st_mtime_ns for p in SRC.glob("*.inc")])
+                  [p.stat().st_mtime_ns for p in SRC.glob("*.inc")] +
+                  [p.stat().st_mtime_ns for p in HERE.glob("*.inc")])
     config = max(Path(__file__).stat().st_mtime_ns, (LV / "src/lv_conf.h").stat().st_mtime_ns)
     objects, jobs = [], []
     for src in files + SOURCES:

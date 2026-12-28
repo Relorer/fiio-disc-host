@@ -2,19 +2,18 @@
 /**
  * Streaming-service generated mixes row for Home:
  *  - Uses the exact SectionHeading + UiTextButton style as "Your albums / All albums"
- *  - Single horizontal scrolling carousel of 5 square cards per view
+ *  - Single horizontal scrolling carousel of 4 square cards per view
  *  - Title & artists below each square cover
  *  - Clicking a card opens its dedicated album-style page (/mix/:id)
  *  - Live progress indicator while generating client-side in RAM
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import SectionHeading from '../common/SectionHeading.vue'
 import MixCover from './MixCover.vue'
-import type { GeneratedMix } from '../../domain/generatedMixes'
-import type { LibraryTrack } from '../../domain/track'
-import { locale } from '../../i18n'
-import { playInBrowser } from '../../stores/browser'
+import type { GeneratedMix } from '../domain/generatedMixes'
+import type { LibraryTrack } from '../domain/track'
+import { locale, t } from '../i18n'
+import { playInBrowser } from '../stores/browser'
 import {
   ensureGeneratedMixes,
   generatedMixes,
@@ -22,10 +21,10 @@ import {
   mixesProgressText,
   mixesRefreshing,
   refreshGeneratedMixes,
-} from '../../stores/generatedMixes'
-import { trackByPath, tracks } from '../../stores/library'
-import UiIcon from '../../ui/UiIcon.vue'
-import UiTextButton from '../../ui/UiTextButton.vue'
+} from '../stores/generatedMixes'
+import { trackByPath, tracks } from '../stores/library'
+import UiIcon from '../ui/UiIcon.vue'
+import UiTextButton from '../ui/UiTextButton.vue'
 
 const router = useRouter()
 const isRu = computed(() => locale.value.toLowerCase().startsWith('ru'))
@@ -44,9 +43,7 @@ function displayTitle(mix: GeneratedMix): string {
 }
 
 function mixTracks(mix: GeneratedMix): LibraryTrack[] {
-  return mix.paths
-    .map((p) => trackByPath.value.get(p))
-    .filter((t): t is LibraryTrack => Boolean(t))
+  return mix.paths.map((p) => trackByPath.value.get(p)).filter((t): t is LibraryTrack => Boolean(t))
 }
 
 function mixArtists(mix: GeneratedMix): string {
@@ -91,7 +88,10 @@ function onPointerMove(event: PointerEvent): void {
 
 function onPointerUp(): void {
   dragging = false
-  if (dragged) setTimeout(() => { dragged = false }, 0)
+  if (dragged)
+    setTimeout(() => {
+      dragged = false
+    }, 0)
 }
 
 function openMixPage(mix: GeneratedMix): void {
@@ -111,20 +111,6 @@ function playMix(mix: GeneratedMix): void {
     v-if="generatedMixes.length || mixesRefreshing"
     :aria-label="isRu ? 'Подобранные плейлисты для вас' : 'Featured playlists for you'"
   >
-    <SectionHeading
-      :title="isRu ? 'Подобранные плейлисты для вас' : 'Featured playlists for you'"
-      :subtitle="isRu ? 'Обновляются автоматически по статистике прослушиваний' : 'Updated automatically from your listening history'"
-    >
-      <div class="flex shrink-0 items-center gap-14">
-        <UiTextButton :disabled="mixesRefreshing" @click="refreshGeneratedMixes(true)">
-          {{ isRu ? 'Обновить' : 'Refresh' }}
-        </UiTextButton>
-        <UiTextButton icon="arrow" @click="router.push('/playlists')">
-          {{ isRu ? 'Ещё' : 'More' }}
-        </UiTextButton>
-      </div>
-    </SectionHeading>
-
     <div
       v-if="mixesRefreshing"
       class="mb-12 flex items-center gap-10 text-footnote text-muted"
@@ -141,10 +127,9 @@ function playMix(mix: GeneratedMix): void {
       </div>
     </div>
 
-    <!-- Horizontal square carousel: 5 cards per row on desktop, mouse drag-to-scroll -->
     <div
       ref="scroller"
-      class="flex cursor-grab snap-x snap-mandatory gap-14 overflow-x-auto pb-8 select-none [scrollbar-width:none] active:cursor-grabbing [&::-webkit-scrollbar]:hidden"
+      class="flex cursor-grab snap-x snap-mandatory [scrollbar-width:none] gap-20 overflow-x-auto pb-8 select-none active:cursor-grabbing phone:gap-12 [&::-webkit-scrollbar]:hidden"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
@@ -153,14 +138,10 @@ function playMix(mix: GeneratedMix): void {
       <article
         v-for="mix in generatedMixes"
         :key="mix.id"
-        class="group w-[calc((100%-56px)/5)] shrink-0 snap-start compact:w-[calc((100%-42px)/4)] rail:w-[calc((100%-28px)/3)] phone:w-[calc((100%-14px)/2)]"
+        class="group w-[calc((100%-60px)/4)] shrink-0 snap-start phone:w-[calc((100%-12px)/2)]"
       >
         <div class="relative aspect-square w-full overflow-hidden rounded-10 bg-soft">
-          <button
-            type="button"
-            class="block size-full border-0 bg-transparent p-0"
-            @click="openMixPage(mix)"
-          >
+          <button type="button" class="block size-full border-0 bg-transparent p-0" @click="openMixPage(mix)">
             <MixCover
               :title="displayTitle(mix)"
               :cover-paths="mix.coverPaths"
@@ -179,11 +160,7 @@ function playMix(mix: GeneratedMix): void {
           </button>
         </div>
 
-        <button
-          type="button"
-          class="mt-8 block w-full border-0 bg-transparent p-0 text-left"
-          @click="openMixPage(mix)"
-        >
+        <button type="button" class="mt-8 block w-full border-0 bg-transparent p-0 text-left" @click="openMixPage(mix)">
           <p class="m-0 line-clamp-2 text-[14px] leading-snug font-semibold text-ink">
             {{ displayTitle(mix) }}
           </p>
@@ -192,6 +169,10 @@ function playMix(mix: GeneratedMix): void {
           </p>
         </button>
       </article>
+    </div>
+    <div class="mt-8 flex justify-end gap-14">
+      <UiTextButton :disabled="mixesRefreshing" @click="refreshGeneratedMixes(true)">{{ t('refresh') }}</UiTextButton>
+      <UiTextButton icon="arrow" @click="router.push('/playlists')">{{ t('all_playlists') }}</UiTextButton>
     </div>
   </section>
 </template>

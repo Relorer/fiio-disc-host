@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import MixCover from '../components/home/MixCover.vue'
+import MixCover from '../views/MixCover.vue'
 import { playlistCover } from '../domain/generatedMixes'
 import { generatedMixes } from '../stores/generatedMixes'
 const props = defineProps<{ name: string; paths?: readonly string[]; mixId?: string }>()

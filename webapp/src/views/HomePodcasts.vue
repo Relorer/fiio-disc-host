@@ -7,75 +7,112 @@ import { podcastTracks } from '../stores/library'
 import { progress } from '../stores/podcastProgress'
 import UiIcon from '../ui/UiIcon.vue'
 
-const episode = computed(() => {
-  const available = podcastTracks.value.filter((track) => track.path)
-  const current = available.find(
-    (track) => track.path === browserTrack.value?.path && !progress.get(track.path ?? '')?.played,
-  )
-  const recent = [...available]
-    .filter((track) => track.path && progress.get(track.path)?.position && !progress.get(track.path)?.played)
-    .sort((a, b) => (progress.get(b.path ?? '')?.updated ?? 0) - (progress.get(a.path ?? '')?.updated ?? 0))
-  return (
-    current ??
-    recent[0] ??
-    available
-      .filter((track) => !progress.get(track.path ?? '')?.played)
-      .sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0))[0]
-  )
-})
-const saved = computed(() => (episode.value?.path ? progress.get(episode.value.path) : undefined))
-const playing = computed(() => episode.value?.path === browserTrack.value?.path && browserPlayback.playing)
-const suggestedShow = computed(
-  () => hostState.podcastSubscriptions.find((show) => show.hasNewEpisodes) ?? hostState.podcastSubscriptions[0],
-)
+import PodcastCover from './PodcastCover.vue'
+import SectionHeading from '../components/common/SectionHeading.vue'
+import { coverFor } from '../stores/enrichment'
+import { normalizeShowKey, showNameFor } from './podcastNames'
+import type { LibraryTrack } from '../domain/track'
 
-function play() {
-  const track = episode.value
-  if (!track?.path) return
+const cards = computed(() => {
+  const shows = new Map(hostState.podcastSubscriptions.map((show) => [normalizeShowKey(show.title), show]))
+  const episodes = podcastTracks.value
+    .filter((track) => track.path && !progress.get(track.path)?.played)
+    .map((track) => {
+      const title = showNameFor(track)
+      const key = normalizeShowKey(title)
+      const saved = progress.get(track.path ?? '')
+      return { track, title, key, saved, show: shows.get(key), current: track.path === browserTrack.value?.path }
+    })
+    .sort(
+      (a, b) =>
+        Number(b.current) - Number(a.current) ||
+        (b.saved?.updated ?? 0) - (a.saved?.updated ?? 0) ||
+        (b.track.addedAt ?? 0) - (a.track.addedAt ?? 0),
+    )
+  const unique = new Set<string>()
+  const distinct = episodes.filter((item) => {
+    if (unique.has(item.key)) return false
+    unique.add(item.key)
+    return true
+  })
+  const subscriptions = [...shows].filter(([key]) => !unique.has(key)).map(([, show]) => show)
+  return { episodes: distinct.slice(0, 6), subscriptions: subscriptions.slice(0, 6) }
+})
+
+function play(track: LibraryTrack) {
   if (track.path === browserTrack.value?.path) toggleBrowser()
   else playInBrowser([track])
 }
 </script>
 
 <template>
-  <section class="ui-panel flex min-w-0 flex-col justify-between gap-14" :aria-label="t('podcasts')">
-    <div class="flex items-center gap-10">
-      <UiIcon name="karaoke" class="size-18 text-secondary" />
-      <h2 class="text-title3 font-bold">{{ t('podcasts') }}</h2>
-    </div>
-    <div v-if="episode" class="min-w-0">
-      <h3 class="line-clamp-2 text-callout font-semibold wrap-anywhere">{{ episode.title }}</h3>
-      <p v-if="episode.artist" class="mt-4 truncate text-footnote text-muted">{{ episode.artist }}</p>
-      <progress
-        v-if="saved?.duration && saved.position"
-        class="ui-progress mt-12"
-        :aria-label="t('pc_resume')"
-        :value="saved.position"
-        :max="saved.duration"
-      />
-    </div>
-    <RouterLink
-      v-else-if="suggestedShow"
-      :to="{ name: 'podcasts', query: { show: suggestedShow.feedUrl } }"
-      class="block min-w-0 hover:underline"
-    >
-      <h3 class="line-clamp-2 text-callout font-semibold wrap-anywhere">{{ suggestedShow.title }}</h3>
-      <p v-if="suggestedShow.author" class="mt-4 truncate text-footnote text-muted">{{ suggestedShow.author }}</p>
-    </RouterLink>
-    <p v-else class="max-w-300 text-footnote text-secondary">{{ t('pc_empty') }}</p>
-    <div class="ui-toolbar">
-      <button
-        v-if="episode"
-        type="button"
-        class="ui-pill bg-strong text-strong-ink hover:bg-strong-hover"
-        @click="play"
-      >
-        <UiIcon :name="playing ? 'pause' : 'play'" filled />
-        {{ t(playing ? 'pause' : saved?.position ? 'pc_resume' : 'play') }}
-      </button>
-      <RouterLink to="/podcasts" class="ui-action">
+  <section v-if="cards.episodes.length || cards.subscriptions.length" class="min-w-0" :aria-label="t('podcasts')">
+    <SectionHeading :title="t('podcasts')">
+      <RouterLink to="/podcasts" class="flex items-center gap-6 text-footnote font-semibold hover:underline">
         {{ t('pc_shows') }} <UiIcon name="arrow" class="size-14" />
+      </RouterLink>
+    </SectionHeading>
+    <div class="shows">
+      <button
+        v-for="{ track, title, show, saved, current } in cards.episodes"
+        :key="track.path ?? track.title"
+        type="button"
+        class="show"
+        @click="play(track)"
+      >
+        <span class="relative block">
+          <PodcastCover :title="title" :url="show?.imageUrl ?? ''" :cover="coverFor(track)" />
+          <span class="absolute right-8 bottom-8 grid size-32 place-items-center rounded-full bg-black/70 text-white">
+            <UiIcon :name="current && browserPlayback.playing ? 'pause' : 'play'" class="size-14" filled />
+            <span class="sr-only">{{
+              t(current && browserPlayback.playing ? 'pause' : saved?.position ? 'pc_resume' : 'play')
+            }}</span>
+          </span>
+          <progress
+            v-if="saved?.duration && saved.position"
+            class="ui-progress absolute inset-x-0 bottom-0"
+            :aria-label="t('pc_resume')"
+            :value="saved.position"
+            :max="saved.duration"
+          />
+        </span>
+        <strong class="mt-10 line-clamp-2 text-body">{{ track.title }}</strong>
+        <span class="mt-4 block truncate text-footnote text-muted">{{ title }}</span>
+      </button>
+      <RouterLink
+        v-for="show in cards.subscriptions"
+        :key="show.feedUrl"
+        class="show"
+        :to="{ name: 'podcasts', query: { show: show.feedUrl } }"
+      >
+        <PodcastCover :title="show.title" :url="show.imageUrl" />
+        <strong class="mt-10 line-clamp-2 text-body">{{ show.title }}</strong>
+        <span class="mt-4 block truncate text-footnote text-muted">{{ show.author }}</span>
       </RouterLink>
     </div>
   </section>
 </template>
+
+<style scoped>
+.shows {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: clamp(132px, calc((100% - 64px) / 5), 210px);
+  align-items: start;
+  gap: 16px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  padding: 4px 2px 10px;
+}
+.show {
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  scroll-snap-align: start;
+  overflow-wrap: anywhere;
+}
+.show:hover strong {
+  text-decoration: underline;
+}
+</style>

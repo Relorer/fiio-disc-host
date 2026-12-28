@@ -42,7 +42,7 @@ jobs:
         run: sh scripts/ci/restore_env.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fiio-env"
 
       - name: Install host test dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libexpat1-dev
 
       - uses: actions/setup-go@v5
         with:
@@ -61,6 +61,7 @@ jobs:
           bash scripts/tests/run_web_bundle_tests.sh
           bash scripts/tests/run_updates_parser_tests.sh
           bash scripts/tests/run_server_tests.sh
+          bash scripts/tests/run_podcast_tests.sh
 
       - name: Test HTTPS certificate and WebUSB receiver
         run: bash scripts/tests/run_secure_usb_tests.sh

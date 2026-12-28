@@ -14,6 +14,8 @@
 #include "mdns.h"
 #include "net_info.h"
 #include "power_manager.h"
+#include "podcast.h"
+#include "podcast_dl.h"
 #include "qr.h"
 #include "radio_ui.h"
 #include "servers.h"
@@ -140,7 +142,8 @@ static int updates_release_index = -1;
 static bool updates_redraw;
 static int updates_last_percent = -1;
 static const char *updates_last_status;
-static bool on_updates_screen;
+static bool on_updates_screen, on_podcasts_screen;
+static void pod_back(void);
 
 static void fit_label_font(lv_obj_t *, const char *, const lv_font_t *, const lv_font_t *, lv_coord_t);
 static void navigate_back(lv_event_t *event);
@@ -1124,15 +1127,34 @@ static const char *link_setting_text(int which)
     }
 }
 
-#ifdef DISC_USB
 static lv_obj_t *cert_label;
+
+static void update_cert_label(void)
+{
+    if (!cert_label)
+        return;
+    servers_status servers;
+    servers_get_status(&servers);
+    if (servers.mode == SERVER_MODE_SFTP) {
+        if (servers.sftp_fp[0]) {
+            char buf[160];
+            snprintf(buf, sizeof(buf), "SSH-ED25519\n%s", servers.sftp_fp);
+            lv_label_set_text(cert_label, buf);
+        } else {
+            lv_label_set_text(cert_label, "SFTP unavailable");
+        }
+        return;
+    }
+#ifdef DISC_USB
+    lv_label_set_text(cert_label, link_settings_enabled(LINK_USB) ? secure_usb_display() : "");
+#else
+    lv_label_set_text(cert_label, "");
 #endif
+}
+
 static void update_drawer_links(void)
 {
-#ifdef DISC_USB
-    if (cert_label)
-        lv_label_set_text(cert_label, link_settings_enabled(LINK_USB) ? secure_usb_display() : "");
-#endif
+    update_cert_label();
     servers_status servers;
     servers_get_status(&servers);
     for (int i = 0; i < LINK_COUNT; ++i) {
@@ -1558,7 +1580,6 @@ static lv_obj_t *drawer_view_container(lv_obj_t *parent)
     return view;
 }
 
-#ifdef DISC_USB
 static void cert_close_clicked(lv_event_t *e)
 {
     lv_obj_del_async((lv_obj_t *)lv_event_get_current_target(e));
@@ -1567,6 +1588,7 @@ static void cert_close_clicked(lv_event_t *e)
 static void cert_open_clicked(lv_event_t *e)
 {
     (void)e;
+    update_cert_label();
     lv_obj_t *overlay = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(overlay);
     lv_obj_set_size(overlay, 360, 360);
@@ -1588,7 +1610,6 @@ static void cert_open_clicked(lv_event_t *e)
     lv_obj_set_style_text_color(close, lv_color_hex(COL_ACCENT), 0);
     lv_obj_align(close, LV_ALIGN_CENTER, 0, 142);
 }
-#endif
 
 static void build_drawer(void)
 {
@@ -1675,7 +1696,6 @@ static void build_drawer(void)
         drawer_link_card_obj[i] = drawer_link_card(drawer_links_view, card_y, i);
         card_y += 47;
     }
-#ifdef DISC_USB
     cert_label = lv_label_create(drawer_links_view);
     lv_label_set_text(cert_label, "");
     lv_obj_add_flag(cert_label, LV_OBJ_FLAG_HIDDEN);
@@ -1703,7 +1723,6 @@ static void build_drawer(void)
     lv_obj_set_style_bg_color(lock_body, lv_color_hex(COL_MUTED), 0);
     lv_obj_set_style_bg_opa(lock_body, LV_OPA_COVER, 0);
     lv_obj_align(lock_body, LV_ALIGN_CENTER, 0, 4);
-#endif
     lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_access_view = drawer_view_container(drawer_panel);
@@ -2275,6 +2294,10 @@ static void navigate_back(lv_event_t *event)
         updates_back();
         return;
     }
+    if (on_podcasts_screen) {
+        pod_back();
+        return;
+    }
     show_exit_dialog();
 }
 
@@ -2419,9 +2442,11 @@ void ui_configure_pointer(lv_disp_t *display, lv_indev_drv_t *driver)
     lv_timer_set_period(display->refr_timer, 16);
 }
 
+#include "podcasts_screen.inc"
+
 static lv_obj_t *active_scroll_list(void)
 {
-    return on_updates_screen ? updates_list : NULL;
+    return on_podcasts_screen ? pod_list : on_updates_screen ? updates_list : NULL;
 }
 
 static bool starts_on_list(lv_point_t point)
@@ -2660,6 +2685,7 @@ void ui_create(void)
 
 void ui_destroy(void)
 {
+    pod_close();
 #ifdef DISC_USB
     if (wifi_suspended_by_usb || wifi_suspended_by_idle) {
         set_wlan0_up(true);
@@ -2688,6 +2714,8 @@ void ui_on_wake(void)
     update_speed();
     if (on_updates_screen)
         render_updates();
+    if (on_podcasts_screen)
+        pod_poll();
 }
 
 bool ui_has_active_work(void)
@@ -2709,4 +2737,6 @@ void ui_poll(uint32_t dt_ms)
     }
     if (on_updates_screen)
         render_updates();
+    if (on_podcasts_screen)
+        pod_poll();
 }

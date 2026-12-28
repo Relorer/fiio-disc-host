@@ -9,7 +9,7 @@ ROOT_DIR="$PWD"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp app/src/{app.h,updates_backend.c,updates_backend.h,localization.h,localization_strings.inc} "$tmp/"
+cp app/src/{app.h,json_util.h,updates_backend.c,updates_backend.h,localization.h,localization_strings.inc} "$tmp/"
 cp app/src/{web_bundle.c,web_bundle.h} "$tmp/"
 sed -i "s|/tmp/sdcard|$tmp/card|;s/^#define APP_VERSION .*/#define APP_VERSION \"0.0.0\"/" "$tmp/app.h"
 target="$tmp/card/apps/fiio-disc-host/fiio-disc-host"
@@ -22,7 +22,7 @@ printf 'the icon that came off the zip\n' > "$icon"
 seed_bytes=$(stat -c %s "$icon")
 BIN="$tmp/test"
 gcc -O2 -g -Wall -Wextra -I "$tmp" -DUPDATES_HAVE_CURL \
-    -x c - "$tmp/updates_backend.c" "$tmp/web_bundle.c" -o "$BIN" -lcurl -pthread -ldl <<'CEOF'
+    -x c - "app/src/json_util.c" "$tmp/updates_backend.c" "$tmp/web_bundle.c" -o "$BIN" -lcurl -pthread -ldl <<'CEOF'
 #include "updates_backend.h"
 #include <stdio.h>
 #include <unistd.h>

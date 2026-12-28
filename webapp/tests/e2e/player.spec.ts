@@ -135,26 +135,23 @@ test('repeats the queue, then one track, then nothing, as stock keeps one play m
   await disconnect(page)
 })
 
-test('plays the featured album from Home with a verified result', async ({ page }) => {
+test('plays a recently added album from Home with a verified result', async ({ page }) => {
   test.skip(!SERIAL, 'E2E_SERIAL is required against a real gateway')
   const errors = watchErrors(page)
   await english(page)
-  const play = page.getByRole('button', { name: 'Play album' })
-  // Play waits, disabled, until the collection has loaded and an album is featured: decide after that, not
-  // at the first look (the emulator's slower collection skipped this case now and then, 2026-10-02).
-  const featuring = await expect(play)
-    .toBeEnabled({ timeout: 15_000 })
-    .then(
+  const album = page.getByTestId('recent-albums').getByRole('link').first()
+  if (external) {
+    const available = await album.waitFor({ timeout: 15_000 }).then(
       () => true,
       () => false,
     )
-  test.skip(!featuring && external, 'The collection has no album to feature')
+    test.skip(!available, 'No recent albums')
+  }
+  await album.click()
   await connectAndPair(page)
-  const featured = await page.getByRole('region', { name: 'Album from your collection' }).locator('p').textContent()
-  await play.click()
+  await page.getByRole('button', { name: 'Play album' }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Done. Verified on DISC.' })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByTestId('toggle')).toHaveAttribute('aria-label', 'Pause')
-  expect(featured).toBeTruthy()
   await disconnect(page)
   expect(errors).toEqual([])
 })
@@ -1643,18 +1640,18 @@ test('shows a joint album as "A & B", with its first artist\'s albums and its ar
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Kite Lines & Mira Sol')
 })
 
-test('links the featured album and its artist on Home without playing', async ({ page }) => {
+test('links a recently added album and its artist on Home without playing', async ({ page }) => {
   test.skip(external, 'Needs the mock collection')
   await english(page)
-  const hero = page.getByRole('region', { name: 'Album from your collection' })
-  const album = hero.getByRole('link').first()
+  const card = page.getByTestId('recent-albums').locator('article').first()
+  const album = card.locator('a[href^="#/album/"]').last()
   await expect(album).toBeVisible()
   const title = (await album.textContent()) ?? ''
   await album.click()
   await expect(page).toHaveURL(/#\/album\//)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(title)
   await page.goBack()
-  await hero.getByRole('link').nth(1).click()
+  await card.locator('a[href^="#/artist/"]').first().click()
   await expect(page).toHaveURL(/#\/artist\//)
 })
 
@@ -1767,7 +1764,9 @@ test('tracks keep sorting without the genre dropdown', async ({ page }, info) =>
   await page.goto('/#/tracks')
   await expect(page.getByRole('heading', { name: 'Tracks', level: 1 })).toBeVisible()
   await expect(page.getByRole('combobox', { name: 'Genre' })).toHaveCount(0)
-  await expect(page.getByRole(info.project.name === 'phone' ? 'combobox' : 'group', { name: 'Sort tracks' })).toBeVisible()
+  await expect(
+    page.getByRole(info.project.name === 'phone' ? 'combobox' : 'group', { name: 'Sort tracks' }),
+  ).toBeVisible()
 })
 
 test('collapses the sidebar to its icon rail and remembers it', async ({ page }, info) => {

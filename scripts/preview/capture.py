@@ -63,14 +63,13 @@ def main():
     ImageDraw.Draw(mask).ellipse((0, 0, SIZE - 1, SIZE - 1), fill=255)
 
     def step(ms=100):
-        for _ in range(40):
-            addr = lib.preview_step(ms)
-            if addr:
-                buf = ctypes.string_at(addr, SIZE * SIZE * 4)
-                frame = Image.frombytes("RGB", (SIZE, SIZE), buf, "raw", "BGRX")
-                frame.putalpha(mask)
-                return frame
-        return None
+        addr = lib.preview_step(ms)
+        if not addr:
+            return None
+        buf = ctypes.string_at(addr, SIZE * SIZE * 4)
+        frame = Image.frombytes("RGB", (SIZE, SIZE), buf, "raw", "BGRX")
+        frame.putalpha(mask)
+        return frame
 
     SHOTS.mkdir(parents=True, exist_ok=True)
     saved = 0
@@ -80,7 +79,7 @@ def main():
         if frame is None:
             print(f"skip {name}: no frame")
             return
-        if "--ru" in sys.argv and name[:2] not in {"05", "07", "08", "09", "10", "11", "13", "16", "17", "20", "21", "22", "23", "24", "25", "26", "27"}:
+        if "--ru" in sys.argv and name[:2] not in {"05", "07", "08", "09", "10", "11", "13", "16", "17", "19", "20", "21", "22", "23", "24", "25", "26", "27"}:
             return
         path = SHOTS / (name + ".png")
         frame.save(path)
@@ -104,17 +103,62 @@ def main():
     home = frame.copy()
     qr_box = (80, 80, 280, 260)
 
+    tap(311, 206)
+    assert frame.tobytes() != home.tobytes(), "Podcasts shortcut did not open"
+    save("19-podcast-empty-subscriptions", frame)
+    tap(248, 295)
+    save("19-podcast-empty-downloads", frame)
+    lib.preview_key(0)
+    settle()
+    lib.preview_key(0)
+    settle()
+
+    lib.preview_podcast_fixture(1)
+    tap(311, 206)
+    save("19-podcast-subscriptions", frame)
+    tap(248, 295)
+    save("19-podcast-downloads", frame)
+    tap(78, 78)
+    tap(112, 295)
+    save("19-podcast-search", frame)
+    tap(120, 157)
+    tap(180, 301)
+    save("19-podcast-results", frame)
+    tap(180, 125)
+    save("19-podcast-show-subscribed", frame)
+    tap(180, 119)
+    save("19-podcast-show-unsubscribed", frame)
+    tap(174, 193)
+    save("19-podcast-episode", frame)
+    for _ in range(5):
+        lib.preview_key(0)
+        settle()
+    lib.preview_podcast_fixture(0)
+    assert frame.crop(qr_box).tobytes() == home.crop(qr_box).tobytes(), "Podcasts Back did not return Home"
+
     tap(180, 316)
     assert frame.tobytes() != home.tobytes(), "PIN tap ignored"
     save("18-pin-hidden", frame)
     tap(180, 316)
     assert frame.tobytes() == home.tobytes(), "PIN did not toggle back"
-    tap(311, 206)
+    tap(180, 169)
     save("19-qr", frame)
     tap(180, 180)
     lib.preview_key(0)
     settle()
     save("20-menu", frame)
+    lib.preview_key(1)
+    lib.preview_key(1)
+    settle()
+    save("20-podcast-menu-selected", frame)
+    lib.preview_key(0)
+    settle()
+    assert frame.crop(qr_box).tobytes() != home.crop(qr_box).tobytes(), "Radial Podcasts did not open"
+    lib.preview_key(0)
+    settle()
+    assert frame.crop(qr_box).tobytes() == home.crop(qr_box).tobytes(), "Radial Podcasts Back did not return Home"
+    lib.preview_key(0)
+    settle()
     lib.preview_key(0)
     settle()
     lib.preview_key(1)

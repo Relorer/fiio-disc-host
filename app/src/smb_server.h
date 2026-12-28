@@ -3,16 +3,16 @@
 
 #include <stddef.h>
 
-/* Minimal SMB 2.0.2 file server for the TF card share (port 445).
+/* Minimal SMB 2.1 (with SMB 2.0.2 fallback) file server for the TF card share (port 445).
  *
- * Speaks the SMB2 dialect over TCP with the NetBIOS session-service
- * framing Windows/macOS clients use on port 445. Authentication is NTLM
- * (NTLMv2 when the client offers it); any username is accepted and the
- * password is the access PIN. While the PIN is off, a session-setup without
- * credentials (or with an empty NTLM response) completes as guest and the
- * session carries SMB2_SESSION_FLAG_IS_GUEST so clients do not bounce to a
- * credential prompt; a client that answers with NTLM gets a normal,
- * non-guest session even while the PIN is off.
+ * Speaks SMB2 over TCP with the NetBIOS session-service framing Windows/macOS
+ * clients use on port 445. Authentication is NTLM (NTLMv2 when the client
+ * offers it); any username is accepted and the password is the access PIN.
+ * While the PIN is off, a session-setup without credentials (or with an
+ * unverified password) completes as guest and carries
+ * SMB2_SESSION_FLAG_IS_GUEST so clients do not bounce to a credential prompt;
+ * an NTLMv2 response for an empty password derives the real session key so
+ * SMB2 signing works without guest fallback.
  *
  * Supported operations: tree connect, create/open (files and directories),
  * read, write, query-directory (levels 1/2/3), query/set info (basic,

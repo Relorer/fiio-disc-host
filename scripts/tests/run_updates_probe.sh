@@ -7,7 +7,7 @@ ROOT_DIR="$PWD"
 
 BIN=/tmp/fiio-updates-probe
 gcc -O1 -g -Wall -Wextra -I "$ROOT_DIR/app/src" -DUPDATES_HAVE_CURL \
-    -x c - -lcurl -o "$BIN" <<'CEOF'
+    -x c - "app/src/json_util.c" -lcurl -o "$BIN" <<'CEOF'
 #include "updates_backend.c"
 #include <errno.h>
 #include <stdio.h>

@@ -155,3 +155,10 @@ X(USB_AUTO_OFF, "USB 时关闭 Wi-Fi", "USB 時關閉 Wi-Fi", "USB Wi-Fi auto-of
 X(USB_DELAY, "5 秒后关闭", "5 秒後關閉", "Turn off after 5 s", "5秒後にオフ", "5초 후 끄기", "Apagar tras 5 s", "Disattiva dopo 5 s", "Nach 5 s ausschalten", "Désactiver après 5 s", "Выключить через 5 с")
 X(USB_KEEP_WIFI, "保持 Wi-Fi 开启", "保持 Wi-Fi 開啟", "Keep Wi-Fi on", "Wi-Fiを維持", "Wi-Fi 유지", "Mantener Wi-Fi", "Mantieni Wi-Fi", "WLAN anlassen", "Garder le Wi-Fi", "Оставить Wi-Fi включённым")
 X(WIFI_DISABLED, "Wi-Fi 已关闭", "Wi-Fi 已關閉", "Wi-Fi off", "Wi-Fiオフ", "Wi-Fi 꺼짐", "Wi-Fi apagado", "Wi-Fi spento", "WLAN aus", "Wi-Fi désactivé", "Wi-Fi выключен")
+
+X(PODCAST_UNSUBSCRIBE, "取消订阅", "取消訂閱", "Unsubscribe", "購読を解除", "구독 취소", "Cancelar suscripción", "Annulla iscrizione", "Abo beenden", "Se désabonner", "Отписаться")
+X(PODCAST_DOWNLOAD, "下载", "下載", "Download", "ダウンロード", "다운로드", "Descargar", "Scarica", "Herunterladen", "Télécharger", "Скачать")
+X(PODCAST_STATE_ERROR, "无法访问存储卡上的播客数据", "無法存取記憶卡上的播客資料", "Cannot access podcast data on the card", "カードのポッドキャストデータにアクセスできません", "카드의 팟캐스트 데이터에 접근할 수 없습니다", "No se puede acceder a los datos en la tarjeta", "Impossibile accedere ai dati sulla scheda", "Podcast-Daten auf der Karte nicht verfügbar", "Données des podcasts sur la carte inaccessibles", "Нет доступа к данным подкастов на карте")
+
+X(PODCAST_EPISODES, "单集", "單集", "Episodes", "エピソード", "에피소드", "Episodios", "Episodi", "Folgen", "Épisodes", "Выпуски")
+X(PODCAST_RESULTS, "搜索结果", "搜尋結果", "Search results", "検索結果", "검색 결과", "Resultados", "Risultati", "Suchergebnisse", "Résultats", "Результаты")

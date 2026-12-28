@@ -146,6 +146,65 @@
   }
 }
 
+.home-mixes .mix-poster {
+  container-type: inline-size;
+  isolation: isolate;
+}
+.home-mixes .mix-poster::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(165deg, #02091e99, transparent 56%);
+}
+.home-mixes .mix-poster::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  width: 90%;
+  height: 90%;
+  top: 28%;
+  left: 18%;
+  pointer-events: none;
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle, transparent 0 6%, #ffffff88 7%, #0003 9%, transparent 12%);
+  transform: rotate(38deg) scaleX(0.7);
+  mix-blend-mode: overlay;
+}
+.home-mixes article:nth-child(4n + 2) .mix-poster::before {
+  background: repeating-conic-gradient(#ffffffcc 0deg, #ffffff08 16deg, #02052982 30deg);
+  border-radius: 32%;
+  transform: rotate(-24deg);
+}
+.home-mixes article:nth-child(4n + 3) .mix-poster::before {
+  background: repeating-linear-gradient(130deg, #fff, #ffffff22 9%, #02033777 14%);
+  border-radius: 65% 20%;
+  transform: rotate(18deg);
+}
+.home-mixes article:nth-child(4n) .mix-poster::before {
+  background: radial-gradient(circle at 34% 30%, #fff, transparent 38%, #09051e80 65%, #fff 78%);
+  transform: none;
+}
+.home-mixes .poster-title,
+.home-mixes .mix-poster > div:has(> p) {
+  position: absolute;
+  inset: 7%;
+  z-index: 2;
+  display: block;
+  padding: 0;
+  text-align: left;
+  color: white;
+  font-size: 9.5cqw;
+  line-height: 1.08;
+  letter-spacing: -0.035em;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 6px #0003;
+}
+.home-mixes .mix-poster p {
+  font: inherit;
+}
+
 /* Album colours behind a detail heading (owner, 2026-09-30): two colours of the cover fitted to
  * each theme (domain/coverColours.ts), registered so a new album's colours blend in. */
 @property --head-a {

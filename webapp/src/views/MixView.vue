@@ -7,7 +7,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Artwork from '../components/artwork/Artwork.vue'
-import MixCover from '../components/home/MixCover.vue'
+import MixCover from './MixCover.vue'
 import { formatDuration, type LibraryTrack } from '../domain/track'
 import { locale } from '../i18n'
 import { playInBrowser } from '../stores/browser'

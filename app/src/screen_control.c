@@ -1,15 +1,49 @@
 #include "screen_control.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "disc_hw.h"
 #include "power_manager.h"
 
 #define SCREEN_DEFAULT_BRIGHTNESS 60
+#define SCREEN_LCD_DEVICE "/dev/lcd_st77916"
+#define SCREEN_LCD_SLEEP_CMD _IO(0xEF, 1)
+#define SCREEN_SLEEP_RETRY_DELAY_MS 30
 
 static bool screen_off;
 static unsigned int wake_brightness = SCREEN_DEFAULT_BRIGHTNESS;
+
+static void sleep_ms(unsigned int ms)
+{
+    struct timespec req = {
+        .tv_sec = (time_t)(ms / 1000u),
+        .tv_nsec = (long)((ms % 1000u) * 1000000L),
+    };
+    while (nanosleep(&req, &req) < 0 && errno == EINTR)
+        ;
+}
+
+static void lcd_sleep_retry(void)
+{
+    sleep_ms(SCREEN_SLEEP_RETRY_DELAY_MS);
+    int fd = open(SCREEN_LCD_DEVICE, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "Cannot open %s for sleep retry: %s\n",
+                SCREEN_LCD_DEVICE, strerror(errno));
+        return;
+    }
+    if (ioctl(fd, SCREEN_LCD_SLEEP_CMD, 0) < 0) {
+        fprintf(stderr, "Cannot retry LCD sleep on %s: %s\n",
+                SCREEN_LCD_DEVICE, strerror(errno));
+    }
+    close(fd);
+}
 
 void screen_control_init(void)
 {
@@ -48,6 +82,7 @@ static void screen_sleep(void)
         disc_hw_touch_set_awake(1);
         return;
     }
+    lcd_sleep_retry();
     screen_off = true;
     power_manager_set_screen(false);
 }

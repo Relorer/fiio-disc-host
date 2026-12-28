@@ -2,6 +2,7 @@
 @layer components {
   :root {
     --ui-topbar: 78px;
+    --wave-height: clamp(222px, 32vh, 360px);
     --ui-control: 38px;
     --ui-compact: 32px;
     --ui-gap: 8px;
@@ -39,6 +40,10 @@
   }
   .ui-glass {
     background: var(--color-player-bg);
+  }
+  .home-backdrop + .ui-glass-top {
+    background: transparent;
+    backdrop-filter: none;
   }
   .ui-glass-top {
     background: var(--paper);

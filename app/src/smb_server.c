@@ -35,6 +35,7 @@ static void smb_dbg(const char *fmt, ...);
 #define NT_NOT_SUPPORTED 0xC0000002u
 #define NT_INVALID_PARAMETER 0xC000000Du
 #define NT_NO_SUCH_FILE 0xC000000Fu
+#define NT_END_OF_FILE 0xC0000011u
 #define NT_MORE_PROCESSING 0xC0000016u
 #define NT_NO_MORE_FILES 0x80000006u
 #define NT_BUFFER_OVERFLOW 0x80000005u
@@ -550,6 +551,23 @@ static size_t utf8_to_utf16le(const char *src, unsigned char *dst, size_t dst_si
     return out;
 }
 
+#define SMB_DIALECT_202 0x0202u
+#define SMB_DIALECT_210 0x0210u
+#define SMB2_GLOBAL_CAP_LARGE_MTU 0x00000004u
+#define SMB2_FLAGS_SERVER_TO_REDIR 0x00000001u
+#define SMB2_FLAGS_RELATED_OPERATIONS 0x00000004u
+#define SMB2_FLAGS_SIGNED 0x00000008u
+#define SMB2_SHARE_TYPE_DISK 0x01u
+#define SMB2_SHARE_TYPE_PIPE 0x02u
+
+static uint64_t now_filetime(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)(ts.tv_sec + 11644473600LL) * 10000000ULL +
+           (uint64_t)(ts.tv_nsec / 100);
+}
+
 static uint64_t filetime_of(const struct stat *st, int which)
 {
     struct timespec ts;
@@ -595,12 +613,19 @@ typedef struct smb_conn {
     uint64_t message_id;
     uint64_t session_id;
     uint32_t tree_id;
+    uint16_t dialect;
+    uint32_t capabilities;
+    uint16_t req_credits;
+    uint16_t req_credit_charge;
+    uint64_t last_volatile_id;
+    bool related_op;
     bool session_ok;
     bool session_guest; /* established without credentials (password off) */
     bool spnego; /* client wraps NTLMSSP in SPNEGO ASN.1 */
     uint8_t challenge[8];
     unsigned char session_key[16];
     bool has_session_key;
+    uint64_t server_start_time;
     smb_handle handles[SMB_HANDLES];
 } smb_conn;
 
@@ -707,11 +732,11 @@ static void ob_header(out_buf *ob, uint16_t command, uint32_t status,
     p[2] = 'M';
     p[3] = 'B';
     wr16(p + 4, 64);
-    wr16(p + 6, 1); /* credit charge */
+    wr16(p + 6, 0); /* credit charge (patched by caller for SMB 2.1+) */
     wr32(p + 8, status);
     wr16(p + 12, command);
-    wr16(p + 14, 1); /* credits granted */
-    wr32(p + 16, 1); /* server-to-redirector */
+    wr16(p + 14, 1); /* credits granted (patched by caller) */
+    wr32(p + 16, SMB2_FLAGS_SERVER_TO_REDIR);
     wr64(p + 24, message_id);
     wr64(p + 32, 0); /* process id */
     wr32(p + 36, tree_id);
@@ -851,6 +876,50 @@ static size_t wrap_neg_token_resp(unsigned char *out, const unsigned char *token
     return (size_t)(q - out) + seq_len;
 }
 
+/* Checks a candidate UTF-8 password against an NTLMv2 response and, on
+ * match, writes the exported session base key to `out_key`. */
+static bool ntlmv2_match_password(const smb_conn *conn, const char *password,
+                                  const unsigned char *user16, size_t user16_len,
+                                  const unsigned char *dom16, size_t dom16_len,
+                                  const unsigned char *nt, size_t ntlm_len,
+                                  unsigned char out_key[16])
+{
+    if (ntlm_len < 32)
+        return false;
+    const unsigned char *blob = nt + 16;
+    size_t blob_len = ntlm_len - 16;
+    unsigned char pass16[512];
+    size_t pass16_len = utf8_to_utf16le(password, pass16, sizeof(pass16));
+    unsigned char nt_hash[16];
+    md4_hash(pass16, pass16_len, nt_hash);
+    unsigned char identity[512];
+    size_t id_len = 0;
+    if (id_len + user16_len < sizeof(identity)) {
+        memcpy(identity + id_len, user16, user16_len);
+        id_len += user16_len;
+    }
+    if (id_len + dom16_len < sizeof(identity)) {
+        memcpy(identity + id_len, dom16, dom16_len);
+        id_len += dom16_len;
+    }
+    unsigned char v2_hash[16];
+    hmac_md5(nt_hash, sizeof(nt_hash), identity, id_len, v2_hash);
+
+    unsigned char material[8 + 4096];
+    memcpy(material, conn->challenge, 8);
+    if (blob_len > sizeof(material) - 8)
+        return false;
+    memcpy(material + 8, blob, blob_len);
+    unsigned char expected[16];
+    hmac_md5(v2_hash, sizeof(v2_hash), material, 8 + blob_len, expected);
+    if (memcmp(expected, nt, 16) != 0)
+        return false;
+    /* Exported session base key: HMAC-MD5(v2_hash, NTProofStr). We do not
+     * negotiate NTLMSSP_NEGOTIATE_KEY_EXCH, so this is the SMB2 signing key. */
+    hmac_md5(v2_hash, sizeof(v2_hash), nt, 16, out_key);
+    return true;
+}
+
 /* Verifies the AUTHENTICATE (type 3) message; returns NT status. */
 static uint32_t verify_auth(smb_conn *conn, const unsigned char *msg, size_t msg_len)
 {
@@ -868,22 +937,22 @@ static uint32_t verify_auth(smb_conn *conn, const unsigned char *msg, size_t msg
     uint32_t dom_off = rd32(msg + 32);
     bool unicode = (flags & NTLM_UNICODE) != 0;
 
-    /* With the PIN switched off any credentials are accepted (the same
-     * contract as the FTP server); with it on the NTLMv2 response must
-     * match, and an empty one is a rejected guest. A session that carries
-     * no credentials at all is flagged guest so the client knows the share
-     * is open; one that answers with NTLM keeps a normal session. */
-    if (!access_required()) {
-        conn->session_guest = ntlm_len == 0;
-        return NT_OK;
+    conn->has_session_key = false;
+    if (ntlm_len == 0) {
+        if (!access_required()) {
+            conn->session_guest = true;
+            return NT_OK;
+        }
+        return NT_LOGON_FAILURE;
     }
-    if (ntlm_len == 0)
+    if (ntlm_off + ntlm_len > msg_len || ntlm_len < 32) {
+        if (!access_required()) {
+            conn->session_guest = true;
+            return NT_OK;
+        }
         return NT_LOGON_FAILURE;
-    if (ntlm_off + ntlm_len > msg_len || ntlm_len < 32)
-        return NT_LOGON_FAILURE;
+    }
     const unsigned char *nt = msg + ntlm_off;
-    const unsigned char *blob = nt + 16;
-    size_t blob_len = (size_t)ntlm_len - 16;
 
     unsigned char user16[256], dom16[128];
     size_t user16_len = 0, dom16_len = 0;
@@ -926,37 +995,24 @@ static uint32_t verify_auth(smb_conn *conn, const unsigned char *msg, size_t msg
         }
     }
 
-    /* NTLMv2 hash: HMAC-MD5(MD4(UTF16(password)), UTF16(upper(user))||domain). */
-    unsigned char pass16[512];
-    size_t pass16_len = utf8_to_utf16le(access_secret(), pass16, sizeof(pass16));
-    unsigned char nt_hash[16];
-    md4_hash(pass16, pass16_len, nt_hash);
-    unsigned char identity[512];
-    size_t id_len = 0;
-    if (id_len + user16_len < sizeof(identity)) {
-        memcpy(identity + id_len, user16, user16_len);
-        id_len += user16_len;
+    if (!access_required()) {
+        /* With the PIN off, try deriving the real NTLMv2 session key for an
+         * empty password (so Windows SMB2 signing works seamlessly). If the
+         * client sent a non-empty unknown password we cannot sign, so we MUST
+         * flag the session as guest instead of claiming a signable session. */
+        if (ntlmv2_match_password(conn, "", user16, user16_len, dom16, dom16_len,
+                                  nt, (size_t)ntlm_len, conn->session_key)) {
+            conn->has_session_key = true;
+            conn->session_guest = false;
+        } else {
+            conn->session_guest = true;
+        }
+        return NT_OK;
     }
-    if (id_len + dom16_len < sizeof(identity)) {
-        memcpy(identity + id_len, dom16, dom16_len);
-        id_len += dom16_len;
-    }
-    unsigned char v2_hash[16];
-    hmac_md5(nt_hash, sizeof(nt_hash), identity, id_len, v2_hash);
 
-    /* Expected response: HMAC-MD5(v2_hash, challenge||blob). */
-    unsigned char material[8 + 4096];
-    memcpy(material, conn->challenge, 8);
-    if (blob_len > sizeof(material) - 8)
+    if (!ntlmv2_match_password(conn, access_secret(), user16, user16_len, dom16, dom16_len,
+                               nt, (size_t)ntlm_len, conn->session_key))
         return NT_LOGON_FAILURE;
-    memcpy(material + 8, blob, blob_len);
-    unsigned char expected[16];
-    hmac_md5(v2_hash, sizeof(v2_hash), material, 8 + blob_len, expected);
-    if (memcmp(expected, nt, 16) != 0)
-        return NT_LOGON_FAILURE;
-    /* Exported session base key: HMAC-MD5(v2_hash, NTProofStr). We do not
-     * negotiate NTLMSSP_NEGOTIATE_KEY_EXCH, so this is the SMB2 signing key. */
-    hmac_md5(v2_hash, sizeof(v2_hash), nt, 16, conn->session_key);
     conn->has_session_key = true;
     conn->session_guest = false;
     return NT_OK;
@@ -971,10 +1027,15 @@ static const unsigned char server_guid[16] = {
     0x4e, 0x53, 0x4d, 0x49, 0x54, 0x54, 0x45, 0x52,
 };
 
-/* Negotiate response: we speak SMB 2.0.2; every client that proposes the
- * full 2.0.2..3.1.1 range accepts the server's choice. */
-static void build_negotiate(out_buf *ob, uint64_t message_id)
+/* Negotiate response: prefer SMB 2.1 when the client offers it, otherwise
+ * fall back to SMB 2.0.2. */
+static void build_negotiate(smb_conn *conn, out_buf *ob, uint64_t message_id,
+                            uint16_t dialect)
 {
+    conn->dialect = dialect;
+    conn->capabilities = (dialect >= SMB_DIALECT_210) ? SMB2_GLOBAL_CAP_LARGE_MTU : 0u;
+    if (!conn->server_start_time)
+        conn->server_start_time = now_filetime();
     ob_header(ob, CMD_NEGOTIATE, NT_OK, message_id, 0, 0);
     ob_reserve(ob, 64);
     if (ob->oom)
@@ -983,15 +1044,15 @@ static void build_negotiate(out_buf *ob, uint64_t message_id)
     memset(p, 0, 64);
     wr16(p + 0, 65);  /* structure size */
     wr16(p + 2, 1);   /* SMB2_NEGOTIATE_SIGNING_ENABLED */
-    wr16(p + 4, 0x0202); /* dialect: SMB 2.0.2 */
+    wr16(p + 4, conn->dialect);
     wr16(p + 6, 0);   /* negotiate context count */
     memcpy(p + 8, server_guid, 16);
-    wr32(p + 24, 0);   /* capabilities */
+    wr32(p + 24, conn->capabilities);
     wr32(p + 28, 1048576); /* max transact */
     wr32(p + 32, 1048576); /* max read */
     wr32(p + 36, 1048576); /* max write */
-    wr64(p + 40, 0);   /* system time */
-    wr64(p + 48, 0);   /* server start time */
+    wr64(p + 40, now_filetime());        /* system time */
+    wr64(p + 48, conn->server_start_time); /* server start time */
     /* SPNEGO NegTokenInit advertising NTLMSSP. */
     static const unsigned char mechanisms[] = {
         0x60, 0x1c, 0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02,
@@ -1004,9 +1065,32 @@ static void build_negotiate(out_buf *ob, uint64_t message_id)
     ob_append(ob, mechanisms, sizeof(mechanisms));
 }
 
+static uint16_t pick_smb2_dialect(const unsigned char *msg, size_t msg_len)
+{
+    if (msg_len < 100)
+        return SMB_DIALECT_202;
+    uint16_t count = rd16(msg + 66);
+    bool has_202 = false;
+    bool has_210 = false;
+    for (uint16_t i = 0; i < count && (size_t)100 + (size_t)(i + 1) * 2 <= msg_len; ++i) {
+        uint16_t d = rd16(msg + 100 + i * 2);
+        if (d == SMB_DIALECT_210)
+            has_210 = true;
+        else if (d == SMB_DIALECT_202)
+            has_202 = true;
+    }
+    if (has_210)
+        return SMB_DIALECT_210;
+    if (has_202)
+        return SMB_DIALECT_202;
+    return SMB_DIALECT_202;
+}
+
 /* Looks a handle up by its volatile file id; returns NULL when invalid. */
 static smb_handle *find_handle(smb_conn *conn, uint64_t volatile_id)
 {
+    if (conn->related_op && volatile_id == UINT64_MAX)
+        volatile_id = conn->last_volatile_id;
     if (volatile_id == 0 || volatile_id > SMB_HANDLES)
         return NULL;
     smb_handle *h = &conn->handles[volatile_id - 1];
@@ -1074,6 +1158,7 @@ static uint32_t handle_create(smb_conn *conn, const unsigned char *msg, size_t m
             *c = '/';
 
     bool want_dir = (options & 0x00000001u) != 0;
+    bool forbid_dir = (options & 0x00000040u) != 0; /* FILE_NON_DIRECTORY_FILE */
     bool can_write = (desired & (0x00000002u | 0x00000004u | 0x00000010u | 0x00000100u |
                                  0x40000000u | 0x10000000u | 0x02000000u)) != 0;
 
@@ -1092,6 +1177,11 @@ static uint32_t handle_create(smb_conn *conn, const unsigned char *msg, size_t m
     uint32_t action = 0;
     struct stat st;
     bool existed = stat(full, &st) == 0;
+    /* Windows Explorer frequently opens the share root ("") with
+     * CreateOptions=0; treat an existing directory as a directory open
+     * unless the client explicitly asked for a non-directory file. */
+    if (!want_dir && !forbid_dir && existed && S_ISDIR(st.st_mode))
+        want_dir = true;
     int access = can_write ? O_RDWR : O_RDONLY;
     if (want_dir) {
         if (existed) {
@@ -1144,6 +1234,7 @@ static uint32_t handle_create(smb_conn *conn, const unsigned char *msg, size_t m
         close(fd);
         return NT_NO_SUCH_FILE;
     }
+    conn->last_volatile_id = volatile_id;
     if (options & 0x00001000u) /* FILE_DELETE_ON_CLOSE */
         conn->handles[volatile_id - 1].delete_on_close = true;
     if (fstat(fd, &st) != 0)
@@ -1193,6 +1284,10 @@ static uint32_t handle_read(smb_conn *conn, const unsigned char *msg, size_t msg
     if (n < 0) {
         free(data);
         return NT_NO_SUCH_FILE;
+    }
+    if (n == 0) {
+        free(data);
+        return NT_END_OF_FILE;
     }
     ob_header(ob, CMD_READ, NT_OK, conn->message_id, conn->session_id, conn->tree_id);
     ob_reserve(ob, 16 + (size_t)n);
@@ -1787,10 +1882,10 @@ static uint32_t handle_ioctl(smb_conn *conn, const unsigned char *msg, size_t ms
     wr32(p + 36, 24);  /* OutputCount */
     wr32(p + 40, 0);   /* Flags */
     unsigned char *q = ob->buf + 112;
-    wr32(q + 0, 0);    /* Capabilities */
+    wr32(q + 0, conn->capabilities);
     memcpy(q + 4, server_guid, 16);
     wr16(q + 20, 1);   /* SecurityMode */
-    wr16(q + 22, 0x0202); /* Dialect */
+    wr16(q + 22, conn->dialect ? conn->dialect : SMB_DIALECT_202);
     ob->len = 64 + 48 + 24;
     return NT_OK;
 }
@@ -1819,14 +1914,18 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
 {
     /* Multi-protocol clients can start with an SMB1 envelope listing SMB2. */
     if (msg_len >= 35 && !memcmp(msg, "\xffSMB\x72", 5)) {
-        if (memmem(msg + 35, msg_len - 35, "SMB 2.002", 9) ||
-            memmem(msg + 35, msg_len - 35, "SMB 2.???", 9))
-            build_negotiate(ob, 0);
+        if (memmem(msg + 35, msg_len - 35, "SMB 2.???", 9))
+            build_negotiate(conn, ob, 0, SMB_DIALECT_210);
+        else if (memmem(msg + 35, msg_len - 35, "SMB 2.002", 9))
+            build_negotiate(conn, ob, 0, SMB_DIALECT_202);
         return;
     }
     if (msg_len < 64 || memcmp(msg, "\xfeSMB", 4))
         return;
     uint16_t command = rd16(msg + 12);
+    conn->req_credit_charge = rd16(msg + 6);
+    conn->req_credits = rd16(msg + 14);
+    conn->related_op = (rd32(msg + 16) & SMB2_FLAGS_RELATED_OPERATIONS) != 0;
     conn->message_id = rd64(msg + 24);
     uint32_t status = NT_OK;
     if (command != CMD_NEGOTIATE && command != CMD_SESSION_SETUP && command != CMD_ECHO &&
@@ -1839,7 +1938,7 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
     if (command != CMD_ECHO) power_network_activity();
     switch (command) {
     case CMD_NEGOTIATE:
-        build_negotiate(ob, conn->message_id);
+        build_negotiate(conn, ob, conn->message_id, pick_smb2_dialect(msg, msg_len));
         return;
     case CMD_SESSION_SETUP: {
         conn->session_ok = false;
@@ -1883,7 +1982,7 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
              * smbclient waits for before sending the AUTHENTICATE token). */
             conn->session_id = 0x1234abcd;
             ob_header(ob, CMD_SESSION_SETUP, NT_MORE_PROCESSING, conn->message_id, conn->session_id, 0);
-            ob_reserve(ob, 8 + 128);
+            ob_reserve(ob, 8 + token_len);
             if (!ob->oom) {
                 unsigned char *p = ob->buf + 64;
                 wr16(p + 0, 9);
@@ -1955,6 +2054,23 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
         break;
     }
     case CMD_TREE_CONNECT: {
+        uint8_t share_type = SMB2_SHARE_TYPE_DISK;
+        if (msg_len >= 72) {
+            uint16_t path_off = rd16(msg + 68);
+            uint16_t path_len = rd16(msg + 70);
+            if (path_off + path_len <= msg_len && path_len > 0) {
+                char spath[512];
+                utf16le_to_utf8(msg + path_off, path_len, spath, sizeof(spath));
+                size_t slen = strlen(spath);
+                if (slen >= 5 &&
+                    (spath[slen - 5] == '\\' || spath[slen - 5] == '/') &&
+                    ascii_fold((unsigned char)spath[slen - 4]) == 'i' &&
+                    ascii_fold((unsigned char)spath[slen - 3]) == 'p' &&
+                    ascii_fold((unsigned char)spath[slen - 2]) == 'c' &&
+                    spath[slen - 1] == '$')
+                    share_type = SMB2_SHARE_TYPE_PIPE;
+            }
+        }
         conn->tree_id = 0x11223344;
         ob_header(ob, CMD_TREE_CONNECT, NT_OK, conn->message_id, conn->session_id, conn->tree_id);
         ob_reserve(ob, 16);
@@ -1962,8 +2078,8 @@ static void handle_message(smb_conn *conn, const unsigned char *msg, size_t msg_
             unsigned char *p = ob->buf + 64;
             memset(p, 0, 16);
             wr16(p + 0, 16);
-            p[2] = 1; /* share type: disk */
-            wr32(p + 4, 0x10); /* auto cache */
+            p[2] = share_type;
+            wr32(p + 4, share_type == SMB2_SHARE_TYPE_DISK ? 0x10 : 0); /* auto cache */
             wr32(p + 8, 0);
             wr32(p + 12, 0x011F01FF); /* maximal access */
             ob->len = 64 + 16;
@@ -2120,11 +2236,27 @@ error_response:
     }
 }
 
+static void apply_credits(smb_conn *conn, out_buf *ob)
+{
+    if (ob->len < 64)
+        return;
+    uint16_t grant = conn->req_credits;
+    if (grant == 0)
+        grant = 1;
+    if (grant > 64)
+        grant = 64;
+    if (conn->dialect >= SMB_DIALECT_210)
+        wr16(ob->buf + 6, conn->req_credit_charge ? conn->req_credit_charge : 1);
+    else
+        wr16(ob->buf + 6, 0);
+    wr16(ob->buf + 14, grant);
+}
+
 static void sign_response(smb_conn *conn, out_buf *ob)
 {
     if (!conn->has_session_key || ob->len < 64)
         return;
-    wr32(ob->buf + 16, rd32(ob->buf + 16) | 0x00000008u); /* SMB2_FLAGS_SIGNED */
+    wr32(ob->buf + 16, rd32(ob->buf + 16) | SMB2_FLAGS_SIGNED);
     memset(ob->buf + 48, 0, 16);
     unsigned char digest[32];
     hmac_sha256(conn->session_key, sizeof(conn->session_key), ob->buf, ob->len, digest);
@@ -2169,23 +2301,77 @@ static void *connection_thread(void *arg)
         n = read_full(conn->fd, msg, len);
         if (n != (ssize_t)len)
             break;
-        bool request_signed = len >= 64 && (rd32(msg + 16) & 0x00000008u);
-        ob.len = 0;
-        handle_message(conn, msg, len, &ob);
-        if (ob.oom || !ob.len)
-            break;
-        if (request_signed && conn->has_session_key)
-            sign_response(conn, &ob);
-        if (ob.len >= 64) {
-            smb_dbg("send cmd=0x%04x status=0x%08x len=%zu", rd16(ob.buf + 12),
-                    rd32(ob.buf + 8), ob.len);
-            if (getenv("SMB_DEBUG_HEX")) {
-                for (size_t i = 0; i < ob.len; ++i)
-                    fprintf(stderr, "%02x%s", ob.buf[i], (i % 16 == 15) ? "\n" : " ");
-                fprintf(stderr, "\n");
+        out_buf compound;
+        ob_init(&compound);
+        size_t pos = 0;
+        bool have_prev_resp = false;
+        bool send_ok = true;
+        conn->last_volatile_id = 0;
+        while (pos < len) {
+            size_t sub_len = len - pos;
+            uint32_t next_cmd = 0;
+            bool is_smb2 = sub_len >= 64 && memcmp(msg + pos, "\xfeSMB", 4) == 0;
+            if (is_smb2) {
+                next_cmd = rd32(msg + pos + 20);
+                if (next_cmd != 0) {
+                    if (next_cmd < 64 || next_cmd > sub_len)
+                        break;
+                    sub_len = next_cmd;
+                }
             }
+            bool request_signed = is_smb2 && (rd32(msg + pos + 16) & SMB2_FLAGS_SIGNED);
+            ob.len = 0;
+            handle_message(conn, msg + pos, sub_len, &ob);
+            if (ob.oom || !ob.len) {
+                send_ok = false;
+                break;
+            }
+            if (ob.len >= 64 && memcmp(ob.buf, "\xfeSMB", 4) == 0)
+                apply_credits(conn, &ob);
+            if (next_cmd != 0) {
+                size_t pad = (8 - (ob.len & 7)) & 7;
+                if (pad) {
+                    unsigned char zeros[8] = {0};
+                    ob_append(&ob, zeros, pad);
+                    if (ob.oom) {
+                        send_ok = false;
+                        break;
+                    }
+                }
+                if (ob.len >= 64)
+                    wr32(ob.buf + 20, (uint32_t)ob.len);
+            }
+            if (request_signed && conn->has_session_key)
+                sign_response(conn, &ob);
+            if (ob.len >= 64) {
+                smb_dbg("send cmd=0x%04x status=0x%08x len=%zu", rd16(ob.buf + 12),
+                        rd32(ob.buf + 8), ob.len);
+                if (getenv("SMB_DEBUG_HEX")) {
+                    for (size_t i = 0; i < ob.len; ++i)
+                        fprintf(stderr, "%02x%s", ob.buf[i], (i % 16 == 15) ? "\n" : " ");
+                    fprintf(stderr, "\n");
+                }
+            }
+            if (next_cmd == 0 && !have_prev_resp) {
+                if (!send_message(conn->fd, ob.buf, ob.len))
+                    send_ok = false;
+                break;
+            }
+            ob_append(&compound, ob.buf, ob.len);
+            if (compound.oom) {
+                send_ok = false;
+                break;
+            }
+            have_prev_resp = true;
+            if (next_cmd == 0) {
+                if (!send_message(conn->fd, compound.buf, compound.len))
+                    send_ok = false;
+                break;
+            }
+            pos += next_cmd;
         }
-        if (!send_message(conn->fd, ob.buf, ob.len))
+        ob_free(&compound);
+        if (!send_ok)
             break;
     }
     release_all_handles(conn);

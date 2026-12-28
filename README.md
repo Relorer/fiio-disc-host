@@ -100,6 +100,7 @@ Screenshots use sample data in the LVGL preview.
   - auto-detects and syncs subscriptions from [fiio-disc-podcasts](https://github.com/Relorer/fiio-disc-podcasts) binary library on startup;
   - serialized FIFO download queue (1 active download at a time), embedded cover art (no loose `folder.jpg`), cross-folder deduplication, and automatic re-index after download;
   - configurable podcast folders (dynamic rows with visual SD-card picker) and genres.
+  - on the Disc, tap the antenna on Home or in the radial menu to search by name or RSS URL, manage subscriptions, and download episodes. The Disc and web player share subscriptions and the download queue. Feed checks run while the section is open. Queued episode downloads can finish after you leave.
 - **Movies & Series** — dedicated video library sections with cached thumbnails and Windows Explorer–style selection & deletion (single click to select, `Ctrl`/`Shift` multi-select, double click to play, no checkboxes).
 - **Listening Stats** — tracks plays (`≥ 30s` or `≥ 80%` duration), total listening time, daily 14-day activity chart, and top songs, artists, albums & genres at `#/stats`.
 - **Likes, Dislikes & Playlists** — heart button synced with the stock FiiO `song.db` (`MY_LOVE`), ban button maintaining a `Disliked` playlist, and playlists bridged to `/usr/data/fiio/db/song.db` via runtime `libsqlite3.so.0`.

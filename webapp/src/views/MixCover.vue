@@ -6,10 +6,10 @@
  *  - 'combined': blurred gradient wash + angled floating track covers + clean corner badge
  */
 import { computed } from 'vue'
-import Artwork from '../artwork/Artwork.vue'
-import type { MixCoverStyle } from '../../domain/generatedMixes'
-import { coverFor } from '../../stores/enrichment'
-import { trackByPath } from '../../stores/library'
+import Artwork from '../components/artwork/Artwork.vue'
+import type { MixCoverStyle } from '../domain/generatedMixes'
+import { coverFor } from '../stores/enrichment'
+import { trackByPath } from '../stores/library'
 
 const props = defineProps<{
   title: string
@@ -56,6 +56,7 @@ const bgGradient = computed(() => {
   <div
     aria-hidden="true"
     class="@container relative size-full overflow-hidden text-white transition-transform duration-500 ease-[cubic-bezier(.22,.61,.36,1)] group-hover:scale-[1.035]"
+    :class="{ 'mix-poster': effectiveStyle === 'abstract' }"
     :style="{ background: effectiveStyle === 'collage' ? '#0f172a' : bgGradient }"
   >
     <!-- Collage mode: 2×2 real covers -->
