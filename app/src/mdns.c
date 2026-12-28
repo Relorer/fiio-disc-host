@@ -394,7 +394,11 @@ static void *mdns_thread(void *unused)
         socklen_t source_length = sizeof(source);
         ssize_t got = recvfrom(responder.socket_fd, buffer, sizeof(buffer), 0,
                                (struct sockaddr *)&source, &source_length);
-        if (got < 12)
+        /* Multicast loopback delivers our own announcements. Responses can
+         * echo the question, so parsing them as queries creates an endless
+         * local UDP reply loop on port 5353. Require QR=0, opcode=QUERY
+         * and at least one question. Queries may include known answers. */
+        if (got < 12 || (buffer[2] & 0xf8) || !(buffer[4] || buffer[5]))
             continue;
         char question_name[256];
         size_t offset = read_question_name(buffer, (size_t)got, 12, question_name,

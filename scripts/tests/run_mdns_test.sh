@@ -8,7 +8,7 @@ ROOT_DIR="$PWD"
 BIN=/tmp/fiio-mdns-test
 LOG=/tmp/fiio-mdns-test.log
 
-gcc -O1 -g -Wall -Wextra -Werror -pthread -I "$ROOT_DIR/app/src" \
+gcc -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -pthread -I "$ROOT_DIR/app/src" \
     -x c - "$ROOT_DIR/app/src/mdns.c" -o "$BIN" <<'CEOF'
 #include "mdns.h"
 #include <stdio.h>
@@ -83,6 +83,27 @@ if socket.inet_aton("10.77.0.9") not in answer:
     print("  FAIL A record missing")
     sys.exit(1)
 print("  ok   mDNS PTR answer: instance + SRV:18080 + A 10.77.0.9")
+
+# Use a private ephemeral source port so only our responder can reply.
+probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+probe.connect(("127.0.0.1", 5353))
+probe.settimeout(1)
+probe.send(query)
+reply = probe.recv(2048)
+assert reply[2] & 0x80 and b"FiiO Host" in reply
+probe.settimeout(0.3)
+for packet in (reply, query[:4] + b"\x00\x00" + query[6:],
+               query[:2] + b"\x08" + query[3:]):
+    probe.send(packet)
+    try:
+        probe.recv(2048)
+    except socket.timeout:
+        continue
+    raise AssertionError("mDNS answered a response or invalid query")
+host = b"\x09fiio-host\x05local\x00"
+probe.send(query[:12] + host + struct.pack(">HH", 1, 1))
+assert socket.inet_aton("10.77.0.9") in probe.recv(2048)
+print("  ok   ignores echoed answers and still resolves fiio-host.local")
 PYEOF
 [ $? -eq 0 ] || exit 1
 echo
