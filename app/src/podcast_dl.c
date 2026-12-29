@@ -144,16 +144,23 @@ void podcast_dl_detect_json(const char *root, char *out, size_t out_size)
 static const char *find_ca_bundle(const char *root, char *buf, size_t buf_size)
 {
     struct stat st;
-    const char *candidates[] = {
-        "/apps/fiio-disc-host/ca-certificates.crt",
-        "/apps/fiio-disc-podcasts/ca-certificates.crt",
-        NULL,
-    };
-    for (int i = 0; candidates[i]; ++i) {
-        if (snprintf(buf, buf_size, "%s%s", root, candidates[i]) < (int)buf_size &&
-            stat(buf, &st) == 0 && S_ISREG(st.st_mode)) {
+    /* Shipped bundle (under the share root), then absolute and system locations so a
+     * missing/renamed mount still leaves curl with trusted roots. */
+    static const char *shipped[] = {"fiio-disc-host", "fiio-disc-podcasts"};
+    static const char *system[] = {"/apps/fiio-disc-host/ca-certificates.crt",
+                                   "/apps/fiio-disc-podcasts/ca-certificates.crt",
+                                   "/etc/ssl/certs/ca-certificates.crt",
+                                   "/usr/lib/ssl/certs/ca-certificates.crt"};
+    for (unsigned i = 0; i < sizeof shipped / sizeof *shipped; ++i) {
+        if (snprintf(buf, buf_size, "%s/apps/%s/ca-certificates.crt", root, shipped[i]) <
+                (int)buf_size &&
+            stat(buf, &st) == 0 && S_ISREG(st.st_mode))
             return buf;
-        }
+    }
+    for (unsigned i = 0; i < sizeof system / sizeof *system; ++i) {
+        if (snprintf(buf, buf_size, "%s", system[i]) < (int)buf_size &&
+            stat(buf, &st) == 0 && S_ISREG(st.st_mode))
+            return buf;
     }
     return NULL;
 }
