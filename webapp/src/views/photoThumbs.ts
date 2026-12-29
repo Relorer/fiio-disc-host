@@ -8,6 +8,7 @@
  */
 
 import { isUsbConnected, readUSB } from '../stores/usb'
+import { videoFrame } from '../lib/videoFrame'
 
 const DB_NAME = 'fiio-disc-host-photo-thumbs'
 const STORE = 'thumbs'
@@ -310,65 +311,9 @@ function resolveThumb(
   return task
 }
 
-function captureVideoFrame(videoUrl: string): Promise<{ blob: Blob; aspect: number } | null> {
-  if (typeof document === 'undefined') return Promise.resolve(null)
-  return new Promise((resolve) => {
-    const video = document.createElement('video')
-    video.muted = true
-    video.playsInline = true
-    video.preload = 'metadata'
-    let done = false
-    const finish = (result: { blob: Blob; aspect: number } | null) => {
-      if (done) return
-      done = true
-      window.clearTimeout(timer)
-      video.pause()
-      video.removeAttribute('src')
-      video.load()
-      resolve(result)
-    }
-    const timer = window.setTimeout(() => finish(null), 12000)
-    video.addEventListener(
-      'loadedmetadata',
-      () => {
-        const seekAt = Number.isFinite(video.duration) && video.duration > 1 ? Math.min(1, video.duration * 0.1) : 0
-        try {
-          video.currentTime = seekAt
-        } catch {
-          finish(null)
-        }
-      },
-      { once: true },
-    )
-    video.addEventListener(
-      'seeked',
-      () => {
-        try {
-          const vw = video.videoWidth
-          const vh = video.videoHeight
-          if (!vw || !vh) {
-            finish(null)
-            return
-          }
-          const scale = Math.min(1, MAX_EDGE / Math.max(vw, vh))
-          const canvas = document.createElement('canvas')
-          canvas.width = Math.max(1, Math.round(vw * scale))
-          canvas.height = Math.max(1, Math.round(vh * scale))
-          const ctx = canvas.getContext('2d')
-          if (!ctx) {
-            finish(null)
-            return
-          }
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-          const aspect = vw / vh
-          canvas.toBlob((blob) => finish(blob ? { blob, aspect } : null), 'image/jpeg', 0.78)
-        } catch {
-          finish(null)
-        }
-      },
-      { once: true },
-    )
-    video.addEventListener('error', () => finish(null), { once: true })
-    video.src = videoUrl
-  })
+async function captureVideoFrame(videoUrl: string): Promise<Thumbnail | null> {
+  const frame = await videoFrame(videoUrl, MAX_EDGE, MAX_EDGE)
+  if (!frame) return null
+  const { canvas, aspect } = frame
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob ? { blob, aspect } : null), 'image/jpeg', 0.78))
 }

@@ -1,5 +1,34 @@
 # Gateway integration
 
+Host only: GET/POST /api/board?offer=<32 lowercase hex digits> or
+?answer=<same key>, with X-Disc-Board: 1. POST raw SDP (8 KiB maximum).
+GET answer returns 204 while pending and consumes the exchange on success.
+Eight RAM slots expire after 90 seconds. No board data goes to the Host.
+
+Each board tab owns a replica backed by IndexedDB. Peers introduce each other
+over WebRTC and exchange current objects and deletion records on connection.
+Disconnect keeps local edits. To reconnect, open Participants and paste a
+fresh invite link. Reload restores objects, card metadata and previews.
+Full file bytes are not copied into IndexedDB; attached files stay referenced
+in memory for the current tab. Incoming links get isolated local board IDs.
+Clear all requires confirmation and sends deletions for all known objects.
+Deletion records remain for later merges. Source files are never deleted.
+Concurrent changes to one object use the highest Lamport timestamp, then
+replica ID. Deletions always win. Use a trusted LAN and trusted participants.
+
+Folders are shared as uncompressed TAR files with relative paths. The
+directory picker returns files only. Drag and drop also includes empty
+subdirectories when the browser exposes them.
+Attachments are advertised by their owner only. Card sizes and positions merge with
+the board. The owner shares small JPEG previews (up to 21,000 bytes for supported
+images including SVG up to 32 MiB and locally decodable video frames) or a short text
+excerpt (up to 360 characters) with peers. The mock board permits local
+blob URLs for media decoding. Video bytes are only transferred on download.
+Downloads pull 60 KiB at a
+time over a direct channel. Where a writable file picker is unavailable, the
+receiver stages blocks in IndexedDB and exports a Blob through browser
+downloads. This needs local storage quota. The sender must keep the tab open.
+
 On the HTTPS Host, the production USB worker installs a versioned cache of
 the HTML and bundled assets before the first USB heartbeat. A normal reload
 can then start without Wi-Fi. Only the paired tab keeps the current device

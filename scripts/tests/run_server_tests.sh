@@ -74,6 +74,14 @@ if ! grep -q READY "$LOG"; then
 fi
 
 H="http://127.0.0.1:$HTTP_PORT"
+board() { curl -fsS -H 'X-Disc-Board: 1' "$H/api/board?$1=0123456789abcdef0123456789abcdef" "${@:2}"; }
+if board offer -d v=0-offer && [ "$(board offer)" = v=0-offer ] &&
+   [ -z "$(board answer)" ] && board answer -d v=0-answer &&
+   [ "$(board answer)" = v=0-answer ] && ! board offer 2>/dev/null; then
+    ok "one-use board invitation"
+else
+    bad "one-use board invitation"
+fi
 
 echo "== power debug =="
 curl -fsS "$H/api/debug/power" | python3 -c 'import json,sys

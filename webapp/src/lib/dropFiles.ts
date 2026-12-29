@@ -23,22 +23,27 @@ function readAll(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> 
   })
 }
 
-async function walk(entry: FileSystemEntry, prefix: string, out: PickedFile[]): Promise<void> {
+async function walk(entry: FileSystemEntry, prefix: string, out: PickedFile[], empty?: string[]): Promise<void> {
   if (entry.isFile) {
     const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject))
     out.push({ file, path: prefix + entry.name })
   } else if (entry.isDirectory) {
-    for (const child of await readAll((entry as FileSystemDirectoryEntry).createReader())) {
-      await walk(child, `${prefix}${entry.name}/`, out)
+    const children = await readAll((entry as FileSystemDirectoryEntry).createReader())
+    if (!children.length) empty?.push(prefix + entry.name)
+    for (const child of children) {
+      await walk(child, `${prefix}${entry.name}/`, out, empty)
     }
   }
 }
 
-export async function droppedFiles(transfer: DataTransfer): Promise<{ files: PickedFile[]; folder: boolean }> {
+export async function droppedFiles(
+  transfer: DataTransfer,
+  empty?: string[],
+): Promise<{ files: PickedFile[]; folder: boolean }> {
   const entries = [...transfer.items].map((item) => item.webkitGetAsEntry()).filter((entry) => entry !== null)
   const folder = entries.some((entry) => entry.isDirectory)
   const files: PickedFile[] = []
-  for (const entry of entries) await walk(entry, '', files)
+  for (const entry of entries) await walk(entry, '', files, empty)
   return { files, folder }
 }
 

@@ -2316,6 +2316,74 @@ static int move_without_replace(const char *from, const char *to)
 
 /* Handles one request parsed from headers/request_headers.
  * Returns true if the connection should stay open for another request. */
+/* One short-lived SDP exchange per invitation. No socket I/O under lock. */
+static void board_signal(int fd, const char *method, const char *query, const char *headers,
+                         long long length, const char *body, size_t buffered)
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static struct invitation {
+        char key[33];
+        time_t until;
+        bool answered;
+        char sdp[8193];
+    } slots[8];
+    bool post = !strcmp(method, "POST");
+    bool answer = query && !strncmp(query, "answer=", 7);
+    char marker[16] = {0};
+    header_value(headers, "X-Disc-Board", marker, sizeof(marker));
+    if (strcmp(marker, "1") || (!post && strcmp(method, "GET")) ||
+        !query || (!answer && strncmp(query, "offer=", 6))) {
+        send_simple_conn(fd, 400, "Bad Request", "Invalid request.", false);
+        return;
+    }
+    const char *key = query + (answer ? 7 : 6);
+    char *data = malloc(sizeof(slots[0].sdp));
+    if (!data || strlen(key) != 32 || strspn(key, "0123456789abcdef") != 32 ||
+        (post && (length < 4 || length > 8192 ||
+                  !read_request_body_buf(fd, length, body, buffered, NULL, data, 8193) ||
+                  strncmp(data, "v=0", 3) || strlen(data) != (size_t)length))) {
+        free(data);
+        send_simple_conn(fd, 400, "Bad Request", "Invalid invitation.", false);
+        return;
+    }
+    int status = 404;
+    pthread_mutex_lock(&lock);
+    time_t now = time(NULL);
+    struct invitation *slot = NULL, *available = NULL;
+    for (size_t i = 0; i < sizeof(slots)/sizeof(slots[0]); ++i) {
+        if (slots[i].until <= now)
+            available = &slots[i];
+        else if (!strcmp(slots[i].key, key))
+            slot = &slots[i];
+    }
+    if (post && !answer && !slot && available) {
+        slot = available;
+        strcpy(slot->key, key);
+        slot->until = now + 90;
+        slot->answered = false;
+        strcpy(slot->sdp, data);
+        status = 204;
+    } else if (post && answer && slot && !slot->answered) {
+        strcpy(slot->sdp, data);
+        slot->answered = true;
+        status = 204;
+    } else if (!post && slot && answer == slot->answered) {
+        strcpy(data, slot->sdp);
+        if (answer)
+            memset(slot, 0, sizeof(*slot));
+        status = 200;
+    } else if (!post && answer && slot) {
+        status = 204;
+    }
+    pthread_mutex_unlock(&lock);
+    size_t size = status == 200 ? strlen(data) : 0;
+    send_status_conn(fd, status, status == 404 ? "Not Found" : status == 204 ? "No Content" : "OK",
+                     "text/plain", size, "Cache-Control: no-store\r\n", false);
+    if (size)
+        send_all(fd, data, size);
+    free(data);
+}
+
 static bool handle_request(struct http_server *server, int fd, const char *root,
                            char *headers, char *request_headers,
                            const char *buffered_body, size_t buffered_body_length,
@@ -2461,6 +2529,11 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
     }
     if (user_request) power_network_activity();
 
+    if (!strcmp(vpath, "/api/board")) {
+        board_signal(fd, method, query, request_headers, strtoll(content_length, NULL, 10),
+                     buffered_body, buffered_body_length);
+        return false;
+    }
     if (!strcmp(vpath, "/api/power")) {
         if (!strcmp(method, "PUT")) {
             char values[32], tail;

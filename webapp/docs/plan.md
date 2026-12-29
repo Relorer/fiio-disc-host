@@ -1,5 +1,16 @@
 # Plan
 
+- [x] Generate video card previews locally, share just the frame and cache it across reloads. See tests/e2e/board.spec.ts.
+
+- [x] Resize cards, download nested directories as TAR, restore boards from IndexedDB and confirm shared deletion. See tests/e2e/board.spec.ts.
+
+- [x] Random participant identities, animal avatars and movable file cards with local image and text previews. See tests/e2e/board.spec.ts.
+
+- [x] Portal-inspired board controls, theme switching, live peer cursors and an in-page note editor. See tests/e2e/board.spec.ts. The layout references https://github.com/Relorer/portal at c1f7d72.
+
+- [x] Local WebRTC whiteboard with one-use Host invitations. See tests/e2e/board.spec.ts and scripts/tests/run_server_tests.sh.
+- [x] Equal in-memory board replicas, offline merge and direct pull-based file downloads. See tests/unit/board.test.ts and tests/e2e/board.spec.ts.
+
 - [x] Restore podcast episode headings and check cached feeds for pending automatic downloads. See tests/e2e/podcasts.spec.ts.
 
 - [x] Keep Host-only background requests off stock gateways, batch listening statistics and stop the tracker when playback pauses, avoid repeated library sorting during scans and cancel paused scan jobs. See tests/unit/stats.test.ts and tests/unit/cardmode-optimizations.test.ts.

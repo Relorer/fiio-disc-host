@@ -37,6 +37,9 @@ const tabs = computed(() =>
     <template #tabs><PageTabs :label="t('settings_parts')" :tabs="tabs" /></template>
   </UiPageHeading>
   <section :aria-label="t(part.title)">
+    <a v-if="connection.mediaServer" href="?board" class="mb-16 inline-block font-semibold text-accent"
+      >{{ t('board') }} ↗</a
+    >
     <p class="mt-0 mb-20 max-w-720 text-footnote leading-[1.55] text-muted">{{ t(part.note) }}</p>
     <AppearanceSettings v-if="part.id === 'appearance'" />
     <HostMediaSettings v-else-if="part.id === 'media'" />

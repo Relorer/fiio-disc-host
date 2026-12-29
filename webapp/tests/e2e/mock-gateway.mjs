@@ -336,9 +336,31 @@ function caching(path) {
   return hash && /[0-9A-Z]/.test(hash) ? 'public, max-age=31536000, immutable' : 'no-cache'
 }
 
+const invites = new Map()
+async function boardSignal(request, response, url) {
+  const match = /^\?(offer|answer)=([a-f0-9]{32})$/.exec(url.search)
+  if (!match || request.headers['x-disc-board'] !== '1') return send(response, 400, '')
+  const [, kind, id] = match
+  const post = request.method === 'POST'
+  if (post && !(Number(request.headers['content-length']) <= 8192)) return send(response, 400, '')
+  const body = post ? await readBody(request) : ''
+  for (const [key, value] of invites) if (value.expires < Date.now()) invites.delete(key)
+  const entry = invites.get(id)
+  if (post && body.startsWith('v=0')) {
+    if (kind === 'offer' && !entry && invites.size < 8) invites.set(id, { offer: body, expires: Date.now() + 90000 })
+    else if (kind === 'answer' && entry && !entry.answer) entry.answer = body
+    else return send(response, 404, '')
+    return send(response, 204, '')
+  }
+  if (request.method !== 'GET' || !entry || (kind === 'offer' && entry.answer)) return send(response, 404, '')
+  if (!entry[kind]) return send(response, 204, '')
+  if (kind === 'answer') invites.delete(id)
+  return send(response, 200, entry[kind])
+}
 const server = createServer((request, response) => {
   if (!admitted(request)) return send(response, 403, 'Host or Origin rejected\n')
   const url = new URL(request.url ?? '/', 'http://mock')
+  if (url.pathname === '/api/board') return boardSignal(request, response, url)
   if (url.pathname.startsWith('/api/') && url.search && !/^\/api\/(data|store)\//.test(url.pathname)) {
     return send(response, 405, 'Query strings are not accepted\n')
   }
@@ -1124,6 +1146,9 @@ const server = createServer((request, response) => {
   if (!body) return send(response, 404, 'Not found\n')
   return send(response, 200, body, TYPES[extname(path)] ?? 'application/octet-stream', {
     'Cache-Control': caching(path),
+    ...(path === 'index.html' && url.searchParams.has('board')
+      ? { 'Content-Security-Policy': CSP.replace(/; img-src [^;]+/, '') + "; media-src 'self' blob:; img-src 'self' blob:" }
+      : {}),
   })
 })
 
