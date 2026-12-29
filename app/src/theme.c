@@ -1,6 +1,5 @@
 /* Runtime color palettes (see theme.h). The active palette lives in
- * g_palette; theme_set() persists the choice and re-generates the app icon
- * PNG in the chosen shade. */
+ * g_palette; theme_set() persists the choice and updates the app icon. */
 #include "theme.h"
 
 #include "app.h"
@@ -16,11 +15,18 @@
  * Every other palette role is derived from the accent so the whole UI stays
  * consistent; semantic colors (warn/err) and ink stay fixed. */
 static const uint32_t theme_accents[THEME_COUNT] = {
-    0x00A882, /* green: the emerald look, brighter */
-    0x0F8FE8, /* blue */
-    0xE8A800, /* yellow */
-    0x9163E8, /* purple */
-    0xE85A4A, /* coral */
+#define THEME_COLOR(name, accent) [THEME_##name] = accent,
+#include "theme_colors.inc"
+#undef THEME_COLOR
+};
+
+/* The green theme keeps its hand-tuned original palette; the others derive
+ * their roles from the bright accent above. */
+static const app_palette green_original = {
+    0xF2F6F4, 0xFFFFFF, 0xD9EEE6, 0xD4E1DC, 0x93C9B8,
+    0x006B58, 0x005143, 0x006B58,
+    0x142522, 0x526962, 0x526962,
+    0x006B58, 0x995512, 0xAC402F, 0xFFFFFF,
 };
 
 app_palette g_palette;
@@ -67,6 +73,7 @@ static void build_palettes(void)
         p.ink = 0xFFFFFF;
         palettes[i] = p;
     }
+    palettes[THEME_GREEN] = green_original;
 }
 
 static void save_theme(void)
@@ -97,9 +104,8 @@ void theme_init(void)
     build_palettes();
     theme_id = id;
     g_palette = palettes[id];
-    /* An OTA update may have replaced the icon with the green default; keep
-     * the picture in the card's browser in the chosen shade. */
-    app_icon_recolor_to(g_palette.accent);
+    /* Restore the selected theme and apply artwork from the running release. */
+    app_icon_apply(theme_id);
 }
 
 int theme_current(void)
@@ -114,7 +120,7 @@ void theme_set(int id)
     theme_id = id;
     g_palette = palettes[id];
     save_theme();
-    app_icon_recolor_to(g_palette.accent);
+    app_icon_apply(theme_id);
 }
 
 uint32_t theme_swatch(int id)
