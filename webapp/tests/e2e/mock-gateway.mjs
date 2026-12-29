@@ -338,17 +338,33 @@ function caching(path) {
 
 const invites = new Map()
 async function boardSignal(request, response, url) {
-  const match = /^\?(offer|answer)=([a-f0-9]{32})$/.exec(url.search)
+  const match = /^\?(offer|answer|lobby)=([a-f0-9]{32})$/.exec(url.search)
   if (!match || request.headers['x-disc-board'] !== '1') return send(response, 400, '')
   const [, kind, id] = match
   const post = request.method === 'POST'
-  if (post && !(Number(request.headers['content-length']) <= 8192)) return send(response, 400, '')
+  if (post && (kind === 'lobby' || !(Number(request.headers['content-length']) <= 8192))) return send(response, 400, '')
   const body = post ? await readBody(request) : ''
   for (const [key, value] of invites) if (value.expires < Date.now()) invites.delete(key)
+  if (kind === 'lobby') {
+    if (request.method !== 'GET') return send(response, 400, '')
+    for (const [key, value] of invites) {
+      if (!value.answer && value.peer && value.peer !== id) {
+        return send(response, 200, key, 'text/plain', { 'X-Disc-Board-Peer': value.peer })
+      }
+    }
+    return send(response, 204, '')
+  }
   const entry = invites.get(id)
   if (post && body.startsWith('v=0')) {
-    if (kind === 'offer' && !entry && invites.size < 8) invites.set(id, { offer: body, expires: Date.now() + 90000 })
-    else if (kind === 'answer' && entry && !entry.answer) entry.answer = body
+    if (kind === 'offer' && !entry) {
+      const peerHeader = request.headers['x-disc-board-peer']
+      const peer = typeof peerHeader === 'string' && /^[a-f0-9]{32}$/.test(peerHeader) ? peerHeader : ''
+      if (peer) {
+        for (const [key, value] of invites) if (!value.answer && value.peer === peer) invites.delete(key)
+      }
+      if (invites.size < 8) invites.set(id, { offer: body, peer, expires: Date.now() + 90000 })
+      else return send(response, 404, '')
+    } else if (kind === 'answer' && entry && !entry.answer) entry.answer = body
     else return send(response, 404, '')
     return send(response, 204, '')
   }

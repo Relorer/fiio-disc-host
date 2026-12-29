@@ -50,6 +50,29 @@ export function useBoard(receive: (message: string) => boolean) {
   const count = ref(0),
     invite = ref(''),
     busy = ref(false)
+  let discoveryTimer: number | undefined
+  let paused = false
+  let pendingLobbyOffer = ''
+  function isLeader() {
+    for (const id of links.keys()) if (id < self) return false
+    return true
+  }
+  async function checkLobby(signal?: AbortSignal) {
+    try {
+      const r = await fetch('/api/board?lobby=' + self, {
+        headers: { 'X-Disc-Board': '1' },
+        signal,
+        cache: 'no-store',
+      })
+      if (r.status !== 200) return null
+      const offerId = (await r.text()).trim()
+      const otherPeer = r.headers.get('X-Disc-Board-Peer')?.trim() ?? ''
+      if (!valid(offerId) || !valid(otherPeer) || otherPeer === self || links.has(otherPeer)) return null
+      return { offerId, otherPeer }
+    } catch {
+      return null
+    }
+  }
   function send(peer: RTCDataChannel, data: string) {
     if (peer.readyState === 'open') peer.send(data)
   }
@@ -136,9 +159,11 @@ export function useBoard(receive: (message: string) => boolean) {
       if (!valid(id)) throw Error()
       const rtc = (pc = new RTCPeerConnection({ iceServers: [] }))
       const signal = async (type: 'offer' | 'answer', body?: string) => {
+        const headers: Record<string, string> = { 'X-Disc-Board': '1' }
+        if (type === 'offer' && body) headers['X-Disc-Board-Peer'] = self
         const r = await fetch('/api/board?' + type + '=' + id, {
           method: body ? 'POST' : 'GET',
-          headers: { 'X-Disc-Board': '1' },
+          headers,
           body,
           signal: abort.signal,
           cache: 'no-store',
@@ -242,6 +267,13 @@ export function useBoard(receive: (message: string) => boolean) {
         invite.value = location.origin + location.pathname + '?board#' + id
         while (!abort.signal.aborted) {
           await new Promise((resolve) => setTimeout(resolve, 2000))
+          const waiting = await checkLobby(abort.signal)
+          if (waiting && waiting.otherPeer < self && !paused) {
+            close()
+            pendingLobbyOffer = waiting.offerId
+            void connect(waiting.offerId)
+            break
+          }
           const reply = await signal('answer')
           if (reply) {
             invite.value = ''
@@ -254,12 +286,37 @@ export function useBoard(receive: (message: string) => boolean) {
       fail()
     }
   }
+  function stopDiscovery() {
+    if (discoveryTimer !== undefined) {
+      window.clearTimeout(discoveryTimer)
+      discoveryTimer = undefined
+    }
+  }
+  async function discover() {
+    if (paused) return
+    if (!busy.value && (!peers.size || isLeader())) {
+      const waiting = await checkLobby()
+      if (paused) return
+      if (waiting && waiting.offerId !== pendingLobbyOffer) {
+        pendingLobbyOffer = waiting.offerId
+        void connect(waiting.offerId)
+      } else if (!peers.size && !busy.value) {
+        void connect()
+      }
+    }
+    discoveryTimer = window.setTimeout(() => void discover(), peers.size ? 4000 : 2500)
+  }
   function disconnect() {
+    paused = true
+    stopDiscovery()
     for (const close of sessions) close()
   }
   function join(url: string) {
     const key = url.trim().split('#')[1]
-    if (valid(key)) void connect(key)
+    if (valid(key)) {
+      paused = false
+      void connect(key)
+    }
   }
   window.addEventListener('pagehide', disconnect)
   void storage.load().then((records) => {
@@ -272,6 +329,8 @@ export function useBoard(receive: (message: string) => boolean) {
     if (location.hash) {
       join(location.hash)
       history.replaceState(null, '', location.pathname + '?board=' + board)
+    } else {
+      void discover()
     }
   })
   return {

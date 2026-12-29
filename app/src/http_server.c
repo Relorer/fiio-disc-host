@@ -2323,20 +2323,28 @@ static void board_signal(int fd, const char *method, const char *query, const ch
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     static struct invitation {
         char key[33];
+        char peer[33];
         time_t until;
         bool answered;
         char sdp[8193];
     } slots[8];
     bool post = !strcmp(method, "POST");
     bool answer = query && !strncmp(query, "answer=", 7);
+    bool lobby = query && !strncmp(query, "lobby=", 6);
     char marker[16] = {0};
     header_value(headers, "X-Disc-Board", marker, sizeof(marker));
-    if (strcmp(marker, "1") || (!post && strcmp(method, "GET")) ||
-        !query || (!answer && strncmp(query, "offer=", 6))) {
+    if (strcmp(marker, "1") || (!post && strcmp(method, "GET")) || (post && lobby) ||
+        !query || (!answer && !lobby && strncmp(query, "offer=", 6))) {
         send_simple_conn(fd, 400, "Bad Request", "Invalid request.", false);
         return;
     }
     const char *key = query + (answer ? 7 : 6);
+    char peer[33] = {0};
+    if (post && !answer) {
+        header_value(headers, "X-Disc-Board-Peer", peer, sizeof(peer));
+        if (strlen(peer) != 32 || strspn(peer, "0123456789abcdef") != 32)
+            peer[0] = '\0';
+    }
     char *data = malloc(sizeof(slots[0].sdp));
     if (!data || strlen(key) != 32 || strspn(key, "0123456789abcdef") != 32 ||
         (post && (length < 4 || length > 8192 ||
@@ -2347,18 +2355,35 @@ static void board_signal(int fd, const char *method, const char *query, const ch
         return;
     }
     int status = 404;
+    char found_peer[33] = {0};
     pthread_mutex_lock(&lock);
     time_t now = time(NULL);
     struct invitation *slot = NULL, *available = NULL;
     for (size_t i = 0; i < sizeof(slots)/sizeof(slots[0]); ++i) {
-        if (slots[i].until <= now)
+        if (slots[i].until <= now) {
             available = &slots[i];
-        else if (!strcmp(slots[i].key, key))
+        } else if (lobby) {
+            if (!slots[i].answered && slots[i].peer[0] && strcmp(slots[i].peer, key) && !slot)
+                slot = &slots[i];
+        } else if (!strcmp(slots[i].key, key)) {
             slot = &slots[i];
+        } else if (post && !answer && peer[0] && !slots[i].answered && !strcmp(slots[i].peer, peer)) {
+            memset(&slots[i], 0, sizeof(slots[i]));
+            available = &slots[i];
+        }
     }
-    if (post && !answer && !slot && available) {
+    if (lobby) {
+        if (slot) {
+            strcpy(data, slot->key);
+            strcpy(found_peer, slot->peer);
+            status = 200;
+        } else {
+            status = 204;
+        }
+    } else if (post && !answer && !slot && available) {
         slot = available;
         strcpy(slot->key, key);
+        strcpy(slot->peer, peer);
         slot->until = now + 90;
         slot->answered = false;
         strcpy(slot->sdp, data);
@@ -2377,8 +2402,13 @@ static void board_signal(int fd, const char *method, const char *query, const ch
     }
     pthread_mutex_unlock(&lock);
     size_t size = status == 200 ? strlen(data) : 0;
+    char extra[96];
+    if (status == 200 && found_peer[0])
+        snprintf(extra, sizeof(extra), "Cache-Control: no-store\r\nX-Disc-Board-Peer: %s\r\n", found_peer);
+    else
+        strcpy(extra, "Cache-Control: no-store\r\n");
     send_status_conn(fd, status, status == 404 ? "Not Found" : status == 204 ? "No Content" : "OK",
-                     "text/plain", size, "Cache-Control: no-store\r\n", false);
+                     "text/plain", size, extra, false);
     if (size)
         send_all(fd, data, size);
     free(data);
