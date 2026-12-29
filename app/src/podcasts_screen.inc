@@ -52,46 +52,61 @@ static int pod_feed_shown, pod_feed_cursor;
 static lv_point_t pod_desc_press;
 static bool pod_desc_pressed;
 
-/* Shared slow-marquee registry for titles that do not fit their row. Each entry
- * scrolls a pair of copies so the loop is seamless (never blank at the end). */
-#define POD_MARQUEE_MAX 24
-typedef struct {
-    lv_obj_t *a, *b;
-    int x, tw;
-} pod_marquee_t;
-static pod_marquee_t pod_mqs[POD_MARQUEE_MAX];
-static int pod_mq_count;
-static lv_timer_t *pod_mq_timer;
-static void pod_mq_step(lv_timer_t *t)
+/* Fullscreen text overlay (title / description) with a fixed back arrow. */
+static void pod_full_overlay(const char *text)
 {
-    (void)t;
-    for (int i = 0; i < pod_mq_count; i++) {
-        pod_marquee_t *m = pod_mqs + i;
-        if (!m->a)
-            continue;
-        m->x--;
-        if (m->x <= -m->tw)
-            m->x += m->tw;
-        lv_obj_set_x(m->a, m->x);
-        lv_obj_set_x(m->b, m->x + m->tw);
+    lv_obj_t *overlay = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(overlay);
+    lv_obj_set_size(overlay, 360, 360);
+    lv_obj_set_style_bg_color(overlay, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *body = lv_obj_create(overlay);
+    lv_obj_remove_style_all(body);
+    lv_obj_set_size(body, lv_pct(100), lv_pct(100));
+    lv_obj_set_scroll_dir(body, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_top(body, 108, 0);
+    lv_obj_t *t = lv_label_create(body);
+    lv_label_set_text(t, text);
+    lv_obj_set_width(t, 272);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(t, font_title, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(COL_TEXT), 0);
+    create_back_arrow(overlay, notes_back_clicked);
+}
+
+/* Long-press (without scrolling) on a title opens it fullscreen. The text is
+ * passed as user data so the row itself keeps handling normal clicks. */
+static void pod_title_press(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    const char *text = (const char *)lv_event_get_user_data(e);
+    if (code == LV_EVENT_PRESSED) {
+        lv_indev_get_point(lv_indev_get_act(), &pod_desc_press);
+        pod_desc_pressed = true;
+    } else if (code == LV_EVENT_LONG_PRESSED) {
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_get_act(), &p);
+        int dx = p.x - pod_desc_press.x, dy = p.y - pod_desc_press.y;
+        if (dx * dx + dy * dy <= 100) {
+            pod_desc_pressed = false;
+            /* Swallow the release so the row's normal click does not also fire. */
+            lv_indev_wait_release(lv_indev_get_act());
+            pod_full_overlay(text);
+        }
+    } else if (code == LV_EVENT_PRESS_LOST || code == LV_EVENT_RELEASED) {
+        pod_desc_pressed = false;
     }
 }
-static void pod_mq_stop(void)
+static void pod_add_title_press(lv_obj_t *obj, const char *text)
 {
-    if (pod_mq_timer) {
-        lv_timer_del(pod_mq_timer);
-        pod_mq_timer = NULL;
-    }
-    pod_mq_count = 0;
-}
-static void pod_mq_add(lv_obj_t *a, lv_obj_t *b, int tw)
-{
-    if (pod_mq_count >= POD_MARQUEE_MAX)
-        return;
-    pod_mqs[pod_mq_count] = (pod_marquee_t){a, b, 0, tw};
-    pod_mq_count++;
-    if (!pod_mq_timer)
-        pod_mq_timer = lv_timer_create(pod_mq_step, 90, NULL);
+    lv_obj_add_event_cb(obj, pod_title_press, LV_EVENT_PRESSED, (void *)text);
+    lv_obj_add_event_cb(obj, pod_title_press, LV_EVENT_LONG_PRESSED, (void *)text);
+    lv_obj_add_event_cb(obj, pod_title_press, LV_EVENT_PRESS_LOST, (void *)text);
+    lv_obj_add_event_cb(obj, pod_title_press, LV_EVENT_RELEASED, (void *)text);
 }
 
 static void pod_render(void);
@@ -239,19 +254,92 @@ static void pod_add_cover(lv_obj_t *cover, const char *url)
     snprintf(binding->url, sizeof binding->url, "%s", url ? url : "");
     binding->revision = 0;
 }
+static uint32_t pod_fold(uint32_t c);
+
+static bool pod_is_delim(uint32_t c)
+{
+    return c <= ' ' || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+           c == '"' || c == '<' || c == '>' || c == '|' || c == '.' || c == ',' ||
+           c == '!' || c == '-' || c == '_' || c == '(' || c == ')';
+}
+
+/* Case- and punctuation-insensitive equality so sanitized filenames like
+ * "A talk.mp3" match episode titles like "A / talk". */
+static bool pod_norm_eq(const char *a, const char *b)
+{
+    if (!a || !b)
+        return false;
+    uint32_t ia = 0, ib = 0;
+    for (;;) {
+        uint32_t ca = 0, cb = 0;
+        while (a[ia] && pod_is_delim(ca = _lv_txt_encoded_next(a, &ia)))
+            ca = 0;
+        while (b[ib] && pod_is_delim(cb = _lv_txt_encoded_next(b, &ib)))
+            cb = 0;
+        if (!ca && !cb)
+            return true;
+        if (pod_fold(ca) != pod_fold(cb))
+            return false;
+    }
+}
+
+static bool pod_path_stem_eq(const char *path, const char *title)
+{
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    const char *dot = strrchr(base, '.');
+    if (!dot || dot == base)
+        return pod_norm_eq(base, title);
+    char stem[384];
+    size_t len = (size_t)(dot - base);
+    if (len >= sizeof stem)
+        len = sizeof stem - 1;
+    memcpy(stem, base, len);
+    stem[len] = 0;
+    return pod_norm_eq(stem, title);
+}
+
+static bool pod_episode_downloaded(const podcast_show *show, const podcast_episode *ep)
+{
+    if (!ep || !ep->title[0])
+        return false;
+    for (int i = 0; i < pod_downloaded_count; i++) {
+        const podcast_downloaded *d = pod_downloaded + i;
+        if (show && show->title[0] && d->show[0] && !pod_norm_eq(show->title, d->show))
+            continue;
+        if (pod_norm_eq(d->title, ep->title) || pod_path_stem_eq(d->path, ep->title))
+            return true;
+    }
+#ifndef PREVIEW
+    podcast_job active[MAX_PODCAST_JOBS];
+    int n = podcast_dl_snapshot(active);
+    for (int i = 0; i < n; i++) {
+        if (active[i].state == PDL_DONE &&
+            (pod_norm_eq(active[i].title, ep->title) ||
+             pod_path_stem_eq(active[i].file, ep->title)))
+            return true;
+    }
+#endif
+    return false;
+}
+
 static lv_obj_t *pod_row(const char *title, const char *detail, const char *icon,
-                         const char *cover_url, bool arrow, bool dl_btn, lv_event_cb_t cb,
+                         const char *cover_url, bool arrow, int dl_state, lv_event_cb_t cb,
                          int index, lv_obj_t **subtitle)
 {
-    lv_coord_t row_height = detail || cover_url ? 47 : 40;
+    /* Rows without an icon always get a cover badge; when the cover is
+     * missing or fails to load the badge keeps its placeholder icon. */
+    bool thumb = cover_url || !icon;
+    lv_coord_t row_height = detail || thumb ? 47 : 40;
     lv_obj_t *row = updates_row(pod_list, row_height, cb, (void *)(intptr_t)index);
     lv_coord_t x;
-    if (cover_url) {
+    if (thumb) {
         lv_obj_t *cover = podcast_cover_create(row);
         /* Equal small margin on all sides of the row. */
         lv_coord_t inset = (row_height - PODCAST_COVER_SIZE) / 2;
         lv_obj_align(cover, LV_ALIGN_LEFT_MID, inset, 0);
-        pod_add_cover(cover, cover_url);
+        if (cover_url)
+            pod_add_cover(cover, cover_url);
         x = inset + PODCAST_COVER_SIZE + 10;
     } else if (icon) {
         lv_obj_t *mark = pod_icon(row, icon, COL_ACCENT);
@@ -260,8 +348,19 @@ static lv_obj_t *pod_row(const char *title, const char *detail, const char *icon
     } else {
         x = 19;
     }
-    bool right = arrow || dl_btn;
-    if (dl_btn) {
+    bool right = arrow || dl_state > 0;
+    if (dl_state == 2) {
+        lv_obj_t *badge = lv_obj_create(row);
+        lv_obj_remove_style_all(badge);
+        lv_obj_set_size(badge, 34, 34);
+        lv_obj_align(badge, LV_ALIGN_RIGHT_MID, -12, 0);
+        lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(badge, lv_color_hex(COL_CARD), 0);
+        lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(badge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *ic = pod_icon(badge, LV_SYMBOL_OK, COL_ACCENT);
+        lv_obj_center(ic);
+    } else if (dl_state == 1) {
         lv_obj_t *btn = lv_obj_create(row);
         lv_obj_remove_style_all(btn);
         lv_obj_set_size(btn, 34, 34);
@@ -280,25 +379,13 @@ static lv_obj_t *pod_row(const char *title, const char *detail, const char *icon
         lv_obj_align(chevron, LV_ALIGN_RIGHT_MID, -15, 0);
     }
     lv_coord_t width = (pod_list_w - 8) - x - (right ? 58 : 19);
-    /* Single-line title; slow marquee when it does not fit. */
-    lv_obj_t *clip = lv_obj_create(row);
-    lv_obj_remove_style_all(clip);
-    lv_obj_clear_flag(clip, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(clip, width, lv_font_get_line_height(font_body));
-    lv_obj_set_style_clip_corner(clip, true, 0);
-    lv_obj_align(clip, LV_ALIGN_LEFT_MID, x, detail ? -8 : 0);
-    lv_obj_t *label = pod_text(clip, title, font_body, COL_TEXT);
-    int tw = (int)lv_txt_get_width(title, strlen(title), font_body, 0, LV_TEXT_FLAG_NONE);
-    if (tw <= width) {
-        lv_obj_set_width(label, width);
-        lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    } else {
-        lv_obj_set_width(label, tw);
-        lv_obj_t *second = pod_text(clip, title, font_body, COL_TEXT);
-        lv_obj_set_width(second, tw);
-        lv_obj_set_x(second, tw);
-        pod_mq_add(label, second, tw);
-    }
+    /* Single-line title with ellipsis; long-press opens the full text. */
+    lv_obj_t *label = pod_text(row, title, font_body, COL_TEXT);
+    lv_obj_set_width(label, width);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(label, lv_font_get_line_height(font_body));
+    lv_obj_align(label, LV_ALIGN_LEFT_MID, x, detail ? -8 : 0);
+    pod_add_title_press(row, title);
     if (detail) {
         label = pod_text(row, detail, font_small, COL_MUTED);
         lv_obj_set_width(label, width);
@@ -421,8 +508,9 @@ static void pod_add_episode_row(int i)
     const podcast_episode *ep = pod_feed.episodes + i;
     char meta[60];
     pod_episode_meta(ep, meta, sizeof meta);
+    int dl_state = pod_episode_downloaded(&pod_feed.show, ep) ? 2 : 1;
     pod_row(ep->title, *meta ? meta : NULL, NULL,
-            ep->image[0] ? ep->image : pod_feed.show.image, true, true, pod_open_episode, i,
+            ep->image[0] ? ep->image : pod_feed.show.image, true, dl_state, pod_open_episode, i,
             NULL);
 }
 
@@ -515,7 +603,7 @@ static void pod_switch(enum podcast_page page)
     pod_offset = 0;
     if (page == POD_SUBS)
         pod_read_subs(false);
-    else if (page == POD_JOBS)
+    else if (page == POD_JOBS || page == POD_FEED || page == POD_EPISODE)
         pod_refresh_downloaded();
     pod_render();
 }
@@ -777,29 +865,19 @@ static void pod_heading(const char *title, bool two_lines)
     lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 47);
 }
 
-/* Single-line podcast title that scrolls very slowly when it does not fit. */
-static void pod_heading_marquee(const char *title)
+/* Single-line podcast/episode title: ellipsis when too long, long-press opens
+ * the full text. 168px keeps it clear of the back arrow. */
+static void pod_page_heading(const char *title)
 {
-    /* 168px keeps the centred clip clear of the 34px back arrow (ends at x=95). */
     enum { w = 168, top = 47 };
-    lv_obj_t *clip = lv_obj_create(pod_screen);
-    lv_obj_remove_style_all(clip);
-    lv_obj_set_size(clip, w, lv_font_get_line_height(font_title));
-    lv_obj_set_style_clip_corner(clip, true, 0);
-    lv_obj_align(clip, LV_ALIGN_TOP_MID, 0, top);
-    lv_obj_t *label = pod_text(clip, title, font_title, COL_TEXT);
-    int tw = (int)lv_txt_get_width(title, strlen(title), font_title, 0, LV_TEXT_FLAG_NONE);
-    if (tw <= w) {
-        lv_obj_set_width(label, w);
-        lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-        return;
-    }
-    lv_obj_set_width(label, tw);
-    lv_obj_t *second = pod_text(clip, title, font_title, COL_TEXT);
-    lv_obj_set_width(second, tw);
-    lv_obj_set_x(second, tw);
-    pod_mq_add(label, second, tw);
+    lv_obj_t *label = pod_text(pod_screen, title, font_title, COL_TEXT);
+    lv_obj_set_width(label, w);
+    lv_obj_set_height(label, lv_font_get_line_height(font_title));
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, top);
+    lv_obj_add_flag(label, LV_OBJ_FLAG_CLICKABLE);
+    pod_add_title_press(label, title);
 }
 
 static void pod_make_list(int y, int height, int width)
@@ -878,7 +956,7 @@ static void pod_episode_meta(const podcast_episode *ep, char *out, size_t cap)
 static void pod_render_episode(void)
 {
     const podcast_episode *ep = pod_feed.episodes + pod_episode_index;
-    pod_heading_marquee(ep->title);
+    pod_page_heading(ep->title);
     char meta[60];
     pod_episode_meta(ep, meta, sizeof meta);
     lv_obj_t *details = pod_text(pod_screen, meta, font_small, COL_ACCENT);
@@ -896,13 +974,15 @@ static void pod_render_episode(void)
     lv_obj_add_event_cb(text, pod_desc_event, LV_EVENT_RELEASED, NULL);
     if (pod_message)
         updates_hint(pod_list, pod_message);
-    pod_button(T(PODCAST_DOWNLOAD), LV_SYMBOL_DOWNLOAD, 0, 274, 178, true, pod_download, 0);
+    if (pod_episode_downloaded(&pod_feed.show, ep))
+        pod_button(T(DOWNLOADED), LV_SYMBOL_OK, 0, 274, 178, false, NULL, 0);
+    else
+        pod_button(T(PODCAST_DOWNLOAD), LV_SYMBOL_DOWNLOAD, 0, 274, 178, true, pod_download, 0);
 }
 
 static void pod_render(void)
 {
     lv_obj_clean(pod_screen);
-    pod_mq_stop();
     pod_list = NULL;
     pod_search_status = NULL;
     memset(pod_fresh_icons, 0, sizeof pod_fresh_icons);
@@ -924,7 +1004,7 @@ static void pod_render(void)
     else if (pod_page == POD_FEED)
         title = pod_feed.show.title;
     if (pod_page == POD_FEED)
-        pod_heading_marquee(title);
+        pod_page_heading(title);
     else
         pod_heading(title, false);
     if (pod_page == POD_FEED) {
@@ -939,7 +1019,8 @@ static void pod_render(void)
         pod_button(T(SEARCH), NULL, -58, 269, 108, true, pod_tab, POD_SEARCH);
         pod_button(T(TAB_DOWNLOADS), NULL, 58, 269, 108, false, pod_tab, POD_JOBS);
     } else {
-        pod_make_list(105, pod_page == POD_JOBS ? 168 : 156, 270);
+        /* Downloads has no bottom buttons, so let the list run to the screen edge. */
+        pod_make_list(105, pod_page == POD_JOBS ? 245 : 156, 270);
     }
     if (pod_message)
         updates_hint(pod_list, pod_message);
@@ -1008,7 +1089,6 @@ static void pod_close(void)
 {
     pod_cancel();
     podcast_cover_shutdown();
-    pod_mq_stop();
     pod_cover_count = 0;
     if (!on_podcasts_screen)
         return;
@@ -1125,6 +1205,7 @@ static void pod_poll(void)
                 if (!podcast_change(APP_SHARE_ROOT, PC_OPEN, &pod_feed, NULL, NULL))
                     pod_message = T(PODCAST_STATE_ERROR);
                 pod_read_subs(false);
+                pod_refresh_downloaded();
                 pod_page = POD_FEED;
                 pod_offset = 0;
             }
