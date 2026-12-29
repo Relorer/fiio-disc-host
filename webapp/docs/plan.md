@@ -1,5 +1,9 @@
 # Plan
 
+- [x] Restore podcast episode headings and check cached feeds for pending automatic downloads. See tests/e2e/podcasts.spec.ts.
+
+- [x] Keep Host-only background requests off stock gateways, batch listening statistics and stop the tracker when playback pauses, avoid repeated library sorting during scans and cancel paused scan jobs. See tests/unit/stats.test.ts and tests/unit/cardmode-optimizations.test.ts.
+
 - [x] Start and pause My Wave from Home using the shared playback queue. Keep recent additions at the end of Home. See tests/e2e/layout.spec.ts.
 - [x] Home combines the featured album, My Wave and podcast resume with a single playlist shelf. See tests/e2e/podcasts.spec.ts and tests/e2e/layout.spec.ts.
 - [x] Compact navigation and artwork-led Home and My Wave banners, with reduced-motion support. See tests/e2e/layout.spec.ts.
@@ -46,6 +50,11 @@ the stated scope; each completed item names its evidence. The base
 implementation ports DISC Web's interface and experience
 ([reference](reference.md)) onto the gateway contract
 ([gateway](gateway.md)), then improves it.
+
+## Frontend performance follow-up
+
+- [ ] Profile cold start, steady playback and a large card scan on the FiiO Host. Record main-thread time, request count and network bytes, and compare with the current browser tests.
+- [ ] Inspect the largest production chunks and defer features that are absent from the initial route. Verify startup and navigation on both desktop and phone.
 
 ## M0 — Foundation
 

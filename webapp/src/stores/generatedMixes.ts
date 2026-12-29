@@ -8,6 +8,7 @@
  */
 import { computed, ref } from 'vue'
 import { buildGeneratedMixes, mixPeriodKey, type GeneratedMix } from '../domain/generatedMixes'
+import { cardTransport } from '../gateway/address'
 import { locale } from '../i18n'
 import { generateMixTitleWithLocalAi, isLocalAiActive, probeLocalAi } from '../lib/localAi'
 import { getClapVector, hydrateClapIndex } from './clap'
@@ -80,7 +81,7 @@ function langCode(): 'ru' | 'en' {
 const yieldFrame = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 async function syncToPlayerPlaylists(): Promise<void> {
-  if (!mixesRef.value.length) return
+  if (!cardTransport() || !mixesRef.value.length) return
   await syncGeneratedHostPlaylists(
     mixesRef.value.map((m) => ({
       id: m.id,

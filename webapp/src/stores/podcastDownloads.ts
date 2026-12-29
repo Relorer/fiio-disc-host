@@ -134,11 +134,11 @@ async function checkNewEpisodes(feed: PodcastFeed) {
   // A completely changed feed cannot reliably identify new episodes.
   const fresh = boundary < 0 ? (old.length ? [] : feed.episodes.slice(0, 1)) : feed.episodes.slice(0, boundary)
   if (boundary === 0) return
-  enableAuto(feed)
   for (const ep of fresh.reverse()) {
-    if (!autoFeeds.has(feed.feedUrl) || !isPodcastSubscribed(feed.feedUrl)) break
+    if (autoFeeds.get(feed.feedUrl) !== old || !isPodcastSubscribed(feed.feedUrl)) return
     if (!isEpisodeDownloaded(allTracks.value, feed.title, ep.title)) await downloadEpisode(feed, ep)
   }
+  if (autoFeeds.get(feed.feedUrl) === old && isPodcastSubscribed(feed.feedUrl)) enableAuto(feed)
 }
 
 const checkInterval = 6 * 60 * 60 * 1000
@@ -196,6 +196,7 @@ async function requestSubscription(url: string, force: boolean) {
   if (nextPodcastCheck(url) > Date.now()) {
     const cached = subscriptionFeeds.get(url) ?? (await cacheGet<PodcastFeed>(cacheKey(url)))
     if (cached?.feedUrl === url) {
+      if (cached.episodes[0] && episodeId(cached.episodes[0]) === sub.latestEpisodeId) await checkNewEpisodes(cached)
       subscriptionFeeds.set(url, cached)
       return cached
     }
@@ -210,9 +211,9 @@ async function requestSubscription(url: string, force: boolean) {
   }
   const current = subscriptionFor(url)
   if (current) {
-    subscriptionFeeds.set(url, feed)
-    await Promise.all([cacheSet(cacheKey(url), feed), updatePodcastState(url, feedSnapshot(feed, Date.now(), current))])
     await checkNewEpisodes(feed)
+    await Promise.all([cacheSet(cacheKey(url), feed), updatePodcastState(url, feedSnapshot(feed, Date.now(), current))])
+    subscriptionFeeds.set(url, feed)
   }
   return feed
 }
@@ -232,9 +233,7 @@ export async function checkSubscriptions() {
       if (document.hidden) break
       if (!isPodcastSubscribed(sub.feedUrl)) continue
       if (nextPodcastCheck(sub.feedUrl) > Date.now()) {
-        const feed = subscriptionFeeds.get(sub.feedUrl)
-        if (feed && autoFeeds.has(sub.feedUrl)) await checkNewEpisodes(feed)
-        continue
+        if (!autoFeeds.has(sub.feedUrl)) continue
       }
       try {
         await loadPodcast(sub.feedUrl)

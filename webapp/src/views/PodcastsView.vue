@@ -99,7 +99,7 @@ const shows = computed(() => {
     const title = showNameFor(tr),
       key = normalizeShowKey(title)
     let show = names.get(key)
-    const coverUrl = hostState.trackOverrides?.[tr.path]?.coverUrl || ''
+    const coverUrl = (tr.path && hostState.trackOverrides[tr.path]?.coverUrl) || ''
     if (!show) {
       show = { title, author: tr.artist === title ? '' : tr.artist || '', imageUrl: coverUrl, feedUrl: '', tracks: [] }
       map.set(key, show)

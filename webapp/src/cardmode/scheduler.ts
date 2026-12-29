@@ -27,6 +27,7 @@ export type SchedulerMode = 'idle' | 'playing' | 'buffering' | 'hidden' | 'manua
 
 interface QueuedTask<T> {
   priority: RequestPriority
+  detach?: () => void
   signal?: AbortSignal
   run: () => Promise<T>
   resolve: (value: T) => void
@@ -86,9 +87,31 @@ export class AdaptiveScheduler {
           break
         }
       }
-      this.queue.splice(idx, 0, task as QueuedTask<unknown>)
+      const queued = task as QueuedTask<unknown>
+      if (signal) {
+        const cancel = () => {
+          const index = this.queue.indexOf(queued)
+          if (index < 0) return
+          this.queue.splice(index, 1)
+          reject(abortReason(signal))
+        }
+        signal.addEventListener('abort', cancel, { once: true })
+        queued.detach = () => signal.removeEventListener('abort', cancel)
+      }
+      this.queue.splice(idx, 0, queued)
       this.pump()
     })
+  }
+
+  private async execute(task: QueuedTask<unknown>): Promise<void> {
+    try {
+      task.resolve(await task.run())
+    } catch (error) {
+      task.reject(error)
+    } finally {
+      this.active--
+      this.pump()
+    }
   }
 
   private pump(): void {
@@ -100,18 +123,13 @@ export class AdaptiveScheduler {
       const bypass = head.priority <= RequestPriority.CurrentCover
       if (!bypass && this.active >= limit) break
       this.queue.shift()
+      head.detach?.()
       if (head.signal?.aborted) {
         head.reject(abortReason(head.signal))
         continue
       }
       this.active++
-      void head
-        .run()
-        .then(head.resolve, head.reject)
-        .finally(() => {
-          this.active--
-          this.pump()
-        })
+      void this.execute(head)
     }
   }
 }

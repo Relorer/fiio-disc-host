@@ -143,7 +143,7 @@ export function ensureScan(forceRefresh = false, manifest?: Manifest, changedAud
           changedAudio: changes,
           onProgress: (progress) => {
             if (controller.signal.aborted || progress.done === progress.total) return
-            if (!library.isReady || !changes) library.setTracks(progress.tracks)
+            if (!library.isReady && progress.tracks) library.setTracks(progress.tracks)
             cardPaths = progress.paths
             updateScanState({
               phase: 'scanning',

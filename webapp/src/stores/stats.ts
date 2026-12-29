@@ -8,7 +8,7 @@
  * Total listening time (ms) accumulates continuously while playing (seeks and
  * background jumps > 2.5s are ignored). Daily buckets power the activity chart.
  */
-import { computed, reactive, readonly } from 'vue'
+import { computed, reactive, readonly, watch } from 'vue'
 import { browserPlayback, browserTrack } from './browser'
 import { onHostStatsSynced, pushHostStats, type ListeningStatsPayload } from './hostState'
 import { trackByPath } from './library'
@@ -70,31 +70,22 @@ function load(): void {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
-function scheduleSave(immediate = false): void {
-  if (immediate) {
-    if (saveTimer) {
-      clearTimeout(saveTimer)
-      saveTimer = null
-    }
-    const payload: StatsPayload = { version: 1, byPath: state.byPath, byDay: state.byDay }
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
-    } catch {
-      // Ignore quota errors.
-    }
-    pushHostStats({ byPath: { ...state.byPath }, byDay: { ...state.byDay } }, true)
-    return
+function flushStats(): void {
+  if (saveTimer === null) return
+  clearTimeout(saveTimer)
+  saveTimer = null
+  const payload: StatsPayload = { version: 1, byPath: state.byPath, byDay: state.byDay }
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
+  } catch {
+    // Ignore quota errors.
   }
-  saveTimer ??= setTimeout(() => {
-    saveTimer = null
-    const payload: StatsPayload = { version: 1, byPath: state.byPath, byDay: state.byDay }
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
-    } catch {
-      // Ignore quota errors.
-    }
-    pushHostStats({ byPath: { ...state.byPath }, byDay: { ...state.byDay } }, false)
-  }, 2000)
+  pushHostStats({ byPath: { ...state.byPath }, byDay: { ...state.byDay } })
+}
+
+function scheduleSave(immediate = false): void {
+  saveTimer ??= setTimeout(flushStats, 15_000)
+  if (immediate) flushStats()
 }
 
 function mergeRemoteStats(remote: ListeningStatsPayload): void {
@@ -208,9 +199,23 @@ export function startStatsTracker(): void {
   trackerStarted = true
   load()
   onHostStatsSynced(mergeRemoteStats)
-  lastWallAt = Date.now()
-  setInterval(tick, 1000)
-  window.addEventListener('beforeunload', () => scheduleSave(true))
+  let clock: ReturnType<typeof setInterval> | undefined
+  watch(
+    () => browserPlayback.playing,
+    (playing) => {
+      if (playing) {
+        lastWallAt = Date.now()
+        clock = setInterval(tick, 1000)
+      } else {
+        clearInterval(clock)
+        clock = undefined
+        flushStats()
+      }
+    },
+    { immediate: true },
+  )
+  window.addEventListener('pagehide', flushStats)
+  window.addEventListener('beforeunload', flushStats)
 }
 
 export function resetListeningStats(): void {

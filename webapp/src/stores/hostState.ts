@@ -13,6 +13,7 @@
  */
 import { ensureScan } from '../cardmode/client'
 import { formatFromName, PLAYABLE } from '../cardmode/tags'
+import { cardTransport } from '../gateway/address'
 import { uploadUSB, usbFallbackReason } from './usb'
 import { computed, reactive, readonly, ref } from 'vue'
 import { encodeCardPath, fileStem } from '../cardmode/scan'
@@ -301,9 +302,9 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
   if (typeof raw.updatedAt === 'number') state.updatedAt = raw.updatedAt
 }
 
-function saveLocal(): void {
+function saveLocal(body?: string): void {
   try {
-    localStorage.setItem(LOCAL_KEY, JSON.stringify(payload()))
+    localStorage.setItem(LOCAL_KEY, body ?? JSON.stringify(payload()))
   } catch {
     // Ignore storage quota / private mode failures.
   }
@@ -393,23 +394,9 @@ export function onHostStatsSynced(listener: (data: ListeningStatsPayload) => voi
   return () => statsSyncedListeners.delete(listener)
 }
 
-let statsSaveTimer: ReturnType<typeof setTimeout> | null = null
-
-export function pushHostStats(data: ListeningStatsPayload, immediate = false): void {
+export function pushHostStats(data: ListeningStatsPayload): void {
   state.listeningStats = data
-  saveLocal()
-  if (immediate) {
-    if (statsSaveTimer) {
-      clearTimeout(statsSaveTimer)
-      statsSaveTimer = null
-    }
-    void saveHostState()
-    return
-  }
-  statsSaveTimer ??= setTimeout(() => {
-    statsSaveTimer = null
-    void saveHostState()
-  }, 5000)
+  void saveHostState()
 }
 
 let prefSaveTimer: ReturnType<typeof setTimeout> | null = null
@@ -448,7 +435,9 @@ export async function syncPrefsBeforeRedirect(): Promise<void> {
 export function loadHostState(): Promise<void> {
   loadingPromise ??= (async () => {
     loadLocal()
+    const host = cardTransport() !== null
     try {
+      if (!host) return
       const response = await fetch('/api/host/state', { cache: 'no-store' })
       if (response.ok) {
         const remote = (await response.json()) as Partial<HostStatePayload>
@@ -469,7 +458,7 @@ export function loadHostState(): Promise<void> {
       if (!Object.keys(state.browserPrefs).length) {
         state.browserPrefs = collectLocalPreferences()
       }
-      await syncFromStockDb()
+      if (host) await syncFromStockDb()
       state.loaded = true
     }
   })()
@@ -478,13 +467,15 @@ export function loadHostState(): Promise<void> {
 
 export async function saveHostState(): Promise<boolean> {
   state.updatedAt = Date.now()
-  saveLocal()
   state.saving = true
   try {
+    const body = JSON.stringify(payload())
+    saveLocal(body)
+    if (!cardTransport()) return false
     const response = await fetch('/api/host/state', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload()),
+      body,
     })
     return response.ok
   } catch {

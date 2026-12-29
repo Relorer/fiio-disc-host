@@ -7,6 +7,10 @@ for (const enabled of [false, true]) {
     async ({ page, isMobile, baseURL }) => {
       test.skip(!!process.env.E2E_BASE_URL, 'Mock Host only')
       const mirror = new URL('/', baseURL).origin
+      await page.route(mirror + '/', async (route) => {
+        const response = await route.fetch()
+        await route.fulfill({ response, headers: { ...response.headers(), 'x-fio-disc-host': '1' } })
+      })
       const queries: string[] = []
       const video = {
         type: 'video',

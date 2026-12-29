@@ -93,7 +93,8 @@ export interface ScannedLibrary {
 export interface ScanProgress {
   done: number
   total: number
-  tracks: TrackRecord[]
+  /** Filename preview on the first update only. Final tags arrive in the scan result. */
+  tracks?: TrackRecord[]
   paths: Set<string>
 }
 
@@ -913,7 +914,7 @@ export async function scanLibrary(
       done++
       if (onProgress && (done === entries.length || Date.now() - lastEmit >= progressIntervalMs)) {
         lastEmit = Date.now()
-        onProgress({ done, total: entries.length, tracks: [...tracks], paths })
+        onProgress({ done, total: entries.length, paths })
       }
     }
   }

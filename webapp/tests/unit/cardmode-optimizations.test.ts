@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { AdaptiveScheduler, RequestPriority } from '../../src/cardmode/scheduler'
-import { stubTracksFromEntries, type ManifestEntry } from '../../src/cardmode/scan'
+import { scanLibrary, stubTracksFromEntries, type ManifestEntry } from '../../src/cardmode/scan'
 import {
   parseAudioTags,
   parseFlac,
@@ -102,7 +102,45 @@ describe('stubTracksFromEntries', () => {
   })
 })
 
+it('publishes the full preview only once while reporting scan counts', async () => {
+  const updates: number[] = []
+  const entries = ['a.wav', 'b.wav'].map((name) => ({ name, path: '/' + name, size: 128, mtime: 1, is_dir: 0 }))
+  const result = await scanLibrary({
+    manifest: { root: '/', entries, truncated: false },
+    forceRefresh: true,
+    useSharedIndex: false,
+    fetchImpl: () => Promise.resolve(new Response(new Uint8Array(128))),
+    progressIntervalMs: 0,
+    onProgress: ({ done, tracks }) => {
+      updates.push(done)
+      expect(tracks?.length).toBe(done === 0 ? 2 : undefined)
+    },
+  })
+  expect(updates).toEqual([0, 1, 2])
+  expect(result.tracks).toHaveLength(2)
+})
+
 describe('AdaptiveScheduler', () => {
+  it('cancels a queued scan without waiting for the tab to become visible', async () => {
+    const scheduler = new AdaptiveScheduler()
+    scheduler.setMode('hidden')
+    const controller = new AbortController()
+    const pending = scheduler.schedule(RequestPriority.BackgroundScan, () => Promise.resolve(), controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('releases the playback slot after a synchronous failure', async () => {
+    const scheduler = new AdaptiveScheduler()
+    scheduler.setMode('playing')
+    await expect(
+      scheduler.schedule(RequestPriority.Visible, () => {
+        throw Error('failed')
+      }),
+    ).rejects.toThrow('failed')
+    await expect(scheduler.schedule(RequestPriority.Visible, () => Promise.resolve(1))).resolves.toBe(1)
+  })
+
   it('pauses background work when hidden and resumes in priority order', async () => {
     const scheduler = new AdaptiveScheduler()
     const order: string[] = []

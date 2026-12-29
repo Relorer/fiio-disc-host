@@ -53,20 +53,15 @@ function play(track: LibraryTrack) {
       </RouterLink>
     </SectionHeading>
     <div class="shows">
-      <button
+      <article
         v-for="{ track, title, show, saved, current } in cards.episodes"
         :key="track.path ?? track.title"
-        type="button"
-        class="show"
-        @click="play(track)"
+        class="show relative"
       >
         <span class="relative block">
           <PodcastCover :title="title" :url="show?.imageUrl ?? ''" :cover="coverFor(track)" />
           <span class="absolute right-8 bottom-8 grid size-32 place-items-center rounded-full bg-black/70 text-white">
             <UiIcon :name="current && browserPlayback.playing ? 'pause' : 'play'" class="size-14" filled />
-            <span class="sr-only">{{
-              t(current && browserPlayback.playing ? 'pause' : saved?.position ? 'pc_resume' : 'play')
-            }}</span>
           </span>
           <progress
             v-if="saved?.duration && saved.position"
@@ -76,9 +71,17 @@ function play(track: LibraryTrack) {
             :max="saved.duration"
           />
         </span>
-        <strong class="mt-10 line-clamp-2 text-body">{{ track.title }}</strong>
+        <h3 class="mt-10 line-clamp-2 text-body font-bold">{{ track.title }}</h3>
         <span class="mt-4 block truncate text-footnote text-muted">{{ title }}</span>
-      </button>
+        <button
+          type="button"
+          class="absolute inset-0 size-full"
+          :aria-label="
+            t(current && browserPlayback.playing ? 'pause' : saved?.position ? 'pc_resume' : 'play') + ' ' + track.title
+          "
+          @click="play(track)"
+        />
+      </article>
       <RouterLink
         v-for="show in cards.subscriptions"
         :key="show.feedUrl"
@@ -112,6 +115,7 @@ function play(track: LibraryTrack) {
   scroll-snap-align: start;
   overflow-wrap: anywhere;
 }
+.show:hover h3,
 .show:hover strong {
   text-decoration: underline;
 }
