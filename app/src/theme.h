@@ -12,7 +12,6 @@ typedef struct {
     uint32_t accent, accent_hi, link;
     uint32_t text, edge, muted;
     uint32_t ok, warn, err, ink;
-    uint16_t icon_hue; /* hue in degrees of the app icon for this theme */
 } app_palette;
 
 extern app_palette g_palette;

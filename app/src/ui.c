@@ -1103,7 +1103,7 @@ static lv_obj_t *drawer_shade, *drawer_panel, *drawer_title, *drawer_back_btn;
 static lv_obj_t *drawer_main, *drawer_language_view, *drawer_layouts_view;
 static lv_obj_t *drawer_links_view, *drawer_access_view, *drawer_pin_view;
 static lv_obj_t *drawer_language_label, *drawer_layouts_label, *drawer_links_label,
-              *drawer_access_label;
+              *drawer_access_label, *drawer_theme_label;
 static lv_obj_t *drawer_require_card, *drawer_require_label;
 static lv_obj_t *drawer_pin_card, *drawer_pin_title_label,
               *drawer_pin_save_label;
@@ -1559,6 +1559,8 @@ static void drawer_refresh_language(void)
         fit_label_font(drawer_links_label, T(CONNECTIONS), font_body, font_small, 166);
     if (drawer_access_label)
         fit_label_font(drawer_access_label, T(ACCESS), font_body, font_small, 166);
+    if (drawer_theme_label)
+        fit_label_font(drawer_theme_label, T(THEME), font_body, font_small, 166);
     if (drawer_require_label)
         lv_label_set_text(drawer_require_label, T(REQUIRE_PASSWORD));
     if (drawer_pin_title_label)
@@ -1815,6 +1817,12 @@ static void drawer_access_row_clicked(lv_event_t *e)
     drawer_set_view(DRAWER_VIEW_ACCESS);
 }
 
+static void drawer_theme_row_clicked(lv_event_t *e)
+{
+    (void)e;
+    drawer_set_view(DRAWER_VIEW_THEME);
+}
+
 static void drawer_require_clicked(lv_event_t *e)
 {
     (void)e;
@@ -1893,7 +1901,7 @@ static lv_obj_t *drawer_row(lv_obj_t *parent, lv_coord_t y, lv_event_cb_t cb, co
 {
     lv_obj_t *row = lv_btn_create(parent);
     lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    int width = y < 110 || y > 240 ? 236 : 278;
+    int width = y < 100 || y > 260 ? 236 : 278;
     lv_obj_set_size(row, width, 42);
     lv_obj_set_pos(row, (360-width)/2, y);
     lv_obj_set_style_radius(row, 23, 0);
@@ -1990,14 +1998,15 @@ static void build_drawer(void)
     lv_label_set_text(version, LV_SYMBOL_DOWNLOAD "   " APP_VERSION);
     lv_obj_set_style_text_font(version, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(version, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_align(version, LV_ALIGN_BOTTOM_MID, 0, -30);
+    lv_obj_align(version, LV_ALIGN_BOTTOM_MID, 0, -22);
     lv_obj_add_flag(version, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(version, 24);
     lv_obj_add_event_cb(version, updates_open_event, LV_EVENT_CLICKED, NULL);
-    drawer_language_label = drawer_row(drawer_main, 104, drawer_language_row_clicked, LV_SYMBOL_LIST);
-    drawer_layouts_label = drawer_row(drawer_main, 151, drawer_layouts_row_clicked, LV_SYMBOL_KEYBOARD);
-    drawer_links_label = drawer_row(drawer_main, 198, drawer_links_row_clicked, LV_SYMBOL_WIFI);
-    drawer_access_label = drawer_row(drawer_main, 245, drawer_access_row_clicked, LV_SYMBOL_EDIT);
+    drawer_language_label = drawer_row(drawer_main, 88, drawer_language_row_clicked, LV_SYMBOL_LIST);
+    drawer_layouts_label = drawer_row(drawer_main, 134, drawer_layouts_row_clicked, LV_SYMBOL_KEYBOARD);
+    drawer_links_label = drawer_row(drawer_main, 180, drawer_links_row_clicked, LV_SYMBOL_WIFI);
+    drawer_access_label = drawer_row(drawer_main, 226, drawer_access_row_clicked, LV_SYMBOL_EDIT);
+    drawer_theme_label = drawer_row(drawer_main, 272, drawer_theme_row_clicked, LV_SYMBOL_IMAGE);
 
 
     drawer_language_view = drawer_view_container(drawer_panel);

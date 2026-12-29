@@ -17,27 +17,27 @@ static const app_palette palettes[THEME_COUNT] = {
     {0xF2F6F4, 0xFFFFFF, 0xD9EEE6, 0xD4E1DC, 0x93C9B8,
      0x006B58, 0x005143, 0x006B58,
      0x142522, 0x526962, 0x526962,
-     0x006B58, 0x995512, 0xAC402F, 0xFFFFFF, 170},
+     0x006B58, 0x995512, 0xAC402F, 0xFFFFFF},
     /* Blue: taken from the blue app icon (#0890FA family). */
     {0xF2F6FA, 0xFFFFFF, 0xD8E9F7, 0xD3E0EA, 0x9FC8EA,
      0x0773C4, 0x055A9E, 0x0773C4,
      0x12222E, 0x51677A, 0x51677A,
-     0x0773C4, 0x995512, 0xAC402F, 0xFFFFFF, 205},
+     0x0773C4, 0x995512, 0xAC402F, 0xFFFFFF},
     /* Yellow: taken from the yellow app icon (#FFD233 family). */
     {0xF8F6F0, 0xFFFFFF, 0xF5ECD2, 0xE8E0CC, 0xE5D5A0,
      0x8F6B00, 0x6E5200, 0x8F6B00,
      0x262013, 0x6B6350, 0x6B6350,
-     0x8F6B00, 0x995512, 0xAC402F, 0xFFFFFF, 45},
+     0x8F6B00, 0x995512, 0xAC402F, 0xFFFFFF},
     /* Purple. */
     {0xF5F4FA, 0xFFFFFF, 0xE4DDF5, 0xDDD6EC, 0xC9BCE8,
      0x6B4FC0, 0x54399C, 0x6B4FC0,
      0x1E1A2E, 0x5F5A78, 0x5F5A78,
-     0x6B4FC0, 0x995512, 0xAC402F, 0xFFFFFF, 258},
+     0x6B4FC0, 0x995512, 0xAC402F, 0xFFFFFF},
     /* Coral. */
     {0xFAF4F2, 0xFFFFFF, 0xF6DED9, 0xEBD8D3, 0xE7BDB4,
      0xC2493A, 0x9C362A, 0xC2493A,
      0x2E1A17, 0x7A5A54, 0x7A5A54,
-     0xC2493A, 0x995512, 0xAC402F, 0xFFFFFF, 10},
+     0xC2493A, 0x995512, 0xAC402F, 0xFFFFFF},
 };
 
 app_palette g_palette;
@@ -72,7 +72,7 @@ void theme_init(void)
     g_palette = palettes[id];
     /* An OTA update may have replaced the icon with the green default; keep
      * the picture in the card's browser in the chosen shade. */
-    app_icon_recolor_to(g_palette.icon_hue);
+    app_icon_recolor_to(g_palette.accent);
 }
 
 int theme_current(void)
@@ -87,7 +87,7 @@ void theme_set(int id)
     theme_id = id;
     g_palette = palettes[id];
     save_theme();
-    app_icon_recolor_to(g_palette.icon_hue);
+    app_icon_recolor_to(g_palette.accent);
 }
 
 uint32_t theme_swatch(int id)

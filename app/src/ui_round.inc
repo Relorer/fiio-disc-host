@@ -99,32 +99,10 @@ static void sectors_draw(int count, int pos)
 
 static void round_close(void);
 
-/* Hidden theme entry: a thin arc segment on the ring, same color as it, that
- * opens the settings drawer on the color view when tapped. */
-static void theme_arc_clicked(lv_event_t *e)
-{
-    (void)e;
-    round_close();
-    drawer_set_view(DRAWER_VIEW_THEME);
-    drawer_animate(true, false);
-}
-
 #define ROUND_FONT(n) (&lv_font_montserrat_##n)
 static void round_home(void)
 {
     sectors_draw(SERVER_MODE_COUNT, servers_get_mode());
-    lv_obj_t *theme_arc = lv_arc_create(surface());
-    lv_obj_remove_style_all(theme_arc);
-    lv_obj_set_size(theme_arc, 346, 346);
-    lv_obj_center(theme_arc);
-    lv_arc_set_bg_angles(theme_arc, 120, 150);
-    lv_obj_set_style_arc_color(theme_arc, lv_color_hex(COL_STROKE), 0);
-    lv_obj_set_style_arc_color(theme_arc, lv_color_hex(COL_ACCENT), LV_STATE_PRESSED);
-    lv_obj_set_style_arc_width(theme_arc, 5, 0);
-    lv_obj_set_style_arc_rounded(theme_arc, true, 0);
-    lv_obj_set_style_arc_opa(theme_arc, 0, LV_PART_INDICATOR);
-    lv_obj_add_flag(theme_arc, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(theme_arc, theme_arc_clicked, LV_EVENT_CLICKED, NULL);
     lv_obj_t *wifi_btn = pill(94, 55, 36, 40, 0, NETWORK);
     lv_obj_set_style_bg_opa(wifi_btn, LV_OPA_TRANSP, LV_STATE_PRESSED);
     wifi_icon = caption(wifi_btn, 0, 0, LV_SYMBOL_WIFI, ROUND_FONT(14), COL_ACCENT);
