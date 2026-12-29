@@ -252,6 +252,21 @@ def main():
         frame = step(60) or frame
     save("11-drawer-pin", frame)
 
+    lib.preview_drawer(1, 6)
+    for _ in range(20):
+        frame = step(60) or frame
+    save("11b-drawer-theme", frame)
+
+    # Theme demo: switch to blue, recolor the whole UI, then back to green.
+    lib.preview_theme(1)
+    lib.preview_drawer(0, -1)
+    for _ in range(20):
+        frame = step(60) or frame
+    save("11c-theme-blue", frame)
+    lib.preview_theme(0)
+    for _ in range(10):
+        frame = step(60) or frame
+
     lib.preview_drawer(0, -1)
     for _ in range(20):
         frame = step(60) or frame

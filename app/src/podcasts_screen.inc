@@ -323,6 +323,85 @@ static bool pod_episode_downloaded(const podcast_show *show, const podcast_episo
     return false;
 }
 
+static int pod_dl_active(podcast_job *out)
+{
+#ifdef PREVIEW
+    (void)out;
+    return 0;
+#else
+    return podcast_dl_snapshot(out);
+#endif
+}
+
+/* Download state of an episode: 1 = not downloaded, 2 = downloaded,
+ * 3 = queued/downloading. percent is filled in while downloading. */
+static int pod_episode_state(const podcast_show *show, const podcast_episode *ep,
+                             const podcast_job *active, int n, int *percent)
+{
+    if (percent)
+        *percent = 0;
+    for (int i = 0; i < n; i++) {
+        if (!pod_norm_eq(active[i].title, ep->title) &&
+            !pod_path_stem_eq(active[i].file, ep->title))
+            continue;
+        if (active[i].state == PDL_QUEUED || active[i].state == PDL_DOWNLOADING) {
+            if (percent && active[i].total)
+                *percent = (int)LV_MIN(100, 100.0 * active[i].downloaded / active[i].total);
+            return 3;
+        }
+        if (active[i].state == PDL_DONE)
+            return 2;
+        return 1; /* failed: allow retry */
+    }
+    return pod_episode_downloaded(show, ep) ? 2 : 1;
+}
+
+/* Right-side download widget of an episode row. Returns the circular badge;
+ * when downloading, *bar_out receives a progress bar under the title. */
+static lv_obj_t *pod_dl_widget(lv_obj_t *row, int state, int index, int percent,
+                               lv_obj_t **bar_out)
+{
+    if (bar_out)
+        *bar_out = NULL;
+    lv_obj_t *badge = lv_obj_create(row);
+    lv_obj_remove_style_all(badge);
+    lv_obj_set_size(badge, 34, 34);
+    lv_obj_align(badge, LV_ALIGN_RIGHT_MID, -12, 0);
+    lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(badge, lv_color_hex(COL_CARD), 0);
+    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_width(badge, 0, 0);
+    lv_obj_clear_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *ic;
+    if (state == 3) {
+        lv_obj_clear_flag(badge, LV_OBJ_FLAG_CLICKABLE);
+        ic = pod_icon(badge, LV_SYMBOL_DOWNLOAD, COL_ACCENT);
+        lv_obj_t *bar = lv_bar_create(row);
+        lv_obj_set_size(bar, 150, 3);
+        lv_obj_align(bar, LV_ALIGN_BOTTOM_LEFT, 54, -5);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(COL_CARD_HI), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR);
+        lv_bar_set_value(bar, percent, LV_ANIM_OFF);
+        if (percent <= 0)
+            lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+        if (bar_out)
+            *bar_out = bar;
+    } else if (state == 2) {
+        lv_obj_clear_flag(badge, LV_OBJ_FLAG_CLICKABLE);
+        ic = pod_icon(badge, LV_SYMBOL_OK, COL_ACCENT);
+    } else {
+        lv_obj_add_flag(badge, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(badge, lv_color_hex(COL_CARD_HI), LV_STATE_PRESSED);
+        ic = pod_icon(badge, LV_SYMBOL_DOWNLOAD, COL_ACCENT);
+        lv_obj_add_event_cb(badge, pod_download_row, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+    }
+    lv_obj_center(ic);
+    return badge;
+}
+
+/* Last right-side widget created by pod_row (and its progress bar). */
+static lv_obj_t *pod_row_right, *pod_row_bar;
+
 static lv_obj_t *pod_row(const char *title, const char *detail, const char *icon,
                          const char *cover_url, bool arrow, int dl_state, lv_event_cb_t cb,
                          int index, lv_obj_t **subtitle)
@@ -349,31 +428,10 @@ static lv_obj_t *pod_row(const char *title, const char *detail, const char *icon
         x = 19;
     }
     bool right = arrow || dl_state > 0;
-    if (dl_state == 2) {
-        lv_obj_t *badge = lv_obj_create(row);
-        lv_obj_remove_style_all(badge);
-        lv_obj_set_size(badge, 34, 34);
-        lv_obj_align(badge, LV_ALIGN_RIGHT_MID, -12, 0);
-        lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(badge, lv_color_hex(COL_CARD), 0);
-        lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
-        lv_obj_clear_flag(badge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_t *ic = pod_icon(badge, LV_SYMBOL_OK, COL_ACCENT);
-        lv_obj_center(ic);
-    } else if (dl_state == 1) {
-        lv_obj_t *btn = lv_obj_create(row);
-        lv_obj_remove_style_all(btn);
-        lv_obj_set_size(btn, 34, 34);
-        lv_obj_align(btn, LV_ALIGN_RIGHT_MID, -12, 0);
-        lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(COL_CARD), 0);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(COL_CARD_HI), LV_STATE_PRESSED);
-        lv_obj_set_style_shadow_width(btn, 0, 0);
-        lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_t *ic = pod_icon(btn, LV_SYMBOL_DOWNLOAD, COL_ACCENT);
-        lv_obj_center(ic);
-        lv_obj_add_event_cb(btn, pod_download_row, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+    pod_row_right = NULL;
+    pod_row_bar = NULL;
+    if (dl_state > 0) {
+        pod_row_right = pod_dl_widget(row, dl_state, index, 0, &pod_row_bar);
     } else if (arrow) {
         lv_obj_t *chevron = pod_icon(row, LV_SYMBOL_RIGHT, COL_ACCENT);
         lv_obj_align(chevron, LV_ALIGN_RIGHT_MID, -15, 0);
@@ -503,15 +561,58 @@ static void pod_build_filter_overlay(void)
 /* Episode list incremental loading + description long-press            */
 /* ------------------------------------------------------------------ */
 
+/* Rows of the feed page with their download widgets, so the icons can follow
+ * the queue without rebuilding the list. */
+#define POD_FEED_TRACK_MAX 512
+typedef struct {
+    lv_obj_t *row, *mark, *bar;
+    int index, state, percent;
+} pod_feed_track;
+static pod_feed_track pod_feed_tracks[POD_FEED_TRACK_MAX];
+static int pod_feed_track_count;
+static uint32_t pod_feed_at;
+
 static void pod_add_episode_row(int i)
 {
     const podcast_episode *ep = pod_feed.episodes + i;
     char meta[60];
     pod_episode_meta(ep, meta, sizeof meta);
-    int dl_state = pod_episode_downloaded(&pod_feed.show, ep) ? 2 : 1;
-    pod_row(ep->title, *meta ? meta : NULL, NULL,
-            ep->image[0] ? ep->image : pod_feed.show.image, true, dl_state, pod_open_episode, i,
-            NULL);
+    podcast_job active[MAX_PODCAST_JOBS];
+    int n = pod_dl_active(active);
+    int percent = 0;
+    int st = pod_episode_state(&pod_feed.show, ep, active, n, &percent);
+    lv_obj_t *row = pod_row(ep->title, *meta ? meta : NULL, NULL,
+                            ep->image[0] ? ep->image : pod_feed.show.image, true, st,
+                            pod_open_episode, i, NULL);
+    if (st > 0 && pod_feed_track_count < POD_FEED_TRACK_MAX)
+        pod_feed_tracks[pod_feed_track_count++] =
+            (pod_feed_track){.row = row, .mark = pod_row_right, .bar = pod_row_bar,
+                             .index = i, .state = st, .percent = percent};
+}
+
+/* Swaps the right widget of changed rows in place (download started/finished). */
+static void pod_refresh_feed_rows(void)
+{
+    podcast_job active[MAX_PODCAST_JOBS];
+    int n = pod_dl_active(active);
+    for (int i = 0; i < pod_feed_track_count; i++) {
+        pod_feed_track *t = pod_feed_tracks + i;
+        int percent = 0;
+        int st = pod_episode_state(&pod_feed.show, pod_feed.episodes + t->index, active, n,
+                                   &percent);
+        if (st == t->state && (st != 3 || percent == t->percent))
+            continue;
+        t->state = st;
+        t->percent = percent;
+        if (!t->row || !lv_obj_is_valid(t->row))
+            continue;
+        if (t->bar)
+            lv_obj_del(t->bar);
+        if (t->mark)
+            lv_obj_del(t->mark);
+        t->bar = NULL;
+        t->mark = pod_dl_widget(t->row, st, t->index, percent, &t->bar);
+    }
 }
 
 static void pod_feed_more(int max)
@@ -691,8 +792,8 @@ static void pod_download(lv_event_t *e)
     bool ok =
         podcast_change(APP_SHARE_ROOT, PC_DOWNLOAD, &pod_feed, pod_feed.episodes + i, &status);
     if (ok) {
-        pod_jobs_parent = POD_EPISODE;
-        pod_switch(POD_JOBS);
+        /* Stay on the episode page; the button switches to "downloading". */
+        pod_render();
     } else {
         pod_message = status == 0 || status == 200 || status == 202 ? T(PODCAST_STATE_ERROR)
                                                                     : T(DOWNLOAD_FAILED);
@@ -708,8 +809,9 @@ static void pod_download_row(lv_event_t *e)
     bool ok = podcast_change(APP_SHARE_ROOT, PC_DOWNLOAD, &pod_feed, pod_feed.episodes + i,
                              &status);
     if (ok) {
-        pod_jobs_parent = pod_page;
-        pod_switch(POD_JOBS);
+        /* Stay on the feed; the row icon switches to "downloading" on the
+         * next refresh tick. */
+        pod_feed_at = 0;
     } else {
         pod_message = status == 0 || status == 200 || status == 202 ? T(PODCAST_STATE_ERROR)
                                                                     : T(DOWNLOAD_FAILED);
@@ -974,8 +1076,13 @@ static void pod_render_episode(void)
     lv_obj_add_event_cb(text, pod_desc_event, LV_EVENT_RELEASED, NULL);
     if (pod_message)
         updates_hint(pod_list, pod_message);
-    if (pod_episode_downloaded(&pod_feed.show, ep))
+    podcast_job active[MAX_PODCAST_JOBS];
+    int n = pod_dl_active(active);
+    int st = pod_episode_state(&pod_feed.show, ep, active, n, NULL);
+    if (st == 2)
         pod_button(T(DOWNLOADED), LV_SYMBOL_OK, 0, 274, 178, false, NULL, 0);
+    else if (st == 3)
+        pod_button(T(DOWNLOADING), NULL, 0, 274, 178, false, NULL, 0);
     else
         pod_button(T(PODCAST_DOWNLOAD), LV_SYMBOL_DOWNLOAD, 0, 274, 178, true, pod_download, 0);
 }
@@ -1033,6 +1140,7 @@ static void pod_render(void)
     if (pod_page == POD_FEED) {
         pod_feed_cursor = 0;
         pod_feed_shown = 0;
+        pod_feed_track_count = 0;
         int matches = 0;
         for (int i = 0; i < pod_feed.count; i++)
             if (pod_episode_matches(pod_feed.episodes + i))
@@ -1218,6 +1326,10 @@ static void pod_poll(void)
         const char *message = pod_message ? pod_message : "";
         if (strcmp(lv_label_get_text(pod_search_status), message))
             lv_label_set_text(pod_search_status, message);
+    }
+    if (pod_page == POD_FEED && (pod_feed_at == 0 || lv_tick_elaps(pod_feed_at) >= 500)) {
+        pod_feed_at = lv_tick_get();
+        pod_refresh_feed_rows();
     }
     if (pod_page == POD_JOBS && (pod_jobs_at == 0 || lv_tick_elaps(pod_jobs_at) >= 500)) {
         pod_jobs_at = lv_tick_get();

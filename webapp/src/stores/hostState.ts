@@ -49,6 +49,7 @@ export interface TrackMetaOverride {
   title?: string
   artist?: string
   album?: string
+  coverUrl?: string
 }
 
 export interface PodcastSubscription {
@@ -261,6 +262,7 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
         if (typeof v.title === 'string' && v.title.trim()) entry.title = v.title.trim()
         if (typeof v.artist === 'string') entry.artist = v.artist.trim()
         if (typeof v.album === 'string') entry.album = v.album.trim()
+        if (typeof v.coverUrl === 'string' && v.coverUrl.trim()) entry.coverUrl = v.coverUrl.trim()
         if (Object.keys(entry).length) clean[k] = entry
       }
     }
@@ -501,6 +503,7 @@ export async function setTrackMetaOverride(
   if (patch.artist !== undefined) next.artist = patch.artist.trim()
   if (patch.album !== undefined) next.album = patch.album.trim()
   if (patch.title !== undefined && patch.title.trim()) next.title = patch.title.trim()
+  if (patch.coverUrl !== undefined && patch.coverUrl.trim()) next.coverUrl = patch.coverUrl.trim()
   state.trackOverrides[path] = next
   await saveHostState()
 }

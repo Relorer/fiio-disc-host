@@ -185,6 +185,12 @@ EXPORT void preview_exit(int open)
 {
     ui_preview_exit(open);
 }
+
+void ui_preview_theme(int id);
+EXPORT void preview_theme(int id)
+{
+    ui_preview_theme(id);
+}
 #endif
 /* Match the device API without opening network listeners or changing power state. */
 void power_manager_notify_input(void) {}

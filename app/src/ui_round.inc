@@ -97,10 +97,34 @@ static void sectors_draw(int count, int pos)
     }
 }
 
+static void round_close(void);
+
+/* Hidden theme entry: a thin arc segment on the ring, same color as it, that
+ * opens the settings drawer on the color view when tapped. */
+static void theme_arc_clicked(lv_event_t *e)
+{
+    (void)e;
+    round_close();
+    drawer_set_view(DRAWER_VIEW_THEME);
+    drawer_animate(true, false);
+}
+
 #define ROUND_FONT(n) (&lv_font_montserrat_##n)
 static void round_home(void)
 {
     sectors_draw(SERVER_MODE_COUNT, servers_get_mode());
+    lv_obj_t *theme_arc = lv_arc_create(surface());
+    lv_obj_remove_style_all(theme_arc);
+    lv_obj_set_size(theme_arc, 346, 346);
+    lv_obj_center(theme_arc);
+    lv_arc_set_bg_angles(theme_arc, 120, 150);
+    lv_obj_set_style_arc_color(theme_arc, lv_color_hex(COL_STROKE), 0);
+    lv_obj_set_style_arc_color(theme_arc, lv_color_hex(COL_ACCENT), LV_STATE_PRESSED);
+    lv_obj_set_style_arc_width(theme_arc, 5, 0);
+    lv_obj_set_style_arc_rounded(theme_arc, true, 0);
+    lv_obj_set_style_arc_opa(theme_arc, 0, LV_PART_INDICATOR);
+    lv_obj_add_flag(theme_arc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(theme_arc, theme_arc_clicked, LV_EVENT_CLICKED, NULL);
     lv_obj_t *wifi_btn = pill(94, 55, 36, 40, 0, NETWORK);
     lv_obj_set_style_bg_opa(wifi_btn, LV_OPA_TRANSP, LV_STATE_PRESSED);
     wifi_icon = caption(wifi_btn, 0, 0, LV_SYMBOL_WIFI, ROUND_FONT(14), COL_ACCENT);
@@ -121,7 +145,8 @@ static void round_home(void)
     caption(shortcuts[2], 0, 0, LV_SYMBOL_LIST, ROUND_FONT(20), COL_ACCENT);
     shortcuts[3] = pill(311, 206, 46, 46, COL_CARD_HI, PODCASTS);
     lv_obj_t *pod_icon = lv_img_create(shortcuts[3]);
-    lv_img_set_src(pod_icon, &antenna);
+    pod_icon_obj = pod_icon;
+    lv_img_set_src(pod_icon, antenna_src);
     lv_obj_center(pod_icon);
     server_warning = pill(180, 167, 174, 156, COL_CARD, RESTART);
     lv_obj_set_style_radius(server_warning, 26, 0);
@@ -141,9 +166,8 @@ static void round_home(void)
     pin_chip = pill(180, 316, 136, 40, COL_CARD_HI, MASK_PIN);
     lv_obj_add_event_cb(pin_chip, round_clicked, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)CRED_ZOOM);
     pin_label = caption(pin_chip, 0, 0, "", font_title, COL_ACCENT);
-    lv_obj_set_width(pin_label, 120);
-    lv_label_set_long_mode(pin_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(pin_label, LV_TEXT_ALIGN_CENTER, 0);
+    pin_digits_label = caption(pin_chip, 0, 0, "", font_title, COL_ACCENT);
+    lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
 }
 
 static bool round_is_wifi_suspended(void)
@@ -251,7 +275,7 @@ static void round_open(int kind)
             lv_obj_t *item = pill(x[i], y[i], 58, 58, i == selection ? COL_ACCENT : COL_CARD, i);
             if (i == PODCASTS) {
                 lv_obj_t *icon = lv_img_create(item);
-                lv_img_set_src(icon, i == selection ? &antenna_selected : &antenna);
+                lv_img_set_src(icon, i == selection ? &antenna_selected : antenna_src);
                 lv_obj_center(icon);
             } else {
                 caption(item, 0, 0, icons[i], ROUND_FONT(24), i == selection ? COL_INK : COL_ACCENT);
@@ -286,7 +310,7 @@ static void round_open(int kind)
         rate_value = heading(118, "", ROUND_FONT(40), COL_TEXT);
         rate_unit = heading(154, "", font_body, COL_MUTED);
         for (int i = 0; i < 31; i++)
-            history_bars[i] = pill(75 + i * 7, 210, 4, 4, i < 22 ? 0x93C9B8 : COL_ACCENT, -1);
+            history_bars[i] = pill(75 + i * 7, 210, 4, 4, i < 22 ? COL_TINT : COL_ACCENT, -1);
         volume_text =
             caption(pill(180, 262, 268, 52, COL_CARD, -1), 0, 0, "", ROUND_FONT(14), COL_TEXT);
         heading(310, T(ROUND_TRAFFIC), font_body, COL_MUTED);

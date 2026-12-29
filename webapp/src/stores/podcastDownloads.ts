@@ -87,7 +87,13 @@ export async function downloadEpisode(feed: PodcastFeed, ep: PodcastEpisodeItem)
       return
     }
     toast('pc_queued')
-    await setTrackMetaOverride(dest, { title: ep.title, artist: feed.title, album: feed.title })
+    const coverUrl = ep.imageUrl || feed.imageUrl
+    await setTrackMetaOverride(dest, {
+      title: ep.title,
+      artist: feed.title,
+      album: feed.title,
+      ...(coverUrl ? { coverUrl } : {}),
+    })
     await refreshJobs()
   } finally {
     pendingFiles.delete(dest)

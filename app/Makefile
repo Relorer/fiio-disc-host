@@ -71,6 +71,7 @@ PACKAGE_DIR := build/tfcard/apps/$(APP)
 OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_stats.o \
            build/localization.o build/updates_backend.o build/json_util.o build/podcast_store.o build/podcast_feed.o build/mdns.o \
            build/link_settings.o build/power_manager.o build/manifest_cache.o build/stock_db.o \
+           build/theme.o build/app_icon.o \
            build/podcast_dl.o build/podcast_cover.o build/jpeg_stb.o \
            build/servers.o build/http_server.o build/ws_server.o \
            build/dlna_server.o build/smb_server.o build/sftp_server.o \

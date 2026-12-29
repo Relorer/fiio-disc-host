@@ -117,6 +117,7 @@ X(SELECT_NETWORK, "选择网络", "選擇網路", "Select a network", "ネット
 X(CANNOT_START_WIRELESS_HELPER, "无法启动无线助手", "無法啟動無線輔助程式", "Cannot start wireless helper", "ワイヤレスヘルパーを起動できません", "무선 도우미를 시작할 수 없습니다", "No se puede iniciar el asistente inalámbrico", "Impossibile avviare l'helper wireless", "Drahtloshelfer kann nicht gestartet werden", "Impossible de démarrer l'assistant sans fil", "Не удалось запустить беспроводной помощник")
 X(SETTINGS, "设置", "設定", "Settings", "設定", "설정", "Ajustes", "Impostazioni", "Einstellungen", "Paramètres", "Настройки")
 X(KEYBOARD_LAYOUTS, "键盘布局", "鍵盤配置", "Keyboard layouts", "キーボード配列", "키보드 배열", "Diseños de teclado", "Layout di tastiera", "Tastaturlayouts", "Dispositions du clavier", "Раскладки клавиатуры")
+X(THEME, "颜色", "顏色", "Color", "カラー", "색상", "Color", "Colore", "Farbe", "Couleur", "Цвет")
 X(KEY_SPACE, "空格", "空白", "Space", "スペース", "스페이스", "Espacio", "Spazio", "Leer", "Espace", "Пробел")
 X(KEY_DEL, "删除", "刪除", "Del", "削除", "삭제", "Supr", "Canc", "Lösch", "Effac.", "Удал.")
 X(KEY_SHIFT, "大写", "大寫", "Shift", "シフト", "대문자", "Mayús", "Maiusc", "Umsch", "Maj", "Регистр")

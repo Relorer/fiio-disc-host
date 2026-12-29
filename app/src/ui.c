@@ -87,9 +87,9 @@ static lv_obj_t *wifi_row;
 static lv_obj_t *wifi_icon;
 static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
-static lv_obj_t *pin_label;
+static lv_obj_t *pin_label, *pin_digits_label;
 static lv_obj_t *mode_pill_label, *qr_plate, *pin_chip, *shortcuts[4], *sectors[4];
-static bool pin_hidden;
+static bool pin_hidden = true; /* the PIN starts hidden (blurred) */
 static void round_home(void);
 static void round_speed(double down, double up);
 static void round_close(void);
@@ -439,6 +439,226 @@ static void format_rate(double bytes_per_second, char *out, size_t out_size)
         snprintf(out, out_size, "%.2f GB/s", bytes_per_second / (1024.0 * 1024.0 * 1024.0));
 }
 
+/* A hidden PIN reads as a chunky colored mosaic over the digits' exact
+ * silhouette (see pin_pixelate), so the code stays hidden without shifting
+ * any layout. */
+typedef struct {
+    lv_obj_t *canvas;
+    uint8_t *buf;
+    lv_coord_t w, h;
+    char text[96]; /* last rendered text; empty forces a rebuild */
+} pin_blur_t;
+
+static void pin_blur_clear(pin_blur_t *b)
+{
+    if (b->canvas) {
+        lv_obj_del(b->canvas);
+        b->canvas = NULL;
+    }
+    if (b->buf) {
+        lv_mem_free(b->buf);
+        b->buf = NULL;
+    }
+    b->text[0] = '\0';
+}
+
+/* Smooth mosaic: first blur the glyph alpha so strokes merge without holes
+ * and the digits cannot be read, then quantize alpha into soft block x block
+ * tiles with a boosted coverage curve so the mosaic stays smooth, covers
+ * every digit completely, and fades cleanly into the chip background. */
+static void pin_blur_alpha(uint8_t *alpha, int w, int h, int radius)
+{
+    int sz = w * h;
+    uint8_t *tmp = lv_mem_alloc((size_t)sz);
+    if (!tmp)
+        return;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < h; y++) {
+            int row = y * w;
+            for (int x = 0; x < w; x++) {
+                int x0 = x - radius < 0 ? 0 : x - radius;
+                int x1 = x + radius >= w ? w - 1 : x + radius;
+                int sum = 0;
+                for (int k = x0; k <= x1; k++)
+                    sum += alpha[row + k];
+                tmp[row + x] = (uint8_t)(sum / (x1 - x0 + 1));
+            }
+        }
+        for (int y = 0; y < h; y++) {
+            int y0 = y - radius < 0 ? 0 : y - radius;
+            int y1 = y + radius >= h ? h - 1 : y + radius;
+            int cnt = y1 - y0 + 1;
+            for (int x = 0; x < w; x++) {
+                int sum = 0;
+                for (int k = y0; k <= y1; k++)
+                    sum += tmp[k * w + x];
+                alpha[y * w + x] = (uint8_t)(sum / cnt);
+            }
+        }
+    }
+    lv_mem_free(tmp);
+}
+
+static void pin_pixelate(uint8_t *buf, lv_coord_t w, lv_coord_t h, int block, uint32_t color)
+{
+    size_t sz = (size_t)w * h;
+    uint8_t *alpha = lv_mem_alloc(sz);
+    if (!alpha)
+        return;
+
+    /* Find the overall bounding box of the digits so the mosaic shape is
+     * mostly driven by the PIN's footprint rather than individual strokes. */
+    int min_x = (int)w, max_x = -1, min_y = (int)h, max_y = -1;
+    for (int y = 0; y < (int)h; y++) {
+        for (int x = 0; x < (int)w; x++) {
+            uint8_t a = buf[((size_t)y * w + x) * 4 + 3];
+            alpha[(size_t)y * w + x] = a;
+            if (a > 16) {
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+            }
+        }
+    }
+
+    if (max_x >= min_x && max_y >= min_y) {
+        /* Blend the raw glyph mask with its uniform bounding box (80% box,
+         * 20% glyphs) before a wide blur so individual digits don't show
+         * through as distinct dark blobs. */
+        for (int y = 0; y < (int)h; y++) {
+            for (int x = 0; x < (int)w; x++) {
+                bool inside = x >= min_x && x <= max_x && y >= min_y && y <= max_y;
+                uint8_t base = inside ? 200 : 0;
+                uint8_t g = alpha[(size_t)y * w + x];
+                alpha[(size_t)y * w + x] = (uint8_t)((base * 4 + g) / 5);
+            }
+        }
+    }
+
+    pin_blur_alpha(alpha, (int)w, (int)h, 4);
+
+    uint8_t r = (uint8_t)(color >> 16), g = (uint8_t)(color >> 8), b = (uint8_t)color;
+    for (int by = 0; by < h; by += block) {
+        for (int bx = 0; bx < w; bx += block) {
+            int sum = 0, cnt = 0;
+            for (int y = by; y < by + block && y < h; y++)
+                for (int x = bx; x < bx + block && x < w; x++) {
+                    sum += alpha[(size_t)y * w + x];
+                    cnt++;
+                }
+            int avg = cnt ? sum / cnt : 0;
+            /* Keep the mosaic very muted (max ~35% opacity) with soft fading edges. */
+            int out_a = (avg * 88) / 200;
+            if (out_a > 88)
+                out_a = 88;
+            if (out_a < 6)
+                out_a = 0;
+            for (int y = by; y < by + block && y < h; y++)
+                for (int x = bx; x < bx + block && x < w; x++) {
+                    uint8_t *p = buf + ((size_t)y * w + x) * 4;
+                    p[0] = b;
+                    p[1] = g;
+                    p[2] = r;
+                    p[3] = (uint8_t)out_a;
+                }
+        }
+    }
+    lv_mem_free(alpha);
+}
+
+static uint8_t glyph_alpha(const uint8_t *bmp, uint8_t bpp, int box_w, int row, int col)
+{
+    int idx = row * box_w + col;
+    if (bpp == 8)
+        return bmp[idx];
+    if (bpp == 4) {
+        uint8_t v = (col & 1) ? (bmp[idx >> 1] & 0x0F) : (bmp[idx >> 1] >> 4);
+        return (uint8_t)(v * 17);
+    }
+    if (bpp == 2) {
+        uint8_t v = (bmp[idx >> 2] >> (6 - (col & 3) * 2)) & 0x03;
+        return (uint8_t)(v * 85);
+    }
+    if (bpp == 1)
+        return ((bmp[idx >> 3] >> (7 - (col & 7))) & 1) ? 255 : 0;
+    return 0;
+}
+
+static void pin_blur_build(pin_blur_t *b, lv_obj_t *parent, const char *text,
+                           const lv_font_t *font, uint32_t color)
+{
+    if (b->text[0] && !strcmp(b->text, text) && b->canvas)
+        return;
+    pin_blur_clear(b);
+    if (!parent)
+        return;
+    /* Compose the code from the font's glyph bitmaps (matching LVGL's
+     * baseline-relative offsets) with padding so the mosaic never clips the
+     * outer digits, then apply a smooth mosaic over the exact digit region. */
+    lv_font_t *f = (lv_font_t *)font;
+    if (f->subpx != LV_FONT_SUBPX_NONE)
+        return;
+    const int pad = 5;
+    int pen_w = 0, max_x = 0;
+    for (const char *p = text; *p; p++) {
+        lv_font_glyph_dsc_t g;
+        if (lv_font_get_glyph_dsc(f, &g, (uint8_t)*p, (uint8_t)p[1])) {
+            int right = pen_w + g.ofs_x + (int)g.box_w;
+            if (right > max_x)
+                max_x = right;
+            pen_w += g.adv_w;
+        }
+    }
+    if (pen_w > max_x)
+        max_x = pen_w;
+    if (max_x <= 0)
+        return;
+    lv_coord_t w = (lv_coord_t)(max_x + pad * 2);
+    lv_coord_t h = f->line_height;
+    b->buf = lv_mem_alloc((size_t)w * h * 4);
+    if (!b->buf)
+        return;
+    memset(b->buf, 0, (size_t)w * h * 4);
+    int baseline = f->line_height - f->base_line;
+    int pen = 0;
+    for (const char *p = text; *p; p++) {
+        lv_font_glyph_dsc_t g;
+        if (!lv_font_get_glyph_dsc(f, &g, (uint8_t)*p, (uint8_t)p[1]))
+            continue;
+        const lv_font_t *rf = g.resolved_font ? g.resolved_font : f;
+        const uint8_t *bmp = lv_font_get_glyph_bitmap(rf, (uint8_t)*p);
+        if (g.box_h && g.box_w && bmp) {
+            int gx = pad + pen + g.ofs_x;
+            int gy = baseline - (int)g.box_h - g.ofs_y;
+            for (int row = 0; row < (int)g.box_h; row++)
+                for (int col = 0; col < (int)g.box_w; col++) {
+                    int dx = gx + col;
+                    int dy = gy + row;
+                    if (dx < 0 || dx >= (int)w || dy < 0 || dy >= (int)h)
+                        continue;
+                    uint8_t a = glyph_alpha(bmp, g.bpp, (int)g.box_w, row, col);
+                    if (!a)
+                        continue;
+                    uint8_t *q = b->buf + ((size_t)dy * w + dx) * 4;
+                    if (a > q[3])
+                        q[3] = a;
+                }
+        }
+        pen += g.adv_w;
+    }
+    pin_pixelate(b->buf, w, h, 3, color);
+    b->canvas = lv_canvas_create(parent);
+    lv_obj_remove_style_all(b->canvas);
+    lv_obj_set_size(b->canvas, w, h);
+    lv_canvas_set_buffer(b->canvas, b->buf, w, h, LV_IMG_CF_TRUE_COLOR_ALPHA);
+    b->w = w;
+    b->h = h;
+    snprintf(b->text, sizeof b->text, "%s", text);
+}
+
+static pin_blur_t main_pin_blur;
+
 static void update_cred_label(void)
 {
     servers_status s;
@@ -448,13 +668,41 @@ static void update_cred_label(void)
         lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    if (s.sftp_running || access_required())
-        snprintf(text, sizeof(text), "PIN   %s", pin_hidden ? "••••" : access_secret());
-    else
+    if (s.sftp_running || access_required()) {
+        /* Fixed layout: "PIN" prefix and the digits are separate labels at
+         * fixed positions; hiding swaps the digits for the mosaic overlay in
+         * the same rectangle, so nothing shifts. */
+        snprintf(text, sizeof(text), "%s", access_secret());
+        uint32_t w_dig = lv_txt_get_width(text, strlen(text), font_title, 0, LV_TEXT_FLAG_NONE);
+        uint32_t w_pre = lv_txt_get_width("PIN   ", 6, font_title, 0, LV_TEXT_FLAG_NONE);
+        uint32_t w_full = w_pre + w_dig;
+        int cw = (int)lv_obj_get_width(pin_chip), ch = (int)lv_obj_get_height(pin_chip);
+        int left = (cw - (int)w_full) / 2;
+        int top = (ch - (int)((lv_font_t *)font_title)->line_height) / 2;
+        lv_label_set_text(pin_label, "PIN   ");
+        lv_obj_align(pin_label, LV_ALIGN_TOP_LEFT, left, top);
+        if (pin_hidden) {
+            pin_blur_build(&main_pin_blur, pin_chip, text, font_title, COL_ACCENT);
+            lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
+            if (main_pin_blur.canvas)
+                lv_obj_set_pos(main_pin_blur.canvas, left + (int)w_pre - 5, top);
+
+        } else {
+            pin_blur_clear(&main_pin_blur);
+            if (strcmp(lv_label_get_text(pin_digits_label), text))
+                lv_label_set_text(pin_digits_label, text);
+            lv_obj_clear_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_align(pin_digits_label, LV_ALIGN_TOP_LEFT, left + (int)w_pre, top);
+        }
+    } else {
+        pin_blur_clear(&main_pin_blur);
+        lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
         snprintf(text, sizeof(text), "%s",
                  localization_language() == LANG_RU ? "Нет PIN" : "No PIN");
-    if (strcmp(lv_label_get_text(pin_label), text))
-        lv_label_set_text(pin_label, text);
+        if (strcmp(lv_label_get_text(pin_label), text))
+            lv_label_set_text(pin_label, text);
+        lv_obj_align(pin_label, LV_ALIGN_CENTER, 0, 0);
+    }
     lv_obj_clear_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -849,7 +1097,7 @@ static void update_speed(void)
 
 enum { DRAWER_HEIGHT = 360, DRAWER_COLUMNS = 2 };
 enum { DRAWER_VIEW_MAIN = 0, DRAWER_VIEW_LANGUAGE, DRAWER_VIEW_LAYOUTS, DRAWER_VIEW_LINKS,
-       DRAWER_VIEW_ACCESS, DRAWER_VIEW_PIN };
+       DRAWER_VIEW_ACCESS, DRAWER_VIEW_PIN, DRAWER_VIEW_THEME };
 
 static lv_obj_t *drawer_shade, *drawer_panel, *drawer_title, *drawer_back_btn;
 static lv_obj_t *drawer_main, *drawer_language_view, *drawer_layouts_view;
@@ -857,9 +1105,11 @@ static lv_obj_t *drawer_links_view, *drawer_access_view, *drawer_pin_view;
 static lv_obj_t *drawer_language_label, *drawer_layouts_label, *drawer_links_label,
               *drawer_access_label;
 static lv_obj_t *drawer_require_card, *drawer_require_label;
-static lv_obj_t *drawer_pin_card, *drawer_pin_value, *drawer_pin_title_label,
+static lv_obj_t *drawer_pin_card, *drawer_pin_title_label,
               *drawer_pin_save_label;
 static lv_obj_t *drawer_pin_field, *drawer_pin_status, *drawer_pin_dots[6];
+static lv_obj_t *drawer_theme_view, *drawer_theme_btn[THEME_COUNT];
+static void antenna_apply(void);
 
 static void update_pin_dots(void)
 {
@@ -1111,6 +1361,101 @@ static void update_drawer_layout_buttons(void)
         style_choice_button(drawer_layout_btn[i], text_keyboard_layout_selected((language_t)i));
 }
 
+/* ------------------------------------------------------------------ */
+/* Theme: swatches and live recolor of every existing widget           */
+/* ------------------------------------------------------------------ */
+
+/* Replaces every local style value that still holds a color of the old
+ * palette with the new one, so a theme change repaints the whole UI (all
+ * screens plus the top layer with drawer/keyboard) without a rebuild. */
+static void recolor_walk(lv_obj_t *obj, const uint32_t from[9], const uint32_t to[9])
+{
+    /* Swatches keep their own color (tagged with user data 1). */
+    if (lv_obj_get_user_data(obj) == (void *)(intptr_t)1)
+        return;
+    static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR,
+                                            LV_STYLE_BORDER_COLOR, LV_STYLE_ARC_COLOR};
+    static const lv_part_t parts[] = {LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_SCROLLBAR};
+    static const lv_state_t states[] = {0, LV_STATE_PRESSED, LV_STATE_CHECKED,
+                                        LV_STATE_FOCUSED};
+    for (size_t p = 0; p < sizeof(parts) / sizeof(parts[0]); p++)
+        for (size_t s = 0; s < sizeof(states) / sizeof(states[0]); s++) {
+            lv_style_selector_t sel = (lv_style_selector_t)parts[p] | states[s];
+            for (size_t q = 0; q < sizeof(props) / sizeof(props[0]); q++) {
+                lv_style_value_t v;
+                if (lv_obj_get_local_style_prop(obj, props[q], &v, sel) != LV_STYLE_RES_FOUND)
+                    continue;
+                uint32_t c = lv_color_to32(v.color);
+                for (int k = 0; k < 9; k++)
+                    /* lv_color_hex() sets the alpha byte at 32-bit depth. */
+                    if (c == (from[k] | 0xFF000000u)) {
+                        lv_obj_set_local_style_prop(
+                            obj, props[q],
+                            (lv_style_value_t){.color = lv_color_hex(to[k])}, sel);
+                        break;
+                    }
+            }
+        }
+    for (uint32_t i = 0; i < lv_obj_get_child_cnt(obj); i++)
+        recolor_walk(lv_obj_get_child(obj, i), from, to);
+}
+
+static lv_obj_t *pod_screen; /* tentatively declared here; podcasts_screen.inc
+                                below includes the real definition */
+
+static void ui_recolor(const app_palette *old)
+{
+    uint32_t from[9], to[9];
+    from[0] = old->bg;         to[0] = g_palette.bg;
+    from[1] = old->card;       to[1] = g_palette.card;
+    from[2] = old->card_hi;    to[2] = g_palette.card_hi;
+    from[3] = old->stroke;     to[3] = g_palette.stroke;
+    from[4] = old->accent;     to[4] = g_palette.accent;
+    from[5] = old->accent_hi;  to[5] = g_palette.accent_hi;
+    from[6] = old->text;       to[6] = g_palette.text;
+    from[7] = old->edge;       to[7] = g_palette.edge;
+    from[8] = old->tint;       to[8] = g_palette.tint;
+    recolor_walk(lv_layer_top(), from, to);
+    recolor_walk(main_screen, from, to);
+    if (updates_screen)
+        recolor_walk(updates_screen, from, to);
+    if (pod_screen)
+        recolor_walk(pod_screen, from, to);
+}
+
+static void update_drawer_theme_buttons(void)
+{
+    for (int i = 0; i < THEME_COUNT; ++i) {
+        if (!drawer_theme_btn[i])
+            continue;
+        bool selected = i == theme_current();
+        lv_obj_set_style_border_width(drawer_theme_btn[i], selected ? 3 : 0, 0);
+        lv_obj_set_style_border_color(drawer_theme_btn[i], lv_color_hex(COL_INK), 0);
+        lv_obj_set_style_border_opa(drawer_theme_btn[i],
+                                    selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    }
+}
+
+static void drawer_set_view(int view);
+static void update_drawer_access(void);
+
+static void drawer_theme_clicked(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    if (id == theme_current())
+        return;
+    app_palette old = g_palette;
+    theme_set(id);
+    ui_recolor(&old);
+    antenna_apply();
+    update_drawer_theme_buttons();
+    /* The blurred PIN tints follow the palette; rebuild it. */
+    main_pin_blur.text[0] = 0;
+    update_cred_label();
+}
+
+
+
 /* Labels for the connection toggles, in the active language. */
 static const char *link_setting_text(int which)
 {
@@ -1222,6 +1567,7 @@ static void drawer_refresh_language(void)
         lv_label_set_text(drawer_pin_save_label, T(PIN_SAVE));
     update_drawer_language_buttons();
     update_drawer_layout_buttons();
+    update_drawer_theme_buttons();
     update_drawer_links();
     update_drawer_access();
 }
@@ -1274,11 +1620,6 @@ static void update_drawer_access(void)
     if (drawer_require_label)
         lv_obj_set_style_text_color(drawer_require_label,
                                     lv_color_hex(on ? COL_TEXT : COL_EDGE), 0);
-    if (drawer_pin_value) {
-        char text[96];
-        snprintf(text, sizeof(text), "%s", pin_hidden ? "••••" : access_secret());
-        lv_label_set_text(drawer_pin_value, text);
-    }
 }
 
 static void drawer_update_title(void)
@@ -1296,6 +1637,8 @@ static void drawer_update_title(void)
         text = T(ACCESS);
     else if (drawer_view == DRAWER_VIEW_PIN)
         text = T(PIN_CODE);
+    else if (drawer_view == DRAWER_VIEW_THEME)
+        text = T(THEME);
     fit_label_font(drawer_title, text, font_title, font_body, 236);
 }
 
@@ -1330,6 +1673,10 @@ static void drawer_set_view(int view)
         lv_obj_clear_flag(drawer_pin_view, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(drawer_pin_view, LV_OBJ_FLAG_HIDDEN);
+    if (view == DRAWER_VIEW_THEME)
+        lv_obj_clear_flag(drawer_theme_view, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(drawer_theme_view, LV_OBJ_FLAG_HIDDEN);
     if (view == DRAWER_VIEW_MAIN)
         lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
     else
@@ -1352,6 +1699,7 @@ static void drawer_begin_pull(void)
     lv_obj_add_flag(drawer_links_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_access_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_pin_view, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(drawer_theme_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
     drawer_refresh_language();
@@ -1691,6 +2039,25 @@ static void build_drawer(void)
     lv_obj_add_flag(drawer_language_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_layouts_view, LV_OBJ_FLAG_HIDDEN);
 
+    /* Theme view: one swatch per palette; the selected one gets a ring. */
+    drawer_theme_view = drawer_view_container(drawer_panel);
+    for (int i = 0; i < THEME_COUNT; ++i) {
+        lv_obj_t *sw = lv_btn_create(drawer_theme_view);
+        lv_obj_clear_flag(sw, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+        lv_obj_set_size(sw, 44, 44);
+        lv_obj_set_pos(sw, 46 + i * 56, 150);
+        lv_obj_set_style_radius(sw, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_shadow_width(sw, 0, 0);
+        lv_obj_set_style_pad_all(sw, 0, 0);
+        lv_obj_set_style_bg_color(sw, lv_color_hex(theme_swatch(i)), 0);
+        /* Swatches keep their own color when the theme changes. */
+        lv_obj_set_user_data(sw, (void *)(intptr_t)1);
+        lv_obj_add_event_cb(sw, drawer_theme_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        drawer_theme_btn[i] = sw;
+    }
+    update_drawer_theme_buttons();
+    lv_obj_add_flag(drawer_theme_view, LV_OBJ_FLAG_HIDDEN);
+
     drawer_links_view = drawer_view_container(drawer_panel);
     int card_y = LINK_COUNT == 2 ? 128 : 104;
     for (int i = 0; i < LINK_COUNT; ++i) {
@@ -1767,9 +2134,6 @@ static void build_drawer(void)
     lv_obj_set_style_text_font(pin_title, font_title, 0);
     lv_obj_set_style_text_color(pin_title, lv_color_hex(COL_INK), 0);
     lv_obj_center(pin_title);
-    drawer_pin_value = lv_label_create(drawer_pin_card);
-    lv_label_set_text(drawer_pin_value, "");
-    lv_obj_add_flag(drawer_pin_value, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_access_view, LV_OBJ_FLAG_HIDDEN);
 
     drawer_pin_view = drawer_view_container(drawer_panel);
@@ -2445,6 +2809,43 @@ void ui_configure_pointer(lv_disp_t *display, lv_indev_drv_t *driver)
 
 #include "podcasts_screen.inc"
 
+/* The podcast shortcut icon is a fixed-color image asset. Each theme gets a
+ * pre-tinted copy (the asset byte order is B, G, R, A) and the shortcut swaps
+ * to the matching descriptor, so the glyph follows the palette. */
+static uint8_t antenna_buf[THEME_COUNT][sizeof antenna_px];
+static lv_img_dsc_t antenna_dsc[THEME_COUNT];
+static const lv_img_dsc_t *antenna_src;
+static lv_obj_t *pod_icon_obj;
+
+static void antenna_init(void)
+{
+    for (int t = 0; t < THEME_COUNT; t++) {
+        uint32_t a = theme_swatch(t);
+        /* Keep the generated alpha mask; replace only the RGB bytes. */
+        memcpy(antenna_buf[t], antenna_px, sizeof antenna_px);
+        for (size_t i = 0; i < sizeof antenna_px; i += 4) {
+            antenna_buf[t][i + 0] = (uint8_t)(a & 0xFF);        /* blue */
+            antenna_buf[t][i + 1] = (uint8_t)((a >> 8) & 0xFF); /* green */
+            antenna_buf[t][i + 2] = (uint8_t)(a >> 16);         /* red */
+        }
+        antenna_dsc[t] = (lv_img_dsc_t){
+            .header = {.cf = LV_IMG_CF_TRUE_COLOR_ALPHA, .w = 23, .h = 26},
+            .data_size = sizeof antenna_px,
+            .data = antenna_buf[t],
+        };
+    }
+    antenna_src = &antenna_dsc[theme_current()];
+}
+
+static void antenna_apply(void)
+{
+    antenna_src = &antenna_dsc[theme_current()];
+    if (pod_icon_obj) {
+        lv_img_set_src(pod_icon_obj, antenna_src);
+        lv_obj_invalidate(pod_icon_obj);
+    }
+}
+
 static lv_obj_t *active_scroll_list(void)
 {
     return on_podcasts_screen ? pod_list : on_updates_screen ? updates_list : NULL;
@@ -2645,6 +3046,18 @@ void ui_preview_drawer(int open, int view)
         drawer_set_view(view);
 }
 
+void ui_preview_theme(int id)
+{
+    app_palette old = g_palette;
+    theme_set(id);
+    ui_recolor(&old);
+    antenna_apply();
+    update_drawer_theme_buttons();
+    /* The blurred PIN tints follow the palette; rebuild it. */
+    main_pin_blur.text[0] = 0;
+    update_cred_label();
+}
+
 void ui_preview_updates(int open, int release)
 {
     if (open) {
@@ -2671,6 +3084,8 @@ void ui_create(void)
 {
     localization_init();
     link_settings_init();
+    theme_init();
+    antenna_init();
     text_keyboard_settings_init();
     init_fonts();
     build_main_screen();
