@@ -12,6 +12,8 @@
 #include <direct.h>
 #include <windows.h>
 #define mkdir(p, m) _mkdir(p)
+#else
+#include <dirent.h>
 #endif
 #define STATE_MAX (4 * 1024 * 1024)
 #define SUBS "podcastSubscriptions"
@@ -370,15 +372,17 @@ static bool download(state *s, const char *root, const podcast_show *show, const
     if (snprintf(dest, sizeof dest, "%.*s/%s/%s%s", (int)n, folder, dir, name, ext) >=
         (int)sizeof dest)
         return false;
+    const char *cover = *e->image ? e->image : show->image;
     json_val *map = member(s, &s->doc, "trackOverrides", JV_OBJ);
     json_val *p = member(s, map, dest, JV_OBJ);
     setstr(s, p, "artist", show->title);
     setstr(s, p, "album", show->title);
     setstr(s, p, "title", e->title);
+    if (*cover)
+        setstr(s, p, "coverUrl", cover);
     if (s->failed)
         return false;
-    *status = podcast_dl_enqueue(root, e->url, dest, e->title, *e->image ? e->image : show->image,
-                                 response, sizeof response);
+    *status = podcast_dl_enqueue(root, e->url, dest, e->title, cover, response, sizeof response);
     return (*status == 200 || *status == 202) && save(s, "trackOverrides");
 }
 bool podcast_change(const char *root, enum podcast_action action, const podcast_feed *feed,
@@ -417,4 +421,147 @@ bool podcast_change(const char *root, enum podcast_action action, const podcast_
 done:
     release(&s);
     return ok;
+}
+
+#ifndef _WIN32
+static bool is_audio_file(const char *name)
+{
+    static const char *const exts[] = {".mp3", ".m4a", ".ogg", ".opus", ".flac", ".aac", ".wav"};
+    size_t len = strlen(name);
+    for (unsigned i = 0; i < sizeof exts / sizeof *exts; i++) {
+        size_t el = strlen(exts[i]);
+        if (len > el && !strcasecmp(name + len - el, exts[i]))
+            return true;
+    }
+    return false;
+}
+
+static void strip_ext(char *dst, size_t cap, const char *name)
+{
+    snprintf(dst, cap, "%s", name);
+    char *dot = strrchr(dst, '.');
+    if (dot && dot != dst)
+        *dot = 0;
+}
+
+static int compare_downloaded_desc(const void *a, const void *b)
+{
+    const podcast_downloaded *da = a, *db = b;
+    if (db->mtime > da->mtime)
+        return 1;
+    if (db->mtime < da->mtime)
+        return -1;
+    return strcmp(da->title, db->title);
+}
+
+static const char *find_sub_cover(const json_val *subs, const char *show_name)
+{
+    if (!subs || subs->type != JV_ARR || !show_name || !*show_name)
+        return "";
+    for (int i = 0; i < subs->count; i++) {
+        const json_val *p = subs->children + i;
+        if (p->type != JV_OBJ)
+            continue;
+        const char *title = str(p, "title");
+        if (*title && !strcasecmp(title, show_name)) {
+            const char *img = str(p, "imageUrl");
+            if (*img)
+                return img;
+        }
+    }
+    return "";
+}
+
+static void scan_dir_episodes(const char *root, const char *vdir, const char *folder_show,
+                              const json_val *overrides, const json_val *subs,
+                              podcast_downloaded *out, int *count, int cap, int depth)
+{
+    if (*count >= cap || depth > 2)
+        return;
+    char full_dir[4096];
+    if (snprintf(full_dir, sizeof full_dir, "%s%s", root, vdir) >= (int)sizeof full_dir)
+        return;
+    DIR *dir = opendir(full_dir);
+    if (!dir)
+        return;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL && *count < cap) {
+        const char *name = ent->d_name;
+        if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))
+            continue;
+        char vpath[4096], fpath[4096];
+        if (snprintf(vpath, sizeof vpath, "%s/%s", vdir, name) >= (int)sizeof vpath ||
+            snprintf(fpath, sizeof fpath, "%s%s", root, vpath) >= (int)sizeof fpath)
+            continue;
+        struct stat st;
+        if (stat(fpath, &st) != 0)
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 2)
+                scan_dir_episodes(root, vpath, name, overrides, subs, out, count, cap, depth + 1);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || !is_audio_file(name))
+            continue;
+        podcast_downloaded *d = out + (*count)++;
+        memset(d, 0, sizeof *d);
+        snprintf(d->path, sizeof d->path, "%s", vpath);
+        d->mtime = (long)st.st_mtime;
+        const json_val *ov = overrides && overrides->type == JV_OBJ ? json_get(overrides, vpath) : NULL;
+        const char *title = ov ? str(ov, "title") : "";
+        const char *album = ov ? str(ov, "album") : "";
+        const char *artist = ov ? str(ov, "artist") : "";
+        const char *cover = ov ? str(ov, "coverUrl") : "";
+        if (*title)
+            snprintf(d->title, sizeof d->title, "%s", title);
+        else
+            strip_ext(d->title, sizeof d->title, name);
+        if (*album)
+            snprintf(d->show, sizeof d->show, "%s", album);
+        else if (*artist)
+            snprintf(d->show, sizeof d->show, "%s", artist);
+        else if (folder_show && *folder_show)
+            snprintf(d->show, sizeof d->show, "%s", folder_show);
+        if (*cover)
+            snprintf(d->cover, sizeof d->cover, "%s", cover);
+        else {
+            const char *sub_img = find_sub_cover(subs, d->show);
+            if (*sub_img)
+                snprintf(d->cover, sizeof d->cover, "%s", sub_img);
+        }
+    }
+    closedir(dir);
+}
+#endif
+
+int podcast_scan_downloaded(const char *root, podcast_downloaded *out, int cap)
+{
+#ifdef _WIN32
+    (void)root;
+    (void)out;
+    (void)cap;
+    return 0;
+#else
+    if (!root || !out || cap <= 0)
+        return 0;
+    state s = {0};
+    bool loaded = load(&s, root);
+    const char *folder = loaded ? str(json_get(&s.doc, "settings"), "podcastImportFolder") : "";
+    if (!*folder)
+        folder = "/Podcasts";
+    char vdir[4096];
+    snprintf(vdir, sizeof vdir, "%s%s", folder[0] == '/' ? "" : "/", folder);
+    size_t n = strlen(vdir);
+    while (n > 1 && vdir[n - 1] == '/')
+        vdir[--n] = 0;
+    const json_val *overrides = loaded ? json_get(&s.doc, "trackOverrides") : NULL;
+    const json_val *subs = loaded ? json_get(&s.doc, SUBS) : NULL;
+    int count = 0;
+    scan_dir_episodes(root, vdir, "", overrides, subs, out, &count, cap, 0);
+    if (loaded)
+        release(&s);
+    if (count > 1)
+        qsort(out, (size_t)count, sizeof *out, compare_downloaded_desc);
+    return count;
+#endif
 }

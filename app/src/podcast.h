@@ -31,3 +31,15 @@ bool podcast_change(const char *root, enum podcast_action action, const podcast_
 bool podcast_parse(podcast_feed *feed, const char *xml, size_t len);
 bool podcast_request(const char *root, const char *query, podcast_feed *feed, podcast_list *results,
                      int (*cancel)(void));
+
+typedef struct {
+    char path[4096];
+    char title[256];
+    char show[384];
+    char cover[1024];
+    long mtime;
+} podcast_downloaded;
+
+/* Scans podcastImportFolder on disk and enriches entries with trackOverrides
+ * (title, show, coverUrl) and podcastSubscriptions cover URLs. Sorted newest first. */
+int podcast_scan_downloaded(const char *root, podcast_downloaded *out, int cap);
