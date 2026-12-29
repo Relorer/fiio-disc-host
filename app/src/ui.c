@@ -87,7 +87,7 @@ static lv_obj_t *wifi_row;
 static lv_obj_t *wifi_icon;
 static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
-static lv_obj_t *pin_label, *pin_digits_label;
+static lv_obj_t *pin_digits_label;
 static lv_obj_t *mode_pill_label, *qr_plate, *pin_chip, *shortcuts[4], *sectors[4];
 static bool pin_hidden = true; /* the PIN starts hidden (blurred) */
 static void round_home(void);
@@ -466,12 +466,8 @@ static void pin_blur_clear(pin_blur_t *b)
  * and the digits cannot be read, then quantize alpha into soft block x block
  * tiles with a boosted coverage curve so the mosaic stays smooth, covers
  * every digit completely, and fades cleanly into the chip background. */
-static void pin_blur_alpha(uint8_t *alpha, int w, int h, int radius)
+static void pin_blur_alpha(uint8_t *alpha, uint8_t *tmp, int w, int h, int radius)
 {
-    int sz = w * h;
-    uint8_t *tmp = lv_mem_alloc((size_t)sz);
-    if (!tmp)
-        return;
     for (int pass = 0; pass < 3; pass++) {
         for (int y = 0; y < h; y++) {
             int row = y * w;
@@ -496,15 +492,17 @@ static void pin_blur_alpha(uint8_t *alpha, int w, int h, int radius)
             }
         }
     }
-    lv_mem_free(tmp);
 }
 
 static void pin_pixelate(uint8_t *buf, lv_coord_t w, lv_coord_t h, int block, uint32_t color)
 {
     size_t sz = (size_t)w * h;
+    /* Reuse the canvas as scratch space until the final BGRA pass. */
     uint8_t *alpha = lv_mem_alloc(sz);
-    if (!alpha)
+    if (!alpha) {
+        memset(buf, 0, sz * 4);
         return;
+    }
 
     /* Find the overall bounding box of the digits so the mosaic shape is
      * mostly driven by the PIN's footprint rather than individual strokes. */
@@ -536,7 +534,7 @@ static void pin_pixelate(uint8_t *buf, lv_coord_t w, lv_coord_t h, int block, ui
         }
     }
 
-    pin_blur_alpha(alpha, (int)w, (int)h, 4);
+    pin_blur_alpha(alpha, buf, (int)w, (int)h, 4);
 
     uint8_t r = (uint8_t)(color >> 16), g = (uint8_t)(color >> 8), b = (uint8_t)color;
     for (int by = 0; by < h; by += block) {
@@ -573,15 +571,15 @@ static uint8_t glyph_alpha(const uint8_t *bmp, uint8_t bpp, int box_w, int row, 
     if (bpp == 8)
         return bmp[idx];
     if (bpp == 4) {
-        uint8_t v = (col & 1) ? (bmp[idx >> 1] & 0x0F) : (bmp[idx >> 1] >> 4);
+        uint8_t v = (idx & 1) ? (bmp[idx >> 1] & 0x0F) : (bmp[idx >> 1] >> 4);
         return (uint8_t)(v * 17);
     }
     if (bpp == 2) {
-        uint8_t v = (bmp[idx >> 2] >> (6 - (col & 3) * 2)) & 0x03;
+        uint8_t v = (bmp[idx >> 2] >> (6 - (idx & 3) * 2)) & 0x03;
         return (uint8_t)(v * 85);
     }
     if (bpp == 1)
-        return ((bmp[idx >> 3] >> (7 - (col & 7))) & 1) ? 255 : 0;
+        return ((bmp[idx >> 3] >> (7 - (idx & 7))) & 1) ? 255 : 0;
     return 0;
 }
 
@@ -668,40 +666,32 @@ static void update_cred_label(void)
         lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    if (s.sftp_running || access_required()) {
-        /* Fixed layout: "PIN" prefix and the digits are separate labels at
-         * fixed positions; hiding swaps the digits for the mosaic overlay in
-         * the same rectangle, so nothing shifts. */
-        snprintf(text, sizeof(text), "%s", access_secret());
-        uint32_t w_dig = lv_txt_get_width(text, strlen(text), font_title, 0, LV_TEXT_FLAG_NONE);
-        uint32_t w_pre = lv_txt_get_width("PIN   ", 6, font_title, 0, LV_TEXT_FLAG_NONE);
-        uint32_t w_full = w_pre + w_dig;
-        int cw = (int)lv_obj_get_width(pin_chip), ch = (int)lv_obj_get_height(pin_chip);
-        int left = (cw - (int)w_full) / 2;
-        int top = (ch - (int)((lv_font_t *)font_title)->line_height) / 2;
-        lv_label_set_text(pin_label, "PIN   ");
-        lv_obj_align(pin_label, LV_ALIGN_TOP_LEFT, left, top);
-        if (pin_hidden) {
-            pin_blur_build(&main_pin_blur, pin_chip, text, font_title, COL_ACCENT);
-            lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
-            if (main_pin_blur.canvas)
-                lv_obj_set_pos(main_pin_blur.canvas, left + (int)w_pre - 5, top);
-
-        } else {
-            pin_blur_clear(&main_pin_blur);
-            if (strcmp(lv_label_get_text(pin_digits_label), text))
-                lv_label_set_text(pin_digits_label, text);
-            lv_obj_clear_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_align(pin_digits_label, LV_ALIGN_TOP_LEFT, left + (int)w_pre, top);
-        }
-    } else {
+    if (!(s.sftp_running || access_required())) {
+        /* The chip only carries the code; with no PIN set there is nothing
+         * to show and the plate stays away. */
         pin_blur_clear(&main_pin_blur);
         lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
-        snprintf(text, sizeof(text), "%s",
-                 localization_language() == LANG_RU ? "Нет PIN" : "No PIN");
-        if (strcmp(lv_label_get_text(pin_label), text))
-            lv_label_set_text(pin_label, text);
-        lv_obj_align(pin_label, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    /* The chip shows the bare code; hiding swaps the digits for the mosaic
+     * overlay in the same rectangle, so nothing shifts. */
+    snprintf(text, sizeof(text), "%s", access_secret());
+    uint32_t w_dig = lv_txt_get_width(text, strlen(text), font_title, 0, LV_TEXT_FLAG_NONE);
+    int cw = (int)lv_obj_get_width(pin_chip), ch = (int)lv_obj_get_height(pin_chip);
+    int left = (cw - (int)w_dig) / 2;
+    int top = (ch - (int)((lv_font_t *)font_title)->line_height) / 2;
+    if (pin_hidden) {
+        pin_blur_build(&main_pin_blur, pin_chip, text, font_title, COL_ACCENT);
+        lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
+        if (main_pin_blur.canvas)
+            lv_obj_set_pos(main_pin_blur.canvas, left, top);
+    } else {
+        pin_blur_clear(&main_pin_blur);
+        if (strcmp(lv_label_get_text(pin_digits_label), text))
+            lv_label_set_text(pin_digits_label, text);
+        lv_obj_clear_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(pin_digits_label, LV_ALIGN_TOP_LEFT, left, top);
     }
     lv_obj_clear_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
 }
@@ -1375,7 +1365,8 @@ static void recolor_walk(lv_obj_t *obj, const uint32_t from[9], const uint32_t t
         return;
     static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR,
                                             LV_STYLE_BORDER_COLOR, LV_STYLE_ARC_COLOR};
-    static const lv_part_t parts[] = {LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_SCROLLBAR};
+    static const lv_part_t parts[] = {LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_SCROLLBAR,
+                                     LV_PART_ITEMS, LV_PART_CURSOR, LV_PART_TEXTAREA_PLACEHOLDER};
     static const lv_state_t states[] = {0, LV_STATE_PRESSED, LV_STATE_CHECKED,
                                         LV_STATE_FOCUSED};
     for (size_t p = 0; p < sizeof(parts) / sizeof(parts[0]); p++)
@@ -2863,7 +2854,7 @@ static lv_obj_t *active_scroll_list(void)
 
 static bool starts_on_list(lv_point_t point)
 {
-    if (drawer_shown || !lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN))
+    if (drawer_shown || pod_overlay || !lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN))
         return false;
     lv_obj_t *list = active_scroll_list();
     for (lv_obj_t *obj = lv_indev_search_obj(lv_scr_act(), &point); obj;
@@ -2934,7 +2925,7 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
             int inner_radius = screen_size / 2 - EDGE_WIDTH;
             from_edge = x < -screen_size / 3 &&
                         x * x + y * y >= inner_radius * inner_radius;
-            from_top = !round_panel && !drawer_shown && lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN) &&
+            from_top = !round_panel && !pod_overlay && !drawer_shown && lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN) &&
                        point.y <= TOP_ZONE && abs(point.x - screen_size / 2) <= 125;
         } else if (abs(point.y - start.y) > MAX_VERTICAL_DRIFT) {
             from_edge = false;
@@ -3112,6 +3103,7 @@ void ui_create(void)
 void ui_destroy(void)
 {
     pod_close();
+    podcast_cover_shutdown();
 #ifdef DISC_USB
     if (wifi_suspended_by_usb || wifi_suspended_by_idle) {
         set_wlan0_up(true);
@@ -3140,6 +3132,7 @@ void ui_on_wake(void)
     update_speed();
     if (on_updates_screen)
         render_updates();
+    podcast_cover_poll();
     if (on_podcasts_screen)
         pod_poll();
 }
@@ -3163,6 +3156,7 @@ void ui_poll(uint32_t dt_ms)
     }
     if (on_updates_screen)
         render_updates();
+    podcast_cover_poll();
     if (on_podcasts_screen)
         pod_poll();
 }

@@ -12,8 +12,42 @@
 #include <direct.h>
 #define mkdir(p, m) _mkdir(p)
 #endif
+#include <utime.h>
 
 static char destination[4096];
+
+static void write_episode(const char *root, const char *name, time_t modified)
+{
+    char path[4096];
+    snprintf(path, sizeof path, "%s/%s", root, name);
+    FILE *file = fopen(path, "wb");
+    assert(file);
+    if (modified)
+        assert(fputs("episode", file) >= 0);
+    assert(fclose(file) == 0);
+    struct utimbuf times = {modified, modified};
+    assert(utime(path, &times) == 0);
+}
+
+static void test_download_scan(const char *root)
+{
+    char path[4096];
+    snprintf(path, sizeof path, "%s/Custom", root);
+    assert(mkdir(path, 0755) == 0);
+    snprintf(path, sizeof path, "%s/Podcasts", root);
+    assert(mkdir(path, 0755) == 0);
+    write_episode(root, "Custom/old.mp3", 1700000000);
+    write_episode(root, "Custom/middle.m4a", 1700000010);
+    write_episode(root, "Podcasts/latest.ogg", 1700000020);
+    write_episode(root, "Podcasts/empty.mp3", 0);
+    write_episode(root, "Podcasts/partial.mp3.part", 1700000030);
+    podcast_downloaded files[3];
+    assert(podcast_scan_downloaded(root, files, 2) == 2);
+    assert(!strcmp(files[0].title, "latest"));
+    assert(!strcmp(files[1].title, "middle"));
+    assert(podcast_scan_downloaded(root, files, 3) == 3);
+    assert(!strcmp(files[2].title, "old"));
+}
 
 int podcast_dl_enqueue(const char *root, const char *url, const char *dest, const char *title,
                        const char *cover, char *out, size_t cap)
@@ -41,6 +75,7 @@ int podcast_fetch(const char *root, const char *url, char **out, size_t *len, in
 int main(int argc, char **argv)
 {
     assert(argc == 2);
+    test_download_scan(argv[1]);
     podcast_feed feed = {0};
     strcpy(feed.show.url, "https://example.test/feed");
     const char *rss =
@@ -124,6 +159,15 @@ int main(int argc, char **argv)
 
     free(feed.episodes);
     free(subs.shows);
+    /* Exercise namespace fallback and multiple allocation boundaries. */
+    char large[8192] = "<rss><channel><itunes:author>Author</itunes:author>";
+    for (int i = 0; i < 65; i++)
+        strcat(large, "<item><title>Title</title><enclosure url='https://example.test/a.mp3'/></item>");
+    strcat(large, "</channel></rss>");
+    feed = (podcast_feed){0};
+    assert(podcast_parse(&feed, large, strlen(large)));
+    assert(feed.count == 65 && !strcmp(feed.episodes[64].title, "Title"));
+    free(feed.episodes);
     puts("Podcast RSS, snapshots, destination, and state splice passed");
     return 0;
 }

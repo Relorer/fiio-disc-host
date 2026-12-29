@@ -143,7 +143,6 @@ static void round_home(void)
     lv_obj_set_style_text_align(wifi_text, LV_TEXT_ALIGN_CENTER, 0);
     pin_chip = pill(180, 316, 136, 40, COL_CARD_HI, MASK_PIN);
     lv_obj_add_event_cb(pin_chip, round_clicked, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)CRED_ZOOM);
-    pin_label = caption(pin_chip, 0, 0, "", font_title, COL_ACCENT);
     pin_digits_label = caption(pin_chip, 0, 0, "", font_title, COL_ACCENT);
     lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
 }

@@ -26,6 +26,14 @@ typedef struct {
 /* Copies jobs under the queue lock and returns the number of entries copied. */
 int podcast_dl_snapshot(podcast_job jobs[MAX_PODCAST_JOBS]);
 
+/* The feed only needs the enclosure URL and progress, once per refresh. */
+typedef struct {
+    char url[2048];
+    pdl_state_t state;
+    int percent;
+} podcast_progress;
+int podcast_dl_progress(podcast_progress jobs[MAX_PODCAST_JOBS]);
+
 /* Like podcast_dl_proxy, with optional cancellation during the transfer. */
 int podcast_fetch(const char *root, const char *url, char **out_body, size_t *out_len,
                   int (*cancel)(void));

@@ -191,10 +191,12 @@ static size_t date_header_cb(char *buffer, size_t size, size_t nitems, void *use
 {
     size_t total = size * nitems;
     time_t *out = userdata;
-    if (total > 6 && strncasecmp(buffer, "Date:", 5) == 0) {
-        const char *val = buffer + 5;
-        while (*val == ' ' || *val == '\t')
-            ++val;
+    /* libcurl supplies a byte span without a terminating NUL. */
+    char date[128];
+    if (total > 6 && total - 5 < sizeof date && strncasecmp(buffer, "Date:", 5) == 0) {
+        memcpy(date, buffer + 5, total - 5);
+        date[total - 5] = 0;
+        const char *val = date + strspn(date, " \t");
         time_t parsed = curl_getdate(val, NULL);
         if (parsed >= 1704067200L && parsed < 2147483640L)
             *out = parsed;
@@ -348,24 +350,30 @@ static bool curl_download_to_file(const char *root, const char *url, const char 
     power_network_activity();
     if (res == CURLE_PEER_FAILED_VERIFICATION && time(NULL) < 1704067200L &&
         sync_clock_from_http(root)) {
-        rewind(fp);
-        if (ftruncate(fileno(fp), 0) != 0)
-            podcast_log(root, "dl: ftruncate failed before retry");
-        power_network_activity();
-        res = curl_easy_perform(curl);
-        power_network_activity();
+        if (fseek(fp, 0, SEEK_SET) || ftruncate(fileno(fp), 0)) {
+            res = CURLE_WRITE_ERROR;
+        } else {
+            power_network_activity();
+            res = curl_easy_perform(curl);
+            power_network_activity();
+        }
     }
     long http = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
     curl_easy_cleanup(curl);
+    bool has_data = ftell(fp) > 0;
     int close_rc = fclose(fp);
 
-    if (res != CURLE_OK || close_rc != 0) {
+    if (res != CURLE_OK || close_rc != 0 || !has_data || http != 200) {
         unlink(part);
         podcast_log(root, "dl failed: %s curl=%d (%s) http=%ld ca=%s now=%ld", url, (int)res,
                     curl_easy_strerror(res), http, ca ? ca : "none", (long)time(NULL));
-        snprintf(err_buf, err_size, "%s",
-                 res != CURLE_OK ? curl_easy_strerror(res) : "Disk write error");
+        if (res != CURLE_OK)
+            snprintf(err_buf, err_size, "%s", curl_easy_strerror(res));
+        else if (close_rc)
+            snprintf(err_buf, err_size, "Disk write error");
+        else
+            snprintf(err_buf, err_size, "Invalid audio response (HTTP %ld)", http);
         return false;
     }
 
@@ -518,17 +526,21 @@ int podcast_dl_enqueue(const char *root, const char *url, const char *dest_rel,
     return 501;
 #else
     pthread_mutex_lock(&g_lock);
+    int slot = -1;
     for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
         const pdl_job_t *job = &g_jobs[i];
-        if (job->used && job->state <= PDL_DOWNLOADING && !strcmp(job->dest, full_dest)) {
+        if (!job->used || strcmp(job->dest, full_dest))
+            continue;
+        if (job->state <= PDL_DOWNLOADING) {
             snprintf(out, out_size, "{\"ok\":true,\"id\":%u}", job->id);
             pthread_mutex_unlock(&g_lock);
             return 202;
         }
+        /* A retry replaces the previous result for this destination. */
+        slot = i;
     }
-    int slot = -1;
     /* Reuse a free slot or the oldest finished slot. */
-    for (int i = 0; i < MAX_PODCAST_JOBS; ++i) {
+    for (int i = 0; slot < 0 && i < MAX_PODCAST_JOBS; ++i) {
         if (!g_jobs[i].used) {
             slot = i;
             break;
@@ -562,20 +574,14 @@ int podcast_dl_enqueue(const char *root, const char *url, const char *dest_rel,
     snprintf(g_jobs[slot].title, sizeof(g_jobs[slot].title), "%s", title ? title : "");
     snprintf(g_jobs[slot].cover_url, sizeof(g_jobs[slot].cover_url), "%s",
              cover_url ? cover_url : "");
-    bool need_worker = !g_worker_running;
-    if (need_worker)
-        g_worker_running = true;
-    pthread_mutex_unlock(&g_lock);
-
-    if (need_worker) {
+    /* Publish a queued job only after its worker has started. */
+    if (!g_worker_running) {
         pthread_t th;
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
         if (pthread_create(&th, &attr, download_worker, NULL) != 0) {
             pthread_attr_destroy(&attr);
-            pthread_mutex_lock(&g_lock);
-            g_worker_running = false;
             g_jobs[slot].state = PDL_ERROR;
             g_jobs[slot].finished_at = (long)time(NULL);
             snprintf(g_jobs[slot].error, sizeof(g_jobs[slot].error), "Cannot start worker");
@@ -584,7 +590,9 @@ int podcast_dl_enqueue(const char *root, const char *url, const char *dest_rel,
             return 500;
         }
         pthread_attr_destroy(&attr);
+        g_worker_running = true;
     }
+    pthread_mutex_unlock(&g_lock);
 
     snprintf(out, out_size, "{\"ok\":true,\"id\":%u}", id);
     return 202;
@@ -635,6 +643,26 @@ void podcast_dl_list_json(char *out, size_t out_size)
     pthread_mutex_unlock(&g_lock);
 
     snprintf(out + pos, out_size - pos, "]}");
+}
+
+int podcast_dl_progress(podcast_progress jobs[MAX_PODCAST_JOBS])
+{
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_PODCAST_JOBS; i++) {
+        const pdl_job_t *job = &g_jobs[i];
+        if (!job->used)
+            continue;
+        podcast_progress *p = &jobs[n++];
+        strcpy(p->url, job->url);
+        p->state = job->state;
+        p->percent = 0;
+        if (job->total)
+            p->percent = job->downloaded >= job->total ? 100 :
+                         (int)(100.0 * job->downloaded / job->total);
+    }
+    pthread_mutex_unlock(&g_lock);
+    return n;
 }
 
 int podcast_dl_snapshot(podcast_job jobs[MAX_PODCAST_JOBS])

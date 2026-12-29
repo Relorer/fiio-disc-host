@@ -12,9 +12,8 @@
 #include <direct.h>
 #include <windows.h>
 #define mkdir(p, m) _mkdir(p)
-#else
-#include <dirent.h>
 #endif
+#include <dirent.h>
 #define STATE_MAX (4 * 1024 * 1024)
 #define SUBS "podcastSubscriptions"
 typedef struct {
@@ -423,7 +422,6 @@ done:
     return ok;
 }
 
-#ifndef _WIN32
 static bool is_audio_file(const char *name)
 {
     static const char *const exts[] = {".mp3", ".m4a", ".ogg", ".opus", ".flac", ".aac", ".wav"};
@@ -451,7 +449,7 @@ static int compare_downloaded_desc(const void *a, const void *b)
         return 1;
     if (db->mtime < da->mtime)
         return -1;
-    return strcmp(da->title, db->title);
+    return strcmp(da->path, db->path);
 }
 
 static const char *find_sub_cover(const json_val *subs, const char *show_name)
@@ -489,6 +487,14 @@ static bool normalize_folder(const char *root, const char *in, char *out, size_t
         in += rlen;
     if (!*in)
         return false;
+    for (const char *part = in; *part;) {
+        size_t length = strcspn(part, "/");
+        if (length == 2 && !strncmp(part, "..", 2))
+            return false;
+        part += length;
+        if (*part)
+            part++;
+    }
     if (snprintf(out, cap, "%s%s", in[0] == '/' ? "" : "/", in) >= (int)cap)
         return false;
     size_t n = strlen(out);
@@ -515,7 +521,7 @@ static void scan_dir_episodes(const char *root, const char *vdir, const char *fo
                               const json_val *overrides, const json_val *subs,
                               podcast_downloaded *out, int *count, int cap, int depth)
 {
-    if (*count >= cap || depth > 3)
+    if (depth > 3)
         return;
     char full_dir[1024];
     if (snprintf(full_dir, sizeof full_dir, "%s%s", root, vdir) >= (int)sizeof full_dir)
@@ -524,7 +530,7 @@ static void scan_dir_episodes(const char *root, const char *vdir, const char *fo
     if (!dir)
         return;
     struct dirent *ent;
-    while ((ent = readdir(dir)) != NULL && *count < cap) {
+    while ((ent = readdir(dir)) != NULL) {
         const char *name = ent->d_name;
         if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))
             continue;
@@ -534,16 +540,36 @@ static void scan_dir_episodes(const char *root, const char *vdir, const char *fo
             snprintf(fpath, sizeof fpath, "%s%s", root, vpath) >= (int)sizeof fpath)
             continue;
         struct stat st;
+#ifdef _WIN32
         if (stat(fpath, &st) != 0)
+#else
+        if (lstat(fpath, &st) != 0)
+#endif
             continue;
         if (S_ISDIR(st.st_mode)) {
             if (depth < 3)
                 scan_dir_episodes(root, vpath, name, overrides, subs, out, count, cap, depth + 1);
             continue;
         }
-        if (!S_ISREG(st.st_mode) || !is_audio_file(name) || has_downloaded_path(out, *count, vpath))
+        if (!S_ISREG(st.st_mode) || st.st_size <= 0 || !is_audio_file(name))
             continue;
-        podcast_downloaded *d = out + (*count)++;
+        /* Directory iteration order on a card is unrelated to download time.
+         * Keep the newest cap entries, even across multiple import folders. */
+        int slot = *count;
+        if (slot == cap) {
+            slot = 0;
+            for (int i = 1; i < cap; i++)
+                if (compare_downloaded_desc(out + i, out + slot) > 0)
+                    slot = i;
+            if (st.st_mtime < out[slot].mtime ||
+                (st.st_mtime == out[slot].mtime && strcmp(vpath, out[slot].path) >= 0))
+                continue;
+        }
+        if (has_downloaded_path(out, *count, vpath))
+            continue;
+        if (*count < cap)
+            (*count)++;
+        podcast_downloaded *d = out + slot;
         memset(d, 0, sizeof *d);
         snprintf(d->path, sizeof d->path, "%s", vpath);
         d->mtime = (long)st.st_mtime;
@@ -574,33 +600,8 @@ static void scan_dir_episodes(const char *root, const char *vdir, const char *fo
     closedir(dir);
 }
 
-static void scan_log(const char *root, int nfolders, const char *first_folder, int found)
-{
-    static int last_found = -1;
-    if (found == last_found)
-        return;
-    last_found = found;
-    char path[1024];
-    if (snprintf(path, sizeof path, "%s/apps/fiio-disc-host/data/podcast.log", root) >=
-        (int)sizeof path)
-        return;
-    FILE *f = fopen(path, "a");
-    if (!f)
-        return;
-    fprintf(f, "scan_downloaded: folders=%d first=%s found=%d\n", nfolders,
-            first_folder ? first_folder : "", found);
-    fclose(f);
-}
-#endif
-
 int podcast_scan_downloaded(const char *root, podcast_downloaded *out, int cap)
 {
-#ifdef _WIN32
-    (void)root;
-    (void)out;
-    (void)cap;
-    return 0;
-#else
     if (!root || !out || cap <= 0)
         return 0;
     state s = {0};
@@ -623,13 +624,10 @@ int podcast_scan_downloaded(const char *root, podcast_downloaded *out, int cap)
     const json_val *overrides = loaded ? json_get(&s.doc, "trackOverrides") : NULL;
     const json_val *subs = loaded ? json_get(&s.doc, SUBS) : NULL;
     int count = 0;
-    for (int i = 0; i < nfolders && count < cap; i++)
+    for (int i = 0; i < nfolders; i++)
         scan_dir_episodes(root, folders[i], "", overrides, subs, out, &count, cap, 0);
-    if (loaded)
-        release(&s);
+    release(&s);
     if (count > 1)
         qsort(out, (size_t)count, sizeof *out, compare_downloaded_desc);
-    scan_log(root, nfolders, nfolders ? folders[0] : "", count);
     return count;
-#endif
 }

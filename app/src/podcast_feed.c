@@ -28,6 +28,7 @@ static void copy(char *dst, size_t cap, const char *src)
 typedef struct {
     XML_Parser parser;
     podcast_feed *feed;
+    int capacity;
     int depth, item, image, used, description_depth, description_rank, best_description;
     podcast_episode ep;
     char text[4097];
@@ -239,16 +240,18 @@ static void finish(void *ctx, const char *tag)
     while (isspace((unsigned char)*v))
         v++;
     if (r->item == r->depth) {
-        if (*e->url && f->count < 1024) {
+        if (*e->url && f->count < POD_MAX_EPISODES) {
             if (!*e->title)
                 COPY(e->title, e->url);
-            if (f->count % 16 == 0) {
-                podcast_episode *grown = realloc(f->episodes, (f->count + 16) * sizeof(*grown));
+            if (f->count >= r->capacity) {
+                int capacity = f->count ? 2 * f->count : 16;
+                podcast_episode *grown = realloc(f->episodes, capacity * sizeof(*grown));
                 if (!grown) {
                     XML_StopParser(r->parser, XML_FALSE);
                     return;
                 }
                 f->episodes = grown;
+                r->capacity = capacity;
             }
             f->episodes[f->count++] = *e;
         }

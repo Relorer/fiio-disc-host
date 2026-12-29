@@ -97,6 +97,12 @@ def main():
         lib.preview_pointer(x, y, 0)
         settle()
 
+    def long_press(x, y):
+        lib.preview_pointer(x, y, 1)
+        settle(16)
+        lib.preview_pointer(x, y, 0)
+        settle()
+
     frame = step(20)
     settle(18)
     save("01-main-idle", frame)
@@ -126,6 +132,16 @@ def main():
     save("19-podcast-results", frame)
     tap(180, 125)
     save("19-podcast-show-subscribed", frame)
+    feed = frame.copy()
+    long_press(165, 126)
+    assert feed.tobytes() != frame.tobytes(), "Podcast title did not open"
+    lib.preview_key(0)
+    settle()
+    assert feed.tobytes() == frame.tobytes(), "Back from title lost the feed"
+    tap(122, 290)
+    lib.preview_key(0)
+    settle()
+    assert feed.tobytes() == frame.tobytes(), "Back from filter lost the feed"
     tap(122, 290)
     save("19-podcast-episode-search", frame)
     tap(180, 273)
@@ -133,15 +149,20 @@ def main():
     save("19-podcast-show-unsubscribed", frame)
     tap(174, 193)
     save("19-podcast-episode", frame)
+    episode = frame.copy()
+    long_press(161, 140)
+    assert episode.tobytes() != frame.tobytes(), "Episode description did not open"
+    tap(78, 78)
+    assert episode.tobytes() == frame.tobytes(), "Back from description lost the episode"
     for _ in range(5):
         lib.preview_key(0)
         settle()
     lib.preview_podcast_fixture(0)
     assert frame.crop(qr_box).tobytes() == home.crop(qr_box).tobytes(), "Podcasts Back did not return Home"
 
+    save("18-pin-hidden", frame)
     tap(180, 316)
     assert frame.tobytes() != home.tobytes(), "PIN tap ignored"
-    save("18-pin-hidden", frame)
     tap(180, 316)
     assert frame.tobytes() == home.tobytes(), "PIN did not toggle back"
     tap(180, 169)

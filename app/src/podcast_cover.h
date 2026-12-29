@@ -10,10 +10,12 @@ enum { PODCAST_COVER_SIZE = 35 };
 
 /* UI thread only. Prepares the cover cache under root/.fiio-disc-host. */
 void podcast_cover_init(const char *root);
-/* Joins the cover worker; call when leaving the podcast UI or destroying it. */
+/* Leaving a screen must not block on a network operation. */
+void podcast_cover_cancel(void);
+/* Join any remaining worker before destroying the UI. */
 void podcast_cover_shutdown(void);
 
-/* Creates a circular 38x38 cover badge with a centered fallback icon. The
+/* Creates a circular 35x35 cover badge with a centered fallback icon. The
  * caller positions the returned object inside a row. */
 lv_obj_t *podcast_cover_create(lv_obj_t *parent);
 

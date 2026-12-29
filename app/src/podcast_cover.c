@@ -363,6 +363,16 @@ static void demo_cover(cover_slot_t *slot, const char *url)
 #endif
 
 /* Only plain memory, codec functions and stdio here. LVGL objects stay on the UI thread. */
+static bool decode_cover_file(cover_slot_t *slot, const char *path, bool png)
+{
+    sampler_t sampler = {.target = slot, .file = fopen(path, "rb")};
+    if (!sampler.file)
+        return false;
+    bool ok = png ? decode_png(&sampler) : decode_jpeg(&sampler);
+    fclose(sampler.file);
+    return ok;
+}
+
 static void *load(void *arg)
 {
     thread_label("podcast-art");
@@ -385,41 +395,37 @@ static void *load(void *arg)
                 fclose(file);
             }
         }
+        if (slot->valid) {
+            cover_finish();
+            return NULL;
+        }
+        /* Older versions kept the full artwork. Reuse it even offline. */
+        for (int png = 0; png < 2 && !slot->valid && !cover_aborted(); ++png) {
+            if (snprintf(tmp, sizeof tmp, "%s.%s", slot->base, png ? "png" : "jpg") <
+                (int)sizeof tmp)
+                slot->valid = decode_cover_file(slot, tmp, png);
+        }
 #ifdef UPDATES_HAVE_CURL
         if (!slot->valid && !cover_aborted()) {
             char *body = NULL;
             size_t length = 0;
             if (podcast_fetch(cover_root, slot->url, &body, &length, fetch_cancel) == 200 &&
-                body && length >= 3 && !cover_aborted()) {
-                const char *ext = NULL;
-                if (length >= 8 && !memcmp(body, "\x89PNG\r\n\x1a\n", 8))
-                    ext = "png";
-                else if ((unsigned char)body[0] == 0xff && (unsigned char)body[1] == 0xd8 &&
-                         (unsigned char)body[2] == 0xff)
-                    ext = "jpg";
-                if (ext && snprintf(tmp, sizeof tmp, "%s.%s", slot->base, ext) <
-                               (int)sizeof tmp)
-                    write_atomic(tmp, body, length);
+                body && !cover_aborted()) {
+                bool png = length >= 8 && !memcmp(body, "\x89PNG\r\n\x1a\n", 8);
+                bool jpg = length >= 3 && !memcmp(body, "\xff\xd8\xff", 3);
+                if ((png || jpg) && snprintf(tmp, sizeof tmp, "%s.download", slot->base) <
+                                       (int)sizeof tmp && write_atomic(tmp, body, length)) {
+                    free(body);
+                    body = NULL;
+                    slot->valid = decode_cover_file(slot, tmp, png);
+                    remove(tmp);
+                }
             }
             free(body);
         }
 #endif
-        if (!slot->valid && !cover_aborted()) {
-            sampler_t sampler = {.target = slot};
-            for (int png = 0; png < 2 && !slot->valid && !cover_aborted(); ++png) {
-                if (snprintf(tmp, sizeof tmp, "%s.%s", slot->base, png ? "png" : "jpg") >=
-                    (int)sizeof tmp)
-                    continue;
-                sampler.file = fopen(tmp, "rb");
-                if (!sampler.file)
-                    continue;
-                slot->valid = png ? decode_png(&sampler) : decode_jpeg(&sampler);
-                fclose(sampler.file);
-            }
-            if (slot->valid && !cover_aborted() &&
-                snprintf(tmp, sizeof tmp, "%s.38bgra", slot->base) < (int)sizeof tmp)
-                write_atomic(tmp, slot->pixels, sizeof(slot->pixels));
-        }
+        if (slot->valid && !cover_aborted())
+            write_atomic(path, slot->pixels, sizeof slot->pixels);
     }
     if (cover_aborted())
         slot->valid = false;
@@ -475,7 +481,7 @@ static bool cover_busy(void)
 
 void podcast_cover_init(const char *root)
 {
-    if (root && *root)
+    if (root && *root && !cover_busy())
         snprintf(cover_root, sizeof cover_root, "%s", root);
     for (size_t i = 0; i < COVER_CACHE_SIZE; ++i) {
         cover_slot_t *slot = cache + i;
@@ -513,6 +519,14 @@ void podcast_cover_poll(void)
         loading = NULL;
         atomic_store(&cover_abort, 0);
     }
+#endif
+}
+
+void podcast_cover_cancel(void)
+{
+#ifndef _WIN32
+    if (loading)
+        atomic_store(&cover_abort, 1);
 #endif
 }
 

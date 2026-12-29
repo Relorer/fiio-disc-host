@@ -2,6 +2,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+enum { POD_MAX_EPISODES = 1024 };
+
 typedef struct {
     char url[2048], title[384], image[1024], author[256];
     double checked;
