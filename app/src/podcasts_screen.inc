@@ -17,6 +17,7 @@ typedef struct {
 } podcast_request_data;
 
 static lv_obj_t *pod_screen, *pod_list, *pod_query;
+static lv_coord_t pod_list_w = 270;
 static lv_obj_t *pod_job_labels[MAX_PODCAST_JOBS];
 static podcast_job pod_jobs[MAX_PODCAST_JOBS];
 static unsigned pod_job_ids[MAX_PODCAST_JOBS];
@@ -218,7 +219,7 @@ static lv_obj_t *pod_row(const char *title, const char *detail, const char *icon
         lv_obj_t *chevron = pod_icon(row, LV_SYMBOL_RIGHT, COL_ACCENT);
         lv_obj_align(chevron, LV_ALIGN_RIGHT_MID, -15, 0);
     }
-    lv_coord_t width = 270 - x - (arrow ? 58 : 19);
+    lv_coord_t width = (pod_list_w - 8) - x - (arrow ? 58 : 19);
     lv_obj_t *label = pod_text(row, title, font_body, COL_TEXT);
     lv_obj_set_width(label, width);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
@@ -630,6 +631,7 @@ static void pod_heading(const char *title, bool two_lines)
 
 static void pod_make_list(int y, int height, int width)
 {
+    pod_list_w = width;
     pod_list = lv_obj_create(pod_screen);
     lv_obj_remove_style_all(pod_list);
     lv_obj_add_flag(pod_list, LV_OBJ_FLAG_SCROLLABLE);
@@ -639,6 +641,9 @@ static void pod_make_list(int y, int height, int width)
     lv_obj_set_flex_align(pod_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(pod_list, 6, 0);
+    /* Keep rows a touch narrower than the clip box so the pressed highlight's
+     * rounded ends are not cut off at the left/right edges. */
+    lv_obj_set_style_pad_hor(pod_list, 4, 0);
     lv_obj_set_scroll_dir(pod_list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(pod_list, LV_SCROLLBAR_MODE_OFF);
 }

@@ -35,7 +35,9 @@ typedef struct {
 static const char *local(const char *name)
 {
     const char *p = strrchr(name, '|');
-    return p ? p + 1 : name;
+    const char *s = p ? p + 1 : name;
+    const char *c = strrchr(s, ':');
+    return c ? c + 1 : s;
 }
 static const char *attr(const char **a, const char *name)
 {
@@ -291,20 +293,46 @@ static void reject_entity(void *ctx, const char *name, int parameter, const char
     (void)notation;
     XML_StopParser(((reader *)ctx)->parser, XML_FALSE);
 }
-bool podcast_parse(podcast_feed *feed, const char *xml, size_t len)
+static bool parse_with_mode(podcast_feed *feed, const char *xml, size_t len, bool namespaces,
+                            enum XML_Error *out_err)
 {
-    if (len > 4 * 1024 * 1024)
+    reader r = {.feed = feed,
+                .parser = namespaces ? XML_ParserCreateNS(NULL, '|') : XML_ParserCreate(NULL)};
+    if (!r.parser) {
+        if (out_err)
+            *out_err = XML_ERROR_NO_MEMORY;
         return false;
-    reader r = {.feed = feed, .parser = XML_ParserCreateNS(NULL, '|')};
-    if (!r.parser)
-        return false;
+    }
     XML_SetUserData(r.parser, &r);
     XML_SetElementHandler(r.parser, start, finish);
     XML_SetCharacterDataHandler(r.parser, chars);
     XML_SetEntityDeclHandler(r.parser, reject_entity);
-    bool ok = XML_Parse(r.parser, xml, len, XML_TRUE) == XML_STATUS_OK;
+    bool ok = XML_Parse(r.parser, xml, (int)len, XML_TRUE) == XML_STATUS_OK;
+    if (out_err)
+        *out_err = XML_GetErrorCode(r.parser);
     XML_ParserFree(r.parser);
     return ok;
+}
+bool podcast_parse(podcast_feed *feed, const char *xml, size_t len)
+{
+    if (len > 8 * 1024 * 1024)
+        return false;
+    if (len >= 3 && (unsigned char)xml[0] == 0xEF && (unsigned char)xml[1] == 0xBB &&
+        (unsigned char)xml[2] == 0xBF) {
+        xml += 3;
+        len -= 3;
+    }
+    enum XML_Error err = XML_ERROR_NONE;
+    if (parse_with_mode(feed, xml, len, true, &err))
+        return true;
+    if (err == XML_ERROR_UNBOUND_PREFIX) {
+        /* Some real-world RSS feeds use prefixes like itunes: without declaring xmlns. */
+        free(feed->episodes);
+        feed->episodes = NULL;
+        feed->count = 0;
+        return parse_with_mode(feed, xml, len, false, NULL);
+    }
+    return false;
 }
 static const char *field(const json_val *obj, const char *name)
 {

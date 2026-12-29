@@ -6,10 +6,12 @@
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef _WIN32
@@ -21,7 +23,7 @@
 #include <curl/curl.h>
 #endif
 
-#define MAX_PROXY_BYTES (4 * 1024 * 1024 + 1) /* includes trailing NUL */
+#define MAX_PROXY_BYTES (8 * 1024 * 1024 + 1) /* includes trailing NUL */
 
 typedef struct {
     bool used;
@@ -141,6 +143,106 @@ void podcast_dl_detect_json(const char *root, char *out, size_t out_size)
 
 #ifdef UPDATES_HAVE_CURL
 
+static pthread_once_t g_curl_once = PTHREAD_ONCE_INIT;
+
+static void curl_global_init_cb(void)
+{
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+static void ensure_curl_init(void)
+{
+    pthread_once(&g_curl_once, curl_global_init_cb);
+}
+
+static void podcast_log(const char *root, const char *fmt, ...)
+{
+#ifdef _WIN32
+    (void)root;
+    (void)fmt;
+    return;
+#else
+    if (!root || !root[0])
+        return;
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/apps/fiio-disc-host/data/podcast.log", root) >=
+        (int)sizeof(path))
+        return;
+    FILE *file = fopen(path, "a");
+    if (!file)
+        return;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    struct tm broken;
+    localtime_r(&tv.tv_sec, &broken);
+    char stamp[32];
+    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &broken);
+    fprintf(file, "%s.%03d ", stamp, (int)(tv.tv_usec / 1000));
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(file, fmt, args);
+    va_end(args);
+    fputc('\n', file);
+    fclose(file);
+#endif
+}
+
+static size_t date_header_cb(char *buffer, size_t size, size_t nitems, void *userdata)
+{
+    size_t total = size * nitems;
+    time_t *out = userdata;
+    if (total > 6 && strncasecmp(buffer, "Date:", 5) == 0) {
+        const char *val = buffer + 5;
+        while (*val == ' ' || *val == '\t')
+            ++val;
+        time_t parsed = curl_getdate(val, NULL);
+        if (parsed >= 1704067200L && parsed < 2147483640L)
+            *out = parsed;
+    }
+    return total;
+}
+
+static bool sync_clock_from_http(const char *root)
+{
+#ifdef _WIN32
+    (void)root;
+    return false;
+#else
+    static const char *const urls[] = {
+        "http://www.google.com/generate_204",
+        "http://github.com/",
+        NULL,
+    };
+    for (int i = 0; urls[i]; ++i) {
+        CURL *curl = curl_easy_init();
+        if (!curl)
+            return false;
+        time_t net_time = 0;
+        curl_easy_setopt(curl, CURLOPT_URL, urls[i]);
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, date_header_cb);
+        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &net_time);
+        CURLcode code = curl_easy_perform(curl);
+        curl_easy_cleanup(curl);
+        if (code == CURLE_OK && net_time >= 1704067200L && net_time < 2147483640L) {
+            struct timeval tv = {.tv_sec = net_time, .tv_usec = 0};
+            if (settimeofday(&tv, NULL) == 0) {
+                podcast_log(root, "clock: synced from %s to %ld", urls[i], (long)net_time);
+                return true;
+            }
+            podcast_log(root, "clock: settimeofday failed for %ld", (long)net_time);
+            return false;
+        }
+    }
+    podcast_log(root, "clock: failed to obtain HTTP Date");
+    return false;
+#endif
+}
+
 static const char *find_ca_bundle(const char *root, char *buf, size_t buf_size)
 {
     struct stat st;
@@ -154,12 +256,12 @@ static const char *find_ca_bundle(const char *root, char *buf, size_t buf_size)
     for (unsigned i = 0; i < sizeof shipped / sizeof *shipped; ++i) {
         if (snprintf(buf, buf_size, "%s/apps/%s/ca-certificates.crt", root, shipped[i]) <
                 (int)buf_size &&
-            stat(buf, &st) == 0 && S_ISREG(st.st_mode))
+            stat(buf, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
             return buf;
     }
     for (unsigned i = 0; i < sizeof system / sizeof *system; ++i) {
         if (snprintf(buf, buf_size, "%s", system[i]) < (int)buf_size &&
-            stat(buf, &st) == 0 && S_ISREG(st.st_mode))
+            stat(buf, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
             return buf;
     }
     return NULL;
@@ -205,6 +307,7 @@ static bool curl_download_to_file(const char *root, const char *url, const char 
         return false;
     }
 
+    ensure_curl_init();
     CURL *curl = curl_easy_init();
     if (!curl) {
         fclose(fp);
@@ -224,7 +327,7 @@ static bool curl_download_to_file(const char *root, const char *url, const char 
 #else
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
 #endif
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
@@ -243,11 +346,24 @@ static bool curl_download_to_file(const char *root, const char *url, const char 
     power_network_activity();
     CURLcode res = curl_easy_perform(curl);
     power_network_activity();
+    if (res == CURLE_PEER_FAILED_VERIFICATION && time(NULL) < 1704067200L &&
+        sync_clock_from_http(root)) {
+        rewind(fp);
+        if (ftruncate(fileno(fp), 0) != 0)
+            podcast_log(root, "dl: ftruncate failed before retry");
+        power_network_activity();
+        res = curl_easy_perform(curl);
+        power_network_activity();
+    }
+    long http = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
     curl_easy_cleanup(curl);
     int close_rc = fclose(fp);
 
     if (res != CURLE_OK || close_rc != 0) {
         unlink(part);
+        podcast_log(root, "dl failed: %s curl=%d (%s) http=%ld ca=%s now=%ld", url, (int)res,
+                    curl_easy_strerror(res), http, ca ? ca : "none", (long)time(NULL));
         snprintf(err_buf, err_size, "%s",
                  res != CURLE_OK ? curl_easy_strerror(res) : "Disk write error");
         return false;
@@ -569,30 +685,23 @@ int podcast_dl_proxy(const char *root, const char *url, char **out_body, size_t 
     return podcast_fetch(root, url, out_body, out_len, NULL);
 }
 
-int podcast_fetch(const char *root, const char *url, char **out_body, size_t *out_len,
-                  int (*cancel)(void))
+#ifdef UPDATES_HAVE_CURL
+static int podcast_fetch_once(const char *root, const char *url, const char *ca,
+                              mem_sink_t *sink, int (*cancel)(void), CURLcode *out_res,
+                              long *out_http)
 {
-    (void)cancel;
-    *out_body = NULL;
-    *out_len = 0;
-    if (!is_web_url(url))
-        return 400;
-#ifndef UPDATES_HAVE_CURL
-    (void)root;
-    return 501;
-#else
     CURL *curl = curl_easy_init();
-    if (!curl)
+    if (!curl) {
+        *out_res = CURLE_FAILED_INIT;
+        *out_http = 0;
         return 500;
+    }
     fetch_progress_context progress = {.cancel = cancel};
     if (cancel) {
         curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, fetch_progress);
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
     }
-    mem_sink_t sink = {0};
-    char ca_buf[PATH_MAX];
-    const char *ca = find_ca_bundle(root, ca_buf, sizeof(ca_buf));
     if (ca)
         curl_easy_setopt(curl, CURLOPT_CAINFO, ca);
     curl_easy_setopt(curl, CURLOPT_URL, url);
@@ -602,24 +711,69 @@ int podcast_fetch(const char *root, const char *url, char **out_body, size_t *ou
 #else
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
 #endif
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 6L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 45L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "fiio-disc-host/podcast-rss");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, mem_write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, sink);
 
+    power_network_activity();
     CURLcode res = curl_easy_perform(curl);
+    power_network_activity();
+    long http = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
     curl_easy_cleanup(curl);
-    if (res != CURLE_OK || sink.overflow || !sink.buf) {
-        free(sink.buf);
-        if (sink.overflow)
+    *out_res = res;
+    *out_http = http;
+    if (res != CURLE_OK || sink->overflow || !sink->buf) {
+        podcast_log(root, "fetch failed: %s curl=%d (%s) http=%ld overflow=%d ca=%s now=%ld",
+                    url, (int)res, curl_easy_strerror(res), http, sink->overflow ? 1 : 0,
+                    ca ? ca : "none", (long)time(NULL));
+        if (sink->overflow)
             return 413;
         if (res == CURLE_OPERATION_TIMEDOUT)
             return 504;
         return 502;
+    }
+    return 200;
+}
+#endif
+
+int podcast_fetch(const char *root, const char *url, char **out_body, size_t *out_len,
+                  int (*cancel)(void))
+{
+    *out_body = NULL;
+    *out_len = 0;
+    if (!is_web_url(url))
+        return 400;
+#ifndef UPDATES_HAVE_CURL
+    (void)root;
+    (void)cancel;
+    return 501;
+#else
+    ensure_curl_init();
+    char ca_buf[PATH_MAX];
+    const char *ca = find_ca_bundle(root, ca_buf, sizeof(ca_buf));
+    if (!ca)
+        podcast_log(root, "fetch warning: no CA bundle found for %s (root=%s)", url,
+                    root ? root : "");
+    mem_sink_t sink = {0};
+    CURLcode res = CURLE_OK;
+    long http = 0;
+    int status = podcast_fetch_once(root, url, ca, &sink, cancel, &res, &http);
+    if (status != 200 && res == CURLE_PEER_FAILED_VERIFICATION && time(NULL) < 1704067200L &&
+        sync_clock_from_http(root)) {
+        free(sink.buf);
+        sink = (mem_sink_t){0};
+        status = podcast_fetch_once(root, url, ca, &sink, cancel, &res, &http);
+    }
+    if (status != 200) {
+        free(sink.buf);
+        return status;
     }
     *out_body = sink.buf;
     *out_len = sink.len;
