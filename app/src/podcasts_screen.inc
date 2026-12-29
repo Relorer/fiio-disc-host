@@ -129,6 +129,7 @@ static void pod_download_row(lv_event_t *e);
 #ifdef PREVIEW
 static bool pod_demo;
 static bool pod_demo_subscribed;
+static bool pod_demo_many;
 static void pod_demo_read_subs(void);
 static void pod_demo_results(void);
 static void pod_demo_feed(const podcast_show *show);
@@ -1306,6 +1307,16 @@ static void pod_back(void)
 static void pod_refresh_covers(void)
 {
     if (!pod_covers_dirty)
+        return;
+    /* Attaching and detaching cover images deletes and creates children, and
+     * LVGL readjusts the list scroll after a layout that lost a child. While
+     * the finger drags the list past its bottom edge that readjust fights the
+     * elastic scroll and the list rattles instead of stretching smoothly (the
+     * top edge never trips it), so keep the dirty flag until the touch is
+     * over. The overshoot itself is checked too: the readjust would kill the
+     * animated scroll-back with an instant jump, so wait until the list has
+     * settled at the boundary before touching children again. */
+    if (pod_list && (touch_active || lv_obj_get_scroll_bottom(pod_list) < 0))
         return;
     pod_covers_dirty = false;
     lv_obj_update_layout(pod_screen);

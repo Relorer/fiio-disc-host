@@ -154,6 +154,21 @@ EXPORT void preview_open_usb(void) { ui_open_usb(); }
 EXPORT void preview_key(int delta) { ui_key(delta); }
 void ui_preview_podcast_fixture(bool enabled);
 EXPORT void preview_podcast_fixture(int enabled) { ui_preview_podcast_fixture(enabled != 0); }
+
+void ui_preview_podcast_many(bool enabled);
+EXPORT void preview_podcast_many(int enabled) { ui_preview_podcast_many(enabled != 0); }
+
+lv_obj_t *ui_preview_scroll_list(void);
+EXPORT int preview_list_scroll(void)
+{
+    lv_obj_t *list = ui_preview_scroll_list();
+    return list ? (int)lv_obj_get_scroll_y(list) : 0x7fffffff;
+}
+EXPORT int preview_list_bottom(void)
+{
+    lv_obj_t *list = ui_preview_scroll_list();
+    return list ? (int)lv_obj_get_scroll_bottom(list) : 0x7fffffff;
+}
 EXPORT int preview_mode(void) { return servers_get_mode(); }
 
 EXPORT void preview_scroll(int delta)

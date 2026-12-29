@@ -41,10 +41,23 @@ static const podcast_episode demo_episodes[] = {
 static void pod_demo_read_subs(void)
 {
     free(pod_subs.shows);
-    pod_subs.shows = calloc(3, sizeof(podcast_show));
+    /* The "many" fixture fills the page so the subscriptions list actually
+     * scrolls (the three-show fixture fits into the list box). */
+    int cap = pod_demo_many ? 14 : 3;
+    pod_subs.shows = calloc(cap, sizeof(podcast_show));
     pod_subs.count = 0;
     if (!pod_subs.shows)
         return;
+    if (pod_demo_many) {
+        for (int i = 0; i < cap; i++) {
+            const podcast_show *demo = &demo_shows[i % 4];
+            podcast_show show = *demo;
+            if (i >= 4)
+                snprintf(show.title, sizeof show.title, "%s %d", demo->title, i + 1);
+            pod_subs.shows[pod_subs.count++] = show;
+        }
+        return;
+    }
     if (pod_demo_subscribed)
         pod_subs.shows[pod_subs.count++] = demo_shows[0];
     pod_subs.shows[pod_subs.count++] = demo_shows[1];
@@ -94,4 +107,11 @@ void ui_preview_podcast_fixture(bool enabled)
 {
     pod_demo = enabled;
     pod_demo_subscribed = enabled;
+}
+
+void ui_preview_podcast_many(bool many)
+{
+    pod_demo_many = many;
+    if (pod_demo)
+        pod_demo_read_subs();
 }

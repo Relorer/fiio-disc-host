@@ -392,7 +392,7 @@ static void update_link_label(void)
     if (servers.mode == SERVER_MODE_SMB) {
         char line[256];
         if (servers.smb_running)
-            snprintf(line, sizeof(line), "\\\\%s\\Music", current_ip[0] ? current_ip : "fiio-host.local");
+            snprintf(line, sizeof(line), "\\\\%s\\disc", current_ip[0] ? current_ip : "fiio-host.local");
         else
             snprintf(line, sizeof(line), "%s", servers.error[0] ? servers.error : "SMB failed");
         set_label_if_changed(wifi_text, line);
@@ -592,7 +592,7 @@ static void read_connection(void)
         snprintf(qr_http_url, sizeof(qr_http_url), "%s", http_url);
     }
     if (servers.smb_running)
-        snprintf(qr_http_url, sizeof(qr_http_url), "smb://%s/Music", ip);
+        snprintf(qr_http_url, sizeof(qr_http_url), "smb://%s/disc", ip);
     else if (servers.sftp_running)
         snprintf(qr_http_url, sizeof(qr_http_url), "sftp://pin@%s:%d", ip, servers.sftp_port);
     else if (servers.dlna_running)
@@ -2714,6 +2714,11 @@ void ui_configure_pointer(lv_disp_t *display, lv_indev_drv_t *driver)
     lv_timer_set_period(display->refr_timer, 16);
 }
 
+/* Set by ui_handle_touch while a finger (or the drawer drag) is active; the
+ * podcasts screen defers cover attach/detach with it (see pod_refresh_covers).
+ * Declared before the include because podcasts_screen.inc reads it. */
+static bool touch_active;
+
 #include "podcasts_screen.inc"
 
 /* Keep the asset's alpha mask and retint its BGRA pixels in place. */
@@ -2770,8 +2775,6 @@ static int smooth_drag_y(int previous, int raw, uint32_t elapsed)
 /* One-to-one port of the podcasts app gesture handler: top-zone drawer
  * drags, list drag smoothing, the left-edge exit swipe with the pull-out
  * chevron tab and the wait_release consumption rules. */
-static bool touch_active;
-
 void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 {
     enum {
@@ -2955,6 +2958,13 @@ void ui_preview_updates(int open, int release)
     } else {
         updates_back();
     }
+}
+
+/* Scroll probe for the preview capture scripts: the list that touch drags
+ * act on right now (podcasts or updates screen). */
+lv_obj_t *ui_preview_scroll_list(void)
+{
+    return active_scroll_list();
 }
 
 void ui_preview_exit(int open)
