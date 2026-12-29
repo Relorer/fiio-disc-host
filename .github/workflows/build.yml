@@ -9,11 +9,9 @@ name: Build
 # Downloads:
 #   - every run uploads a "fiio-disc-host" build artifact (Actions page);
 #   - pushing a v* tag additionally creates a GitHub Release with the zip, the
-#     bare binary, the web bundle and the app icon. The in-app update installs
-#     the binary, unpacks the web bundle over the app's web/ folder and replaces
-#     icon.png, so one update replaces everything the player shows (see
-#     app/src/web_bundle.c and install_icon in updates_backend.c). The GitHub
-#     API digest of each asset is the SHA-256 check the device verifies.
+#     bare binary, the web bundle and the transfer worker. The new binary
+#     applies its bundled icon artwork when Host is reopened. The GitHub API
+#     digest of each update asset is the SHA-256 check the device verifies.
 
 on:
   push:
@@ -88,10 +86,6 @@ jobs:
           tar -C fiio-disc-host/web --format=ustar \
               -cf "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" .
           tar -tf "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" | head -5
-          # The app icon as its own asset: the in-app update replaces the PNG
-          # next to app.json too, so the picture on the player follows the
-          # release (updates_backend.c, install_icon).
-          cp fiio-disc-host/icon.png "$GITHUB_WORKSPACE/fiio-disc-host-icon.png"
           # The isolated BitTorrent worker as its own release asset so OTA
           # updates install or refresh it next to fiio-disc-host.
           cp fiio-disc-host/transfer "$GITHUB_WORKSPACE/fiio-disc-host-transfer-fw273-v1.bin"
@@ -105,7 +99,6 @@ jobs:
           path: |
             fiio-disc-host.zip
             fiio-disc-host-web.tar
-            fiio-disc-host-icon.png
             fiio-disc-host-transfer-fw273-v1.bin
           if-no-files-found: error
 
@@ -127,14 +120,12 @@ jobs:
                 "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
                 "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" \
                 "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" \
-                "$GITHUB_WORKSPACE/fiio-disc-host-icon.png" \
                 "$GITHUB_WORKSPACE/fiio-disc-host-transfer-fw273-v1.bin" --clobber
               exit 0
           fi
           gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
             "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" \
             "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" \
-            "$GITHUB_WORKSPACE/fiio-disc-host-icon.png" \
             "$GITHUB_WORKSPACE/fiio-disc-host-transfer-fw273-v1.bin" \
             --title "fiio-disc-host $GITHUB_REF_NAME" \
             --verify-tag --notes-file "$RUNNER_TEMP/changes.md"

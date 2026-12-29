@@ -40,7 +40,7 @@ for src in "$workspace"/app/src/*; do
     dst="$app/src/${src##*/}"
     cmp -s "$src" "$dst" || cp "$src" "$dst"
 done
-for file in Makefile icon.png app.json; do
+for file in Makefile icon.svg app.json; do
     cmp -s "$workspace/app/$file" "$app/$file" || cp "$workspace/app/$file" "$app/$file"
 done
 if [ -d "$workspace/app/compat" ]; then
@@ -66,7 +66,7 @@ fi
 # firmware's libcurl (same set the podcasts backend uses) and ships the host
 # CA bundle for TLS.
 make -j "${BUILD_JOBS:-4}" package SDK_ROOT="$sdk" CC="$n8/bin/cc" CXX="$n8/bin/cxx" \
-    TORRENT_DIR="$workspace/torrent" WEBAPP_DIST="$workspace/webapp/dist" \
+    TORRENT_DIR="$workspace/torrent" WEBAPP_DIST="$workspace/webapp/dist" ICON_TOOLS="$workspace/scripts/icon" \
     LVGL_LIB="$n8/lvgl/liblvgl.a" FREETYPE_LIB="$n8/freetype/.libs/libfreetype.a" \
     EXTRA_CPPFLAGS="-DUPDATES_HAVE_CURL -DPODCASTS_HAVE_EXPAT -DDISC_USB -I$deps/target/usr/include/mipsel-linux-gnu -I$deps/target/usr/include" \
     EXTRA_LDLIBS="-Wl,-rpath-link,$fw/lib -Wl,-rpath-link,$fw/usr/lib $fw/usr/lib/libcurl.so.4 $fw/usr/lib/libssl.so.1.1 $fw/usr/lib/libcrypto.so.1.1 $fw/usr/lib/libexpat.so.1 $fw/usr/lib/libstdc++.so.6 $fw/lib/libgcc_s.so.1 $fw/lib/libc.so.6 $fw/lib/libm.so.6 $fw/lib/libpthread.so.0 $fw/lib/libdl.so.2"

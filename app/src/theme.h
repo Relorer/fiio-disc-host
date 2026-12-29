@@ -5,7 +5,7 @@
 
 /* Runtime color palette. Every COL_* macro resolves to the active palette
  * (theme.c), so theme_set() plus the ui.c recolor walk re-tints the whole
- * interface, and the app icon PNG is re-generated in the chosen shade.
+ * interface and selects the matching SVG and PNG for the app icon.
  * The palettes are fixed; each role is derived from a bright accent. */
 typedef struct {
     uint32_t bg, card, card_hi, stroke;
@@ -18,11 +18,9 @@ typedef struct {
 extern app_palette g_palette;
 
 enum {
-    THEME_GREEN = 0, /* the fixed original emerald look */
-    THEME_BLUE,      /* taken from the blue app icon */
-    THEME_YELLOW,    /* taken from the yellow app icon */
-    THEME_PURPLE,
-    THEME_CORAL,
+#define THEME_COLOR(name, accent) THEME_##name,
+#include "theme_colors.inc"
+#undef THEME_COLOR
     THEME_COUNT
 };
 

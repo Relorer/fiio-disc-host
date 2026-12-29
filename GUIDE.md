@@ -8,6 +8,9 @@ run on either side.
 
 ## Build the firmware 2.73 package
 
+Both build flavours use GNU Make 4.3 or later and run Node.js and npm in
+the Linux build environment to generate the app icon.
+
 Two build flavours, same sources:
 
 1. **Toolchain sysroot** (fast iteration):
@@ -31,7 +34,7 @@ Two build flavours, same sources:
 
 Both produce `app/build/tfcard/apps/fiio-disc-host/` containing
 `fiio-disc-host`, `libdisc_hw.so.1`, `libtinyalsa.so.1`, `app.json`,
-`icon.png`, `disc-demo.sh`, the built web UI under `web/` (from
+`icon.svg`, `icon.png`, `disc-demo.sh`, the built web UI under `web/` (from
 `webapp/dist` — `npm ci && npm run build` inside `webapp/` first) and
 licence texts. `make verify` checks the ELF (MIPS o32, NaN2008, interpreter
 `/lib/ld-linux-mipsn8.so.1`, GLIBC ≤ 2.28, `RPATH=$ORIGIN`).
@@ -80,7 +83,7 @@ something to put on a card). GitHub Actions always builds (2).
 | `app/src/web_bundle.c` | strict ustar reader that unpacks a release's web UI over `web/` (folder swap + rollback) |
 | `app/src/mdns.c` | minimal mDNS responder: the player shows up on the LAN as «FiiO Host» (`_http._tcp`, `fiio-host.local`) |
 | `app/compat/v273/` | firmware startup shim |
-| `app/icon.svg` → `app/icon.png` | the app icon: the podcasts app icon SVG (rotated tile behind, frosted front tile, rim lights) kept as-is, retinted to the Host reds with a play triangle; `scripts/make_icon.py` renders it at 160x160 through headless Edge |
+| `app/icon.svg` → `app/build/icon.png` | the build applies each theme to the source SVG, renders the matching 160×160 PNG with resvg, and embeds both files in the Host binary |
 | `webapp/` | vendored Disc Player SPA + page-local card-mode transport (see `webapp/AGENTS.md`, `webapp/VENDORED.md`) |
 | `scripts/preview/` | Windows LVGL preview (stub display + hooks) |
 | `scripts/tests/` | QR and server host tests |
@@ -138,8 +141,8 @@ something to put on a card). GitHub Actions always builds (2).
   (WSL, needs `libcurl4-openssl-dev`) drives the real backend against GitHub
   releases under ASan. `bash scripts/tests/run_updates_install_harness.sh`
   goes all the way and installs the newest release into a temporary card
-  image: the binary replace, the web bundle unpack, the icon replace and both
-  backups are checked against the real release assets.
+  image and checks the binary replacement and web bundle swap against the
+  real release assets.
 
 ## Releases and in-app updates
 
@@ -153,7 +156,7 @@ and - on a `vX.Y.Z` tag - publishes a GitHub Release with four assets:
 | `fiio-disc-host.zip` | the whole package for the TF card |
 | `fiio-disc-host-fw273-v1.bin` | the bare binary the device installs |
 | `fiio-disc-host-web.tar` | the package's `web/` folder as a ustar archive |
-| `fiio-disc-host-icon.png` | the package's `icon.png`, the card's app icon |
+| `fiio-disc-host-transfer-fw273-v1.bin` | the BitTorrent worker the device installs |
 
 Publishing a release is therefore: bump nothing by hand (the tag name becomes
 `APP_VERSION`), `git tag v0.2.0 && git push origin v0.2.0`.
@@ -173,18 +176,13 @@ digest. Installing then, in order:
 3. rename the verified part file over the running binary, keeping
    `fiio-disc-host.bak`;
 4. drop the `web.old` backup;
-5. if the release ships `fiio-disc-host-icon.png`: download it, check its size,
-   digest and PNG header, and rename it over `icon.png` next to `app.json`.
-   The card's file browser reads that file, so the icon on the player follows
-   the release without a reinstall.
+5. if the release ships a transfer worker, download and install it.
 
 A broken archive stops the update before the binary changes, and a failed
 binary rename puts the old `web` folder back, so the app is never left with a
-new server and an old interface. The icon goes in last and only ever logs a
-failure: a picture that cannot be fetched never undoes an update that already
-worked. Releases that predate the web or icon asset simply update less. After
-the update the page says «Close and reopen Host» - the running process is still
-the old binary until it restarts.
+new server and an old interface. After the update, the page says «Close and
+reopen Host». On restart, the new binary applies its bundled SVG and PNG for
+the saved theme next to `app.json`. The card's file browser reads `icon.png`.
 
 Everything else in the package (`libdisc_hw.so.1`, `libtinyalsa.so.1`,
 `app.json`, `disc-demo.sh`, the licenses) follows the firmware ABI and the app

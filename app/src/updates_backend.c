@@ -10,9 +10,8 @@
  * The release's web UI is a second asset: it is downloaded, digest-checked and
  * unpacked (web_bundle_install) before the binary is put in place, so a broken
  * archive never leaves a new binary serving an old interface, and a failed
- * binary install puts the old web folder back. The app icon is a third asset,
- * put in place after the binary is published and treated as cosmetic: an icon
- * that cannot be fetched never fails the update.
+ * binary install puts the old web folder back. After restart the new binary
+ * applies its bundled icon artwork for the current theme.
  *
  * The repository to poll is configurable: env HOST_UPDATE_REPO, then the
  * file APP_DATA_ROOT "/update-source", then the APP_UPDATE_REPO macro.
@@ -79,11 +78,6 @@ static void update_log(const char *fmt, ...)
  * releases without it update the binary only (web_size stays 0). */
 #ifndef APP_UPDATE_WEB_ASSET
 #define APP_UPDATE_WEB_ASSET "fiio-disc-host-web.tar"
-#endif
-/* The same release's app icon (the PNG the card's file browser shows next to
- * app.json), so the icon the user sees on the player follows the release too. */
-#ifndef APP_UPDATE_ICON_ASSET
-#define APP_UPDATE_ICON_ASSET "fiio-disc-host-icon.png"
 #endif
 /* The same release's isolated BitTorrent worker binary ("transfer"). */
 #ifndef APP_UPDATE_TRANSFER_ASSET
@@ -224,10 +218,12 @@ static size_t date_header_cb(char *buffer, size_t size, size_t nitems, void *use
 {
     size_t total = size * nitems;
     time_t *out = userdata;
-    if (total > 6 && strncasecmp(buffer, "Date:", 5) == 0) {
-        const char *val = buffer + 5;
-        while (*val == ' ' || *val == '\t')
-            ++val;
+    /* libcurl supplies a byte span without a terminating NUL. */
+    char date[128];
+    if (total > 6 && total - 5 < sizeof date && strncasecmp(buffer, "Date:", 5) == 0) {
+        memcpy(date, buffer + 5, total - 5);
+        date[total - 5] = 0;
+        const char *val = date + strspn(date, " \t");
         time_t parsed = curl_getdate(val, NULL);
         /* Sanity-check range: 2024-01-01 .. 2038-01-19 (32-bit time_t safe) */
         if (parsed >= 1704067200L && parsed < 2147483640L)
@@ -420,16 +416,14 @@ static void fill_releases(const json_val *root)
                 continue;
             bool binary = !strcmp(name->str, APP_UPDATE_ASSET);
             bool web = !strcmp(name->str, APP_UPDATE_WEB_ASSET);
-            bool icon = !strcmp(name->str, APP_UPDATE_ICON_ASSET);
             bool transfer = !strcmp(name->str, APP_UPDATE_TRANSFER_ASSET);
-            if (!binary && !web && !icon && !transfer)
+            if (!binary && !web && !transfer)
                 continue;
             unsigned bytes = (unsigned)size->num;
             /* GitHub adds the digest only once an upload finished, so an
-             * asset without one, or outside the card's limits, is skipped. The
-             * icon is a small PNG, so its tight cap refuses a wrong upload. */
+             * asset without one, or outside the card's limits, is skipped. */
             unsigned lowest = (binary || transfer) ? 4096u : 1024u;
-            unsigned highest = icon ? 512u * 1024u : 32u * 1024u * 1024u;
+            unsigned highest = 32u * 1024u * 1024u;
             bool usable = strlen(digest->str) == 71 && !strncmp(digest->str, "sha256:", 7) &&
                           bytes >= lowest && bytes <= highest;
             if (binary) {
@@ -442,9 +436,6 @@ static void fill_releases(const json_val *root)
             } else if (usable && web) {
                 item->web_size = bytes;
                 copy_str(item->web_digest, sizeof(item->web_digest), digest->str);
-            } else if (usable && icon) {
-                item->icon_size = bytes;
-                copy_str(item->icon_digest, sizeof(item->icon_digest), digest->str);
             } else if (usable && transfer) {
                 item->transfer_size = bytes;
                 copy_str(item->transfer_digest, sizeof(item->transfer_digest), digest->str);
@@ -513,7 +504,7 @@ static bool list_releases(void)
  * every asset type is guarded by its own magic, so a wrong or truncated file
  * never reaches the app. The asset size floors in fill_releases() guarantee
  * the offsets read here exist. */
-enum asset_kind { ASSET_BINARY, ASSET_ARCHIVE, ASSET_IMAGE };
+enum asset_kind { ASSET_BINARY, ASSET_ARCHIVE };
 
 /* Maps the downloaded file, checks it starts the way its asset type must and
  * compares its SHA-256 with the digest GitHub reports for the asset. The
@@ -542,15 +533,11 @@ static bool verify_download(FILE *file, unsigned size, const char *digest, int k
     bool ok = false;
     if (map != MAP_FAILED && sha) {
         const unsigned char *bytes = map;
-        /* A binary has to be a MIPS ELF, an archive has to open with a ustar
-         * record, an icon with a PNG signature and its IHDR chunk: the guards
-         * exist so a wrong file is never read into the app. */
+        /* Check the file type before accepting a verified release asset. */
         bool shape = kind == ASSET_BINARY
                          ? (!memcmp(bytes, "\177ELF\1\1", 6) && bytes[18] == 8 &&
                             bytes[19] == 0)
-                         : kind == ASSET_ARCHIVE
-                         ? !memcmp(bytes + 257, "ustar", 5)
-                         : !memcmp(bytes, "\x89PNG\r\n\x1a\n", 8) && !memcmp(bytes + 12, "IHDR", 4);
+                         : !memcmp(bytes + 257, "ustar", 5);
         unsigned char out[32];
         if (shape && sha(bytes, size, out)) {
             char hex[65];
@@ -561,8 +548,7 @@ static bool verify_download(FILE *file, unsigned size, const char *digest, int k
                 update_log("verify: digest mismatch");
         } else {
             update_log("verify: bad %s header or missing SHA256",
-                       kind == ASSET_BINARY ? "ELF"
-                                            : kind == ASSET_ARCHIVE ? "ustar" : "PNG");
+                       kind == ASSET_BINARY ? "ELF" : "ustar");
         }
         munmap(map, size);
     }
@@ -647,47 +633,6 @@ static bool install_web_bundle(const release_t *release)
     return installed;
 }
 
-/* The release's app icon: the PNG the card's file browser shows next to
- * app.json. It is cosmetic and not tied to the binary's ABI, so it is fetched
- * after the binary is in place, and a failure costs nothing but the old
- * picture: what replaces it is fully verified first and a rename is atomic, so
- * no backup of the old file is needed. */
-static bool install_icon(const release_t *release)
-{
-    char path[192], part[200], url[352];
-    snprintf(path, sizeof(path), APP_TF_ROOT "/apps/fiio-disc-host/icon.png");
-    snprintf(part, sizeof(part), "%s.part", path);
-    snprintf(url, sizeof(url),
-             "https://github.com/%s/releases/download/%s/%s", repo_name(), release->tag,
-             APP_UPDATE_ICON_ASSET);
-    update_log("icon: start size=%u url=%s", release->icon_size, url);
-    FILE *file = fopen(part, "w+b");
-    if (!file) {
-        update_log("icon: cannot create %s (%s)", part, strerror(errno));
-        return false;
-    }
-    bool downloaded = curl_fetch(url, NULL, file, release->icon_size, NULL);
-    bool verified = downloaded &&
-                    verify_download(file, release->icon_size, release->icon_digest, ASSET_IMAGE);
-    int mode_ok = fchmod(fileno(file), 0644) == 0;
-    if (!mode_ok)
-        update_log("icon: fchmod failed (%s)", strerror(errno));
-    bool ok = downloaded && verified && mode_ok;
-    if (fclose(file))
-        ok = false;
-    if (ok && rename(part, path)) {
-        update_log("icon: rename failed (%s)", strerror(errno));
-        ok = false;
-    }
-    if (!ok) {
-        remove(part);
-        update_log("icon: not installed");
-        return false;
-    }
-    sync();
-    return true;
-}
-
 static bool install_transfer(const release_t *release)
 {
     char path[192], part[200], url[352];
@@ -767,11 +712,6 @@ static bool install_release(void)
     if (ok && publish_binary(path, part)) {
         if (web_swapped)
             web_bundle_prune(WEB_ROOT);
-        /* The release's icon travels with it too, but it is only a picture in
-         * the card's file browser: it can never undo an update that already
-         * worked, so its result is just logged. */
-        if (release->icon_size && !install_icon(release))
-            update_log("icon: the card keeps the icon it has");
         if (release->transfer_size && !install_transfer(release))
             update_log("transfer: the card keeps the transfer worker it has");
         update_log("install: done");

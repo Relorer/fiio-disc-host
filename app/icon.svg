@@ -1,8 +1,7 @@
 <!-- The FiiO app-icon look, taken from the podcasts app icon (app/icon.svg of
      fiio-disc-podcasts) unchanged: a rotated tile behind, a front tile with a
      blurred copy of the scene inside it, both with a directional rim light.
-     Only the tint (red, the same family as the old Host icon) and the glyph
-     inside (a play triangle) differ from the source. -->
+     The green palette and disc mark are the defaults for Host. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="40.19244 23.3095 583.694 583.538" width="160" height="160" preserveAspectRatio="none">
   <defs>
     <rect id="rearTile" x="139.32969" y="83.6834" width="439.71484" height="439.375" rx="36.33594"/>

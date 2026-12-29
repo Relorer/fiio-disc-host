@@ -21,6 +21,7 @@ desktop.ini
 .idea/
 
 /build/
+/scripts/icon/node_modules/
 /ci/*.tar.gz
 /ci/*.part.*
 

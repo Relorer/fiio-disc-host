@@ -19,6 +19,7 @@ THIRD_PARTY := $(SDK_ROOT)/third_party
 # into a separate build directory.
 TORRENT_DIR ?= ../torrent
 WEBAPP_DIST ?= ../webapp/dist
+ICON_TOOLS ?= ../scripts/icon
 
 TOOLCHAIN := $(SDK_ROOT)/toolchain/bin/mips-linux-gnu-
 ifeq ($(wildcard $(TOOLCHAIN)gcc),)
@@ -71,7 +72,7 @@ PACKAGE_DIR := build/tfcard/apps/$(APP)
 OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_stats.o \
            build/localization.o build/updates_backend.o build/json_util.o build/podcast_store.o build/podcast_feed.o build/mdns.o \
            build/link_settings.o build/power_manager.o build/manifest_cache.o build/stock_db.o \
-           build/theme.o build/app_icon.o \
+           build/theme.o build/app_icon.o build/icon_assets.o \
            build/podcast_dl.o build/podcast_cover.o build/jpeg_stb.o \
            build/servers.o build/http_server.o build/ws_server.o \
            build/dlna_server.o build/smb_server.o build/sftp_server.o \
@@ -104,7 +105,7 @@ LIBS := $(LVGL_LIB) $(FREETYPE_LIB) $(DISC_HW_LIB) $(TINYALSA_LIB)
 
 all: $(TARGET)
 
-package: verify app.json icon.png src/disc-demo.sh
+package: verify app.json icon.svg build/icon.png src/disc-demo.sh
 	@if [ ! -d $(WEBAPP_DIST) ]; then \
 	    echo "webapp dist missing: run npm ci && npm run build inside webapp/ (or pass WEBAPP_DIST=)" >&2; \
 	    exit 1; \
@@ -115,7 +116,7 @@ package: verify app.json icon.png src/disc-demo.sh
 	install -m 0755 $(DISC_HW_LIB) $(PACKAGE_DIR)/libdisc_hw.so.1
 	install -m 0755 $(TINYALSA_LIB) $(PACKAGE_DIR)/libtinyalsa.so.1
 	install -m 0644 app.json $(PACKAGE_DIR)/app.json
-	install -m 0644 icon.png $(PACKAGE_DIR)/icon.png
+	install -m 0644 icon.svg build/icon.png $(PACKAGE_DIR)/
 	install -m 0755 src/disc-demo.sh $(PACKAGE_DIR)/disc-demo.sh
 	# web/ is wiped first: vite's bundles are hash-named, a copy over the
 	# previous package would keep stale chunks forever.
@@ -179,6 +180,17 @@ build/localization.o: src/localization_strings.inc
 build/jpeg_stb.o: src/jpeg_stb.c src/jpeg_stb.h src/stb_image.h | build
 	$(CC) $(CPPFLAGS) $(filter-out -Wextra -Werror,$(CFLAGS)) -c $< -o $@
 build/status_bar.o build/text_keyboard.o: src/theme.h
+
+ICON_DEPS := $(ICON_TOOLS)/node_modules/.installed-$(shell node -p 'process.platform + "-" + process.arch')
+$(ICON_DEPS): $(ICON_TOOLS)/package.json $(ICON_TOOLS)/package-lock.json
+	npm ci --prefix "$(ICON_TOOLS)" --no-audit --no-fund
+	touch "$@"
+
+build/icon_assets.c build/icon.png &: icon.svg src/theme_colors.inc $(ICON_TOOLS)/render.cjs $(ICON_DEPS) | build
+	node "$(ICON_TOOLS)/render.cjs" icon.svg src/theme_colors.inc build
+
+build/icon_assets.o: build/icon_assets.c
+	$(CC) $(CPPFLAGS) -Isrc $(CFLAGS) -std=gnu11 -c $< -o $@
 
 build/%.o: src/%.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -c $< -o $@
