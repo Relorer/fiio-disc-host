@@ -89,7 +89,7 @@ static lv_obj_t *wifi_text;
 static lv_obj_t *qr_image;
 static lv_obj_t *pin_digits_label;
 static lv_obj_t *mode_pill_label, *qr_plate, *pin_chip, *shortcuts[4], *sectors[4];
-static bool pin_hidden = true; /* the PIN starts hidden (blurred) */
+static bool pin_hidden = true; /* the PIN starts hidden */
 static void round_home(void);
 static void round_speed(double down, double up);
 static void round_close(void);
@@ -439,229 +439,48 @@ static void format_rate(double bytes_per_second, char *out, size_t out_size)
         snprintf(out, out_size, "%.2f GB/s", bytes_per_second / (1024.0 * 1024.0 * 1024.0));
 }
 
-/* A hidden PIN reads as a chunky colored mosaic over the digits' exact
- * silhouette (see pin_pixelate), so the code stays hidden without shifting
- * any layout. */
-typedef struct {
-    lv_obj_t *canvas;
-    uint8_t *buf;
-    lv_coord_t w, h;
-    char text[96]; /* last rendered text; empty forces a rebuild */
-} pin_blur_t;
+/* A fixed mask keeps the mosaic independent of the hidden digits. */
+enum { PIN_TILE = 6, PIN_MOSAIC_COLS = 15, PIN_MOSAIC_ROWS = 5 };
+static lv_obj_t *pin_mosaic;
+static lv_color_t pin_pixels[PIN_MOSAIC_ROWS * PIN_MOSAIC_COLS * PIN_TILE * PIN_TILE];
+static uint32_t pin_mosaic_accent;
 
-static void pin_blur_clear(pin_blur_t *b)
+static void show_pin_mosaic(void)
 {
-    if (b->canvas) {
-        lv_obj_del(b->canvas);
-        b->canvas = NULL;
-    }
-    if (b->buf) {
-        lv_mem_free(b->buf);
-        b->buf = NULL;
-    }
-    b->text[0] = '\0';
-}
-
-/* Smooth mosaic: first blur the glyph alpha so strokes merge without holes
- * and the digits cannot be read, then quantize alpha into soft block x block
- * tiles with a boosted coverage curve so the mosaic stays smooth, covers
- * every digit completely, and fades cleanly into the chip background. */
-static void pin_blur_alpha(uint8_t *alpha, uint8_t *tmp, int w, int h, int radius)
-{
-    for (int pass = 0; pass < 3; pass++) {
-        for (int y = 0; y < h; y++) {
-            int row = y * w;
-            for (int x = 0; x < w; x++) {
-                int x0 = x - radius < 0 ? 0 : x - radius;
-                int x1 = x + radius >= w ? w - 1 : x + radius;
-                int sum = 0;
-                for (int k = x0; k <= x1; k++)
-                    sum += alpha[row + k];
-                tmp[row + x] = (uint8_t)(sum / (x1 - x0 + 1));
+    if (!pin_mosaic || pin_mosaic_accent != COL_ACCENT) {
+        static const uint8_t tiles[PIN_MOSAIC_ROWS][PIN_MOSAIC_COLS] = {
+            {0, 0, 0, 34, 50, 40, 60, 48, 60, 40, 50, 34, 0, 0, 0},
+            {0, 30, 44, 52, 88, 64, 105, 83, 105, 64, 88, 52, 44, 30, 0},
+            {28, 42, 50, 87, 122, 91, 128, 107, 128, 91, 122, 87, 50, 42, 28},
+            {0, 30, 44, 52, 88, 64, 105, 83, 105, 64, 88, 52, 44, 30, 0},
+            {0, 0, 0, 34, 50, 40, 60, 48, 60, 40, 50, 34, 0, 0, 0},
+        };
+        enum { width = PIN_MOSAIC_COLS * PIN_TILE, height = PIN_MOSAIC_ROWS * PIN_TILE };
+        lv_color_t pixel = lv_color_hex(COL_ACCENT);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                pixel.ch.alpha = tiles[y / PIN_TILE][x / PIN_TILE];
+                pin_pixels[y * width + x] = pixel;
             }
         }
-        for (int y = 0; y < h; y++) {
-            int y0 = y - radius < 0 ? 0 : y - radius;
-            int y1 = y + radius >= h ? h - 1 : y + radius;
-            int cnt = y1 - y0 + 1;
-            for (int x = 0; x < w; x++) {
-                int sum = 0;
-                for (int k = y0; k <= y1; k++)
-                    sum += tmp[k * w + x];
-                alpha[y * w + x] = (uint8_t)(sum / cnt);
-            }
+        pin_mosaic_accent = COL_ACCENT;
+        if (!pin_mosaic) {
+            pin_mosaic = lv_canvas_create(pin_chip);
+            lv_obj_clear_flag(pin_mosaic, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            lv_canvas_set_buffer(pin_mosaic, pin_pixels, width, height, LV_IMG_CF_TRUE_COLOR_ALPHA);
+            lv_obj_center(pin_mosaic);
+        } else {
+            lv_img_cache_invalidate_src(lv_canvas_get_img(pin_mosaic));
+            lv_obj_invalidate(pin_mosaic);
         }
     }
+    lv_obj_clear_flag(pin_mosaic, LV_OBJ_FLAG_HIDDEN);
 }
-
-static void pin_pixelate(uint8_t *buf, lv_coord_t w, lv_coord_t h, int block, uint32_t color)
-{
-    size_t sz = (size_t)w * h;
-    /* Reuse the canvas as scratch space until the final BGRA pass. */
-    uint8_t *alpha = lv_mem_alloc(sz);
-    if (!alpha) {
-        memset(buf, 0, sz * 4);
-        return;
-    }
-
-    /* Find the overall bounding box of the digits so the mosaic shape is
-     * mostly driven by the PIN's footprint rather than individual strokes. */
-    int min_x = (int)w, max_x = -1, min_y = (int)h, max_y = -1;
-    for (int y = 0; y < (int)h; y++) {
-        for (int x = 0; x < (int)w; x++) {
-            uint8_t a = buf[((size_t)y * w + x) * 4 + 3];
-            alpha[(size_t)y * w + x] = a;
-            if (a > 16) {
-                if (x < min_x) min_x = x;
-                if (x > max_x) max_x = x;
-                if (y < min_y) min_y = y;
-                if (y > max_y) max_y = y;
-            }
-        }
-    }
-
-    if (max_x >= min_x && max_y >= min_y) {
-        /* Blend the raw glyph mask with its uniform bounding box (80% box,
-         * 20% glyphs) before a wide blur so individual digits don't show
-         * through as distinct dark blobs. */
-        for (int y = 0; y < (int)h; y++) {
-            for (int x = 0; x < (int)w; x++) {
-                bool inside = x >= min_x && x <= max_x && y >= min_y && y <= max_y;
-                uint8_t base = inside ? 200 : 0;
-                uint8_t g = alpha[(size_t)y * w + x];
-                alpha[(size_t)y * w + x] = (uint8_t)((base * 4 + g) / 5);
-            }
-        }
-    }
-
-    pin_blur_alpha(alpha, buf, (int)w, (int)h, 4);
-
-    uint8_t r = (uint8_t)(color >> 16), g = (uint8_t)(color >> 8), b = (uint8_t)color;
-    for (int by = 0; by < h; by += block) {
-        for (int bx = 0; bx < w; bx += block) {
-            int sum = 0, cnt = 0;
-            for (int y = by; y < by + block && y < h; y++)
-                for (int x = bx; x < bx + block && x < w; x++) {
-                    sum += alpha[(size_t)y * w + x];
-                    cnt++;
-                }
-            int avg = cnt ? sum / cnt : 0;
-            /* Keep the mosaic very muted (max ~35% opacity) with soft fading edges. */
-            int out_a = (avg * 88) / 200;
-            if (out_a > 88)
-                out_a = 88;
-            if (out_a < 6)
-                out_a = 0;
-            for (int y = by; y < by + block && y < h; y++)
-                for (int x = bx; x < bx + block && x < w; x++) {
-                    uint8_t *p = buf + ((size_t)y * w + x) * 4;
-                    p[0] = b;
-                    p[1] = g;
-                    p[2] = r;
-                    p[3] = (uint8_t)out_a;
-                }
-        }
-    }
-    lv_mem_free(alpha);
-}
-
-static uint8_t glyph_alpha(const uint8_t *bmp, uint8_t bpp, int box_w, int row, int col)
-{
-    int idx = row * box_w + col;
-    if (bpp == 8)
-        return bmp[idx];
-    if (bpp == 4) {
-        uint8_t v = (idx & 1) ? (bmp[idx >> 1] & 0x0F) : (bmp[idx >> 1] >> 4);
-        return (uint8_t)(v * 17);
-    }
-    if (bpp == 2) {
-        uint8_t v = (bmp[idx >> 2] >> (6 - (idx & 3) * 2)) & 0x03;
-        return (uint8_t)(v * 85);
-    }
-    if (bpp == 1)
-        return ((bmp[idx >> 3] >> (7 - (idx & 7))) & 1) ? 255 : 0;
-    return 0;
-}
-
-static void pin_blur_build(pin_blur_t *b, lv_obj_t *parent, const char *text,
-                           const lv_font_t *font, uint32_t color)
-{
-    if (b->text[0] && !strcmp(b->text, text) && b->canvas)
-        return;
-    pin_blur_clear(b);
-    if (!parent)
-        return;
-    /* Compose the code from the font's glyph bitmaps (matching LVGL's
-     * baseline-relative offsets) with padding so the mosaic never clips the
-     * outer digits, then apply a smooth mosaic over the exact digit region. */
-    lv_font_t *f = (lv_font_t *)font;
-    if (f->subpx != LV_FONT_SUBPX_NONE)
-        return;
-    const int pad = 5;
-    int pen_w = 0, max_x = 0;
-    for (const char *p = text; *p; p++) {
-        lv_font_glyph_dsc_t g;
-        if (lv_font_get_glyph_dsc(f, &g, (uint8_t)*p, (uint8_t)p[1])) {
-            int right = pen_w + g.ofs_x + (int)g.box_w;
-            if (right > max_x)
-                max_x = right;
-            pen_w += g.adv_w;
-        }
-    }
-    if (pen_w > max_x)
-        max_x = pen_w;
-    if (max_x <= 0)
-        return;
-    lv_coord_t w = (lv_coord_t)(max_x + pad * 2);
-    lv_coord_t h = f->line_height;
-    b->buf = lv_mem_alloc((size_t)w * h * 4);
-    if (!b->buf)
-        return;
-    memset(b->buf, 0, (size_t)w * h * 4);
-    int baseline = f->line_height - f->base_line;
-    int pen = 0;
-    for (const char *p = text; *p; p++) {
-        lv_font_glyph_dsc_t g;
-        if (!lv_font_get_glyph_dsc(f, &g, (uint8_t)*p, (uint8_t)p[1]))
-            continue;
-        const lv_font_t *rf = g.resolved_font ? g.resolved_font : f;
-        const uint8_t *bmp = lv_font_get_glyph_bitmap(rf, (uint8_t)*p);
-        if (g.box_h && g.box_w && bmp) {
-            int gx = pad + pen + g.ofs_x;
-            int gy = baseline - (int)g.box_h - g.ofs_y;
-            for (int row = 0; row < (int)g.box_h; row++)
-                for (int col = 0; col < (int)g.box_w; col++) {
-                    int dx = gx + col;
-                    int dy = gy + row;
-                    if (dx < 0 || dx >= (int)w || dy < 0 || dy >= (int)h)
-                        continue;
-                    uint8_t a = glyph_alpha(bmp, g.bpp, (int)g.box_w, row, col);
-                    if (!a)
-                        continue;
-                    uint8_t *q = b->buf + ((size_t)dy * w + dx) * 4;
-                    if (a > q[3])
-                        q[3] = a;
-                }
-        }
-        pen += g.adv_w;
-    }
-    pin_pixelate(b->buf, w, h, 3, color);
-    b->canvas = lv_canvas_create(parent);
-    lv_obj_remove_style_all(b->canvas);
-    lv_obj_set_size(b->canvas, w, h);
-    lv_canvas_set_buffer(b->canvas, b->buf, w, h, LV_IMG_CF_TRUE_COLOR_ALPHA);
-    b->w = w;
-    b->h = h;
-    snprintf(b->text, sizeof b->text, "%s", text);
-}
-
-static pin_blur_t main_pin_blur;
 
 static void update_cred_label(void)
 {
     servers_status s;
     servers_get_status(&s);
-    char text[96];
     if (!current_ip[0] || (!s.http_running && !s.sftp_running && !s.smb_running && !s.dlna_running)) {
         lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -669,29 +488,20 @@ static void update_cred_label(void)
     if (!(s.sftp_running || access_required())) {
         /* The chip only carries the code; with no PIN set there is nothing
          * to show and the plate stays away. */
-        pin_blur_clear(&main_pin_blur);
-        lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    /* The chip shows the bare code; hiding swaps the digits for the mosaic
-     * overlay in the same rectangle, so nothing shifts. */
-    snprintf(text, sizeof(text), "%s", access_secret());
-    uint32_t w_dig = lv_txt_get_width(text, strlen(text), font_title, 0, LV_TEXT_FLAG_NONE);
-    int cw = (int)lv_obj_get_width(pin_chip), ch = (int)lv_obj_get_height(pin_chip);
-    int left = (cw - (int)w_dig) / 2;
-    int top = (ch - (int)((lv_font_t *)font_title)->line_height) / 2;
     if (pin_hidden) {
-        pin_blur_build(&main_pin_blur, pin_chip, text, font_title, COL_ACCENT);
         lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
-        if (main_pin_blur.canvas)
-            lv_obj_set_pos(main_pin_blur.canvas, left, top);
+        show_pin_mosaic();
     } else {
-        pin_blur_clear(&main_pin_blur);
+        if (pin_mosaic)
+            lv_obj_add_flag(pin_mosaic, LV_OBJ_FLAG_HIDDEN);
+        const char *text = access_secret();
         if (strcmp(lv_label_get_text(pin_digits_label), text))
             lv_label_set_text(pin_digits_label, text);
         lv_obj_clear_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_align(pin_digits_label, LV_ALIGN_TOP_LEFT, left, top);
+        lv_obj_center(pin_digits_label);
     }
     lv_obj_clear_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
 }
@@ -1446,8 +1256,6 @@ static void ui_apply_theme(int id)
     ui_recolor(&old);
     antenna_apply();
     update_drawer_theme_buttons();
-    /* The blurred PIN tints follow the palette; rebuild it. */
-    main_pin_blur.text[0] = 0;
     update_cred_label();
 }
 

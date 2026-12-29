@@ -22,13 +22,20 @@ static const uint32_t theme_accents[THEME_TOTAL] = {
 #undef THEME_COLOR
 };
 
-/* The green theme keeps its hand-tuned original palette; the others derive
- * their roles from the bright accent above. */
+/* Original player colors from v0.8.41, including the transfer graph tint. */
 static const app_palette green_original = {
-    0xF2F6F4, 0xFFFFFF, 0xD9EEE6, 0xD4E1DC, 0x93C9B8,
-    0x006B58, 0x005143, 0x006B58,
-    0x142522, 0x526962, 0x526962,
-    0x006B58, 0x995512, 0xAC402F, 0xFFFFFF,
+    .bg = 0xF2F6F4,
+    .card = 0xFFFFFF,
+    .card_hi = 0xD9EEE6,
+    .stroke = 0xD4E1DC,
+    .tint = 0x93C9B8,
+    .accent_hi = 0x005143,
+    .text = 0x142522,
+    .edge = 0x526962,
+    .muted = 0x526962,
+    .warn = 0x995512,
+    .err = 0xAC402F,
+    .ink = 0xFFFFFF,
 };
 
 app_palette g_palette;
@@ -56,9 +63,12 @@ static uint32_t shade(uint32_t color, double f)
 
 static app_palette palette_for(int id)
 {
-    if (id == THEME_GREEN)
-        return green_original;
     uint32_t a = theme_accents[id];
+    if (id == THEME_GREEN) {
+        app_palette original = green_original;
+        original.accent = original.link = original.ok = a;
+        return original;
+    }
     return (app_palette){
         .accent = a, .accent_hi = shade(a, 0.72), .link = a, .ok = a,
         .tint = mix_white(a, 0.55), .bg = mix_white(a, 0.94), .card = 0xFFFFFF,
