@@ -20,7 +20,7 @@ typedef enum {
 typedef struct {
     unsigned id;
     pdl_state_t state;
-    char title[256], file[4096], error[128];
+    char title[256], file[4096], error[128], cover[1024];
     unsigned long long downloaded, total;
 } podcast_job;
 /* Copies jobs under the queue lock and returns the number of entries copied. */

@@ -530,6 +530,7 @@ int podcast_dl_snapshot(podcast_job jobs[MAX_PODCAST_JOBS])
         snprintf(o->title, sizeof o->title, "%s", j->title);
         snprintf(o->file, sizeof o->file, "%s", j->dest);
         snprintf(o->error, sizeof o->error, "%s", j->error);
+        snprintf(o->cover, sizeof o->cover, "%s", j->cover_url);
     }
     pthread_mutex_unlock(&g_lock);
     return n;

@@ -71,7 +71,7 @@ PACKAGE_DIR := build/tfcard/apps/$(APP)
 OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_stats.o \
            build/localization.o build/updates_backend.o build/json_util.o build/podcast_store.o build/podcast_feed.o build/mdns.o \
            build/link_settings.o build/power_manager.o build/manifest_cache.o build/stock_db.o \
-           build/podcast_dl.o \
+           build/podcast_dl.o build/podcast_cover.o build/jpeg_stb.o \
            build/servers.o build/http_server.o build/ws_server.o \
            build/dlna_server.o build/smb_server.o build/sftp_server.o \
            build/pathutil.o build/web_bundle.o \
@@ -170,7 +170,13 @@ build/http_server.o: src/http_server.c | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
 build/ui.o: src/ui_round.inc src/podcasts_screen.inc src/podcast_antenna.inc src/theme.h src/localization_strings.inc
+build/podcast_cover.o: src/jpeg_stb.h src/podcast_cover.h src/stb_image.h
 build/localization.o: src/localization_strings.inc
+
+# Upstream stb_image is not -Werror clean; it only provides the progressive-JPEG
+# fallback decoder for small podcast cover thumbnails.
+build/jpeg_stb.o: src/jpeg_stb.c src/jpeg_stb.h src/stb_image.h | build
+	$(CC) $(CPPFLAGS) $(filter-out -Wextra -Werror,$(CFLAGS)) -c $< -o $@
 build/status_bar.o build/text_keyboard.o: src/theme.h
 
 build/%.o: src/%.c | build

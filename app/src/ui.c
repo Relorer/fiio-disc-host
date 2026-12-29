@@ -15,6 +15,7 @@
 #include "net_info.h"
 #include "power_manager.h"
 #include "podcast.h"
+#include "podcast_cover.h"
 #include "podcast_dl.h"
 #include "qr.h"
 #include "radio_ui.h"

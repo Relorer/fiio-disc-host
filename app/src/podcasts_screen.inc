@@ -35,9 +35,25 @@ static pthread_mutex_t pod_request_lock = PTHREAD_MUTEX_INITIALIZER;
 static podcast_request_data *pod_ready, *pod_next;
 static bool pod_worker_running;
 static int pod_worker_generation;
+typedef struct {
+    lv_obj_t *cover;
+    char url[1024];
+    int revision;
+} pod_cover_binding;
+static pod_cover_binding pod_covers[POD_PAGE_SIZE];
+static int pod_cover_count;
+static char pod_filter[64];
+static text_keyboard pod_filter_keys;
+static lv_obj_t *pod_filter_overlay, *pod_filter_field;
+static int pod_feed_shown, pod_feed_cursor;
+static lv_point_t pod_desc_press;
+static bool pod_desc_pressed;
 
 static void pod_render(void);
 static void pod_back(void);
+static void pod_subscribe(lv_event_t *e);
+static void pod_episode_meta(const podcast_episode *ep, char *out, size_t cap);
+static void pod_open_episode(lv_event_t *e);
 #ifdef PREVIEW
 static bool pod_demo;
 static bool pod_demo_subscribed;
@@ -168,33 +184,232 @@ static lv_obj_t *pod_button(const char *text, const char *icon, lv_coord_t x, lv
     return button;
 }
 
-static lv_obj_t *pod_row(const char *title, const char *detail, const char *icon, bool arrow,
-                         lv_event_cb_t cb, int index, lv_obj_t **subtitle)
+static void pod_add_cover(lv_obj_t *cover, const char *url)
 {
-    lv_obj_t *row = updates_row(pod_list, detail ? 47 : 40, cb, (void *)(intptr_t)index);
-    if (icon) {
+    if (!cover || pod_cover_count >= POD_PAGE_SIZE)
+        return;
+    pod_cover_binding *binding = pod_covers + pod_cover_count++;
+    binding->cover = cover;
+    snprintf(binding->url, sizeof binding->url, "%s", url ? url : "");
+    binding->revision = 0;
+}
+static lv_obj_t *pod_row(const char *title, const char *detail, const char *icon,
+                         const char *cover_url, bool arrow, lv_event_cb_t cb, int index,
+                         lv_obj_t **subtitle)
+{
+    lv_coord_t row_height = detail || cover_url ? 47 : 40;
+    lv_obj_t *row = updates_row(pod_list, row_height, cb, (void *)(intptr_t)index);
+    lv_coord_t x;
+    if (cover_url) {
+        lv_obj_t *cover = podcast_cover_create(row);
+        /* Equal small margin on all sides of the row. */
+        lv_coord_t inset = (row_height - PODCAST_COVER_SIZE) / 2;
+        lv_obj_align(cover, LV_ALIGN_LEFT_MID, inset, 0);
+        pod_add_cover(cover, cover_url);
+        x = inset + PODCAST_COVER_SIZE + 10;
+    } else if (icon) {
         lv_obj_t *mark = pod_icon(row, icon, COL_ACCENT);
         lv_obj_align(mark, LV_ALIGN_LEFT_MID, 15, 0);
+        x = 39;
+    } else {
+        x = 19;
     }
     if (arrow) {
         lv_obj_t *chevron = pod_icon(row, LV_SYMBOL_RIGHT, COL_ACCENT);
         lv_obj_align(chevron, LV_ALIGN_RIGHT_MID, -15, 0);
     }
-    lv_coord_t x = icon ? 39 : 19;
     lv_coord_t width = 270 - x - (arrow ? 58 : 19);
     lv_obj_t *label = pod_text(row, title, font_body, COL_TEXT);
     lv_obj_set_width(label, width);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(label, lv_font_get_line_height(font_body));
     lv_obj_align(label, LV_ALIGN_LEFT_MID, x, detail ? -8 : 0);
     if (detail) {
         label = pod_text(row, detail, font_small, COL_MUTED);
         lv_obj_set_width(label, width);
         lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(label, lv_font_get_line_height(font_small));
         lv_obj_align(label, LV_ALIGN_LEFT_MID, x, 9);
         if (subtitle)
             *subtitle = label;
     }
     return row;
+}
+
+/* ------------------------------------------------------------------ */
+/* Episode filter (search on the podcast page)                          */
+/* ------------------------------------------------------------------ */
+
+static uint32_t pod_fold(uint32_t c)
+{
+    if ((c >= 'A' && c <= 'Z') || (c >= 0x410 && c <= 0x42f))
+        return c + 32;
+    return c == 0x401 ? 0x451 : c;
+}
+
+static bool pod_contains(const char *text, const char *query)
+{
+    if (!*query)
+        return true;
+    for (uint32_t start = 0; text[start]; _lv_txt_encoded_next(text, &start)) {
+        uint32_t pos = start, needle = 0;
+        while (text[pos] && query[needle]) {
+            if (pod_fold(_lv_txt_encoded_next(text, &pos)) !=
+                pod_fold(_lv_txt_encoded_next(query, &needle)))
+                break;
+            if (!query[needle])
+                return true;
+        }
+    }
+    return false;
+}
+
+static bool pod_episode_matches(const podcast_episode *ep)
+{
+    return pod_contains(ep->title, pod_filter) ||
+           pod_contains(ep->description, pod_filter);
+}
+
+static void pod_filter_apply(lv_event_t *e)
+{
+    (void)e;
+    snprintf(pod_filter, sizeof pod_filter, "%s", lv_textarea_get_text(pod_filter_field));
+    if (pod_filter_overlay)
+        lv_obj_add_flag(pod_filter_overlay, LV_OBJ_FLAG_HIDDEN);
+    pod_feed_shown = 0;
+    pod_render();
+}
+static void pod_filter_cancel(lv_event_t *e)
+{
+    (void)e;
+    if (pod_filter_overlay)
+        lv_obj_add_flag(pod_filter_overlay, LV_OBJ_FLAG_HIDDEN);
+}
+static void pod_filter_open(lv_event_t *e)
+{
+    (void)e;
+    text_keyboard_refresh(&pod_filter_keys);
+    lv_textarea_set_text(pod_filter_field, pod_filter);
+    lv_obj_clear_flag(pod_filter_overlay, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void pod_build_filter_overlay(void)
+{
+    pod_filter_overlay = lv_obj_create(pod_screen);
+    lv_obj_remove_style_all(pod_filter_overlay);
+    lv_obj_set_size(pod_filter_overlay, 360, 360);
+    lv_obj_set_style_bg_color(pod_filter_overlay, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_opa(pod_filter_overlay, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(pod_filter_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    pod_filter_field = lv_textarea_create(pod_filter_overlay);
+    lv_obj_remove_style_all(pod_filter_field);
+    lv_obj_set_scrollbar_mode(pod_filter_field, LV_SCROLLBAR_MODE_OFF);
+    lv_textarea_set_one_line(pod_filter_field, true);
+    lv_textarea_set_max_length(pod_filter_field, 63);
+    lv_textarea_set_placeholder_text(pod_filter_field, T(FIND_EPISODES));
+    lv_obj_set_style_text_font(pod_filter_field, font_body, 0);
+    lv_obj_set_style_text_color(pod_filter_field, lv_color_hex(COL_TEXT), 0);
+    lv_obj_set_style_text_color(pod_filter_field, lv_color_hex(COL_MUTED),
+                                LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_bg_color(pod_filter_field, lv_color_hex(COL_CARD), 0);
+    lv_obj_set_style_bg_opa(pod_filter_field, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(pod_filter_field, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_left(pod_filter_field, 18, 0);
+    lv_obj_set_style_pad_right(pod_filter_field, 18, 0);
+    lv_obj_set_style_text_align(pod_filter_field, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_size(pod_filter_field, 236, 40);
+    lv_obj_align(pod_filter_field, LV_ALIGN_TOP_MID, 0, 38);
+    text_keyboard_create(&pod_filter_keys, pod_filter_overlay, pod_filter_field, font_body, true);
+    lv_obj_align(pod_filter_keys.matrix, LV_ALIGN_TOP_MID, 0, 98);
+    lv_obj_t *apply = lv_btn_create(pod_filter_overlay);
+    lv_obj_set_size(apply, 154, 42);
+    lv_obj_align(apply, LV_ALIGN_TOP_MID, 0, 273);
+    lv_obj_set_style_radius(apply, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(apply, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_set_style_bg_color(apply, lv_color_hex(COL_ACCENT_HI), LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_width(apply, 0, 0);
+    lv_obj_set_style_pad_all(apply, 0, 0);
+    lv_obj_t *label = pod_text(apply, T(SEARCH), font_body, COL_INK);
+    lv_obj_center(label);
+    lv_obj_add_event_cb(apply, pod_filter_apply, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(pod_filter_field, pod_filter_apply, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(pod_filter_field, pod_filter_cancel, LV_EVENT_CANCEL, NULL);
+    lv_obj_add_flag(pod_filter_overlay, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* ------------------------------------------------------------------ */
+/* Episode list incremental loading + description long-press            */
+/* ------------------------------------------------------------------ */
+
+static void pod_add_episode_row(int i)
+{
+    const podcast_episode *ep = pod_feed.episodes + i;
+    char meta[60];
+    pod_episode_meta(ep, meta, sizeof meta);
+    pod_row(ep->title, *meta ? meta : NULL, NULL,
+            ep->image[0] ? ep->image : pod_feed.show.image, true, pod_open_episode, i, NULL);
+}
+
+static void pod_feed_more(int max)
+{
+    int added = 0;
+    while (pod_feed_shown + added < pod_feed.count && added < max &&
+           pod_feed_cursor < pod_feed.count) {
+        const podcast_episode *ep = pod_feed.episodes + pod_feed_cursor++;
+        if (pod_episode_matches(ep)) {
+            pod_add_episode_row(pod_feed_cursor - 1);
+            ++added;
+        }
+    }
+    pod_feed_shown += added;
+}
+
+static void pod_feed_scroll(lv_event_t *e)
+{
+    lv_obj_t *list = lv_event_get_target(e);
+    if (pod_feed_shown >= pod_feed.count)
+        return;
+    if (lv_obj_get_scroll_bottom(list) <= 8)
+        pod_feed_more(8);
+}
+
+static void pod_open_description(void)
+{
+    const char *full = pod_feed.episodes[pod_episode_index].description;
+    lv_obj_t *overlay = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(overlay);
+    lv_obj_set_size(overlay, 360, 360);
+    lv_obj_set_style_bg_color(overlay, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
+    lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(overlay, notes_close_clicked, LV_EVENT_CLICKED, NULL);
+    create_back_arrow(overlay, notes_back_clicked);
+    lv_obj_t *text = lv_label_create(overlay);
+    lv_label_set_text(text, *full ? full : T(NO_DESCRIPTION));
+    lv_obj_set_width(text, 272);
+    lv_obj_align(text, LV_ALIGN_TOP_MID, 0, 108);
+    lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(text, font_body, 0);
+    lv_obj_set_style_text_color(text, lv_color_hex(COL_TEXT), 0);
+}
+
+static void pod_desc_event(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        lv_indev_get_point(lv_indev_get_act(), &pod_desc_press);
+        pod_desc_pressed = true;
+    } else if (code == LV_EVENT_LONG_PRESSED) {
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_get_act(), &p);
+        int dx = p.x - pod_desc_press.x, dy = p.y - pod_desc_press.y;
+        if (dx * dx + dy * dy <= 100) {
+            pod_desc_pressed = false;
+            pod_open_description();
+        }
+    } else if (code == LV_EVENT_PRESS_LOST || code == LV_EVENT_RELEASED) {
+        pod_desc_pressed = false;
+    }
 }
 static void pod_switch(enum podcast_page page)
 {
@@ -349,26 +564,29 @@ static void pod_render_jobs(bool rebuild)
     pod_job_count = count;
     if (!count && rebuild)
         pod_empty(LV_SYMBOL_DOWNLOAD, T(NO_DOWNLOADS));
+    const char *states[] = {T(QUEUED), T(DOWNLOADING), T(DOWNLOADED), T(DOWNLOAD_FAILED)};
+    const char *icons[] = {LV_SYMBOL_REFRESH, LV_SYMBOL_DOWNLOAD, LV_SYMBOL_OK,
+                           LV_SYMBOL_WARNING};
     for (int i = 0; i < count; i++) {
         const podcast_job *job = pod_jobs + i;
         if (rebuild) {
             const char *filename = strrchr(job->file, '/');
-            lv_obj_t *row = pod_row(*job->title ? job->title
-                                    : filename  ? filename + 1
-                                                : job->file,
-                                    "", LV_SYMBOL_DOWNLOAD, false, NULL, 0, &pod_job_labels[i]);
+            lv_obj_t *row =
+                pod_row(*job->title ? job->title : filename ? filename + 1 : job->file, "",
+                        NULL, job->cover[0] ? job->cover : NULL, false, NULL, 0,
+                        &pod_job_labels[i]);
             lv_obj_set_height(row, 52);
-            pod_job_marks[i] = lv_obj_get_child(row, 0);
+            pod_job_marks[i] = pod_icon(row, icons[job->state],
+                                         job->state == PDL_ERROR ? COL_ERR : COL_ACCENT);
+            lv_obj_align(pod_job_marks[i], LV_ALIGN_RIGHT_MID, -15, 0);
             lv_obj_t *bar = lv_bar_create(row);
-            lv_obj_set_size(bar, 184, 3);
-            lv_obj_align(bar, LV_ALIGN_BOTTOM_LEFT, 39, -5);
+            lv_obj_set_size(bar, 150, 3);
+            lv_obj_align(bar, LV_ALIGN_BOTTOM_LEFT, 54, -5);
             lv_obj_set_style_bg_color(bar, lv_color_hex(COL_CARD_HI), LV_PART_MAIN);
             lv_obj_set_style_bg_color(bar, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR);
             pod_job_bars[i] = bar;
             pod_job_ids[i] = job->id;
         }
-        const char *states[] = {T(QUEUED), T(DOWNLOADING), T(DOWNLOADED), T(DOWNLOAD_FAILED)};
-        const char *icons[] = {LV_SYMBOL_LIST, LV_SYMBOL_DOWNLOAD, LV_SYMBOL_OK, LV_SYMBOL_WARNING};
         char text[192];
         bool progress = job->state == PDL_DOWNLOADING && job->total;
         int percent = progress ? (int)LV_MIN(100, 100.0 * job->downloaded / job->total) : 0;
@@ -422,11 +640,7 @@ static void pod_make_list(int y, int height, int width)
                           LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(pod_list, 6, 0);
     lv_obj_set_scroll_dir(pod_list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(pod_list, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(pod_list, 3, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(pod_list, lv_color_hex(COL_ACCENT), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(pod_list, LV_OPA_30, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(pod_list, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
+    lv_obj_set_scrollbar_mode(pod_list, LV_SCROLLBAR_MODE_OFF);
 }
 
 static void pod_render_search(void)
@@ -447,19 +661,23 @@ static void pod_render_search(void)
     lv_obj_set_style_pad_left(pod_query, 18, 0);
     lv_obj_set_style_pad_right(pod_query, 18, 0);
     lv_obj_set_style_pad_top(pod_query, 12, 0);
+    lv_obj_set_style_text_align(pod_query, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_border_color(pod_query, lv_color_hex(COL_ACCENT), LV_PART_CURSOR);
     lv_obj_set_style_border_width(pod_query, 1, LV_PART_CURSOR);
     lv_obj_set_style_border_side(pod_query, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
     lv_obj_set_size(pod_query, 236, 40);
-    lv_obj_align(pod_query, LV_ALIGN_TOP_MID, 0, 94);
+    lv_obj_align(pod_query, LV_ALIGN_TOP_MID, 0, 101);
     text_keyboard_create(&pod_keyboard, pod_screen, pod_query, font_body, true);
-    lv_obj_set_size(pod_keyboard.matrix, 270, 138);
-    lv_obj_align(pod_keyboard.matrix, LV_ALIGN_TOP_MID, 0, 138);
-    pod_button(T(SEARCH), NULL, 0, 280, 178, true, pod_search, 0);
+    lv_obj_set_size(pod_keyboard.matrix, 280, 144);
+    lv_obj_align(pod_keyboard.matrix, LV_ALIGN_TOP_MID, 0, 149);
+    lv_obj_t *button = pod_button(T(SEARCH), NULL, 0, 292, 172, true, pod_search, 0);
+    lv_obj_set_height(button, 40);
     pod_search_status = pod_text(pod_screen, pod_message ? pod_message : "", font_small, COL_MUTED);
-    lv_obj_set_width(pod_search_status, 205);
+    lv_obj_set_width(pod_search_status, 150);
+    lv_obj_set_height(pod_search_status, lv_font_get_line_height(font_small));
+    lv_label_set_long_mode(pod_search_status, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(pod_search_status, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(pod_search_status, LV_ALIGN_TOP_MID, 0, 323);
+    lv_obj_align(pod_search_status, LV_ALIGN_TOP_MID, 0, 76);
 }
 
 static void pod_episode_meta(const podcast_episode *ep, char *out, size_t cap)
@@ -493,6 +711,11 @@ static void pod_render_episode(void)
     lv_obj_set_width(text, 220);
     lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_line_space(text, 4, 0);
+    lv_obj_add_flag(text, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(text, pod_desc_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(text, pod_desc_event, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_add_event_cb(text, pod_desc_event, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(text, pod_desc_event, LV_EVENT_RELEASED, NULL);
     if (pod_message)
         updates_hint(pod_list, pod_message);
     pod_button(T(PODCAST_DOWNLOAD), LV_SYMBOL_DOWNLOAD, 0, 274, 178, true, pod_download, 0);
@@ -504,6 +727,7 @@ static void pod_render(void)
     pod_list = NULL;
     pod_search_status = NULL;
     memset(pod_fresh_icons, 0, sizeof pod_fresh_icons);
+    pod_cover_count = 0;
     create_back_arrow(pod_screen, navigate_back);
     if (pod_page == POD_SEARCH) {
         pod_render_search();
@@ -522,15 +746,16 @@ static void pod_render(void)
         title = pod_feed.show.title;
     pod_heading(title, pod_page == POD_FEED);
     if (pod_page == POD_FEED) {
-        bool subscribed = pod_subscribed();
-        pod_button(subscribed ? T(SUBSCRIBED) : T(SUBSCRIBE),
-                   subscribed ? LV_SYMBOL_OK : LV_SYMBOL_PLUS, 0, 100, 186, !subscribed,
-                   pod_subscribe, 0);
-        pod_make_list(149, 123, 270);
+        pod_make_list(105, 159, 270);
+        lv_obj_add_event_cb(pod_list, pod_feed_scroll, LV_EVENT_SCROLL, NULL);
+        pod_button(T(SEARCH), NULL, -58, 269, 108, true, pod_filter_open, 0);
+        pod_button(pod_subscribed() ? T(PODCAST_UNSUBSCRIBE) : T(SUBSCRIBE), NULL, 58, 269, 108,
+                   !pod_subscribed(), pod_subscribe, 0);
+        pod_build_filter_overlay();
     } else if (pod_page == POD_SUBS) {
         pod_make_list(105, 159, 270);
-        pod_button(T(SEARCH), NULL, -68, 274, 126, true, pod_tab, POD_SEARCH);
-        pod_button(T(TAB_DOWNLOADS), NULL, 68, 274, 126, false, pod_tab, POD_JOBS);
+        pod_button(T(SEARCH), NULL, -58, 269, 108, true, pod_tab, POD_SEARCH);
+        pod_button(T(TAB_DOWNLOADS), NULL, 58, 269, 108, false, pod_tab, POD_JOBS);
     } else {
         pod_make_list(105, pod_page == POD_JOBS ? 168 : 156, 270);
     }
@@ -542,48 +767,52 @@ static void pod_render(void)
         pod_render_jobs(true);
         return;
     }
-    const podcast_list *shows = pod_page == POD_SUBS ? &pod_subs : &pod_results;
-    int count = pod_page == POD_FEED ? pod_feed.count : shows->count;
     if (pod_page == POD_FEED) {
-        pod_text(pod_list, T(PODCAST_EPISODES), font_small, COL_MUTED);
-        if (!count)
-            updates_hint(pod_list, T(NO_EPISODES));
-    } else if (!count) {
+        pod_feed_cursor = 0;
+        pod_feed_shown = 0;
+        int matches = 0;
+        for (int i = 0; i < pod_feed.count; i++)
+            if (pod_episode_matches(pod_feed.episodes + i))
+                matches++;
+        if (!matches) {
+            updates_hint(pod_list,
+                         pod_filter[0] ? T(NO_MATCHING_EPISODES) : T(NO_EPISODES));
+            return;
+        }
+        pod_feed_more(16);
+        return;
+    }
+    const podcast_list *shows = pod_page == POD_SUBS ? &pod_subs : &pod_results;
+    int count = shows->count;
+    if (!count) {
         pod_empty(pod_page == POD_SUBS ? LV_SYMBOL_AUDIO : LV_SYMBOL_LIST,
                   pod_page == POD_SUBS ? T(NO_SUBSCRIPTIONS) : T(NO_RESULTS));
     }
     if (pod_offset >= count)
         pod_offset = 0;
     if (pod_offset)
-        pod_row(LV_SYMBOL_UP, NULL, NULL, false, pod_turn_page, -1, NULL);
+        pod_row(LV_SYMBOL_UP, NULL, NULL, NULL, false, pod_turn_page, -1, NULL);
     for (int i = pod_offset; i < count && i < pod_offset + POD_PAGE_SIZE; i++) {
-        if (pod_page == POD_FEED) {
-            const podcast_episode *ep = pod_feed.episodes + i;
-            char meta[60];
-            pod_episode_meta(ep, meta, sizeof meta);
-            pod_row(ep->title, *meta ? meta : NULL, LV_SYMBOL_AUDIO, true, pod_open_episode, i,
-                    NULL);
-        } else {
-            const podcast_show *show = shows->shows + i;
-            lv_obj_t *row =
-                pod_row(*show->title ? show->title : show->url, *show->author ? show->author : NULL,
-                        LV_SYMBOL_AUDIO, true, pod_select, i, NULL);
-            if (pod_page == POD_SUBS) {
-                lv_obj_t *bell = pod_icon(row, LV_SYMBOL_BELL, COL_ACCENT);
-                lv_obj_align(bell, LV_ALIGN_RIGHT_MID, -35, 0);
-                if (!show->fresh)
-                    lv_obj_add_flag(bell, LV_OBJ_FLAG_HIDDEN);
-                pod_fresh_icons[i - pod_offset] = bell;
-            }
+        const podcast_show *show = shows->shows + i;
+        lv_obj_t *row = pod_row(*show->title ? show->title : show->url,
+                                *show->author ? show->author : NULL, NULL, show->image, true,
+                                pod_select, i, NULL);
+        if (pod_page == POD_SUBS) {
+            lv_obj_t *bell = pod_icon(row, LV_SYMBOL_BELL, COL_ACCENT);
+            lv_obj_align(bell, LV_ALIGN_RIGHT_MID, -35, 0);
+            if (!show->fresh)
+                lv_obj_add_flag(bell, LV_OBJ_FLAG_HIDDEN);
+            pod_fresh_icons[i - pod_offset] = bell;
         }
     }
     if (count > pod_offset + POD_PAGE_SIZE)
-        pod_row(LV_SYMBOL_DOWN, NULL, NULL, false, pod_turn_page, 1, NULL);
+        pod_row(LV_SYMBOL_DOWN, NULL, NULL, NULL, false, pod_turn_page, 1, NULL);
 }
 static void pod_open(void)
 {
     if (!pod_screen)
         pod_screen = new_screen();
+    podcast_cover_init(APP_SHARE_ROOT);
     on_podcasts_screen = true;
     pod_page = POD_SUBS;
     pod_message = NULL;
@@ -596,6 +825,8 @@ static void pod_open(void)
 static void pod_close(void)
 {
     pod_cancel();
+    podcast_cover_shutdown();
+    pod_cover_count = 0;
     if (!on_podcasts_screen)
         return;
     on_podcasts_screen = false;
@@ -637,6 +868,13 @@ static void pod_back(void)
 }
 static void pod_poll(void)
 {
+    podcast_cover_poll();
+    for (int i = 0; i < pod_cover_count; i++) {
+        pod_cover_binding *binding = pod_covers + i;
+        if (binding->cover &&
+            podcast_cover_show(binding->cover, binding->url, binding->revision))
+            binding->cover = NULL;
+    }
     pthread_mutex_lock(&pod_request_lock);
     podcast_request_data *r = pod_ready;
     pod_ready = NULL;
