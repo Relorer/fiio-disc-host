@@ -25,4 +25,7 @@ void mdns_stop(void);
  * the callbacks passed to the first mdns_start(). */
 void mdns_set_enabled(bool enabled);
 
+/* Request an immediate multicast announcement (no-op if disabled/stopped). */
+void mdns_announce(void);
+
 #endif

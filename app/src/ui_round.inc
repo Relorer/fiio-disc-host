@@ -351,6 +351,7 @@ static void round_open(int kind)
             caption(pill(180, 294, 186, 44, COL_CARD_HI, RETRY), 0, 0,
                     T(ROUND_RETRY), font_title, COL_ACCENT);
     } else if (kind == ZOOM) {
+        mdns_announce();
         snprintf(zoom_url, sizeof(zoom_url), "%s", qr_http_url);
         const char *addr = lv_label_get_text(wifi_text);
         if (addr && *addr) {

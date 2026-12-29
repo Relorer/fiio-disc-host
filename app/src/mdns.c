@@ -24,6 +24,10 @@ void mdns_set_enabled(bool enabled)
     (void)enabled;
 }
 
+void mdns_announce(void)
+{
+}
+
 #else /* !_WIN32 */
 
 #include <arpa/inet.h>
@@ -172,6 +176,7 @@ static struct {
     int wake_pipe[2];
     pthread_t thread;
     volatile bool running;
+    volatile bool announce_requested;
     mdns_get_addr_fn get_addr;
     mdns_get_port_fn get_port;
 } responder = {.socket_fd = -1, .wake_pipe = {-1, -1}};
@@ -352,13 +357,27 @@ static void *mdns_thread(void *unused)
             if (errno != EINTR) usleep(250000);
             continue;
         }
-        if (!responder.running || (wake_idx >= 0 && fds[wake_idx].revents)) {
-            if (wake_idx >= 0) {
-                char drain[16];
-                while (read(responder.wake_pipe[0], drain, sizeof(drain)) > 0) {
-                }
+        if (wake_idx >= 0 && fds[wake_idx].revents) {
+            char drain[16];
+            while (read(responder.wake_pipe[0], drain, sizeof(drain)) > 0) {
             }
+        }
+        if (!responder.running)
             break;
+        if (responder.announce_requested) {
+            responder.announce_requested = false;
+            char current[48] = {0};
+            char current_iface[16] = {0};
+            if (responder.get_addr(current, sizeof(current), current_iface,
+                                   sizeof(current_iface))) {
+                snprintf(ip, sizeof(ip), "%s", current);
+                snprintf(iface, sizeof(iface), "%s", current_iface);
+                had_ip = true;
+            } else {
+                had_ip = false;
+            }
+            send_announcement(responder.socket_fd, had_ip ? ip : NULL);
+            last_refresh = time(NULL);
         }
         time_t now = time(NULL);
         int refresh_interval = had_ip ? 30 : 5;
@@ -510,5 +529,17 @@ void mdns_set_enabled(bool enabled)
     if (responder.running || !responder.get_addr)
         return;
     mdns_start(responder.get_addr, responder.get_port);
+}
+
+void mdns_announce(void)
+{
+    if (!responder.running)
+        return;
+    responder.announce_requested = true;
+    if (responder.wake_pipe[1] >= 0) {
+        char byte = 1;
+        ssize_t ignored = write(responder.wake_pipe[1], &byte, 1);
+        (void)ignored;
+    }
 }
 #endif /* !_WIN32 */
