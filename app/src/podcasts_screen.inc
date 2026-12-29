@@ -32,7 +32,7 @@ static const char *pod_message;
 static int pod_offset, pod_check_index, pod_episode_index, pod_feed_offset;
 static lv_obj_t *pod_fresh_icons[POD_PAGE_SIZE];
 static bool pod_pending;
-static uint32_t pod_jobs_at;
+static uint32_t pod_jobs_at, pod_dl_scan_at;
 static atomic_int pod_generation;
 static pthread_mutex_t pod_request_lock = PTHREAD_MUTEX_INITIALIZER;
 static podcast_request_data *pod_ready, *pod_next;
@@ -52,11 +52,12 @@ static int pod_feed_shown, pod_feed_cursor;
 static lv_point_t pod_desc_press;
 static bool pod_desc_pressed;
 
-/* Shared slow-marquee registry for titles that do not fit their row. */
+/* Shared slow-marquee registry for titles that do not fit their row. Each entry
+ * scrolls a pair of copies so the loop is seamless (never blank at the end). */
 #define POD_MARQUEE_MAX 24
 typedef struct {
-    lv_obj_t *label;
-    int x, over, w;
+    lv_obj_t *a, *b;
+    int x, tw;
 } pod_marquee_t;
 static pod_marquee_t pod_mqs[POD_MARQUEE_MAX];
 static int pod_mq_count;
@@ -66,12 +67,13 @@ static void pod_mq_step(lv_timer_t *t)
     (void)t;
     for (int i = 0; i < pod_mq_count; i++) {
         pod_marquee_t *m = pod_mqs + i;
-        if (!m->label)
+        if (!m->a)
             continue;
         m->x--;
-        if (m->x < -m->over - 24)
-            m->x = m->w;
-        lv_obj_set_x(m->label, m->x);
+        if (m->x <= -m->tw)
+            m->x += m->tw;
+        lv_obj_set_x(m->a, m->x);
+        lv_obj_set_x(m->b, m->x + m->tw);
     }
 }
 static void pod_mq_stop(void)
@@ -82,11 +84,11 @@ static void pod_mq_stop(void)
     }
     pod_mq_count = 0;
 }
-static void pod_mq_add(lv_obj_t *label, int w, int over)
+static void pod_mq_add(lv_obj_t *a, lv_obj_t *b, int tw)
 {
     if (pod_mq_count >= POD_MARQUEE_MAX)
         return;
-    pod_mqs[pod_mq_count] = (pod_marquee_t){label, 0, over, w};
+    pod_mqs[pod_mq_count] = (pod_marquee_t){a, b, 0, tw};
     pod_mq_count++;
     if (!pod_mq_timer)
         pod_mq_timer = lv_timer_create(pod_mq_step, 90, NULL);
@@ -292,7 +294,10 @@ static lv_obj_t *pod_row(const char *title, const char *detail, const char *icon
         lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
     } else {
         lv_obj_set_width(label, tw);
-        pod_mq_add(label, width, tw - width);
+        lv_obj_t *second = pod_text(clip, title, font_body, COL_TEXT);
+        lv_obj_set_width(second, tw);
+        lv_obj_set_x(second, tw);
+        pod_mq_add(label, second, tw);
     }
     if (detail) {
         label = pod_text(row, detail, font_small, COL_MUTED);
@@ -773,37 +778,10 @@ static void pod_heading(const char *title, bool two_lines)
 }
 
 /* Single-line podcast title that scrolls very slowly when it does not fit. */
-static lv_obj_t *pod_marquee_label;
-static lv_timer_t *pod_marquee_timer;
-static int pod_marquee_x, pod_marquee_over, pod_marquee_w;
-
-static void pod_marquee_stop(void)
-{
-    if (pod_marquee_timer) {
-        lv_timer_del(pod_marquee_timer);
-        pod_marquee_timer = NULL;
-    }
-    pod_marquee_label = NULL;
-}
-
-static void pod_marquee_step(lv_timer_t *t)
-{
-    if (!pod_marquee_label) {
-        lv_timer_del(t);
-        pod_marquee_timer = NULL;
-        return;
-    }
-    pod_marquee_x--;
-    if (pod_marquee_x < -pod_marquee_over - 24)
-        pod_marquee_x = pod_marquee_w;
-    lv_obj_set_x(pod_marquee_label, pod_marquee_x);
-}
-
 static void pod_heading_marquee(const char *title)
 {
-    enum { w = 200, top = 47 };
-    pod_marquee_stop();
-    pod_marquee_w = w;
+    /* 168px keeps the centred clip clear of the 34px back arrow (ends at x=95). */
+    enum { w = 168, top = 47 };
     lv_obj_t *clip = lv_obj_create(pod_screen);
     lv_obj_remove_style_all(clip);
     lv_obj_set_size(clip, w, lv_font_get_line_height(font_title));
@@ -818,11 +796,10 @@ static void pod_heading_marquee(const char *title)
         return;
     }
     lv_obj_set_width(label, tw);
-    pod_marquee_label = label;
-    pod_marquee_x = 0;
-    pod_marquee_over = tw - w;
-    lv_obj_set_x(label, 0);
-    pod_marquee_timer = lv_timer_create(pod_marquee_step, 90, NULL);
+    lv_obj_t *second = pod_text(clip, title, font_title, COL_TEXT);
+    lv_obj_set_width(second, tw);
+    lv_obj_set_x(second, tw);
+    pod_mq_add(label, second, tw);
 }
 
 static void pod_make_list(int y, int height, int width)
@@ -901,7 +878,7 @@ static void pod_episode_meta(const podcast_episode *ep, char *out, size_t cap)
 static void pod_render_episode(void)
 {
     const podcast_episode *ep = pod_feed.episodes + pod_episode_index;
-    pod_heading(ep->title, true);
+    pod_heading_marquee(ep->title);
     char meta[60];
     pod_episode_meta(ep, meta, sizeof meta);
     lv_obj_t *details = pod_text(pod_screen, meta, font_small, COL_ACCENT);
@@ -925,7 +902,6 @@ static void pod_render_episode(void)
 static void pod_render(void)
 {
     lv_obj_clean(pod_screen);
-    pod_marquee_stop();
     pod_mq_stop();
     pod_list = NULL;
     pod_search_status = NULL;
@@ -1032,7 +1008,6 @@ static void pod_close(void)
 {
     pod_cancel();
     podcast_cover_shutdown();
-    pod_marquee_stop();
     pod_mq_stop();
     pod_cover_count = 0;
     if (!on_podcasts_screen)
@@ -1165,6 +1140,10 @@ static void pod_poll(void)
     }
     if (pod_page == POD_JOBS && (pod_jobs_at == 0 || lv_tick_elaps(pod_jobs_at) >= 500)) {
         pod_jobs_at = lv_tick_get();
+        if (pod_dl_scan_at == 0 || lv_tick_elaps(pod_dl_scan_at) >= 3000) {
+            pod_dl_scan_at = lv_tick_get();
+            pod_refresh_downloaded();
+        }
         pod_render_jobs(false);
     }
 #ifdef PREVIEW

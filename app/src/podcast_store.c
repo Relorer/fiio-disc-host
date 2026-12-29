@@ -472,13 +472,52 @@ static const char *find_sub_cover(const json_val *subs, const char *show_name)
     return "";
 }
 
+static bool has_downloaded_path(const podcast_downloaded *out, int count, const char *vpath)
+{
+    for (int i = 0; i < count; i++)
+        if (!strcmp(out[i].path, vpath))
+            return true;
+    return false;
+}
+
+static bool normalize_folder(const char *root, const char *in, char *out, size_t cap)
+{
+    if (!in || !*in)
+        return false;
+    size_t rlen = root ? strlen(root) : 0;
+    if (rlen && !strncmp(in, root, rlen) && (in[rlen] == '/' || in[rlen] == 0))
+        in += rlen;
+    if (!*in)
+        return false;
+    if (snprintf(out, cap, "%s%s", in[0] == '/' ? "" : "/", in) >= (int)cap)
+        return false;
+    size_t n = strlen(out);
+    while (n > 1 && out[n - 1] == '/')
+        out[--n] = 0;
+    return true;
+}
+
+static void add_scan_folder(const char *root, const char *raw, char folders[][1024], int *nfolders,
+                            int max_folders)
+{
+    if (*nfolders >= max_folders)
+        return;
+    char norm[1024];
+    if (!normalize_folder(root, raw, norm, sizeof norm))
+        return;
+    for (int i = 0; i < *nfolders; i++)
+        if (!strcmp(folders[i], norm))
+            return;
+    snprintf(folders[(*nfolders)++], 1024, "%s", norm);
+}
+
 static void scan_dir_episodes(const char *root, const char *vdir, const char *folder_show,
                               const json_val *overrides, const json_val *subs,
                               podcast_downloaded *out, int *count, int cap, int depth)
 {
-    if (*count >= cap || depth > 2)
+    if (*count >= cap || depth > 3)
         return;
-    char full_dir[4096];
+    char full_dir[1024];
     if (snprintf(full_dir, sizeof full_dir, "%s%s", root, vdir) >= (int)sizeof full_dir)
         return;
     DIR *dir = opendir(full_dir);
@@ -489,25 +528,27 @@ static void scan_dir_episodes(const char *root, const char *vdir, const char *fo
         const char *name = ent->d_name;
         if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))
             continue;
-        char vpath[4096], fpath[4096];
-        if (snprintf(vpath, sizeof vpath, "%s/%s", vdir, name) >= (int)sizeof vpath ||
+        char vpath[1024], fpath[1024];
+        if (snprintf(vpath, sizeof vpath, "%s/%s", strcmp(vdir, "/") ? vdir : "", name) >=
+                (int)sizeof vpath ||
             snprintf(fpath, sizeof fpath, "%s%s", root, vpath) >= (int)sizeof fpath)
             continue;
         struct stat st;
         if (stat(fpath, &st) != 0)
             continue;
         if (S_ISDIR(st.st_mode)) {
-            if (depth < 2)
+            if (depth < 3)
                 scan_dir_episodes(root, vpath, name, overrides, subs, out, count, cap, depth + 1);
             continue;
         }
-        if (!S_ISREG(st.st_mode) || !is_audio_file(name))
+        if (!S_ISREG(st.st_mode) || !is_audio_file(name) || has_downloaded_path(out, *count, vpath))
             continue;
         podcast_downloaded *d = out + (*count)++;
         memset(d, 0, sizeof *d);
         snprintf(d->path, sizeof d->path, "%s", vpath);
         d->mtime = (long)st.st_mtime;
-        const json_val *ov = overrides && overrides->type == JV_OBJ ? json_get(overrides, vpath) : NULL;
+        const json_val *ov =
+            overrides && overrides->type == JV_OBJ ? json_get(overrides, vpath) : NULL;
         const char *title = ov ? str(ov, "title") : "";
         const char *album = ov ? str(ov, "album") : "";
         const char *artist = ov ? str(ov, "artist") : "";
@@ -532,6 +573,24 @@ static void scan_dir_episodes(const char *root, const char *vdir, const char *fo
     }
     closedir(dir);
 }
+
+static void scan_log(const char *root, int nfolders, const char *first_folder, int found)
+{
+    static int last_found = -1;
+    if (found == last_found)
+        return;
+    last_found = found;
+    char path[1024];
+    if (snprintf(path, sizeof path, "%s/apps/fiio-disc-host/data/podcast.log", root) >=
+        (int)sizeof path)
+        return;
+    FILE *f = fopen(path, "a");
+    if (!f)
+        return;
+    fprintf(f, "scan_downloaded: folders=%d first=%s found=%d\n", nfolders,
+            first_folder ? first_folder : "", found);
+    fclose(f);
+}
 #endif
 
 int podcast_scan_downloaded(const char *root, podcast_downloaded *out, int cap)
@@ -546,22 +605,31 @@ int podcast_scan_downloaded(const char *root, podcast_downloaded *out, int cap)
         return 0;
     state s = {0};
     bool loaded = load(&s, root);
-    const char *folder = loaded ? str(json_get(&s.doc, "settings"), "podcastImportFolder") : "";
-    if (!*folder)
-        folder = "/Podcasts";
-    char vdir[4096];
-    snprintf(vdir, sizeof vdir, "%s%s", folder[0] == '/' ? "" : "/", folder);
-    size_t n = strlen(vdir);
-    while (n > 1 && vdir[n - 1] == '/')
-        vdir[--n] = 0;
+    const json_val *settings = loaded ? json_get(&s.doc, "settings") : NULL;
+    char folders[8][1024];
+    int nfolders = 0;
+    if (settings && settings->type == JV_OBJ) {
+        add_scan_folder(root, str(settings, "podcastImportFolder"), folders, &nfolders, 8);
+        const json_val *list = json_get(settings, "podcastFolders");
+        if (list && list->type == JV_ARR) {
+            for (int i = 0; i < list->count; i++) {
+                const json_val *item = list->children + i;
+                if (item->type == JV_STR && item->str)
+                    add_scan_folder(root, item->str, folders, &nfolders, 8);
+            }
+        }
+    }
+    add_scan_folder(root, "/Podcasts", folders, &nfolders, 8);
     const json_val *overrides = loaded ? json_get(&s.doc, "trackOverrides") : NULL;
     const json_val *subs = loaded ? json_get(&s.doc, SUBS) : NULL;
     int count = 0;
-    scan_dir_episodes(root, vdir, "", overrides, subs, out, &count, cap, 0);
+    for (int i = 0; i < nfolders && count < cap; i++)
+        scan_dir_episodes(root, folders[i], "", overrides, subs, out, &count, cap, 0);
     if (loaded)
         release(&s);
     if (count > 1)
         qsort(out, (size_t)count, sizeof *out, compare_downloaded_desc);
+    scan_log(root, nfolders, nfolders ? folders[0] : "", count);
     return count;
 #endif
 }
