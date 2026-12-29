@@ -79,9 +79,11 @@ void app_icon_recolor_to(uint32_t accent)
         if (!chromatic(p, &max, &chroma))
             continue;
         double f = (double)max / (double)v_hi;
-        p[0] = (unsigned char)(ab * f + 0.5);
-        p[1] = (unsigned char)(ag * f + 0.5);
-        p[2] = (unsigned char)(ar * f + 0.5);
+        /* Lift the tile slightly toward white so the themed icon reads
+         * bright instead of inheriting a darker shade of the accent. */
+        p[0] = (unsigned char)(ab * f + (255 - ab * f) * 0.12 + 0.5);
+        p[1] = (unsigned char)(ag * f + (255 - ag * f) * 0.12 + 0.5);
+        p[2] = (unsigned char)(ar * f + (255 - ar * f) * 0.12 + 0.5);
     }
     unsigned char *out = NULL;
     size_t olen = 0;

@@ -1456,6 +1456,7 @@ static void drawer_theme_clicked(lv_event_t *e)
 
 
 
+
 /* Labels for the connection toggles, in the active language. */
 static const char *link_setting_text(int which)
 {

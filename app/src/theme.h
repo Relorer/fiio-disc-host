@@ -5,7 +5,8 @@
 
 /* Runtime color palette. Every COL_* macro resolves to the active palette
  * (theme.c), so theme_set() plus the ui.c recolor walk re-tints the whole
- * interface, and the app icon PNG is re-generated in the chosen shade. */
+ * interface, and the app icon PNG is re-generated in the chosen shade.
+ * The palettes are fixed; each role is derived from a bright accent. */
 typedef struct {
     uint32_t bg, card, card_hi, stroke;
     uint32_t tint; /* lighter accent for transfer history bars */

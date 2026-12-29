@@ -1,6 +1,6 @@
 /* Runtime color palettes (see theme.h). The active palette lives in
- * g_palette; the settings drawer calls theme_set(), which persists the
- * choice and re-generates the app icon PNG in the chosen shade. */
+ * g_palette; theme_set() persists the choice and re-generates the app icon
+ * PNG in the chosen shade. */
 #include "theme.h"
 
 #include "app.h"
@@ -12,36 +12,62 @@
 
 #define THEME_FILE APP_DATA_ROOT "/theme"
 
-static const app_palette palettes[THEME_COUNT] = {
-    /* Green: the fixed original emerald look. */
-    {0xF2F6F4, 0xFFFFFF, 0xD9EEE6, 0xD4E1DC, 0x93C9B8,
-     0x006B58, 0x005143, 0x006B58,
-     0x142522, 0x526962, 0x526962,
-     0x006B58, 0x995512, 0xAC402F, 0xFFFFFF},
-    /* Blue: taken from the blue app icon (#0890FA family). */
-    {0xF2F6FA, 0xFFFFFF, 0xD8E9F7, 0xD3E0EA, 0x9FC8EA,
-     0x0773C4, 0x055A9E, 0x0773C4,
-     0x12222E, 0x51677A, 0x51677A,
-     0x0773C4, 0x995512, 0xAC402F, 0xFFFFFF},
-    /* Yellow: taken from the yellow app icon (#FFD233 family). */
-    {0xF8F6F0, 0xFFFFFF, 0xF5ECD2, 0xE8E0CC, 0xE5D5A0,
-     0x8F6B00, 0x6E5200, 0x8F6B00,
-     0x262013, 0x6B6350, 0x6B6350,
-     0x8F6B00, 0x995512, 0xAC402F, 0xFFFFFF},
-    /* Purple. */
-    {0xF5F4FA, 0xFFFFFF, 0xE4DDF5, 0xDDD6EC, 0xC9BCE8,
-     0x6B4FC0, 0x54399C, 0x6B4FC0,
-     0x1E1A2E, 0x5F5A78, 0x5F5A78,
-     0x6B4FC0, 0x995512, 0xAC402F, 0xFFFFFF},
-    /* Coral. */
-    {0xFAF4F2, 0xFFFFFF, 0xF6DED9, 0xEBD8D3, 0xE7BDB4,
-     0xC2493A, 0x9C362A, 0xC2493A,
-     0x2E1A17, 0x7A5A54, 0x7A5A54,
-     0xC2493A, 0x995512, 0xAC402F, 0xFFFFFF},
+/* Fixed theme accents, brightened for a vivid look on the round screen.
+ * Every other palette role is derived from the accent so the whole UI stays
+ * consistent; semantic colors (warn/err) and ink stay fixed. */
+static const uint32_t theme_accents[THEME_COUNT] = {
+    0x00A882, /* green: the emerald look, brighter */
+    0x0F8FE8, /* blue */
+    0xE8A800, /* yellow */
+    0x9163E8, /* purple */
+    0xE85A4A, /* coral */
 };
 
 app_palette g_palette;
+static app_palette palettes[THEME_COUNT];
 static int theme_id;
+
+/* Blend a color toward white; w=0 keeps it, w=1 is pure white. */
+static uint32_t mix_white(uint32_t color, double w)
+{
+    unsigned r = (unsigned)(color >> 16) & 0xFF, g = (unsigned)(color >> 8) & 0xFF,
+             b = (unsigned)color & 0xFF;
+    r += (unsigned)((255.0 - r) * w);
+    g += (unsigned)((255.0 - g) * w);
+    b += (unsigned)((255.0 - b) * w);
+    return (r << 16) | (g << 8) | b;
+}
+
+static uint32_t shade(uint32_t color, double f)
+{
+    unsigned r = (unsigned)(((color >> 16) & 0xFF) * f);
+    unsigned g = (unsigned)(((color >> 8) & 0xFF) * f);
+    unsigned b = (unsigned)((color & 0xFF) * f);
+    return (r << 16) | (g << 8) | b;
+}
+
+static void build_palettes(void)
+{
+    for (int i = 0; i < THEME_COUNT; i++) {
+        uint32_t a = theme_accents[i];
+        app_palette p;
+        p.accent = a;
+        p.accent_hi = shade(a, 0.72);
+        p.link = a;
+        p.ok = a;
+        p.tint = mix_white(a, 0.55);
+        p.bg = mix_white(a, 0.94);
+        p.card = 0xFFFFFF;
+        p.card_hi = mix_white(a, 0.88);
+        p.stroke = mix_white(a, 0.82);
+        p.text = shade(a, 0.28);
+        p.edge = p.muted = shade(a, 0.55);
+        p.warn = 0x995512;
+        p.err = 0xAC402F;
+        p.ink = 0xFFFFFF;
+        palettes[i] = p;
+    }
+}
 
 static void save_theme(void)
 {
@@ -68,6 +94,7 @@ void theme_init(void)
             id = value;
         fclose(file);
     }
+    build_palettes();
     theme_id = id;
     g_palette = palettes[id];
     /* An OTA update may have replaced the icon with the green default; keep
