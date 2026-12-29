@@ -44,7 +44,7 @@ void app_icon_apply(int theme_id)
 #ifdef PREVIEW
     (void)theme_id;
 #else
-    if (theme_id < 0 || theme_id >= THEME_COUNT)
+    if (theme_id < 0 || theme_id >= THEME_TOTAL)
         return;
     const struct app_icon_asset *icon = &app_icon_assets[theme_id];
     if (matches(ICON_SVG, icon->svg, icon->svg_size) &&

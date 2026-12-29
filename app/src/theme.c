@@ -14,9 +14,11 @@
 /* Fixed theme accents, brightened for a vivid look on the round screen.
  * Every other palette role is derived from the accent so the whole UI stays
  * consistent; semantic colors (warn/err) and ink stay fixed. */
-static const uint32_t theme_accents[THEME_COUNT] = {
+static const uint32_t theme_accents[THEME_TOTAL] = {
 #define THEME_COLOR(name, accent) [THEME_##name] = accent,
+#define THEME_HUE(hue, accent) [THEME_COUNT + (hue) / THEME_HUE_STEP] = accent,
 #include "theme_colors.inc"
+#undef THEME_HUE
 #undef THEME_COLOR
 };
 
@@ -30,8 +32,8 @@ static const app_palette green_original = {
 };
 
 app_palette g_palette;
-static app_palette palettes[THEME_COUNT];
 static int theme_id;
+static int custom_id = THEME_COUNT + 165 / THEME_HUE_STEP;
 
 /* Blend a color toward white; w=0 keeps it, w=1 is pure white. */
 static uint32_t mix_white(uint32_t color, double w)
@@ -52,28 +54,18 @@ static uint32_t shade(uint32_t color, double f)
     return (r << 16) | (g << 8) | b;
 }
 
-static void build_palettes(void)
+static app_palette palette_for(int id)
 {
-    for (int i = 0; i < THEME_COUNT; i++) {
-        uint32_t a = theme_accents[i];
-        app_palette p;
-        p.accent = a;
-        p.accent_hi = shade(a, 0.72);
-        p.link = a;
-        p.ok = a;
-        p.tint = mix_white(a, 0.55);
-        p.bg = mix_white(a, 0.94);
-        p.card = 0xFFFFFF;
-        p.card_hi = mix_white(a, 0.88);
-        p.stroke = mix_white(a, 0.82);
-        p.text = shade(a, 0.28);
-        p.edge = p.muted = shade(a, 0.55);
-        p.warn = 0x995512;
-        p.err = 0xAC402F;
-        p.ink = 0xFFFFFF;
-        palettes[i] = p;
-    }
-    palettes[THEME_GREEN] = green_original;
+    if (id == THEME_GREEN)
+        return green_original;
+    uint32_t a = theme_accents[id];
+    return (app_palette){
+        .accent = a, .accent_hi = shade(a, 0.72), .link = a, .ok = a,
+        .tint = mix_white(a, 0.55), .bg = mix_white(a, 0.94), .card = 0xFFFFFF,
+        .card_hi = mix_white(a, 0.88), .stroke = mix_white(a, 0.82),
+        .text = shade(a, 0.28), .edge = shade(a, 0.55), .muted = shade(a, 0.55),
+        .warn = 0x995512, .err = 0xAC402F, .ink = 0xFFFFFF,
+    };
 }
 
 static void save_theme(void)
@@ -83,10 +75,11 @@ static void save_theme(void)
     (void)0;
 #else
     mkdir(APP_DATA_ROOT, 0755);
-    FILE *file = fopen(THEME_FILE, "w");
+    FILE *file = fopen(THEME_FILE ".new", "w");
     if (file) {
-        fprintf(file, "%d\n", theme_id);
-        fclose(file);
+        bool written = fprintf(file, "%d %d\n", theme_id, custom_id) > 0;
+        if (fclose(file) != 0 || !written || rename(THEME_FILE ".new", THEME_FILE) != 0)
+            remove(THEME_FILE ".new");
     }
 #endif
 }
@@ -96,14 +89,18 @@ void theme_init(void)
     int id = 0;
     FILE *file = fopen(THEME_FILE, "r");
     if (file) {
-        int value;
-        if (fscanf(file, "%d", &value) == 1 && value >= 0 && value < THEME_COUNT)
+        int value, custom;
+        int fields = fscanf(file, "%d %d", &value, &custom);
+        if (fields >= 1 && value >= 0 && value < THEME_TOTAL)
             id = value;
+        if (fields == 2 && custom >= THEME_COUNT && custom < THEME_TOTAL)
+            custom_id = custom;
         fclose(file);
     }
-    build_palettes();
     theme_id = id;
-    g_palette = palettes[id];
+    if (id >= THEME_COUNT)
+        custom_id = id;
+    g_palette = palette_for(id);
     /* Restore the selected theme and apply artwork from the running release. */
     app_icon_apply(theme_id);
 }
@@ -113,19 +110,26 @@ int theme_current(void)
     return theme_id;
 }
 
+int theme_custom_last(void)
+{
+    return custom_id;
+}
+
 void theme_set(int id)
 {
-    if (id < 0 || id >= THEME_COUNT || id == theme_id)
+    if (id < 0 || id >= THEME_TOTAL || id == theme_id)
         return;
     theme_id = id;
-    g_palette = palettes[id];
+    if (id >= THEME_COUNT)
+        custom_id = id;
+    g_palette = palette_for(id);
     save_theme();
     app_icon_apply(theme_id);
 }
 
 uint32_t theme_swatch(int id)
 {
-    if (id < 0 || id >= THEME_COUNT)
+    if (id < 0 || id >= THEME_TOTAL)
         return 0;
-    return palettes[id].accent;
+    return theme_accents[id];
 }

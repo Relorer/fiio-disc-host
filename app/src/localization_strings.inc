@@ -118,6 +118,7 @@ X(CANNOT_START_WIRELESS_HELPER, "无法启动无线助手", "無法啟動無線�
 X(SETTINGS, "设置", "設定", "Settings", "設定", "설정", "Ajustes", "Impostazioni", "Einstellungen", "Paramètres", "Настройки")
 X(KEYBOARD_LAYOUTS, "键盘布局", "鍵盤配置", "Keyboard layouts", "キーボード配列", "키보드 배열", "Diseños de teclado", "Layout di tastiera", "Tastaturlayouts", "Dispositions du clavier", "Раскладки клавиатуры")
 X(THEME, "颜色", "顏色", "Color", "カラー", "색상", "Color", "Colore", "Farbe", "Couleur", "Цвет")
+X(CUSTOM_COLOR, "自定义颜色", "自訂顏色", "Custom color", "カスタムカラー", "사용자 지정 색상", "Color personalizado", "Colore personalizzato", "Eigene Farbe", "Couleur personnalisée", "Свой цвет")
 X(KEY_SPACE, "空格", "空白", "Space", "スペース", "스페이스", "Espacio", "Spazio", "Leer", "Espace", "Пробел")
 X(KEY_DEL, "删除", "刪除", "Del", "削除", "삭제", "Supr", "Canc", "Lösch", "Effac.", "Удал.")
 X(KEY_SHIFT, "大写", "大寫", "Shift", "シフト", "대문자", "Mayús", "Maiusc", "Umsch", "Maj", "Регистр")

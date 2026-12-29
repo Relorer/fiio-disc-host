@@ -1099,6 +1099,7 @@ static lv_obj_t *drawer_pin_card, *drawer_pin_title_label,
               *drawer_pin_save_label;
 static lv_obj_t *drawer_pin_field, *drawer_pin_status, *drawer_pin_dots[6];
 static lv_obj_t *drawer_theme_view, *drawer_theme_btn[THEME_COUNT];
+static lv_obj_t *drawer_custom_label, *theme_picker, *theme_wheel, *theme_sample, *theme_save_btn;
 static void antenna_apply(void);
 
 static void update_pin_dots(void)
@@ -1425,14 +1426,19 @@ static void update_drawer_theme_buttons(void)
         lv_obj_set_style_border_opa(drawer_theme_btn[i],
                                     selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     }
+    if (drawer_custom_label) {
+        lv_obj_t *button = lv_obj_get_parent(drawer_custom_label);
+        bool selected = theme_current() >= THEME_COUNT;
+        lv_obj_set_style_border_width(button, selected ? 2 : 0, 0);
+        lv_obj_set_style_border_color(button, lv_color_hex(theme_swatch(theme_custom_last())), 0);
+    }
 }
 
 static void drawer_set_view(int view);
 static void update_drawer_access(void);
 
-static void drawer_theme_clicked(lv_event_t *e)
+static void ui_apply_theme(int id)
 {
-    int id = (int)(intptr_t)lv_event_get_user_data(e);
     if (id == theme_current())
         return;
     app_palette old = g_palette;
@@ -1445,9 +1451,94 @@ static void drawer_theme_clicked(lv_event_t *e)
     update_cred_label();
 }
 
+static void drawer_theme_clicked(lv_event_t *e)
+{
+    ui_apply_theme((int)(intptr_t)lv_event_get_user_data(e));
+}
 
+static void theme_picker_close(void)
+{
+    lv_obj_del(theme_picker);
+    theme_picker = NULL;
+}
 
+static void theme_picker_back(lv_event_t *e)
+{
+    (void)e;
+    theme_picker_close();
+}
 
+static int theme_picker_selection(void)
+{
+    unsigned hue = lv_colorwheel_get_hsv(theme_wheel).h;
+    return THEME_COUNT + ((hue + THEME_HUE_STEP / 2) % 360) / THEME_HUE_STEP;
+}
+
+static void theme_picker_update(lv_event_t *e)
+{
+    (void)e;
+    lv_color_t color = lv_color_hex(theme_swatch(theme_picker_selection()));
+    if (lv_obj_get_style_bg_color(theme_sample, LV_PART_MAIN).full != color.full) {
+        lv_obj_set_style_bg_color(theme_sample, color, 0);
+        lv_obj_set_style_bg_color(theme_save_btn, color, 0);
+    }
+}
+
+static void theme_picker_save(lv_event_t *e)
+{
+    (void)e;
+    int id = theme_picker_selection();
+    theme_picker_close();
+    ui_apply_theme(id);
+}
+
+static void drawer_custom_clicked(lv_event_t *e)
+{
+    (void)e;
+    theme_picker = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(theme_picker);
+    lv_obj_set_size(theme_picker, lv_pct(100), lv_pct(100));
+    lv_obj_clear_flag(theme_picker, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(theme_picker, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_opa(theme_picker, LV_OPA_COVER, 0);
+
+    lv_obj_t *title = lv_label_create(theme_picker);
+    lv_obj_set_style_text_color(title, lv_color_hex(COL_TEXT), 0);
+    fit_label_font(title, T(CUSTOM_COLOR), font_title, font_small, 164);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 49);
+    create_back_arrow(theme_picker, theme_picker_back);
+
+    theme_wheel = lv_colorwheel_create(theme_picker, false);
+    lv_obj_set_size(theme_wheel, 190, 190);
+    lv_obj_align(theme_wheel, LV_ALIGN_CENTER, 0, 1);
+    lv_obj_set_style_arc_width(theme_wheel, 28, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(theme_wheel, 0, LV_PART_KNOB);
+    lv_colorwheel_set_mode_fixed(theme_wheel, true);
+    lv_colorwheel_set_hsv(theme_wheel, (lv_color_hsv_t){
+        .h = (theme_custom_last() - THEME_COUNT) * THEME_HUE_STEP, .s = 100, .v = 100,
+    });
+
+    theme_sample = lv_obj_create(theme_picker);
+    lv_obj_remove_style_all(theme_sample);
+    lv_obj_clear_flag(theme_sample, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(theme_sample, 88, 88);
+    lv_obj_align(theme_sample, LV_ALIGN_CENTER, 0, 1);
+    lv_obj_set_style_radius(theme_sample, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(theme_sample, LV_OPA_COVER, 0);
+
+    theme_save_btn = lv_btn_create(theme_picker);
+    lv_obj_set_size(theme_save_btn, 146, 42);
+    lv_obj_align(theme_save_btn, LV_ALIGN_TOP_MID, 0, 284);
+    lv_obj_set_style_radius(theme_save_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(theme_save_btn, 0, 0);
+    lv_obj_t *label = lv_label_create(theme_save_btn);
+    fit_label_font(label, T(PIN_SAVE), font_body, font_small, 126);
+    lv_obj_set_style_text_color(label, lv_color_white(), 0);
+    lv_obj_center(label);
+    lv_obj_add_event_cb(theme_save_btn, theme_picker_save, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(theme_wheel, theme_picker_update, LV_EVENT_VALUE_CHANGED, NULL);
+    theme_picker_update(NULL);
+}
 /* Labels for the connection toggles, in the active language. */
 static const char *link_setting_text(int which)
 {
@@ -1553,6 +1644,8 @@ static void drawer_refresh_language(void)
         fit_label_font(drawer_access_label, T(ACCESS), font_body, font_small, 166);
     if (drawer_theme_label)
         fit_label_font(drawer_theme_label, T(THEME), font_body, font_small, 166);
+    if (drawer_custom_label)
+        fit_label_font(drawer_custom_label, T(CUSTOM_COLOR), font_body, font_small, 166);
     if (drawer_require_label)
         lv_label_set_text(drawer_require_label, T(REQUIRE_PASSWORD));
     if (drawer_pin_title_label)
@@ -1735,6 +1828,10 @@ static void drawer_back_clicked(lv_event_t *e)
 
 static bool drawer_back_action(void)
 {
+    if (theme_picker) {
+        theme_picker_close();
+        return true;
+    }
     if (!drawer_shown)
         return false;
     if (drawer_view == DRAWER_VIEW_PIN) {
@@ -2056,6 +2153,7 @@ static void build_drawer(void)
         lv_obj_add_event_cb(sw, drawer_theme_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         drawer_theme_btn[i] = sw;
     }
+    drawer_custom_label = drawer_row(drawer_theme_view, 216, drawer_custom_clicked, LV_SYMBOL_PLUS);
     update_drawer_theme_buttons();
     lv_obj_add_flag(drawer_theme_view, LV_OBJ_FLAG_HIDDEN);
 
@@ -2810,41 +2908,27 @@ void ui_configure_pointer(lv_disp_t *display, lv_indev_drv_t *driver)
 
 #include "podcasts_screen.inc"
 
-/* The podcast shortcut icon is a fixed-color image asset. Each theme gets a
- * pre-tinted copy (the asset byte order is B, G, R, A) and the shortcut swaps
- * to the matching descriptor, so the glyph follows the palette. */
-static uint8_t antenna_buf[THEME_COUNT][sizeof antenna_px];
-static lv_img_dsc_t antenna_dsc[THEME_COUNT];
-static const lv_img_dsc_t *antenna_src;
+/* Keep the asset's alpha mask and retint its BGRA pixels in place. */
+static uint8_t antenna_buf[sizeof antenna_px];
+static const lv_img_dsc_t antenna_dsc = {
+    .header = {.cf = LV_IMG_CF_TRUE_COLOR_ALPHA, .w = 23, .h = 26},
+    .data_size = sizeof antenna_buf,
+    .data = antenna_buf,
+};
+static const lv_img_dsc_t *const antenna_src = &antenna_dsc;
 static lv_obj_t *pod_icon_obj;
-
-static void antenna_init(void)
-{
-    for (int t = 0; t < THEME_COUNT; t++) {
-        uint32_t a = theme_swatch(t);
-        /* Keep the generated alpha mask; replace only the RGB bytes. */
-        memcpy(antenna_buf[t], antenna_px, sizeof antenna_px);
-        for (size_t i = 0; i < sizeof antenna_px; i += 4) {
-            antenna_buf[t][i + 0] = (uint8_t)(a & 0xFF);        /* blue */
-            antenna_buf[t][i + 1] = (uint8_t)((a >> 8) & 0xFF); /* green */
-            antenna_buf[t][i + 2] = (uint8_t)(a >> 16);         /* red */
-        }
-        antenna_dsc[t] = (lv_img_dsc_t){
-            .header = {.cf = LV_IMG_CF_TRUE_COLOR_ALPHA, .w = 23, .h = 26},
-            .data_size = sizeof antenna_px,
-            .data = antenna_buf[t],
-        };
-    }
-    antenna_src = &antenna_dsc[theme_current()];
-}
 
 static void antenna_apply(void)
 {
-    antenna_src = &antenna_dsc[theme_current()];
-    if (pod_icon_obj) {
-        lv_img_set_src(pod_icon_obj, antenna_src);
-        lv_obj_invalidate(pod_icon_obj);
+    for (size_t i = 0; i < sizeof antenna_buf; i += 4) {
+        antenna_buf[i] = (uint8_t)COL_ACCENT;
+        antenna_buf[i + 1] = (uint8_t)(COL_ACCENT >> 8);
+        antenna_buf[i + 2] = (uint8_t)(COL_ACCENT >> 16);
+        antenna_buf[i + 3] = antenna_px[i + 3];
     }
+    lv_img_cache_invalidate_src(antenna_src);
+    if (pod_icon_obj)
+        lv_obj_invalidate(pod_icon_obj);
 }
 
 static lv_obj_t *active_scroll_list(void)
@@ -2936,7 +3020,7 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
             drawer_set_offset_value(dy);
         } else if (drawer_drag == DRAWER_DRAG_CLOSE) {
             drawer_set_offset_value(drawer_drag_origin + dy);
-        } else if (drawer_shown) {
+        } else if (drawer_shown && !theme_picker) {
             if (start.y < DRAWER_HEIGHT && dy <= -DRAG_THRESHOLD &&
                 abs(dy) > abs(distance)) {
                 lv_indev_wait_release(lv_indev_get_act());
@@ -2990,7 +3074,7 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
             int distance = point.x - start.x;
             int dy = point.y - start.y;
             bool vertical = abs(dy) > abs(distance);
-            if (drawer_shown && dy <= -DRAG_THRESHOLD * 3 && vertical) {
+            if (drawer_shown && !theme_picker && dy <= -DRAG_THRESHOLD * 3 && vertical) {
                 lv_indev_wait_release(lv_indev_get_act());
                 drawer_drag_origin = drawer_offset;
                 drawer_set_offset_value(drawer_drag_origin + dy);
@@ -3049,14 +3133,7 @@ void ui_preview_drawer(int open, int view)
 
 void ui_preview_theme(int id)
 {
-    app_palette old = g_palette;
-    theme_set(id);
-    ui_recolor(&old);
-    antenna_apply();
-    update_drawer_theme_buttons();
-    /* The blurred PIN tints follow the palette; rebuild it. */
-    main_pin_blur.text[0] = 0;
-    update_cred_label();
+    ui_apply_theme(id);
 }
 
 void ui_preview_updates(int open, int release)
@@ -3086,7 +3163,7 @@ void ui_create(void)
     localization_init();
     link_settings_init();
     theme_init();
-    antenna_init();
+    antenna_apply();
     text_keyboard_settings_init();
     init_fonts();
     build_main_screen();
@@ -3102,6 +3179,8 @@ void ui_create(void)
 
 void ui_destroy(void)
 {
+    if (theme_picker)
+        theme_picker_close();
     pod_close();
     podcast_cover_shutdown();
 #ifdef DISC_USB
