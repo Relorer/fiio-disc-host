@@ -1787,31 +1787,35 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
       button.click()
       if (!captured.transition) return null
       await captured.transition.ready
+      const pseudo = '::view-transition-group(sidebar-workspace)'
       const animation = document
         .getAnimations()
-        .find(
-          (candidate): candidate is CSSAnimation =>
-            candidate instanceof CSSAnimation && candidate.animationName === 'sidebar-slide',
-        )
+        .find((candidate) => (candidate.effect as KeyframeEffect | null)?.pseudoElement === pseudo)
       if (!animation) return null
       animation.pause()
-      const clipAt = (time: number) => {
+      const geometryAt = (time: number) => {
         animation.currentTime = time
-        return getComputedStyle(document.documentElement, '::view-transition-group(sidebar)').clipPath
+        const { transform, width } = getComputedStyle(document.documentElement, pseudo)
+        return { x: new DOMMatrix(transform).m41, width: parseFloat(width) }
       }
-      const startClip = clipAt(0)
-      const middleClip = clipAt(80)
-      const endClip = clipAt(160)
+      const initial = geometryAt(0)
+      const middle = geometryAt(80)
+      const final = geometryAt(160)
       animation.currentTime = 0
       animation.play()
-      return { startClip, middleClip, endClip }
+      return { initial, middle, final }
     } finally {
       document.startViewTransition = start
     }
   })
-  expect(transitionStyle?.startClip).toBe('inset(0px)')
-  expect(transitionStyle?.middleClip).toMatch(/^inset\(0px [\d.]+px 0px 0px\)$/)
-  expect(transitionStyle?.endClip).toBe('inset(0px 150px 0px 0px)')
+  expect(transitionStyle).not.toBeNull()
+  if (!transitionStyle) throw new Error('Missing workspace animation')
+  expect(transitionStyle.initial.x).toBe(full)
+  expect(transitionStyle.middle.x).toBeLessThan(transitionStyle.initial.x)
+  expect(transitionStyle.middle.x).toBeGreaterThan(transitionStyle.final.x)
+  expect(transitionStyle.final.x).toBe(74)
+  expect(transitionStyle.middle.width).toBeGreaterThan(transitionStyle.initial.width)
+  expect(transitionStyle.middle.width).toBeLessThan(transitionStyle.final.width)
   await expect(dividers.first()).toBeVisible()
   await expect(dividers.last()).toBeVisible()
   await expect.poll(width).toBe(74)

@@ -215,7 +215,7 @@ watchEffect(() => {
       </RouterView>
     </main>
   </div>
-  <AppPlayerBar v-if="barVisible" />
+  <AppPlayerBar v-if="barVisible" class="app-player-bar" />
   <ListeningPanel />
   <SearchPalette />
   <ConnectionDialog v-if="!connection.mediaServer" />

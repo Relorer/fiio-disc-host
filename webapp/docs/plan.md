@@ -1,6 +1,6 @@
 # Plan
 
-- [x] Collapse and expand the desktop sidebar from the Disc logo while keeping navigation icons in place. Dividers replace section headings in the rail. The sidebar shares the page background, and its 160 ms slide respects reduced motion. See tests/e2e/player.spec.ts.
+- [x] Collapse and expand the desktop sidebar from the Disc logo while keeping navigation icons in place. Dividers replace section headings in the rail. The sidebar shares the page background, and the workspace slides and resizes over 160 ms with reduced-motion support. See tests/e2e/player.spec.ts.
 
 - [x] Remove the DISC status card from the sidebar and use the top bar device button to open the connection dialog at every width. See tests/e2e/player.spec.ts.
 
