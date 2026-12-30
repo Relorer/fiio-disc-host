@@ -546,33 +546,9 @@ function hue(id: string) {
   return 'hsl(' + String(parseInt(id.slice(0, 4), 16) % 360) + ' 59% 46%)'
 }
 const board = ref<HTMLElement>()
-const nativeFullscreen = ref(false)
 const expanded = ref(false)
-const fullscreen = computed(() => nativeFullscreen.value || expanded.value)
-const fullscreenLabel = computed(() => t(fullscreen.value ? 'fullscreen_exit' : 'fullscreen_enter'))
+const expandLabel = computed(() => t(expanded.value ? 'board_restore_size' : 'board_expand'))
 
-function syncFullscreen() {
-  nativeFullscreen.value = !!board.value && document.fullscreenElement === board.value
-}
-async function toggleFullscreen() {
-  const element = board.value
-  if (!element) return
-  if (expanded.value) {
-    expanded.value = false
-  } else if (document.fullscreenElement === element) {
-    await document.exitFullscreen().catch(() => undefined)
-  } else {
-    try {
-      if (document.fullscreenEnabled && element.requestFullscreen) {
-        await element.requestFullscreen()
-        return
-      }
-    } catch {
-      // Fullscreen may be denied by the browser or embedding page.
-    }
-    expanded.value = element.isConnected
-  }
-}
 function exitExpandedOnEscape(event: KeyboardEvent) {
   if (
     event.key === 'Escape' &&
@@ -585,17 +561,13 @@ function exitExpandedOnEscape(event: KeyboardEvent) {
 }
 onActivated(() => {
   window.addEventListener('paste', paste)
-  document.addEventListener('fullscreenchange', syncFullscreen)
   document.addEventListener('keydown', exitExpandedOnEscape)
 })
 onDeactivated(() => {
   for (const dialog of [clearing.value, participants.value, editor.value]) dialog?.close()
   presence()
   window.removeEventListener('paste', paste)
-  document.removeEventListener('fullscreenchange', syncFullscreen)
   document.removeEventListener('keydown', exitExpandedOnEscape)
-  if (nativeFullscreen.value) void document.exitFullscreen().catch(() => undefined)
-  nativeFullscreen.value = false
   expanded.value = false
 })
 function dismiss() {
@@ -778,8 +750,8 @@ function leave() {
       >
         <svg viewBox="0 0 24 24"><path :d="icons.trash" /></svg>
       </button>
-      <button :title="fullscreenLabel" :aria-label="fullscreenLabel" @click="toggleFullscreen">
-        <UiIcon :name="fullscreen ? 'fullscreen-exit' : 'fullscreen'" />
+      <button :title="expandLabel" :aria-label="expandLabel" @click="expanded = !expanded">
+        <UiIcon :name="expanded ? 'fullscreen-exit' : 'fullscreen'" />
       </button>
     </section>
     <BoardChat :open="chatOpen" :messages="messages" :self="self" @close="toggleChat" @send="sendChat" />
@@ -895,14 +867,11 @@ function leave() {
   line-height: 1.45;
   user-select: none;
 }
-.whiteboard:fullscreen,
 .whiteboard.board-expanded {
   width: 100%;
   height: 100%;
   border: 0;
   border-radius: 0;
-}
-.whiteboard.board-expanded {
   position: fixed;
   inset: 0;
   z-index: 40;

@@ -27,6 +27,8 @@ export const en = {
   board_download: 'Download',
   board_cancel: 'Cancel',
   board_file_error: 'Download failed. Check the connection and available storage.',
+  board_expand: 'Expand board to fill tab',
+  board_restore_size: 'Restore board size',
   board: 'Whiteboard',
   board_storage_error: 'Could not save all changes. Check browser storage and free space.',
   board_unavailable: 'Offline',

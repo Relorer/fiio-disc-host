@@ -27,6 +27,8 @@ export const ru: Messages = {
   board_download: 'Скачать',
   board_cancel: 'Отменить',
   board_file_error: 'Не удалось скачать файл. Проверьте соединение и свободное место.',
+  board_expand: 'Развернуть доску на всю вкладку',
+  board_restore_size: 'Вернуть размер доски',
   board: 'Доска',
   board_storage_error: 'Не всё удалось сохранить. Проверьте доступ к хранилищу браузера и свободное место.',
   board_unavailable: 'Не в сети',
