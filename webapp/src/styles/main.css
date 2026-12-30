@@ -16,7 +16,7 @@
 @custom-variant wide (@media (min-width: 1500px));
 @custom-variant compact (@media (max-width: 1100px));
 @custom-variant rail (@media (max-width: 800px));
-/* The sidebar's icon rail: narrow windows, or a sidebar collapsed from the top bar (src/stores/sidebar.ts). */
+/* The sidebar's icon rail: narrow windows, or a sidebar collapsed with its logo (src/stores/sidebar.ts). */
 @custom-variant slim {
   @media (max-width: 800px) {
     @slot;
@@ -597,6 +597,18 @@
     --sidebar: 74px;
   }
 }
+@property --sidebar {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 224px;
+}
+
+@media (min-width: 801px) and (prefers-reduced-motion: no-preference) {
+  :root {
+    transition: --sidebar 180ms ease-out;
+  }
+}
+
 /* A collapsed sidebar takes the rail's width; phones keep the bottom navigation. */
 @media (min-width: 541px) {
   :root[data-sidebar='rail'] {

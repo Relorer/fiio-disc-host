@@ -1,5 +1,7 @@
 # Plan
 
+- [x] Collapse and expand the desktop sidebar from the Disc logo with a short transition that respects reduced motion. See tests/e2e/player.spec.ts.
+
 - [x] Remove the DISC status card from the sidebar and use the top bar device button to open the connection dialog at every width. See tests/e2e/player.spec.ts.
 
 - [x] Share choice groups, icon buttons, transfer headers and progress indicators. Run the same frontend against Host with `npm run dev:host`. See [debugging](debug.md), `tests/unit/uiLibrary.test.ts` and `scripts/test-debug.mjs`.

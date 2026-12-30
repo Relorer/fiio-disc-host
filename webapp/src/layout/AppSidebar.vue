@@ -9,7 +9,7 @@ import { visibleSections, navigationSection } from '../router'
 import { connection } from '../stores/connection'
 import { imports } from '../stores/imports'
 import { runFlag } from '../stores/runFlag'
-import { railShown } from '../stores/sidebar'
+import { narrowWindow, railShown, sidebarRail, toggleSidebar } from '../stores/sidebar'
 import { activePodcastCount } from '../stores/podcastDownloads'
 import { activeUploadCount } from '../stores/uploads'
 import { activeYouTubeCount, youtubeConfigured } from '../stores/youtube'
@@ -20,7 +20,7 @@ const scanPercent = computed(() =>
   props.scan.total > 0 ? Math.min(100, Math.floor((props.scan.done / props.scan.total) * 100)) : 0,
 )
 const navItem =
-  'group relative my-3 flex w-full items-center gap-12 rounded-12 px-14 py-11 text-left font-medium text-ink hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-ink slim:mb-10 slim:justify-center slim:gap-0 slim:p-14 slim:text-[0px] phone:m-0 phone:w-auto phone:min-w-0 phone:flex-1 phone:flex-col phone:gap-4 phone:rounded-none phone:px-1 phone:py-8 phone:text-[clamp(9px,2.6vw,10px)] phone:font-medium phone:text-muted phone:aria-[current=page]:bg-transparent phone:aria-[current=page]:text-secondary short:py-9 short:slim:mb-6 short:slim:py-9'
+  'group relative my-3 flex w-full items-center gap-12 rounded-12 px-14 py-11 text-left font-medium min-[541px]:whitespace-nowrap text-ink hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-ink slim:mb-10 slim:justify-center slim:gap-0 slim:p-14 slim:text-[0px] phone:m-0 phone:w-auto phone:min-w-0 phone:flex-1 phone:flex-col phone:gap-4 phone:rounded-none phone:px-1 phone:py-8 phone:text-[clamp(9px,2.6vw,10px)] phone:font-medium phone:text-muted phone:aria-[current=page]:bg-transparent phone:aria-[current=page]:text-secondary short:py-9 short:slim:mb-6 short:slim:py-9'
 const route = useRoute()
 const sections = computed(() =>
   visibleSections(connection.mediaServer)
@@ -43,15 +43,19 @@ const importActive = computed(() => imports.transferring || imports.scan.phase =
 <template>
   <aside
     :aria-label="t('main_navigation')"
-    class="app-navigation fixed top-0 bottom-(--player) left-0 z-15 flex w-(--sidebar) [scrollbar-width:none] flex-col overflow-y-auto border-r border-line bg-surface px-16 pt-26 pb-18 compact:px-12 compact:pt-30 compact:pb-15 slim:px-10 slim:pt-26 phone:inset-x-0 phone:top-auto phone:bottom-0 phone:z-35 phone:block phone:h-58 phone:w-full phone:overflow-visible phone:border-t phone:border-r-0 phone:p-0 [&::-webkit-scrollbar]:hidden"
+    class="app-navigation fixed top-0 bottom-(--player) left-0 z-15 flex w-(--sidebar) [scrollbar-width:none] flex-col overflow-x-hidden overflow-y-auto border-r border-line bg-surface px-16 pt-26 pb-18 compact:px-12 compact:pt-30 compact:pb-15 slim:px-10 slim:pt-26 phone:inset-x-0 phone:top-auto phone:bottom-0 phone:z-35 phone:block phone:h-58 phone:w-full phone:overflow-visible phone:border-t phone:border-r-0 phone:p-0 [&::-webkit-scrollbar]:hidden"
   >
-    <BrandLogo :label="t('disc_home')" />
+    <BrandLogo
+      :label="t(narrowWindow ? 'disc_home' : sidebarRail ? 'sidebar_expand' : 'sidebar_collapse')"
+      :expanded="narrowWindow ? undefined : !sidebarRail"
+      @toggle="toggleSidebar"
+    />
     <span
       class="px-12 pt-10 pb-18 text-[8px] font-bold tracking-[1.7px] text-muted compact:text-[7px] compact:tracking-[1px] slim:hidden short:pb-22"
       >YOUR MUSIC. YOUR SPACE.</span
     >
     <nav
-      class="[scrollbar-width:none] min-[541px]:overflow-y-auto slim:mt-55 wide:slim:mt-63 phone:m-0 phone:flex phone:h-full phone:justify-around short:slim:mt-44"
+      class="[scrollbar-width:none] min-[541px]:overflow-x-hidden min-[541px]:overflow-y-auto slim:mt-55 wide:slim:mt-63 phone:m-0 phone:flex phone:h-full phone:justify-around short:slim:mt-44"
     >
       <template v-for="section in sections" :key="section.name">
         <p

@@ -65,10 +65,6 @@ export const ICON_PATHS = {
   browser: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z M3 9h18 M6.5 6.5h.01 M9.5 6.5h.01',
   /* The mini player (2026-10-21): a small window over the page. */
   pip: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z M11.5 11.5H18v4.5h-6.5Z',
-  'sidebar-collapse':
-    'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z M9.5 4v16 M16 9.5 13.5 12l2.5 2.5',
-  'sidebar-expand':
-    'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z M9.5 4v16 M13.5 9.5 16 12l-2.5 2.5',
   film: 'M3 5h18v14H3Z M7 5v14 M17 5v14 M3 9.5h4 M3 14.5h4 M17 9.5h4 M17 14.5h4',
   tv: 'M3 7h18v12H3Z M8 21h8 M8 3l4 4 4-4',
   usb: 'M12 20V4.5 M8.5 8.5 12 4.5l3.5 4 M12 16 6.5 11.5V9 M12 13.5 17.5 9.5V7',

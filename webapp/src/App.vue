@@ -12,7 +12,6 @@ import CollectionTabs from './layout/CollectionTabs.vue'
 import AppPlayerBar from './layout/AppPlayerBar.vue'
 import UsbSetup from './layout/UsbSetup.vue'
 import AppSidebar from './layout/AppSidebar.vue'
-import SidebarToggle from './layout/SidebarToggle.vue'
 import AppToast from './layout/AppToast.vue'
 import HomeBackdrop from './layout/HomeBackdrop.vue'
 import AppTopbar from './layout/AppTopbar.vue'
@@ -188,7 +187,6 @@ watchEffect(() => {
     >{{ t('skip_to_content') }}</a
   >
   <AppSidebar :scan="cardScan" />
-  <SidebarToggle />
   <div
     id="workspace"
     class="relative isolate ml-(--sidebar) min-h-screen pb-(--player) listening:mr-380"

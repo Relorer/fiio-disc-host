@@ -4,20 +4,28 @@
  * sidebar carries it; on phones, where the sidebar is the tab bar, the top
  * bar carries a smaller one on a section's own page (owner, 2026-09-30).
  */
-withDefaults(defineProps<{ label: string; place?: 'sidebar' | 'topbar' }>(), { place: 'sidebar' })
+withDefaults(defineProps<{ label: string; place?: 'sidebar' | 'topbar'; expanded?: boolean }>(), {
+  place: 'sidebar',
+})
+defineEmits<{ toggle: [] }>()
 </script>
 
 <template>
-  <a
-    href="#/"
+  <component
+    :is="expanded === undefined ? 'a' : 'button'"
+    :href="expanded === undefined ? '#/' : undefined"
+    :type="expanded === undefined ? undefined : 'button'"
+    :aria-expanded="expanded"
+    :title="expanded === undefined ? undefined : label"
     :aria-label="label"
     class="flex items-center leading-none font-bold"
     :class="
       place === 'topbar'
         ? 'hidden gap-7 text-[29px] tracking-[-2px] phone:flex'
-        : 'gap-10 px-12 text-[43px] tracking-[-3px] compact:text-[38px] slim:px-10 phone:hidden'
+        : 'w-fit shrink-0 gap-10 px-12 text-[43px] tracking-[-3px] compact:text-[38px] slim:px-10 phone:hidden'
     "
     :data-testid="place === 'topbar' ? 'topbar-logo' : undefined"
+    @click="expanded !== undefined && $emit('toggle')"
   >
     <span
       aria-hidden="true"
@@ -29,5 +37,5 @@ withDefaults(defineProps<{ label: string; place?: 'sidebar' | 'topbar' }>(), { p
       "
     />
     <span :class="{ 'slim:hidden': place === 'sidebar' }">disc<span class="text-accent">.</span></span>
-  </a>
+  </component>
 </template>
