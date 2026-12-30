@@ -3,6 +3,12 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { mkdir, writeFile, readFile } from 'node:fs/promises'
 
+// These cases explicitly exchange one-use invitations. Keep automatic lobby
+// discovery from consuming offers left behind by a previously closed test tab.
+test.beforeEach(async ({ context }) => {
+  await context.route('**/api/board?lobby=*', (route) => route.fulfill({ status: 204 }))
+})
+
 async function connectionLink(page: Page) {
   await page.locator('.members').click()
   const section = page.locator('details')
@@ -15,6 +21,67 @@ async function connectionLink(page: Page) {
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   return link
 }
+
+test('shared notes, large messages and area erasing', async ({ page, context }) => {
+  await page.goto('/')
+  const link = page.getByRole('link', { name: 'Whiteboard' })
+  await expect(link).toBeVisible()
+  const popup = page.waitForEvent('popup')
+  await link.click()
+  const board = await popup
+  await expect(board.locator('.canvas')).toBeVisible()
+  const text = 'Привет 🌎\n' + 'Long message. '.repeat(3500)
+  async function add(x: number, y: number, value: string) {
+    await board.locator('.canvas').dblclick({ position: { x, y } })
+    await board.locator('.paper textarea').evaluate((el: HTMLTextAreaElement, v) => {
+      el.value = v
+      el.dispatchEvent(new Event('input'))
+    }, value)
+    await board.getByRole('button', { name: 'Save', exact: true }).click()
+  }
+  await add(104, 180, text)
+  await add(290, 180, 'second')
+  await add(104, 385, 'keep')
+  const colors = await board
+    .locator('.note')
+    .evaluateAll((nodes) => nodes.map((el) => getComputedStyle(el).backgroundColor))
+  expect(new Set(colors).size).toBe(3)
+  const guest = await context.newPage()
+  await guest.emulateMedia({ colorScheme: 'dark' })
+  await guest.goto(await connectionLink(board))
+  await expect(guest.locator('.note')).toHaveCount(3, { timeout: 15000 })
+  const note = guest.locator('.note').filter({ hasText: 'Привет' })
+  await note.locator('.edit-note').click()
+  await expect(guest.locator('.paper textarea')).toHaveValue(text)
+  await guest.locator('.paper textarea').fill('edited')
+  await guest.locator('.swatches button').last().click()
+  await guest.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(board.getByText('edited')).toBeVisible()
+  await expect(board.locator('.note').first()).toHaveCSS('background-color', 'rgb(255, 211, 172)')
+  await guest.locator('.chat-toggle').click()
+  await guest.locator('.chat textarea').evaluate((el: HTMLTextAreaElement, v) => {
+    el.value = v
+    el.dispatchEvent(new Event('input'))
+  }, text)
+  await guest.locator('.chat textarea').press('Enter')
+  await expect(board.locator('.chat-toggle span')).toHaveText('1')
+  await board.locator('.chat-toggle').click()
+  await expect(board.locator('.bubble')).toHaveText(text)
+  await board.locator('.chat-toggle').click()
+  await expect(board.locator('.chat')).toHaveCount(0)
+  await board.getByRole('button', { name: 'Erase', exact: true }).click()
+  await board.mouse.move(350, 200)
+  await board.mouse.down()
+  await board.mouse.move(20, 105, { steps: 5 })
+  await expect(board.locator('.erase-area')).toBeVisible()
+  await expect(board.locator('.note')).toHaveCount(3)
+  await board.mouse.up()
+  await expect(guest.locator('.note')).toHaveCount(1)
+  await board.reload()
+  await expect(board.getByText('keep')).toBeVisible()
+  await board.locator('.chat-toggle').click()
+  await expect(board.locator('.bubble')).toHaveText(text)
+})
 
 test('board peers share drawings after Host goes offline', async ({ page, context }) => {
   const unexpected: string[] = []
@@ -87,12 +154,12 @@ test('board peers share drawings after Host goes offline', async ({ page, contex
   await guest.locator('.canvas').click({ position: { x: 90, y: 190 } })
   const url = await connectionLink(guest)
   await reader.locator('.members').click()
-  await expect(reader.getByRole('button',{name:'Merge'})).toHaveCount(0)
-  await reader.evaluate(link=>{
-    const data=new DataTransfer()
-    data.setData('text/plain',link)
-    window.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data}))
-  },url)
+  await expect(reader.getByRole('button', { name: 'Merge' })).toHaveCount(0)
+  await reader.evaluate((link) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', link)
+    window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data }))
+  }, url)
   await expect(reader.locator('polyline')).toHaveCount(4, { timeout: 10000 })
   await expect(guest.locator('polyline')).toHaveCount(4)
   const picture = await guest.locator('.members').screenshot()
@@ -125,11 +192,6 @@ test('folder archive, resize, reload and confirmed clear', async ({ page, contex
   await page.mouse.up()
   const width = await page.locator('.file').evaluate((el) => el.clientWidth)
   expect(width).toBeGreaterThan(265)
-  await page.locator('.zoom button').last().click()
-  await page.reload()
-  await expect(page.getByText('125%')).toBeVisible()
-  await expect(page.getByText('Music.tar')).toBeVisible()
-  expect(await page.locator('.file').evaluate((el) => el.clientWidth)).toBe(width)
   const guest = await context.newPage()
   await guest.addInitScript(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }))
   await guest.goto(await connectionLink(page))
@@ -145,6 +207,17 @@ test('folder archive, resize, reload and confirmed clear', async ({ page, contex
   }
   expect(execFileSync('tar', ['-xOf', path, 'Music/bytes.bin']).equals(Buffer.alloc(131111, 65))).toBe(true)
   expect(execFileSync('tar', ['-tf', path]).toString()).toContain('Music/empty.bin')
+  // The folder picker supplies in-memory files only. Verify reload in
+  // a separate tab so the original owner can still publish the deletion.
+  const restored = await context.newPage()
+  await restored.goto('/?board')
+  await restored.locator('.zoom button').last().click()
+  await restored.reload()
+  await expect(restored.getByText('125%')).toBeVisible()
+  await expect(restored.getByText('Music.tar')).toBeVisible()
+  expect(await restored.locator('.file').evaluate((el) => el.clientWidth)).toBe(width)
+  await expect(restored.locator('.file').getByText('Offline')).toBeVisible()
+  await restored.close()
   await page.locator('.trash').click()
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(page.locator('.file')).toBeVisible()
@@ -212,19 +285,7 @@ test('SVG and disk video cards generate previews and regenerate saved cards with
   const webmPath = info.outputPath('clip.webm')
   execFileSync(
     'ffmpeg',
-    [
-      '-y',
-      '-f',
-      'lavfi',
-      '-i',
-      'color=c=#ee3311:s=640x360:d=1.5',
-      '-c:v',
-      'libvpx',
-      '-b:v',
-      '200k',
-      '-an',
-      webmPath,
-    ],
+    ['-y', '-f', 'lavfi', '-i', 'color=c=#ee3311:s=640x360:d=1.5', '-c:v', 'libvpx', '-b:v', '200k', '-an', webmPath],
     { stdio: 'ignore' },
   )
   const mp4Path = info.outputPath('clip.mp4')

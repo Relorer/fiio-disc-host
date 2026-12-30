@@ -1,5 +1,13 @@
 # Plan
 
+- [x] Share choice groups, icon buttons, transfer headers and progress indicators. Run the same frontend against Host with `npm run dev:host`. See [debugging](debug.md), `tests/unit/uiLibrary.test.ts` and `scripts/test-debug.mjs`.
+
+- [x] Preserve IPv4 addresses during HTTPS upgrades and offer the matching public certificate. See tests/e2e/usb.spec.ts and scripts/tests/run_secure_usb_tests.sh.
+
+- [x] Keep one-track releases out of the Albums grid, group credits with titles and show the numbered track list under a theme-aware album header. See tests/e2e/media-layout.spec.ts.
+
+- [x] Open the board from the sidebar, edit shared colored notes, erase an area and exchange chat messages. Large records are framed over WebRTC. See tests/unit/board.test.ts and tests/e2e/board.spec.ts.
+
 - [x] Generate video card previews locally, share just the frame and cache it across reloads. See tests/e2e/board.spec.ts.
 
 - [x] Resize cards, download nested directories as TAR, restore boards from IndexedDB and confirm shared deletion. See tests/e2e/board.spec.ts.

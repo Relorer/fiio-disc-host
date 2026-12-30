@@ -11,7 +11,14 @@ Disconnect keeps local edits. To reconnect, open Participants and paste a
 fresh invite link. Reload restores objects, card metadata and previews.
 Full file bytes are not copied into IndexedDB; attached files stay referenced
 in memory for the current tab. Incoming links get isolated local board IDs.
-Clear all requires confirmation and sends deletions for all known objects.
+The board chat uses the same replica and IndexedDB storage as notes.
+Any participant can edit a note and change its color. Chat messages use
+the replica clock for ordering, with the message ID as a tie breaker.
+The ordered WebRTC channel carries large records in consecutive part:
+frames and one end: frame. Each frame carries up to 16,384 UTF-16 code
+units without splitting surrogate pairs. File and presence frames may
+interleave. Notes and messages have no application length limit.
+Clear all requires confirmation and deletes canvas objects only. Chat history remains.
 Deletion records remain for later merges. Source files are never deleted.
 Concurrent changes to one object use the highest Lamport timestamp, then
 replica ID. Deletions always win. Use a trusted LAN and trusted participants.
@@ -38,7 +45,7 @@ API responses and media stay outside the shell cache. After restarting the
 Host or closing the tab, reconnect over Wi-Fi to obtain a session again.
 
 The app talks only to the DISC service gateway that served it (same origin,
-no CORS). Disc Host also serves the app over optional HTTPS. After detecting the Host marker, the page reads `GET /api/usb` for availability and device serial. Only the authenticated HTTPS origin receives the USB session token. The public DER certificate is available at `GET /api/usb/certificate.cer` while enabled. The authoritative contract lives in
+no CORS). Disc Host also serves the app over optional HTTPS. After detecting the Host marker, the page reads `GET /api/usb` for availability and device serial. Only the authenticated HTTPS origin receives the USB session token. The public DER certificate is available at `GET /api/usb/certificate.cer` while enabled. It matches the requested domain or local IPv4 address. The USB proxy retains the original hostname for this endpoint. The authoritative contract lives in
 [snowsky-disc-server](https://github.com/eudj1n/snowsky-disc-server):
 `openapi.yaml`, `docs/contract/gateway-contract.md` and
 `docs/apps/sd-webroot.md`. This

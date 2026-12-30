@@ -1,5 +1,6 @@
 import { boardStorage, type CardInfo } from '../lib/boardStorage'
 import { ref, shallowReactive } from 'vue'
+import { boardChannel } from '../lib/boardChannel'
 import { boardReplica } from '../domain/board'
 import { useBoardFiles } from './boardFiles'
 
@@ -9,7 +10,7 @@ export function newId() {
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 type Bridge = { via: RTCDataChannel; target: string; offer?: string }
 
-export function useBoard(receive: (message: string) => boolean) {
+export function useBoard(receive: (message: string, time: number, by: string) => boolean) {
   const self = newId()
   const first =
     'Alex Ari Robin Mia Sam Sasha Max Kim Eli Kai Nik Vera Nina Leo Ira Remy Lina Alisa Mark Luca Ada Felix Nora Lena Dani Yuki Tim Eva Yan Zoe Maya Alexei'.split(
@@ -43,6 +44,7 @@ export function useBoard(receive: (message: string) => boolean) {
     storage.write('object', id, raw, deleted)
   })
   const peers = new Set<RTCDataChannel>()
+  const channels = new Map<RTCDataChannel, ReturnType<typeof boardChannel>>()
   const links = new Map<string, RTCDataChannel>()
   const pending = new Map<string, (sdp: string) => void>()
   const sessions = new Set<() => void>()
@@ -77,7 +79,7 @@ export function useBoard(receive: (message: string) => boolean) {
     if (peer.readyState === 'open') peer.send(data)
   }
   function broadcast(data: string, except?: RTCDataChannel) {
-    for (const peer of peers) if (peer !== except) send(peer, data)
+    for (const [peer, channel] of channels) if (peer !== except) channel.send(data)
   }
   function submit(value: string) {
     const data = replica.change(value)
@@ -100,14 +102,6 @@ export function useBoard(receive: (message: string) => boolean) {
     } else if (op === 'offer' && target < self && !links.has(target) && !pending.has(target)) {
       void connect('', { via: peer, target, offer: sdp })
     } else if (op === 'answer') pending.get(target)?.(sdp)
-  }
-  async function sync(channel: RTCDataChannel) {
-    for (const data of replica.snapshot()) {
-      while (channel.readyState === 'open' && channel.bufferedAmount > 512 * 1024)
-        await new Promise((resolve) => setTimeout(resolve, 30))
-      if (channel.readyState !== 'open') return
-      send(channel, data)
-    }
   }
   async function connect(key = '', bridge?: Bridge) {
     if (!bridge) {
@@ -137,6 +131,7 @@ export function useBoard(receive: (message: string) => boolean) {
       if (!established) finish()
       if (channel) {
         send(channel, 'bye')
+        channels.delete(channel)
         peers.delete(channel)
         if (links.get(remote) === channel) {
           links.delete(remote)
@@ -177,6 +172,7 @@ export function useBoard(receive: (message: string) => boolean) {
           return
         }
         channel = link
+        const records = boardChannel(link)
         link.binaryType = 'arraybuffer'
         link.onopen = () => send(link, 'hello:' + self)
         link.onclose = fail
@@ -211,7 +207,8 @@ export function useBoard(receive: (message: string) => boolean) {
             send(link, 'pointer:' + JSON.stringify({ name }))
             count.value = peers.size
             attachments.sync(link)
-            void sync(link)
+            channels.set(link, records)
+            for (const raw of replica.snapshot()) records.send(raw)
             return
           }
           if (attachments.message(link, data) || typeof data !== 'string' || data.length > 32000) return
@@ -230,7 +227,10 @@ export function useBoard(receive: (message: string) => boolean) {
             } catch {
               return
             }
-          } else if (replica.merge(data)) broadcast(data, link)
+          } else {
+            const raw = records.receive(data)
+            if (raw && replica.merge(raw)) broadcast(raw, link)
+          }
         }
       }
       rtc.onconnectionstatechange = () => {
@@ -292,15 +292,17 @@ export function useBoard(receive: (message: string) => boolean) {
       discoveryTimer = undefined
     }
   }
+  // A disconnect can happen while awaiting the lobby response.
+  const discoveryStopped = () => paused
   async function discover() {
     if (paused) return
     if (!busy.value && (!peers.size || isLeader())) {
       const waiting = await checkLobby()
-      if (paused) return
+      if (discoveryStopped()) return
       if (waiting && waiting.offerId !== pendingLobbyOffer) {
         pendingLobbyOffer = waiting.offerId
         void connect(waiting.offerId)
-      } else if (!peers.size && !busy.value) {
+      } else if (!peers.size) {
         void connect()
       }
     }

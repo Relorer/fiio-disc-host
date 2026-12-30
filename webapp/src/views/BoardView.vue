@@ -3,6 +3,7 @@ import { boardFolders } from '../lib/boardFolder'
 import { pickedFiles, droppedFiles } from '../lib/dropFiles'
 import { computed, ref, reactive, onMounted, onUnmounted } from 'vue'
 import { paintThumbnail, videoName } from '../lib/boardPreview'
+import BoardChat, { type Message } from '../components/BoardChat.vue'
 import BoardAvatar from '../components/BoardAvatar.vue'
 import { t } from '../i18n'
 import { useBoard, newId } from '../stores/board'
@@ -12,6 +13,7 @@ type Item = {
   x: number
   y: number
   color: string
+  paper?: string
   w?: number
   h?: number
   file?: boolean
@@ -19,7 +21,28 @@ type Item = {
   points?: number[]
 }
 const colors = ['#343951', '#ca4560', '#24856f', '#486ad9']
+const papers = ['#fff0a5', '#b9efda', '#bedfff', '#e3ceff', '#ffc9d5', '#ffd3ac']
+const messages = reactive(new Map<string, Message>())
+const chatOpen = ref(false)
+const unread = ref(0)
+function toggleChat() {
+  chatOpen.value = !chatOpen.value
+  unread.value = 0
+}
+function sendChat(text: string) {
+  submit(JSON.stringify({ id: newId(), chat: true, name, text }))
+}
 const items = reactive(new Map<string, Item>())
+function nextPaper() {
+  const counts = new Map(papers.map((paper) => [paper, 0]))
+  for (const i of items.values()) {
+    if (!i.text && !i.file) continue
+    const paper = i.paper ?? '#fff0a5'
+    counts.set(paper, (counts.get(paper) ?? 0) + 1)
+  }
+  const least = Math.min(...counts.values())
+  return papers.find((p) => counts.get(p) === least)
+}
 const canvas = ref<SVGSVGElement>()
 const tools = ['board_move', 'board_pen', 'board_erase'] as const
 const tool = ref<(typeof tools)[number]>('board_move')
@@ -50,9 +73,12 @@ function restoreView() {
 }
 restoreView()
 const draft = ref<Item>()
-let drag: { x: number; y: number; id: number; resize?: { w: number; h: number }; item?: Item } | undefined
+type Area = { x: number; y: number; width: number; height: number }
+const selection = ref<Area>()
+let drag:
+  { erase?: boolean; x: number; y: number; id: number; resize?: { w: number; h: number }; item?: Item } | undefined
 
-function receive(raw: string) {
+function receive(raw: string, time: number, by: string) {
   let item: Item | null
   try {
     item = JSON.parse(raw) as Item | null
@@ -63,8 +89,25 @@ function receive(raw: string) {
   if ('remove' in item) {
     if (items.get(item.id)?.file) attachments.remove(item.id)
     items.delete(item.id)
+    messages.delete(item.id)
     return true
   }
+  if ('chat' in item) {
+    if (
+      item.chat !== true ||
+      !('name' in item) ||
+      typeof item.name !== 'string' ||
+      item.name.length > 40 ||
+      typeof item.text !== 'string' ||
+      !item.text.trim() ||
+      items.has(item.id)
+    )
+      return false
+    messages.set(item.id, { id: item.id, time, by, name: item.name, text: item.text })
+    if (!chatOpen.value && ready.value && by !== self) unread.value++
+    return true
+  }
+  if (messages.has(item.id) || (item.paper !== undefined && !papers.includes(item.paper))) return false
   const coord = (v: number) => Number.isFinite(v) && Math.abs(v) < 1e7
   if (!coord(item.x) || !coord(item.y) || !colors.includes(item.color)) return false
   const { w, h } = item
@@ -74,11 +117,11 @@ function receive(raw: string) {
   )
     return false
   if (item.file === true) {
-    items.set(item.id, { w, h, id: item.id, x: item.x, y: item.y, color: item.color, file: true })
+    items.set(item.id, { w, h, paper: item.paper, id: item.id, x: item.x, y: item.y, color: item.color, file: true })
     return true
   }
   if (item.text !== undefined) {
-    if (typeof item.text !== 'string' || item.text.length > 200 || item.points !== undefined) return false
+    if (typeof item.text !== 'string' || !item.text.trim() || item.points !== undefined) return false
   } else if (
     !Array.isArray(item.points) ||
     item.points.length > 2000 ||
@@ -93,6 +136,7 @@ function receive(raw: string) {
     x: item.x,
     y: item.y,
     color: item.color,
+    paper: item.paper,
     text: item.text,
     points: item.points,
   })
@@ -102,6 +146,8 @@ const {
   ready,
   storageFailed,
   join,
+  invite,
+  connect,
   disconnect,
   count,
   busy,
@@ -164,7 +210,7 @@ function place(
         }
       }
     }
-    submit(JSON.stringify({ id, x, y, color: color.value, file: true }))
+    submit(JSON.stringify({ id, x, y, color: color.value, paper: nextPaper(), file: true }))
   })
 }
 function unshare(id: string) {
@@ -183,19 +229,19 @@ function fileSize(bytes: number) {
   return (bytes / 1048576).toFixed(1) + ' MiB'
 }
 function start(e: PointerEvent) {
-  if (drag || !e.isPrimary) return
+  if (drag || !e.isPrimary || e.button !== 0) return
   const svg = canvas.value
   if (!svg) return
   const rect = svg.getBoundingClientRect()
   const x = Math.round((e.clientX - rect.left - ox.value) / zoom.value)
   const y = Math.round((e.clientY - rect.top - oy.value) / zoom.value)
   const hit = items.get((e.target as Element).closest('[data-id]')?.getAttribute('data-id') ?? '')
-  if (tool.value === 'board_erase') {
-    if (hit && !(hit.file && files.get(hit.id)?.source)) submit(JSON.stringify({ id: hit.id, remove: true }))
-    return
-  }
   svg.setPointerCapture(e.pointerId)
   drag = { x: e.clientX, y: e.clientY, id: e.pointerId, item: hit }
+  if (tool.value === 'board_erase') {
+    drag.erase = true
+    return
+  }
   if (hit && tool.value === 'board_move' && (e.target as Element).closest('.resize')) {
     const card = (e.target as Element).closest('.file,.note')?.getBoundingClientRect()
     if (card) drag.resize = { w: card.width / zoom.value, h: card.height / zoom.value }
@@ -208,6 +254,17 @@ function move(e: PointerEvent) {
   if (!drag || drag.id !== e.pointerId) return
   const dx = e.clientX - drag.x,
     dy = e.clientY - drag.y
+  if (drag.erase) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) >= 4 || selection.value) {
+      selection.value = {
+        x: Math.min(drag.x, e.clientX),
+        y: Math.min(drag.y, e.clientY),
+        width: Math.abs(dx),
+        height: Math.abs(dy),
+      }
+    }
+    return
+  }
   const d = draft.value
   if (!d) {
     ox.value += dx
@@ -236,13 +293,74 @@ function move(e: PointerEvent) {
     d.y = drag.item.y + dy / zoom.value
   }
 }
-function end(e: PointerEvent) {
-  if (drag?.id !== e.pointerId) return
-  if (draft.value && (tool.value === 'board_pen' || drag.x !== e.clientX || drag.y !== e.clientY))
-    submit(JSON.stringify(draft.value))
-  if (!draft.value) rememberView()
+// All measurements are in viewport pixels, including transformed SVG strokes.
+function eraseSelection(area: Area) {
+  if (!canvas.value) return
+  for (const el of canvas.value.querySelectorAll('.note,.file,polyline')) {
+    const id = el.closest('[data-id]')?.getAttribute('data-id')
+    if (!id) continue
+    const box = el.getBoundingClientRect()
+    if (box.left > area.x + area.width || box.right < area.x || box.top > area.y + area.height || box.bottom < area.y)
+      continue
+    if (el instanceof SVGPolylineElement && !strokeIntersects(el, area)) continue
+    unshare(id)
+  }
+}
+function strokeIntersects(el: SVGPolylineElement, area: Area) {
+  const matrix = el.getScreenCTM()
+  if (!matrix) return false
+  const points = el.points
+  for (let i = 1; i < points.numberOfItems; i++) {
+    const a = points.getItem(i - 1).matrixTransform(matrix)
+    const b = points.getItem(i).matrixTransform(matrix)
+    // Clip the segment's parameter interval against both sides of each axis.
+    let low = 0,
+      high = 1
+    for (const [start, end, min, max] of [
+      [a.x, b.x, area.x, area.x + area.width],
+      [a.y, b.y, area.y, area.y + area.height],
+    ] as const) {
+      if (start === end) {
+        if (start < min || start > max) high = -1
+      } else {
+        const t1 = (min - start) / (end - start),
+          t2 = (max - start) / (end - start)
+        low = Math.max(low, Math.min(t1, t2))
+        high = Math.min(high, Math.max(t1, t2))
+      }
+    }
+    if (low <= high) return true
+  }
+  return false
+}
+function cancelDrag() {
+  selection.value = undefined
   draft.value = undefined
   drag = undefined
+}
+function end(e: PointerEvent) {
+  if (drag?.id !== e.pointerId) return
+  if (drag.erase) {
+    move(e)
+    if (selection.value) eraseSelection(selection.value)
+    else if (drag.item) unshare(drag.item.id)
+    cancelDrag()
+    return
+  }
+  if (draft.value && (tool.value === 'board_pen' || drag.x !== e.clientX || drag.y !== e.clientY)) {
+    const d = draft.value
+    const latest = items.get(d.id)
+    // Keep an edit received while moving or resizing the note.
+    if (!latest) submit(JSON.stringify(d))
+    else if (drag.resize) submit(JSON.stringify({ ...latest, w: d.w, h: d.h }))
+    else submit(JSON.stringify({ ...latest, x: d.x, y: d.y }))
+  }
+  if (!draft.value) rememberView()
+  cancelDrag()
+}
+function scrollNote(e: WheelEvent) {
+  const box = e.currentTarget as HTMLElement
+  if (tool.value === 'board_move' && !e.ctrlKey && box.scrollHeight > box.clientHeight) e.stopPropagation()
 }
 function scale(factor: number) {
   if (!canvas.value) return
@@ -264,6 +382,7 @@ const icons = {
     'M8 11V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7c-3 0-5-2-7-5l-3-5c-1-2 1-3 3-2l2 2z',
   board_pen: 'M4 16 17 3q1-1 2 0l2 2q1 1 0 2L8 20l-5 1z M14 6l4 4',
   board_erase: 'M9 21 3 15q-1-1 0-2L14 2l8 8-11 11H9Zm-2-12 8 8m-4 4h11',
+  chat: 'M4 4h16v13H9l-5 4z M8 9h8 M8 13h5',
   note: 'M4 3h16v12l-6 6H4z M14 21v-6h6 M8 10h8m-4-4v8',
   folder: 'M2 5h8l2 3h10v12H2z',
   trash: 'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7',
@@ -276,19 +395,34 @@ function openNote(e?: MouseEvent) {
   const hit = e ? items.get((e.target as Element).closest('[data-id]')?.getAttribute('data-id') ?? '') : undefined
   if (hit?.file || (e && tool.value !== 'board_move')) return
   editing.value = hit?.text
-    ? hit
+    ? { ...hit, paper: hit.paper ?? papers[0] }
     : {
         id: newId(),
         x: Math.round(((e?.clientX ?? innerWidth / 2) - ox.value) / zoom.value - 94),
         y: Math.round(((e?.clientY ?? innerHeight / 2) - oy.value) / zoom.value - 64),
-        color: color.value,
+        color: colors[0] ?? '#343951',
+        paper: nextPaper(),
       }
+  if (!e) {
+    // Repeated toolbar clicks should leave earlier notes reachable.
+    const note = editing.value
+    while (visible.value.some((i) => i.text && Math.abs(i.x - note.x) < 28 && Math.abs(i.y - note.y) < 28)) {
+      note.x += 32
+      note.y += 32
+      if ((note.y + 132) * zoom.value + oy.value > innerHeight - 65) {
+        note.y = Math.round((80 - oy.value) / zoom.value)
+        note.x = Math.round((16 - ox.value) / zoom.value) + visible.value.length * 3
+        break
+      }
+    }
+  }
   entry.value = hit?.text ?? ''
   editor.value?.showModal()
 }
 function saveNote() {
-  if (!entry.value.trim()) return
-  submit(JSON.stringify({ ...editing.value, text: entry.value.trim() }))
+  const note = editing.value
+  if (!entry.value.trim() || !note) return
+  submit(JSON.stringify({ ...(items.get(note.id) ?? note), paper: note.paper, text: entry.value }))
   editor.value?.close()
   tool.value = 'board_move'
 }
@@ -362,10 +496,11 @@ async function drop(e: DragEvent) {
   }
 }
 function paste(e: ClipboardEvent) {
-  if(participants.value?.open && !busy.value){
-    const text=e.clipboardData?.getData('text/plain').trim()??''
-    const prefix=location.origin+location.pathname+'?board#'
-    if(text.startsWith(prefix)&&/^[a-f0-9]{32}$/.test(text.slice(prefix.length))){
+  if (e.target instanceof HTMLTextAreaElement) return
+  if (participants.value?.open && !busy.value) {
+    const text = e.clipboardData?.getData('text/plain').trim() ?? ''
+    const prefix = location.origin + location.pathname + '?board#'
+    if (text.startsWith(prefix) && /^[a-f0-9]{32}$/.test(text.slice(prefix.length))) {
       e.preventDefault()
       participants.value.close()
       join(text)
@@ -420,7 +555,8 @@ function leave() {
       @pointerdown="start"
       @pointermove="move"
       @pointerup="end"
-      @pointercancel="end"
+      @pointercancel="cancelDrag"
+      @lostpointercapture="cancelDrag"
       @wheel.prevent="scale($event.deltaY > 0 ? 0.9 : 1.1)"
     >
       <defs>
@@ -439,7 +575,12 @@ function leave() {
         >
           <foreignObject v-if="i.file" :width="i.w ?? 232" :height="i.h ?? 260">
             <template v-for="file in [files.get(i.id)]" :key="file?.id">
-              <div v-if="file" class="float file" :style="{ height: i.h ? i.h + 'px' : undefined }" @dblclick.stop>
+              <div
+                v-if="file"
+                class="float file"
+                :style="{ borderTopColor: i.paper, height: i.h ? i.h + 'px' : undefined }"
+                @dblclick.stop
+              >
                 <template v-for="preview in [previews.get(i.id)]" :key="preview">
                   <pre v-if="preview?.startsWith('text:')">{{ preview.slice(5) }}</pre>
                   <canvas v-else-if="preview" v-thumbnail="preview" :aria-label="file.name" />
@@ -471,11 +612,23 @@ function leave() {
               </div>
             </template>
           </foreignObject>
-          <foreignObject v-else-if="i.text" :width="i.w ?? 172" :height="i.h ?? 300"
-            ><div class="note" :style="{ color: i.color, minHeight: (i.h ?? 132) + 'px' }">
-              {{ i.text
-              }}<span v-if="tool === 'board_move'" class="resize" :title="t('board_resize')" @dblclick.stop></span></div
-          ></foreignObject>
+          <foreignObject v-else-if="i.text" :width="i.w ?? 172" :height="i.h ?? 132">
+            <div class="note" :style="{ background: i.paper, color: i.color }">
+              <div class="note-text" @wheel="scrollNote">{{ i.text }}</div>
+              <template v-if="tool === 'board_move'">
+                <button
+                  class="edit-note"
+                  :aria-label="t('board_edit')"
+                  :title="t('board_edit')"
+                  @pointerdown.stop
+                  @click.stop="openNote($event)"
+                >
+                  <svg viewBox="0 0 24 24"><path :d="icons.board_pen" /></svg>
+                </button>
+                <span class="resize" :title="t('board_resize')" @dblclick.stop></span>
+              </template>
+            </div>
+          </foreignObject>
           <polyline
             v-else
             :points="i.points?.join(' ')"
@@ -487,6 +640,7 @@ function leave() {
           />
         </g>
       </g>
+      <rect v-if="selection" class="erase-area" v-bind="selection" />
     </svg>
 
     <div v-if="!visible.length && !draft" class="welcome">
@@ -530,19 +684,23 @@ function leave() {
         <BoardAvatar v-for="[id, p] in [...people].slice(0, 3)" :id="id" :key="id" :name="p.name" />
         <span>{{ count + 1 }} {{ t('board_here') }}</span>
       </button>
+      <button
+        class="chat-toggle"
+        :title="t('board_chat')"
+        :aria-label="t('board_chat')"
+        :aria-expanded="chatOpen"
+        @click="toggleChat"
+      >
+        <svg viewBox="0 0 24 24"><path :d="icons.chat" /></svg>
+        <span v-if="unread">{{ unread }}</span>
+      </button>
       <button :title="t('board_theme')" :aria-label="t('board_theme')" @click="dark = !dark">
         <svg viewBox="0 0 24 24"><path :d="dark ? icons.sun : icons.moon" /></svg>
       </button>
     </section>
+    <BoardChat :open="chatOpen" :messages="messages" :self="self" @close="toggleChat" @send="sendChat" />
     <div v-if="error || folderError || storageFailed" class="float warning" role="alert">
-      {{
-        t(
-          folderError
-            ? 'board_folder_error'
-            : storageFailed
-              ? 'board_storage_error'
-              : 'board_file_error',
-        )
+      {{ t(folderError ? 'board_folder_error' : storageFailed ? 'board_storage_error' : 'board_file_error')
       }}<button @click="dismiss">×</button>
     </div>
     <input ref="folder" hidden type="file" webkitdirectory multiple @change="chooseFolder" />
@@ -573,7 +731,7 @@ function leave() {
       <button
         v-for="key in tools"
         :key="key"
-        :title="t(key)"
+        :title="key === 'board_erase' ? t('board_erase_area') : t(key)"
         :aria-label="t(key)"
         :aria-pressed="tool === key"
         @click="tool = key"
@@ -596,17 +754,37 @@ function leave() {
         <div class="row"><BoardAvatar :id="self" :name="name" />{{ name }} · {{ t('board_you') }}</div>
         <div v-for="[id, p] in people" :key="id" class="row"><BoardAvatar :id="id" :name="p.name" />{{ p.name }}</div>
       </div>
+      <details @toggle="($event.target as HTMLDetailsElement).open && !busy && connect()">
+        <summary>{{ t('board_link') }}</summary>
+        <input
+          v-if="invite"
+          readonly
+          :value="invite"
+          :aria-label="t('board_link')"
+          @focus="($event.target as HTMLInputElement).select()"
+        />
+      </details>
       <button v-if="count || busy" class="chip" @click="leave">{{ t('board_offline') }}</button>
     </dialog>
-    <dialog ref="editor" class="paper">
+    <dialog ref="editor" class="paper" :style="{ background: editing?.paper }">
       <form @submit.prevent="saveNote">
         <textarea
           v-model="entry"
           autofocus
-          maxlength="200"
           :placeholder="t('board_text')"
-          @keydown.ctrl.enter="saveNote"
+          @keydown.ctrl.enter.prevent="saveNote"
         ></textarea>
+        <div v-if="editing" class="row swatches" role="group" :aria-label="t('board_color')">
+          <button
+            v-for="c in papers"
+            :key="c"
+            type="button"
+            :aria-label="c"
+            :style="{ background: c }"
+            :aria-pressed="editing.paper === c"
+            @click="editing.paper = c"
+          ></button>
+        </div>
         <div class="row">
           <button type="button" class="cancel" @click="editor?.close()">{{ t('board_cancel') }}</button
           ><button class="primary" :disabled="!entry.trim()">{{ t('save') }}</button>
@@ -670,16 +848,64 @@ main.dark {
   filter: brightness(2.4);
 }
 .note {
-  padding: 16px;
   position: relative;
   width: 100%;
-  min-height: 132px;
+  height: 100%;
+  padding: 14px 32px 16px 14px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.28;
   background: #fff0a5;
   border-radius: 5px;
   box-shadow: 0 4px 8px #1112;
+}
+.note-text {
+  height: 100%;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.edit-note {
+  position: absolute;
+  right: 2px;
+  top: 3px;
+  min-width: 28px;
+  padding: 4px;
+  height: 30px;
+}
+.swatches {
+  margin: 10px 0 18px;
+}
+.swatches button {
+  min-width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid #34395155;
+}
+.swatches button[aria-pressed='true'] {
+  outline: 2px solid #343951;
+  outline-offset: 2px;
+}
+.chat-toggle {
+  position: relative;
+}
+.chat-toggle span {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  padding: 2px 5px;
+  border-radius: 12px;
+  font-size: 11px;
+  background: var(--accent);
+  color: white;
+}
+.erase-area {
+  fill: #ef444422;
+  stroke: #ef4444;
+  stroke-dasharray: 6 3;
+  pointer-events: none;
+}
+.board_erase .file .row {
+  pointer-events: none;
 }
 foreignObject {
   pointer-events: none;
@@ -820,7 +1046,7 @@ svg:not(.canvas, .avatar) {
   overflow: auto;
 }
 details {
-  margin-top: 16px;
+  margin: 16px 0;
 }
 summary {
   cursor: pointer;
@@ -952,6 +1178,7 @@ hr {
   clip-path: polygon(0 0, 100% 65%, 52% 68%, 24% 100%);
 }
 .file {
+  border-top-width: 5px;
   pointer-events: auto;
   position: relative;
   display: flex;
@@ -1065,7 +1292,7 @@ textarea {
 }
 .paper,
 .paper textarea {
-  background: #fff0a5;
+  background: #ffffff66;
   color: #343951;
   border: 0;
 }
@@ -1088,7 +1315,8 @@ textarea {
 }
 textarea {
   resize: none;
-  min-height: 150px;
+  height: min(42dvh, 360px);
+  user-select: text;
   outline: none;
   font-size: 18px;
 }
@@ -1198,6 +1426,9 @@ textarea {
   color: white;
 }
 @media (max-width: 365px) {
+  .members .avatar:not(:first-child) {
+    display: none;
+  }
   nav hr {
     display: none;
   }

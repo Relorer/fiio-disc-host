@@ -2,13 +2,12 @@
 // cannot resurrect objects. IDs are never reused, including after deletion.
 export function boardReplica(
   author: string,
-  apply: (raw: string) => boolean,
+  apply: (raw: string, time: number, by: string) => boolean,
   save?: (id: string, raw: string, deleted: boolean) => void,
 ) {
   const versions = new Map<string, { time: number; by: string; deleted: boolean; raw: string }>()
   let clock = 0
   function merge(raw: string) {
-    if (raw.length > 32000) return false
     try {
       const { time, by, value } = JSON.parse(raw) as { time: number; by: string; value: string }
       if (
@@ -29,7 +28,7 @@ export function boardReplica(
         if (old.deleted && !deleted) return false
         if (old.deleted === deleted && (old.time > time || (old.time === time && old.by >= by))) return false
       }
-      if (!apply(value)) return false
+      if (!apply(value, time, by)) return false
       versions.set(id, { time, by, deleted, raw })
       save?.(id, raw, deleted)
       clock = Math.max(clock, time)

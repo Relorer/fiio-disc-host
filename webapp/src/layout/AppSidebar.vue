@@ -26,6 +26,8 @@ const props = defineProps<{ scan: CardScanState }>()
 const scanPercent = computed(() =>
   props.scan.total > 0 ? Math.min(100, Math.floor((props.scan.done / props.scan.total) * 100)) : 0,
 )
+const navItem =
+  'group relative my-3 flex w-full items-center gap-12 rounded-12 px-14 py-11 text-left font-medium text-ink hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-ink slim:mb-10 slim:justify-center slim:gap-0 slim:p-14 slim:text-[0px] phone:m-0 phone:w-auto phone:min-w-0 phone:flex-1 phone:flex-col phone:gap-4 phone:rounded-none phone:px-1 phone:py-8 phone:text-[clamp(9px,2.6vw,10px)] phone:font-medium phone:text-muted phone:aria-[current=page]:bg-transparent phone:aria-[current=page]:text-secondary short:py-9 short:slim:mb-6 short:slim:py-9'
 const route = useRoute()
 const sections = computed(() =>
   visibleSections(connection.mediaServer)
@@ -88,12 +90,23 @@ async function connectFromCard(): Promise<void> {
         >
           {{ t(section.name === 'settings' ? 'your_player' : 'my_collection') }}
         </p>
+        <a
+          v-if="section.name === 'settings'"
+          href="?board"
+          target="_blank"
+          rel="noopener"
+          :class="navItem"
+          :title="t('board')"
+          :aria-label="t('board')"
+        >
+          <UiIcon name="board" class="phone:size-19" />
+          <span>{{ t('board') }}</span>
+        </a>
         <RouterLink
           :to="section.path"
           :title="railShown ? t(section.title) : undefined"
           :aria-current="navigationSection(route.name) === section.name ? 'page' : undefined"
-          :class="{ 'phone:hidden': 'phone' in section }"
-          class="group relative my-3 flex w-full items-center gap-12 rounded-12 px-14 py-11 text-left font-medium text-ink hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-ink slim:mb-10 slim:justify-center slim:gap-0 slim:p-14 slim:text-[0px] phone:m-0 phone:w-auto phone:flex-1 phone:flex-col phone:gap-4 phone:rounded-none phone:px-4 phone:py-8 phone:text-[10px] phone:font-medium phone:text-muted phone:aria-[current=page]:bg-transparent phone:aria-[current=page]:text-secondary short:py-9 short:slim:mb-6 short:slim:py-9"
+          :class="[navItem, { 'phone:hidden': 'phone' in section }]"
         >
           <!-- Links in the ink, icons quieter, the current section's icon in the accent (owner, 2026-09-30, option B);
                the phone's tab bar keeps quiet labels. -->

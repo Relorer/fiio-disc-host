@@ -1,9 +1,42 @@
 import { test, expect, vi } from 'vitest'
+import { boardChannel } from '../../src/lib/boardChannel'
 import { boardReplica } from '../../src/domain/board'
 import { saveBoardFile } from '../../src/lib/boardDownload'
 
 const id = '0'.repeat(32)
 const replica = (by: string) => boardReplica(by.repeat(32), () => true)
+
+test('large records survive UTF-8 framing, backpressure and late joins', () => {
+  const value = JSON.stringify({ id, text: 'a'.repeat(16383) + '🌎Привет'.repeat(90000) })
+  const author = replica('a')
+  const raw = author.change(value)
+  if (!raw) throw Error('Record rejected')
+  const guest = replica('b')
+  let frames = 0
+  const channel = {
+    readyState: 'open',
+    bufferedAmount: 0,
+    onbufferedamountlow: () => {},
+    send(frame: string) {
+      const bytes = new TextEncoder().encode(frame)
+      expect(bytes.length).toBeLessThan(65536)
+      channel.bufferedAmount += bytes.length
+      frames++
+      const record = transport.receive(new TextDecoder().decode(bytes))
+      if (record) guest.merge(record)
+    },
+  }
+  const transport = boardChannel(channel as unknown as RTCDataChannel)
+  transport.send(raw)
+  expect(guest.snapshot()).toEqual([])
+  expect(channel.bufferedAmount).toBeGreaterThanOrEqual(512 * 1024)
+  while (channel.bufferedAmount) {
+    channel.bufferedAmount = 0
+    channel.onbufferedamountlow()
+  }
+  expect(frames).toBeGreaterThan(2)
+  expect(guest.snapshot()).toEqual(author.snapshot())
+})
 
 test('concurrent edits converge regardless of arrival order and duplicates', () => {
   const a = replica('a'),
