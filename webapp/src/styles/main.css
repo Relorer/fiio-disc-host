@@ -631,7 +631,7 @@
 
 :root.sidebar-transition::view-transition-group(sidebar) {
   width: var(--sidebar-open-width);
-  background: var(--surface);
+  background: var(--paper);
   animation: sidebar-slide 160ms var(--sidebar-slide-easing) both;
 }
 

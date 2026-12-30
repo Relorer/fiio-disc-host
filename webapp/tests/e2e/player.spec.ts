@@ -1760,6 +1760,9 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   test.skip(info.project.name !== 'desktop', 'Phones use the bottom navigation')
   await english(page)
   const sidebar = page.getByRole('complementary', { name: 'Main navigation' })
+  const pageBackground = await page.locator('html').evaluate((root) => getComputedStyle(root).backgroundColor)
+  await expect(sidebar).toHaveCSS('background-color', pageBackground)
+  await expect(sidebar).toHaveCSS('border-right-width', '0px')
   const width = async () => (await sidebar.boundingBox())?.width
   const full = await width()
   const iconPositions = () =>

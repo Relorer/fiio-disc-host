@@ -43,7 +43,7 @@ const importActive = computed(() => imports.transferring || imports.scan.phase =
 <template>
   <aside
     :aria-label="t('main_navigation')"
-    class="app-navigation fixed top-0 bottom-(--player) left-0 z-15 flex w-(--sidebar) [scrollbar-width:none] flex-col overflow-x-hidden overflow-y-auto border-r border-line bg-surface px-16 pt-26 pb-18 compact:px-12 compact:pt-30 compact:pb-15 rail:px-10 rail:pt-26 phone:inset-x-0 phone:top-auto phone:bottom-0 phone:z-35 phone:block phone:h-58 phone:w-full phone:overflow-visible phone:border-t phone:border-r-0 phone:p-0 [&::-webkit-scrollbar]:hidden"
+    class="app-navigation fixed top-0 bottom-(--player) left-0 z-15 flex w-(--sidebar) [scrollbar-width:none] flex-col overflow-x-hidden overflow-y-auto border-line bg-paper px-16 pt-26 pb-18 compact:px-12 compact:pt-30 compact:pb-15 rail:px-10 rail:pt-26 phone:inset-x-0 phone:top-auto phone:bottom-0 phone:z-35 phone:block phone:h-58 phone:w-full phone:overflow-visible phone:border-t phone:bg-surface phone:p-0 [&::-webkit-scrollbar]:hidden"
   >
     <BrandLogo
       :label="t(narrowWindow ? 'disc_home' : sidebarRail ? 'sidebar_expand' : 'sidebar_collapse')"
