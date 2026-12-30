@@ -811,7 +811,7 @@ export const en = {
   palette_mist: 'Mist',
   palette_snow: 'Snow',
   snowfall_label: 'Gentle snowfall animation',
-  snowfall_hint: 'Subtle snowflakes that fall to the bottom of the screen',
+  snowfall_hint: 'Subtle snowflakes that fade at different heights',
   palette_white: 'White',
   palette_charcoal: 'Warm charcoal',
   palette_olive: 'Olive',

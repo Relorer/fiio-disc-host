@@ -17,6 +17,7 @@ interface BranchSpec {
 interface Flake {
   x: number
   y: number
+  fadeEndY: number
   r: number
   vy: number
   vx: number
@@ -51,6 +52,10 @@ function makeShape(): Pick<Flake, 'hexCore' | 'forkTip' | 'branches'> {
   }
 }
 
+function randomFadeEnd(height: number): number {
+  return Math.random() * Math.max(0, height - 12)
+}
+
 function initFlakes(width: number, height: number): void {
   const count = 26
   flakes = Array.from({ length: count }, (_, i) => {
@@ -60,9 +65,11 @@ function initFlakes(width: number, height: number): void {
         ? Math.random() * width * 0.24
         : width - Math.random() * width * 0.24
       : Math.random() * width
+    const fadeEndY = randomFadeEnd(height)
     return {
       x,
-      y: Math.random() * height,
+      y: Math.random() * fadeEndY,
+      fadeEndY,
       r: 3.5 + Math.random() * 3.3,
       vy: 0.3 + Math.random() * 0.45,
       vx: (Math.random() - 0.5) * 0.2,
@@ -150,14 +157,16 @@ function draw(): void {
     f.angle += f.spin
     f.y += f.vy
     f.x += f.vx + Math.sin(f.phase) * 0.22
-    if (f.y > height + 10) {
+    if (f.y >= f.fadeEndY) {
       f.y = -10
       f.x = Math.random() * width
+      f.fadeEndY = randomFadeEnd(height)
     }
     if (f.x < -10) f.x = width + 10
     else if (f.x > width + 10) f.x = -10
 
-    ctx.globalAlpha = f.alpha
+    const fadeDistance = Math.min(32, f.fadeEndY + 10)
+    ctx.globalAlpha = f.alpha * Math.min(1, (f.fadeEndY - f.y) / fadeDistance)
     drawSnowflake(ctx, f)
   }
   ctx.globalAlpha = 1
