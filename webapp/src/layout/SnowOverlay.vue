@@ -53,7 +53,8 @@ function makeShape(): Pick<Flake, 'hexCore' | 'forkTip' | 'branches'> {
 }
 
 function randomFadeEnd(height: number): number {
-  return Math.random() * Math.max(0, height - 12)
+  // Favor longer falls while keeping fade-out possible at any height.
+  return Math.sqrt(Math.random()) * Math.max(0, height - 12)
 }
 
 function initFlakes(width: number, height: number): void {
