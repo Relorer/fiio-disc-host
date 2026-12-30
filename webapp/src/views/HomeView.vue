@@ -15,7 +15,7 @@ import { recentlyPlayedAlbums } from '../domain/history'
 import { t } from '../i18n'
 import { connection } from '../stores/connection'
 import { browserIsWave, browserPlayback, browserTrack, toggleBrowser } from '../stores/browser'
-import { playableMusic, startWave } from '../stores/wavePlayback'
+import { playableMusic, prepareWave, startWave } from '../stores/wavePlayback'
 import { autoPlaylists } from '../stores/autoPlaylists'
 import ForYouSection from './ForYouSection.vue'
 import GeneratedMixesSection from './GeneratedMixesSection.vue'
@@ -56,7 +56,10 @@ const tiles = computed(() =>
     return tile ? [tile] : []
   }),
 )
-onMounted(() => void loadHistory())
+onMounted(() => {
+  prepareWave()
+  void loadHistory()
+})
 onActivated(() => {
   // Stale-while-revalidate: reveal cached Home instantly, then refresh history in background.
   setTimeout(() => void loadHistory(), 60)

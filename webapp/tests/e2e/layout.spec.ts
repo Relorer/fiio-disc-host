@@ -1,16 +1,5 @@
 import { expect, test } from '@playwright/test'
 
-test('Home backdrop stays on Home and respects increased contrast', async ({ page }) => {
-  await page.goto('/#/')
-  const backdrop = page.locator('.home-backdrop')
-  await expect(backdrop).toBeVisible()
-  await page.emulateMedia({ contrast: 'more' })
-  await expect(backdrop).toBeHidden()
-  await page.emulateMedia({ contrast: 'no-preference' })
-  await page.goto('/#/albums')
-  await expect(backdrop).toHaveCount(0)
-})
-
 test('Home shows one recently played shelf and opens My Wave', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
   await page.goto('/#/')
@@ -19,7 +8,7 @@ test('Home shows one recently played shelf and opens My Wave', async ({ page }) 
   const wave = page.getByRole('region', { name: 'My Wave', exact: true })
   await expect(page.locator('.home-title, .home-nav, .wave-art')).toHaveCount(0)
   await expect(wave.getByRole('heading', { level: 1 })).toBeVisible()
-  await expect(page.locator('.home-backdrop canvas')).toBeVisible()
+  await expect(page.locator('.home-backdrop')).toHaveCount(0)
   await expect(page.getByTestId('recent-albums')).toBeVisible()
   await wave.getByRole('link').click()
   await expect(page).toHaveURL(/#\/wave$/)
