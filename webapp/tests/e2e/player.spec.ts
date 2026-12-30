@@ -1763,14 +1763,26 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   const width = async () => (await sidebar.boundingBox())?.width
   const full = await width()
   const root = page.locator('html')
-  await expect(root).toHaveCSS('transition-property', '--sidebar')
-  await expect(root).toHaveCSS('transition-duration', '0.18s')
   const collapse = sidebar.getByRole('button', { name: 'Collapse sidebar' })
   await expect(collapse).toHaveAttribute('aria-expanded', 'true')
-  await collapse.click()
+  const transitionDuration = await collapse.evaluate(async (button) => {
+    const start = document.startViewTransition.bind(document)
+    const captured: { transition?: ViewTransition } = {}
+    document.startViewTransition = (update) => (captured.transition = start(update))
+    try {
+      button.click()
+      if (!captured.transition) return null
+      await captured.transition.ready
+      return getComputedStyle(document.documentElement, '::view-transition-new(root)').animationDuration
+    } finally {
+      document.startViewTransition = start
+    }
+  })
+  expect(transitionDuration).toBe('0.12s')
   await expect.poll(width).toBe(74)
   const expand = sidebar.getByRole('button', { name: 'Expand sidebar' })
   await expect(expand).toHaveAttribute('aria-expanded', 'false')
+  await expect(root).not.toHaveClass(/sidebar-transition/)
   await expect(sidebar.getByRole('link', { name: 'Music' })).toHaveAttribute('title', 'Music')
   await page.reload()
   // Applied before paint by theme.js, then kept by the store.
@@ -1778,7 +1790,6 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   await expect.poll(width).toBe(74)
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
   await expect(root).toHaveAttribute('data-theme', 'dark')
-  await expect(root).toHaveCSS('transition-duration', '0s')
   await expand.focus()
   await expand.press('Enter')
   await expect.poll(width).toBe(full)

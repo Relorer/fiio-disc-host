@@ -597,16 +597,11 @@
     --sidebar: 74px;
   }
 }
-@property --sidebar {
-  syntax: '<length>';
-  inherits: true;
-  initial-value: 224px;
-}
-
-@media (min-width: 801px) and (prefers-reduced-motion: no-preference) {
-  :root {
-    transition: --sidebar 180ms ease-out;
-  }
+:root.sidebar-transition::view-transition-group(root),
+:root.sidebar-transition::view-transition-old(root),
+:root.sidebar-transition::view-transition-new(root) {
+  animation-duration: 120ms;
+  animation-timing-function: ease-out;
 }
 
 /* A collapsed sidebar takes the rail's width; phones keep the bottom navigation. */

@@ -5,7 +5,7 @@
  * choice. public/theme.js applies the saved choice before the stylesheet
  * paints, so a reload does not jump.
  */
-import { computed, ref, watchEffect } from 'vue'
+import { computed, nextTick, ref, watchEffect } from 'vue'
 import { onPreferencesSynced, readPreference, writePreference } from '../lib/storage'
 
 export const SIDEBAR_KEY = 'disc-player.sidebar'
@@ -25,9 +25,33 @@ watchEffect(() => {
   else delete root.dataset.sidebar
 })
 
-export function toggleSidebar(): void {
+function updateSidebar(): void {
   sidebarRail.value = !sidebarRail.value
   writePreference(SIDEBAR_KEY, sidebarRail.value ? 'rail' : null)
+}
+
+export function toggleSidebar(): void {
+  if (
+    typeof document === 'undefined' ||
+    !document.startViewTransition ||
+    matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    updateSidebar()
+    return
+  }
+
+  const root = document.documentElement
+  if (root.classList.contains('sidebar-transition')) return
+
+  root.classList.add('sidebar-transition')
+  const transition = document.startViewTransition(async () => {
+    updateSidebar()
+    await nextTick()
+  })
+  // The browser may skip the snapshots when the viewport changes.
+  void transition.ready.catch(() => {})
+  const cleanup = () => root.classList.remove('sidebar-transition')
+  void transition.finished.then(cleanup, cleanup)
 }
 
 onPreferencesSynced(() => {
