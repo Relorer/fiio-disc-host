@@ -20,6 +20,17 @@ for (const theme of ['light', 'dark']) {
   })
 }
 
+test('Home backdrop stays on Home and respects increased contrast', async ({ page }) => {
+  await page.goto('/#/')
+  const backdrop = page.locator('.home-backdrop')
+  await expect(backdrop).toBeVisible()
+  await page.emulateMedia({ contrast: 'more' })
+  await expect(backdrop).toBeHidden()
+  await page.emulateMedia({ contrast: 'no-preference' })
+  await page.goto('/#/albums')
+  await expect(backdrop).toHaveCount(0)
+})
+
 test('Home shows one recently played shelf and opens My Wave', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
   await page.goto('/#/')
@@ -28,41 +39,21 @@ test('Home shows one recently played shelf and opens My Wave', async ({ page }) 
   const wave = page.getByRole('region', { name: 'My Wave', exact: true })
   await expect(page.locator('.home-title, .home-nav, .wave-art')).toHaveCount(0)
   await expect(wave.getByRole('heading', { level: 1 })).toBeVisible()
-  const cover = wave.getByTestId('wave-cover')
-  await expect(cover).toBeVisible()
-  expect((await cover.boundingBox())?.height).toBeLessThanOrEqual(360)
-  await expect(page.locator('.home-backdrop')).toHaveCount(0)
+  await expect(page.locator('.home-backdrop canvas')).toBeVisible()
   await expect(page.locator('main').getByRole('button', { name: /^(Refresh|All playlists)$/i })).toHaveCount(0)
   await expect(page.getByTestId('recent-albums')).toBeVisible()
   await wave.getByRole('link').click()
   await expect(page).toHaveURL(/#\/wave$/)
 })
 
-test('crossfades My Wave covers when skipping tracks', async ({ page }) => {
+test('My Wave shows its original cover slot without the Refresh button', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/#/wave')
-  const cover = page.getByTestId('wave-cover')
+  const cover = page.locator('.ui-hero .size-118')
   await expect(cover).toBeVisible()
   await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'Start My Wave' }).click()
-  const layers = cover.locator('.wave-cover-layer')
-  await expect(layers).toHaveCount(1)
-  await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(cover.locator('.wave-cover-enter-active')).toHaveCSS('transition-duration', '0.6s')
-  await expect(layers).toHaveCount(1)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(cover.locator('.wave-cover-enter-active')).toHaveCount(0)
-  await expect(layers).toHaveCount(1)
-  for (const theme of ['light', 'dark']) {
-    await page.evaluate((value) => (document.documentElement.dataset.theme = value), theme)
-    const bounds = await cover.boundingBox()
-    expect(bounds?.width).toBeGreaterThan(100)
-    expect(bounds?.height).toBeGreaterThanOrEqual(242)
-    expect(bounds?.height).toBeLessThan((page.viewportSize()?.height ?? 0) * 0.6)
-    await expect(cover).toBeInViewport()
-  }
+  await expect(cover.locator('canvas, [data-testid="sleeve"]')).toBeVisible()
 })
 
 test('starts and pauses My Wave without leaving Home', async ({ page }) => {
