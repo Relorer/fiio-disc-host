@@ -1,26 +1,19 @@
 <script setup lang="ts">
-/**
- * Reference sidebar: brand, caption, navigation, note and the device card.
- * It collapses to an icon rail at 800px, or wider when the top bar's toggle
- * asks for it (slim variant), and becomes the bottom navigation on phones,
- * where the device card moves to the top bar.
- */
+/** Navigation that collapses to an icon rail and becomes a bottom bar on phones. */
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import type { CardScanState } from '../cardmode/client'
 import BrandLogo from '../components/brand/BrandLogo.vue'
 import { t } from '../i18n'
 import { visibleSections, navigationSection } from '../router'
-import { connect, connection } from '../stores/connection'
+import { connection } from '../stores/connection'
 import { imports } from '../stores/imports'
 import { runFlag } from '../stores/runFlag'
 import { railShown } from '../stores/sidebar'
-import { openDialog } from '../stores/ui'
 import { activePodcastCount } from '../stores/podcastDownloads'
 import { activeUploadCount } from '../stores/uploads'
 import { activeYouTubeCount, youtubeConfigured } from '../stores/youtube'
 import UiIcon from '../ui/UiIcon.vue'
-import UiIconButton from '../ui/UiIconButton.vue'
 
 const props = defineProps<{ scan: CardScanState }>()
 const scanPercent = computed(() =>
@@ -45,29 +38,6 @@ const sections = computed(() =>
  * going (2026-10-02): a dot on Card.
  */
 const importActive = computed(() => imports.transferring || imports.scan.phase === 'scanning' || runFlag.active)
-const label = () =>
-  connection.gateway === false
-    ? t('server_unavailable')
-    : connection.mediaServer
-      ? t('media_server_status')
-      : t(
-          connection.connection === 'connected'
-            ? 'connected'
-            : connection.connection === 'connecting'
-              ? 'connecting'
-              : 'disconnected',
-        )
-/**
- * The player away and the gateway there: the card connects again by itself on a press (owner, 2026-10-21), an
- * explicit action like the dialog's Connect; what stops it is told in the dialog, opened then.
- */
-const canConnect = computed(
-  () => connection.connection === 'disconnected' && connection.gateway !== false && !connection.mediaServer,
-)
-async function connectFromCard(): Promise<void> {
-  await connect()
-  if (connection.connection !== 'connected') openDialog('connection')
-}
 </script>
 
 <template>
@@ -163,43 +133,6 @@ async function connectFromCard(): Promise<void> {
           :style="{ width: `${scanPercent}%` }"
         />
       </div>
-    </div>
-    <!-- The device card opens the dialog; hidden in Host media server mode. -->
-    <div
-      v-if="!connection.mediaServer"
-      class="mt-auto flex items-center gap-10 rounded-11 border border-line bg-raised px-10 py-13 compact:gap-7 compact:px-8 compact:py-12 slim:justify-center slim:border-0 slim:bg-transparent slim:p-12 phone:hidden"
-    >
-      <button
-        type="button"
-        :aria-label="t('disc_connection')"
-        class="flex min-w-0 flex-1 items-center gap-10 p-0 text-left compact:gap-7 slim:flex-none"
-        @click="openDialog('connection')"
-      >
-        <UiIcon name="device" class="size-27" />
-        <span class="slim:hidden">
-          <strong class="block truncate text-footnote compact:text-caption">SNOWSKY DISC</strong>
-          <small class="mt-5 block text-footnote text-muted">{{ label() }}</small>
-        </span>
-      </button>
-      <UiIconButton
-        v-if="canConnect"
-        icon="refresh"
-        :label="t('connect')"
-        small
-        class="-my-1 -mr-3 slim:hidden"
-        data-testid="sidebar-connect"
-        @click="connectFromCard"
-      />
-      <span
-        v-else
-        aria-hidden="true"
-        class="size-6 shrink-0 rounded-full slim:hidden"
-        :class="
-          connection.mediaServer || connection.connection === 'connected'
-            ? 'bg-[#82a773] outline-3 outline-(--online-ring)'
-            : 'bg-[#a7a89e]'
-        "
-      />
     </div>
   </aside>
 </template>

@@ -78,25 +78,12 @@ test('connects as the single owner and reads identity, then disconnects', async 
   expect(errors).toEqual([])
 })
 
-test('connects again from the sidebar card after Disconnect, without the dialog', async ({ page }, info) => {
-  test.skip(info.project.name === 'phone', 'The device card is in the sidebar')
-  const errors = watchErrors(page)
+test('keeps the DISC connection control out of the navigation', async ({ page }) => {
   await english(page)
   const aside = page.getByRole('complementary', { name: 'Main navigation' })
-  const again = aside.getByTestId('sidebar-connect')
-  // Not connected yet: the card offers to connect; connected, it shows the dot alone.
-  await expect(again).toBeVisible()
-  await connectAndPair(page)
-  await expect(again).toBeHidden()
-  await disconnect(page)
-  await expect(aside).toContainText('Disconnected')
-  await again.click()
-  await expect(aside).toContainText('Connected', { timeout: 15_000 })
-  await expect(again).toBeHidden()
+  await expect(aside).toBeVisible()
+  await expect(aside.getByRole('button', { name: 'DISC connection', includeHidden: true })).toHaveCount(0)
   await openConnection(page)
-  await expect(page.getByRole('dialog').getByTestId('connection-state')).toContainText('Connected')
-  await page.keyboard.press('Escape')
-  expect(errors).toEqual([])
 })
 
 test('pairs with the serial number and toggles playback there and back', async ({ page }) => {

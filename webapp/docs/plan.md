@@ -1,5 +1,7 @@
 # Plan
 
+- [x] Remove the DISC status card from the sidebar and use the top bar device button to open the connection dialog at every width. See tests/e2e/player.spec.ts.
+
 - [x] Share choice groups, icon buttons, transfer headers and progress indicators. Run the same frontend against Host with `npm run dev:host`. See [debugging](debug.md), `tests/unit/uiLibrary.test.ts` and `scripts/test-debug.mjs`.
 
 - [x] Preserve IPv4 addresses during HTTPS upgrades and offer the matching public certificate. See tests/e2e/usb.spec.ts and scripts/tests/run_secure_usb_tests.sh.

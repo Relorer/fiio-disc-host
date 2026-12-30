@@ -129,7 +129,6 @@ export async function command(page: Page, label: string): Promise<void> {
 }
 
 export async function openConnection(page: Page): Promise<void> {
-  // Desktop: the sidebar device card; phones: the top-bar device button.
   await page.getByRole('button', { name: 'DISC connection' }).filter({ visible: true }).first().click()
   await expect(page.getByRole('dialog')).toBeVisible()
 }

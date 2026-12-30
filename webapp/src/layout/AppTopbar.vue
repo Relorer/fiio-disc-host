@@ -126,14 +126,14 @@ async function onUsbClick(): Promise<void> {
         >
           <UiIcon name="search" class="size-16" /><span class="truncate">{{ t('search') }}</span>
         </button>
-        <UiIconButton
-          v-if="!connection.mediaServer"
-          icon="device"
-          :label="t('disc_connection')"
-          class="w-28"
-          @click="openDialog('connection')"
-        />
       </span>
+      <UiIconButton
+        v-if="!connection.mediaServer"
+        icon="device"
+        :label="t('disc_connection')"
+        class="phone:w-28"
+        @click="openDialog('connection')"
+      />
       <button
         type="button"
         data-testid="clap-status"
