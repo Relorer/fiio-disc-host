@@ -1779,7 +1779,16 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   await expect(collapse).toHaveAttribute('aria-expanded', 'true')
   const dividers = sidebar.getByTestId('sidebar-section-divider')
   await expect(dividers.first()).toBeHidden()
+  // A width-dependent block forces the next block to change rows vertically.
+  await page.locator('#main').evaluate((main) => {
+    const spacer = document.createElement('div')
+    spacer.style.aspectRatio = '8'
+    const block = document.createElement('div')
+    block.textContent = 'Content below a responsive block'
+    main.prepend(spacer, block)
+  })
   const transitionStyle = await collapse.evaluate(async (button) => {
+    if (!(button instanceof HTMLButtonElement)) throw new Error('Sidebar toggle must be a button')
     const start = document.startViewTransition.bind(document)
     const captured: { transition?: ViewTransition } = {}
     document.startViewTransition = (update) => (captured.transition = start(update))
@@ -1787,35 +1796,48 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
       button.click()
       if (!captured.transition) return null
       await captured.transition.ready
-      const pseudo = '::view-transition-group(sidebar-workspace)'
-      const animation = document
-        .getAnimations()
-        .find((candidate) => (candidate.effect as KeyframeEffect | null)?.pseudoElement === pseudo)
-      if (!animation) return null
-      animation.pause()
-      const geometryAt = (time: number) => {
+      const geometryAt = (animation: Animation, pseudo: string, time: number) => {
         animation.currentTime = time
         const { transform, width } = getComputedStyle(document.documentElement, pseudo)
-        return { x: new DOMMatrix(transform).m41, width: parseFloat(width) }
+        const matrix = new DOMMatrix(transform)
+        return { x: matrix.m41, y: matrix.m42, width: parseFloat(width) }
       }
-      const initial = geometryAt(0)
-      const middle = geometryAt(80)
-      const final = geometryAt(160)
-      animation.currentTime = 0
-      animation.play()
-      return { initial, middle, final }
+      const workspace = '::view-transition-group(sidebar-workspace)'
+      const groups = document.getAnimations().flatMap((animation) => {
+        const pseudo = (animation.effect as KeyframeEffect | null)?.pseudoElement
+        return pseudo?.startsWith('::view-transition-group(') ? [{ animation, pseudo }] : []
+      })
+      const movement = groups.map(({ animation, pseudo }) => {
+        animation.pause()
+        const initial = geometryAt(animation, pseudo, 0)
+        const middle = geometryAt(animation, pseudo, 80)
+        const final = geometryAt(animation, pseudo, 160)
+        animation.currentTime = 0
+        animation.play()
+        return { pseudo, initial, middle, final }
+      })
+      return {
+        workspace: movement.find(({ pseudo }) => pseudo === workspace),
+        hasVerticalSlide: movement.some(
+          ({ pseudo, initial, middle, final }) =>
+            pseudo.startsWith('::view-transition-group(sidebar-content-') &&
+            middle.y > Math.min(initial.y, final.y) &&
+            middle.y < Math.max(initial.y, final.y),
+        ),
+      }
     } finally {
       document.startViewTransition = start
     }
   })
-  expect(transitionStyle).not.toBeNull()
-  if (!transitionStyle) throw new Error('Missing workspace animation')
-  expect(transitionStyle.initial.x).toBe(full)
-  expect(transitionStyle.middle.x).toBeLessThan(transitionStyle.initial.x)
-  expect(transitionStyle.middle.x).toBeGreaterThan(transitionStyle.final.x)
-  expect(transitionStyle.final.x).toBe(74)
-  expect(transitionStyle.middle.width).toBeGreaterThan(transitionStyle.initial.width)
-  expect(transitionStyle.middle.width).toBeLessThan(transitionStyle.final.width)
+  expect(transitionStyle?.hasVerticalSlide).toBe(true)
+  const movement = transitionStyle?.workspace
+  if (!movement) throw new Error('Missing workspace animation')
+  expect(movement.initial.x).toBe(full)
+  expect(movement.middle.x).toBeLessThan(movement.initial.x)
+  expect(movement.middle.x).toBeGreaterThan(movement.final.x)
+  expect(movement.final.x).toBe(74)
+  expect(movement.middle.width).toBeGreaterThan(movement.initial.width)
+  expect(movement.middle.width).toBeLessThan(movement.final.width)
   await expect(dividers.first()).toBeVisible()
   await expect(dividers.last()).toBeVisible()
   await expect.poll(width).toBe(74)

@@ -43,6 +43,19 @@ export function toggleSidebar(): void {
   const root = document.documentElement
   if (root.classList.contains('sidebar-transition')) return
 
+  // Capture visible blocks separately so their movement between rows is interpolated.
+  const blocks = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '#main > :not(.animate-content-in), #main > .animate-content-in > *, #main section, #main .grid > article, #main .library-tiles > *',
+    ),
+  ).filter((block) => {
+    const { top, bottom, width, height } = block.getBoundingClientRect()
+    return width > 0 && height > 0 && bottom > 0 && top < window.innerHeight
+  })
+  blocks.forEach((block, index) => {
+    block.style.setProperty('--sidebar-block-name', `sidebar-content-${index}`)
+    block.classList.add('sidebar-transition-block')
+  })
   root.classList.add('sidebar-transition')
   const transition = document.startViewTransition(async () => {
     updateSidebar()
@@ -50,7 +63,13 @@ export function toggleSidebar(): void {
   })
   // The browser may skip the snapshots when the viewport changes.
   void transition.ready.catch(() => {})
-  const cleanup = () => root.classList.remove('sidebar-transition')
+  const cleanup = () => {
+    root.classList.remove('sidebar-transition')
+    for (const block of blocks) {
+      block.style.removeProperty('--sidebar-block-name')
+      block.classList.remove('sidebar-transition-block')
+    }
+  }
   void transition.finished.then(cleanup, cleanup)
 }
 

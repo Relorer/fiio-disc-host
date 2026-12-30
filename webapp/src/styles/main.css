@@ -616,6 +616,11 @@
   view-transition-name: sidebar-workspace;
 }
 
+.sidebar-transition .sidebar-transition-block {
+  view-transition-name: var(--sidebar-block-name);
+  view-transition-class: sidebar-content;
+}
+
 .sidebar-transition .app-player-bar {
   view-transition-name: sidebar-player;
 }
@@ -637,8 +642,12 @@
   background: var(--paper);
 }
 
-:root.sidebar-transition::view-transition-group(sidebar-player) {
+:root.sidebar-transition::view-transition-group(*.sidebar-content) {
   z-index: 2;
+}
+
+:root.sidebar-transition::view-transition-group(sidebar-player) {
+  z-index: 3;
 }
 
 :root.sidebar-transition::view-transition-old(sidebar),
