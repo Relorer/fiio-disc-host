@@ -204,6 +204,9 @@ onActivated(() => {
 </template>
 
 <style scoped>
+.wave-stage {
+  min-height: clamp(222px, 32vh, 360px);
+}
 .wave-actions {
   margin-top: clamp(14px, 3vw, 22px);
 }

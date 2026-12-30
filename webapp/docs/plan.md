@@ -1,6 +1,6 @@
 # Plan
 
-- [x] Show large crossfading track backgrounds on Home and My Wave. Remove the manual refresh and all-playlists shortcuts from those screens. See tests/e2e/layout.spec.ts.
+- [x] Show full-width crossfading track backgrounds at the original section heights on Home and My Wave. Remove the manual refresh and all-playlists shortcuts from those screens. See tests/e2e/layout.spec.ts.
 
 - [x] Let snowflakes fall to the bottom of the viewport, including after a resize. See tests/e2e/layout.spec.ts.
 
