@@ -7,6 +7,7 @@ import { paintThumbnail, videoName } from '../lib/boardPreview'
 import BoardChat, { type Message } from '../components/BoardChat.vue'
 import BoardAvatar from '../components/BoardAvatar.vue'
 import { t } from '../i18n'
+import UiIcon from '../ui/UiIcon.vue'
 import { useBoard } from '../stores/board'
 import { boardInviteId, newBoardId as newId } from '../lib/boardAddress'
 import { chooseAppearance, darkActive as dark } from '../stores/appearance'
@@ -544,13 +545,58 @@ function paste(e: ClipboardEvent) {
 function hue(id: string) {
   return 'hsl(' + String(parseInt(id.slice(0, 4), 16) % 360) + ' 59% 46%)'
 }
+const board = ref<HTMLElement>()
+const nativeFullscreen = ref(false)
+const expanded = ref(false)
+const fullscreen = computed(() => nativeFullscreen.value || expanded.value)
+const fullscreenLabel = computed(() => t(fullscreen.value ? 'fullscreen_exit' : 'fullscreen_enter'))
+
+function syncFullscreen() {
+  nativeFullscreen.value = !!board.value && document.fullscreenElement === board.value
+}
+async function toggleFullscreen() {
+  const element = board.value
+  if (!element) return
+  if (expanded.value) {
+    expanded.value = false
+  } else if (document.fullscreenElement === element) {
+    await document.exitFullscreen().catch(() => undefined)
+  } else {
+    try {
+      if (document.fullscreenEnabled && element.requestFullscreen) {
+        await element.requestFullscreen()
+        return
+      }
+    } catch {
+      // Fullscreen may be denied by the browser or embedding page.
+    }
+    expanded.value = element.isConnected
+  }
+}
+function exitExpandedOnEscape(event: KeyboardEvent) {
+  if (
+    event.key === 'Escape' &&
+    expanded.value &&
+    !event.defaultPrevented &&
+    !board.value?.querySelector('dialog[open]')
+  ) {
+    expanded.value = false
+  }
+}
 onActivated(() => {
   window.addEventListener('paste', paste)
+  document.addEventListener('fullscreenchange', syncFullscreen)
+  document.addEventListener('keydown', exitExpandedOnEscape)
 })
 onDeactivated(() => {
   for (const dialog of [clearing.value, participants.value, editor.value]) dialog?.close()
   presence()
   window.removeEventListener('paste', paste)
+  document.removeEventListener('fullscreenchange', syncFullscreen)
+  document.removeEventListener('keydown', exitExpandedOnEscape)
+  if (nativeFullscreen.value) void document.exitFullscreen().catch(() => undefined)
+  nativeFullscreen.value = false
+  expanded.value = false
 })
 function dismiss() {
   folderError.value = false
@@ -571,9 +617,10 @@ function leave() {
 <template>
   <section
     v-if="ready"
+    ref="board"
     class="whiteboard"
     :aria-label="t('board')"
-    :class="{ dark, dropping }"
+    :class="{ dark, dropping, 'board-expanded': expanded }"
     @dragover.prevent="dropping = true"
     @dragleave.self="dropping = false"
     @drop.prevent="drop"
@@ -691,21 +738,6 @@ function leave() {
         {{ p.name }}
       </div>
     </template>
-    <header class="float">
-      <h1>
-        <i aria-hidden="true" :class="{ live: count, waiting: busy }"></i>
-        <span>{{ t('board') }}</span>
-      </h1>
-      <button
-        class="trash"
-        :disabled="!items.size"
-        :title="t('board_clear')"
-        :aria-label="t('board_clear')"
-        @click="clearing?.showModal()"
-      >
-        <svg viewBox="0 0 24 24"><path :d="icons.trash" /></svg>
-      </button>
-    </header>
     <dialog ref="clearing" aria-labelledby="clear-title">
       <h2 id="clear-title">{{ t('board_clear') }}</h2>
       <p>{{ t('board_confirm') }}</p>
@@ -736,6 +768,18 @@ function leave() {
         @click="chooseAppearance(dark ? 'light' : 'dark')"
       >
         <svg viewBox="0 0 24 24"><path :d="dark ? icons.sun : icons.moon" /></svg>
+      </button>
+      <button
+        class="trash"
+        :disabled="!items.size"
+        :title="t('board_clear')"
+        :aria-label="t('board_clear')"
+        @click="clearing?.showModal()"
+      >
+        <svg viewBox="0 0 24 24"><path :d="icons.trash" /></svg>
+      </button>
+      <button :title="fullscreenLabel" :aria-label="fullscreenLabel" @click="toggleFullscreen">
+        <UiIcon :name="fullscreen ? 'fullscreen-exit' : 'fullscreen'" />
       </button>
     </section>
     <BoardChat :open="chatOpen" :messages="messages" :self="self" @close="toggleChat" @send="sendChat" />
@@ -851,6 +895,22 @@ function leave() {
   line-height: 1.45;
   user-select: none;
 }
+.whiteboard:fullscreen,
+.whiteboard.board-expanded {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+}
+.whiteboard.board-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+:global(#workspace:has(.whiteboard.board-expanded)) {
+  z-index: 40;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -950,8 +1010,7 @@ dialog {
 .float,
 .row,
 .zoom,
-button,
-h1 {
+button {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -961,35 +1020,15 @@ h1 {
   padding: 6px;
   gap: 4px;
 }
-header,
 .peers {
   top: max(14px, env(safe-area-inset-top));
-}
-header {
-  left: 14px;
-}
-.peers {
   right: 14px;
-}
-h1 {
-  padding: 0 10px;
-  color: inherit;
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: 0.03em;
 }
 i {
   width: 9px;
   height: 9px;
   background: #94a3b8;
   border-radius: 50%;
-}
-.live {
-  background: #22c55e;
-  box-shadow: 0 0 0 4px #22c55e19;
-}
-.waiting {
-  background: #f59e0b;
 }
 button {
   font: 600 13px var(--font-sans);
@@ -1364,20 +1403,10 @@ textarea {
   hr {
     margin: 0 1px;
   }
-  header {
-    left: 6px;
-  }
   .peers {
     right: 6px;
-  }
-  header,
-  .peers {
     gap: 0;
     padding: 4px;
-  }
-  h1 {
-    padding: 0 6px;
-    font-size: 12px;
   }
   .members {
     padding: 0 5px;
