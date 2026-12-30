@@ -1774,7 +1774,9 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   const root = page.locator('html')
   const collapse = sidebar.getByRole('button', { name: 'Collapse sidebar' })
   await expect(collapse).toHaveAttribute('aria-expanded', 'true')
-  const transitionDuration = await collapse.evaluate(async (button) => {
+  const dividers = sidebar.getByTestId('sidebar-section-divider')
+  await expect(dividers.first()).toBeHidden()
+  const transitionStyle = await collapse.evaluate(async (button) => {
     const start = document.startViewTransition.bind(document)
     const captured: { transition?: ViewTransition } = {}
     document.startViewTransition = (update) => (captured.transition = start(update))
@@ -1782,12 +1784,18 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
       button.click()
       if (!captured.transition) return null
       await captured.transition.ready
-      return getComputedStyle(document.documentElement, '::view-transition-new(root)').animationDuration
+      const { animationDuration, animationTimingFunction } = getComputedStyle(
+        document.documentElement,
+        '::view-transition-new(root)',
+      )
+      return { animationDuration, animationTimingFunction }
     } finally {
       document.startViewTransition = start
     }
   })
-  expect(transitionDuration).toBe('0.12s')
+  expect(transitionStyle).toEqual({ animationDuration: '0.12s', animationTimingFunction: 'ease-in' })
+  await expect(dividers.first()).toBeVisible()
+  await expect(dividers.last()).toBeVisible()
   await expect.poll(width).toBe(74)
   await expect.poll(iconPositions).toEqual(fullIconPositions)
   const expand = sidebar.getByRole('button', { name: 'Expand sidebar' })

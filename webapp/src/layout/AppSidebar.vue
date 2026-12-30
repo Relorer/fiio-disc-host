@@ -60,9 +60,14 @@ const importActive = computed(() => imports.transferring || imports.scan.phase =
       <template v-for="section in sections" :key="section.name">
         <p
           v-if="section.name === 'music' || section.name === 'settings'"
-          class="mx-14 mt-20 mb-6 text-caption2 font-semibold tracking-caps whitespace-nowrap text-muted rail:hidden slim:invisible phone:hidden short:mt-16 short:mb-8"
+          class="relative mx-14 mt-20 mb-6 text-caption2 font-semibold tracking-caps whitespace-nowrap text-muted rail:hidden phone:hidden short:mt-16 short:mb-8"
         >
-          {{ t(section.name === 'settings' ? 'your_player' : 'my_collection') }}
+          <span class="slim:invisible">{{ t(section.name === 'settings' ? 'your_player' : 'my_collection') }}</span>
+          <span
+            aria-hidden="true"
+            data-testid="sidebar-section-divider"
+            class="absolute top-1/2 left-1/2 hidden h-px w-16 -translate-x-1/2 rounded-full bg-muted/50 slim:block"
+          />
         </p>
         <a
           v-if="section.name === 'settings'"

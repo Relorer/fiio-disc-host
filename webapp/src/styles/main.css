@@ -597,11 +597,15 @@
     --sidebar: 74px;
   }
 }
+:root.sidebar-transition[data-sidebar='rail'] {
+  --sidebar-transition-easing: ease-in;
+}
+
 :root.sidebar-transition::view-transition-group(root),
 :root.sidebar-transition::view-transition-old(root),
 :root.sidebar-transition::view-transition-new(root) {
   animation-duration: 120ms;
-  animation-timing-function: ease-out;
+  animation-timing-function: var(--sidebar-transition-easing, ease-out);
 }
 
 /* A collapsed sidebar takes the rail's width; phones keep the bottom navigation. */
