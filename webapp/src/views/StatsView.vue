@@ -25,9 +25,7 @@ import UiIcon from '../ui/UiIcon.vue'
 const allItems = computed(() => Object.values(listeningStats.byPath))
 
 const topSongs = computed(() =>
-  [...allItems.value]
-    .sort((a, b) => b.totalMs - a.totalMs || b.plays - a.plays)
-    .slice(0, 10),
+  [...allItems.value].sort((a, b) => b.totalMs - a.totalMs || b.plays - a.plays).slice(0, 10),
 )
 const maxSongMs = computed(() => topSongs.value[0]?.totalMs || 1)
 
@@ -80,11 +78,7 @@ const last14Days = computed(() => {
 })
 const maxDayMs = computed(() => Math.max(1, ...last14Days.value.map((d) => d.ms)))
 
-const recentItems = computed(() =>
-  [...allItems.value]
-    .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt)
-    .slice(0, 10),
-)
+const recentItems = computed(() => [...allItems.value].sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 10))
 
 function coverForPath(path: string): Blob | null {
   const tr = trackByPath.value.get(path)
@@ -97,13 +91,12 @@ function handleReset(): void {
 </script>
 
 <template>
-  <ViewHeading eyebrow="ANALYTICS" title="Listening Stats" :meta="`${totalPlays} plays · ${formatListenTime(totalListeningMs)}`">
-    <button
-      v-if="allItems.length"
-      type="button"
-      class="ui-action self-end hover:text-accent"
-      @click="handleReset"
-    >
+  <ViewHeading
+    eyebrow="ANALYTICS"
+    title="Listening Stats"
+    :meta="`${totalPlays} plays · ${formatListenTime(totalListeningMs)}`"
+  >
+    <button v-if="allItems.length" type="button" class="ui-action self-end hover:text-accent" @click="handleReset">
       <UiIcon name="trash" class="size-14" />
       <span>Reset stats</span>
     </button>
@@ -111,21 +104,20 @@ function handleReset(): void {
 
   <!-- KPI Summary Cards -->
   <section class="ui-stack-gap grid grid-cols-4 gap-12 compact:grid-cols-2">
-    <div class="ui-panel">
-      <p class="m-0 text-caption text-muted">Total time</p>
-      <p class="mt-6 mb-0 text-title1 font-bold text-ink tabular-nums">{{ formatListenTime(totalListeningMs) }}</p>
-    </div>
-    <div class="ui-panel">
-      <p class="m-0 text-caption text-muted">Total plays</p>
-      <p class="mt-6 mb-0 text-title1 font-bold text-ink tabular-nums">{{ totalPlays }}</p>
-    </div>
-    <div class="ui-panel">
-      <p class="m-0 text-caption text-muted">Unique tracks</p>
-      <p class="mt-6 mb-0 text-title1 font-bold text-ink tabular-nums">{{ uniqueTracksPlayed }}</p>
-    </div>
-    <div class="ui-panel">
-      <p class="m-0 text-caption text-muted">Active days</p>
-      <p class="mt-6 mb-0 text-title1 font-bold text-ink tabular-nums">{{ activeDaysCount }}</p>
+    <div
+      v-for="[label, value] in [
+        ['Total time', formatListenTime(totalListeningMs)],
+        ['Total plays', totalPlays],
+        ['Unique tracks', uniqueTracksPlayed],
+        ['Active days', activeDaysCount],
+      ]"
+      :key="label"
+      class="ui-panel @container min-w-0"
+    >
+      <p class="m-0 text-caption text-muted">{{ label }}</p>
+      <p class="mt-6 mb-0 text-[clamp(1rem,16cqi,2rem)] leading-tight font-bold wrap-anywhere text-ink tabular-nums">
+        {{ value }}
+      </p>
     </div>
   </section>
 
@@ -151,7 +143,10 @@ function handleReset(): void {
           <div class="relative flex w-full flex-1 items-end">
             <div
               class="w-full rounded-t-6 bg-accent/80 transition-all duration-300 group-hover:bg-accent"
-              :style="{ height: day.ms > 0 ? `${Math.max(6, Math.round((day.ms / maxDayMs) * 100))}%` : '3px', opacity: day.ms > 0 ? 1 : 0.25 }"
+              :style="{
+                height: day.ms > 0 ? `${Math.max(6, Math.round((day.ms / maxDayMs) * 100))}%` : '3px',
+                opacity: day.ms > 0 ? 1 : 0.25,
+              }"
             />
           </div>
           <span class="text-[10px] text-muted tabular-nums phone:hidden">{{ day.label }}</span>
@@ -162,18 +157,18 @@ function handleReset(): void {
     <!-- Two-column breakdown -->
     <div class="grid grid-cols-2 gap-18 compact:grid-cols-1">
       <!-- Top Songs -->
-      <section class="ui-panel">
+      <section class="ui-panel min-w-0">
         <h2 class="mt-0 mb-14 text-callout font-semibold">Top Songs</h2>
-        <div class="grid gap-10">
+        <div class="grid grid-cols-1 gap-10">
           <div v-for="(s, i) in topSongs" :key="s.path" class="flex items-center gap-10">
             <span class="w-18 text-right text-caption font-semibold text-muted tabular-nums">{{ i + 1 }}</span>
             <div class="size-38 shrink-0 overflow-hidden rounded-6 bg-soft">
               <Artwork :title="s.title" :cover="coverForPath(s.path)" />
             </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-baseline justify-between gap-8">
+            <div class="@container min-w-0 flex-1">
+              <div class="stat-line">
                 <span class="truncate text-footnote font-semibold text-ink">{{ s.title }}</span>
-                <span class="shrink-0 text-caption text-muted tabular-nums">
+                <span class="text-caption wrap-anywhere text-muted tabular-nums">
                   {{ s.plays }}× · {{ formatListenTime(s.totalMs) }}
                 </span>
               </div>
@@ -190,16 +185,16 @@ function handleReset(): void {
       </section>
 
       <!-- Top Artists -->
-      <section class="ui-panel">
+      <section class="ui-panel min-w-0">
         <h2 class="mt-0 mb-14 text-callout font-semibold">Top Artists</h2>
         <p v-if="!topArtists.length" class="m-0 text-footnote text-muted">No artist tags yet.</p>
-        <div v-else class="grid gap-12">
-          <div v-for="(a, i) in topArtists" :key="a.name" class="grid gap-4">
-            <div class="flex items-baseline justify-between gap-8">
+        <div v-else class="grid grid-cols-1 gap-12">
+          <div v-for="(a, i) in topArtists" :key="a.name" class="@container grid grid-cols-1 gap-4">
+            <div class="stat-line">
               <span class="truncate text-footnote font-semibold text-ink">
                 <span class="mr-6 text-muted tabular-nums">{{ i + 1 }}.</span>{{ a.name }}
               </span>
-              <span class="shrink-0 text-caption text-muted tabular-nums">
+              <span class="text-caption wrap-anywhere text-muted tabular-nums">
                 {{ a.plays }}× · {{ formatListenTime(a.totalMs) }}
               </span>
             </div>
@@ -214,18 +209,18 @@ function handleReset(): void {
       </section>
 
       <!-- Top Albums -->
-      <section class="ui-panel">
+      <section class="ui-panel min-w-0">
         <h2 class="mt-0 mb-14 text-callout font-semibold">Top Albums</h2>
         <p v-if="!topAlbums.length" class="m-0 text-footnote text-muted">No album tags yet.</p>
-        <div v-else class="grid gap-10">
+        <div v-else class="grid grid-cols-1 gap-10">
           <div v-for="al in topAlbums" :key="al.name" class="flex items-center gap-10">
             <div class="size-38 shrink-0 overflow-hidden rounded-6 bg-soft">
               <Artwork :title="al.name" :cover="coverForPath(al.samplePath)" />
             </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-baseline justify-between gap-8">
+            <div class="@container min-w-0 flex-1">
+              <div class="stat-line">
                 <span class="truncate text-footnote font-semibold text-ink">{{ al.name }}</span>
-                <span class="shrink-0 text-caption text-muted tabular-nums">
+                <span class="text-caption wrap-anywhere text-muted tabular-nums">
                   {{ al.plays }}× · {{ formatListenTime(al.totalMs) }}
                 </span>
               </div>
@@ -241,12 +236,12 @@ function handleReset(): void {
       </section>
 
       <!-- Top Genres -->
-      <section class="ui-panel">
+      <section class="ui-panel min-w-0">
         <h2 class="mt-0 mb-14 text-callout font-semibold">Top Genres</h2>
         <p v-if="!topGenres.length" class="m-0 text-footnote text-muted">No genre tags yet.</p>
-        <div v-else class="grid gap-10">
-          <div v-for="(g, i) in topGenres" :key="g.name" class="grid gap-4">
-            <div class="flex items-baseline justify-between gap-8">
+        <div v-else class="grid grid-cols-1 gap-10">
+          <div v-for="(g, i) in topGenres" :key="g.name" class="@container grid grid-cols-1 gap-4">
+            <div class="stat-line">
               <span class="flex items-center gap-7 truncate text-footnote font-semibold text-ink">
                 <span
                   class="size-9 shrink-0 rounded-full"
@@ -254,7 +249,7 @@ function handleReset(): void {
                 />
                 <span class="truncate">{{ g.name }}</span>
               </span>
-              <span class="shrink-0 text-caption text-muted tabular-nums">
+              <span class="text-caption wrap-anywhere text-muted tabular-nums">
                 {{ g.plays }}× · {{ formatListenTime(g.totalMs) }}
               </span>
             </div>
@@ -273,19 +268,19 @@ function handleReset(): void {
     </div>
 
     <!-- Recent plays -->
-    <section class="mt-18 ui-panel">
+    <section class="ui-panel mt-18">
       <h2 class="mt-0 mb-12 text-callout font-semibold">Recently played</h2>
       <div class="divide-y divide-line">
         <div v-for="r in recentItems" :key="r.path" class="flex items-center gap-10 py-8">
           <div class="size-34 shrink-0 overflow-hidden rounded-6 bg-soft">
             <Artwork :title="r.title" :cover="coverForPath(r.path)" />
           </div>
-          <div class="min-w-0 flex-1">
+          <div class="@container min-w-0 flex-1">
             <p class="m-0 truncate text-footnote font-medium text-ink">{{ r.title }}</p>
             <p class="m-0 truncate text-caption text-muted">{{ r.artist || 'Unknown artist' }}</p>
           </div>
-          <span class="shrink-0 text-caption text-muted tabular-nums">{{ r.plays }}×</span>
-          <span class="w-56 shrink-0 text-right text-caption text-muted tabular-nums">
+          <span class="text-caption wrap-anywhere text-muted tabular-nums">{{ r.plays }}×</span>
+          <span class="max-w-1/3 text-right text-caption wrap-anywhere text-muted tabular-nums">
             {{ formatListenTime(r.totalMs) }}
           </span>
         </div>
@@ -293,3 +288,17 @@ function handleReset(): void {
     </section>
   </template>
 </template>
+
+<style scoped>
+.stat-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+@container (width < 17rem) {
+  .stat-line {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

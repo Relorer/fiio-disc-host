@@ -23,7 +23,7 @@ import { countLine } from './captions'
 import CollectionGate from './CollectionGate.vue'
 import { useGenreFilter } from './genreFilter'
 import { sourceNote } from './sourceTiles'
-import { onRowFavorite, onRowUnfavorite, trackRowProps } from './trackRows'
+import { onRowFavorite, onRowUnfavorite, trackRowProps, trackColumnLabels } from './trackRows'
 import { playFrom } from './playAlbum'
 
 const { genre } = useGenreFilter()
@@ -68,11 +68,6 @@ const target = (track: TrackKey & { genre?: string | null; path: string | null }
         }
       : { kind: 'library', track: { title: track.title, artist: track.artist } }
 const skeletonRows = computed(() => Math.max(1, Math.min(library.summary?.tracks ?? 10, 12)))
-const columns = computed(() => ({
-  title: t('column_title'),
-  album: t('column_album'),
-  duration: t('column_duration'),
-}))
 </script>
 
 <template>
@@ -111,14 +106,14 @@ const columns = computed(() => ({
       </CollectionHeading>
     </template>
     <template #skeleton>
-      <TrackListSkeleton :rows="skeletonRows" actions :header="columns" />
+      <TrackListSkeleton :rows="skeletonRows" actions :header="trackColumnLabels" />
     </template>
     <TrackList
       v-bind="trackRowProps"
       :tracks="items"
       :unavailable-of="onlyFavorites ? unavailable : null"
       :unavailable-label="t('track_unavailable')"
-      :header="columns"
+      :header="trackColumnLabels"
       :album-note="trackSort === 'recent' ? sourceNoteOf : null"
       @menu="(index, anchor) => items[index] && openTrackMenu(items[index], target(items[index]), anchor)"
       @open="(index, anchor) => items[index] && openTrackPanel(items[index], target(items[index]), anchor)"

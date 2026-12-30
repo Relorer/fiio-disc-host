@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiProgress from '../ui/UiProgress.vue'
 import { computed, ref } from 'vue'
 import { locale, t } from '../i18n'
 import { formatBytes } from '../domain/device'
@@ -73,7 +74,7 @@ const stats = computed(() => {
             <span>{{ bytes(job.done) }} / {{ bytes(job.size) }}</span
             ><strong class="text-ink">{{ job.percent }}%</strong>
           </div>
-          <progress class="ui-progress" :aria-label="t('bt_progress')" :value="job.done" :max="job.size || 1" />
+          <UiProgress :label="t('bt_progress')" :value="job.done" :max="job.size" />
         </div>
         <div class="rates text-caption tabular-nums">
           <span class="inline-flex items-center gap-5" :title="t('bt_down')"
@@ -124,13 +125,7 @@ const stats = computed(() => {
             <span class="min-w-0 wrap-anywhere" dir="auto">{{ file.Name }}</span>
             <div class="w-144 shrink-0 text-right text-caption text-secondary tabular-nums phone:w-100">
               {{ file.Wanted ? bytes(file.Done) : t('bt_skip') }} / {{ bytes(file.Size) }}
-              <progress
-                v-if="file.Wanted"
-                class="ui-progress mt-5"
-                :aria-label="file.Name"
-                :max="file.Size || 1"
-                :value="file.Done"
-              />
+              <UiProgress v-if="file.Wanted" class="mt-5" :label="file.Name" :max="file.Size" :value="file.Done" />
             </div>
           </div>
           <p v-if="!files.length" class="text-muted">{{ t('bt_none') }}</p>

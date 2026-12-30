@@ -1,5 +1,6 @@
 /** The reference icon set (DISC Web app.js) plus a few project additions, one stroked path per 24×24 icon. */
 export const ICON_PATHS = {
+  board: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7 8h4v5H7zM14 8h3v3h-3zM14 15h3',
   moon: 'M20.8 13.3A9 9 0 0 1 10.7 3.2a9 9 0 1 0 10.1 10.1Z',
   home: 'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
   album: 'M4 3h16v18H4Z M8 8h8v8H8Z M10 12h4',

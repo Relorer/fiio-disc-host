@@ -59,7 +59,7 @@ test('section switches keep shared navigation and controls in place', async ({ p
   const groups = [
     ['albums', 'artists', 'tracks', 'genres', 'playlists'],
     ['movies', 'series', 'photos', 'podcasts'],
-    ['transfers', 'uploads', 'torrents', 'podcast-downloads'],
+    ['uploads', 'torrents', 'podcast-downloads'],
     ['card', 'card/files'],
     ['settings', 'settings?part=media'],
   ]

@@ -24,7 +24,7 @@ import { artistImage } from '../stores/artistPictures'
 import { albumCover } from '../stores/enrichment'
 import { isPinnedAlbum, isPinnedArtist } from '../stores/pins'
 import { openTrackMenu, openTrackPanel } from '../stores/ui'
-import UiCircleButton from '../ui/UiCircleButton.vue'
+import UiIconButton from '../ui/UiIconButton.vue'
 import UiIcon from '../ui/UiIcon.vue'
 import UiTextButton from '../ui/UiTextButton.vue'
 import { albumCardRoute, albumLines, artistRoute, genreRoute, trackAlbumRoute } from './captions'
@@ -42,7 +42,7 @@ import {
   type GroupKind,
   type Hit,
 } from './searchResults'
-import { onRowFavorite, onRowUnfavorite, trackRowProps } from './trackRows'
+import { onRowFavorite, onRowUnfavorite, trackRowProps, trackColumnLabels } from './trackRows'
 
 const KINDS: readonly GroupKind[] = ['tracks', 'albums', 'artists', 'playlists', 'genres']
 /** How many of each kind show before Show all. */
@@ -74,11 +74,6 @@ const trackHits = (hits: readonly Hit[]): LibraryTrack[] =>
   hits.flatMap((hit) => (hit.kind === 'tracks' ? [hit.track] : []))
 const trackTarget = (track: LibraryTrack) =>
   ({ kind: 'library', track: { title: track.title, artist: track.artist } }) as const
-const columns = computed(() => ({
-  title: t('column_title'),
-  album: t('column_album'),
-  duration: t('column_duration'),
-}))
 
 /** The top result opens its page; a track's title opens its album. */
 const topRoute = (hit: Hit) => hitRoute(hit) ?? (hit.kind === 'tracks' ? trackAlbumRoute(hit.track) : null)
@@ -168,8 +163,9 @@ onMounted(() => {
             }}</span>
             <span class="mt-6 block truncate text-footnote text-muted">{{ hitLine(results.top) }}</span>
           </span>
-          <UiCircleButton
+          <UiIconButton
             v-if="hitTarget(results.top)"
+            variant="outlined"
             icon="play"
             :label="t('play_item', { name: hitTitle(results.top) })"
             @click="results.top && playTop(results.top)"
@@ -191,7 +187,7 @@ onMounted(() => {
           v-if="group.kind === 'tracks'"
           v-bind="trackRowProps"
           :tracks="shown('tracks', trackHits(group.hits))"
-          :header="columns"
+          :header="trackColumnLabels"
           @menu="
             (index, anchor) => {
               const track = shown('tracks', trackHits(group.hits))[index]

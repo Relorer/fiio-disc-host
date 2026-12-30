@@ -143,6 +143,7 @@ function toTop(): void {
 <template>
   <div
     ref="heading"
+    data-detail-heading
     class="relative isolate mt-25 mb-26 flex items-start gap-30 border-b border-line pb-30 rail:gap-22 phone:mt-23 phone:mb-20 phone:block phone:pb-23 phone:text-center"
   >
     <!-- The colours reach from the page's top edge, under the top bar, across the whole workspace (owner, 2026-09-30). -->
@@ -168,6 +169,7 @@ function toTop(): void {
     <div
       class="aspect-square w-220 shrink-0 overflow-hidden rail:w-165 phone:mx-auto phone:mb-25 phone:w-200"
       :class="artist ? 'rounded-full' : 'rounded-12'"
+      data-heading-art
     >
       <slot name="artwork">
         <!-- An observed cover (or artist picture) opens in full size; the typographic sleeve does not. -->

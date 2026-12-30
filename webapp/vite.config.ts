@@ -4,6 +4,9 @@ import vue from '@vitejs/plugin-vue'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
+import { Agent } from 'node:https'
+import { isIPv4 } from 'node:net'
+import * as tls from 'node:tls'
 
 // Older players may lack the RSS CA bundle. Restrict the dev server to
 // known public feed providers, with no redirects or forwarded credentials.
@@ -27,9 +30,10 @@ async function localFeed(path: string) {
 // Development talks to a real gateway (the emulator or a player) through the
 // dev server, so the page stays same-origin. The gateway admits only its own
 // Host and Origin, which the proxy rewrites to the target.
-function gatewayProxy(gateway: string): Record<string, ProxyOptions> {
+function gatewayProxy(gateway: string, agent?: Agent): Record<string, ProxyOptions> {
   const base: ProxyOptions = {
     target: gateway,
+    ...(agent && { agent }),
     changeOrigin: true,
     configure(proxy) {
       proxy.on('proxyReq', (request) => request.setHeader('origin', gateway))
@@ -48,10 +52,30 @@ function gatewayProxy(gateway: string): Record<string, ProxyOptions> {
 // only): relative references, no inlined assets (data: URLs are blocked), no
 // module-preload polyfill.
 export default defineConfig(({ mode }) => {
-  const { DISC_GATEWAY: gateway, DISC_CARD_HOST } = loadEnv(mode, process.cwd(), 'DISC_')
-  const proxy = gateway ? gatewayProxy(gateway) : undefined
+  const { DISC_GATEWAY, DISC_CARD_HOST, DISC_GATEWAY_IP } = loadEnv(mode, process.cwd(), 'DISC_')
+  const debug = mode === 'debug'
+  const gateway = debug ? new URL(DISC_GATEWAY || 'http://fiio-host.local').origin : DISC_GATEWAY
+  // Keep the hostname for TLS and Host even when system DNS points at another network.
+  let agent: Agent | undefined
+  if (debug && gateway.startsWith('https://')) {
+    if (DISC_GATEWAY_IP && !isIPv4(DISC_GATEWAY_IP)) throw Error('DISC_GATEWAY_IP must be an IPv4 address')
+    agent = new Agent({
+      ...(typeof tls.getCACertificates === 'function' && {
+        ca: [...tls.getCACertificates('default'), ...tls.getCACertificates('system')],
+      }),
+      ...(DISC_GATEWAY_IP && {
+        family: 4,
+        lookup: (_host, _options, callback) => callback(null, DISC_GATEWAY_IP, 4),
+      }),
+    })
+  }
+  const proxy = gateway ? gatewayProxy(gateway, agent) : undefined
+  if (agent && proxy) {
+    // A top-level Basic auth challenge covers both /api/ and /files/.
+    proxy['/host-login'] = { ...proxy['/api'], ws: false, rewrite: () => '/api/usb' }
+  }
   // The Host serves card files directly and identifies its HTML shell to registerCardMode.
-  const cardHost = DISC_CARD_HOST === '1' && !!proxy
+  const cardHost = (debug || DISC_CARD_HOST === '1') && !!proxy
   if (cardHost) proxy['/files/'] = { ...proxy['/api'], ws: false }
   return {
     base: './',
@@ -62,7 +86,7 @@ export default defineConfig(({ mode }) => {
         name: 'local-podcast-feeds',
         apply: 'serve',
         configureServer(server) {
-          if (!cardHost) return
+          if (!cardHost || debug) return
           server.middlewares.use('/api/podcasts/proxy', (req, res, next) => {
             if (req.method !== 'GET') {
               next()

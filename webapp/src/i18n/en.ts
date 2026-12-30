@@ -1,6 +1,14 @@
 /** English interface strings. Keys and wording follow the reference DISC Web
  * locales where the same screen exists. Plurals use Intl.PluralRules categories. */
 export const en = {
+  board_link: 'One-time link',
+  board_chat: 'Chat',
+  board_message: 'Message',
+  board_send: 'Send',
+  board_edit: 'Edit note',
+  board_color: 'Card color',
+  board_empty_chat: 'Start the conversation',
+  board_erase_area: 'Drag to erase an area',
   board_title: 'Shared local board',
   board_hint: 'Double-click to add a note. Drop files or images here, or paste them with Ctrl+V.',
   board_transfer: 'Others can download files directly from your device while you’re online.',
@@ -37,9 +45,9 @@ export const en = {
   usb_setup: 'USB transfers',
   usb_help: 'Install the certificate',
   usb_verify:
-    'Open Disc-Host.cer and compare Details → Thumbprint with SHA-1 under Connections on the player. Stop if they differ.',
+    'Select {host} below the QR code. Tap the lock in Connections on the player. Compare SHA-1 with Details → Thumbprint in Disc-Host.cer. Stop if the address or fingerprint differs.',
   usb_install:
-    'Choose Install Certificate → Current User. Do not select automatic store selection. Choose Place all certificates in the following store → Browse → Trusted Root Certification Authorities → Next → Finish. Confirm only after matching the fingerprint. Completely exit Chrome or Edge and reopen https://fiio-host.local/. Never bypass browser warnings.',
+    'Choose Install Certificate → Current User. Do not select automatic store selection. Choose Place all certificates in the following store → Browse → Trusted Root Certification Authorities → Next → Finish. Confirm only after matching the fingerprint. Completely exit Chrome or Edge and reopen https://{host}/. Never bypass browser warnings.',
   photo_loading: 'Loading photo…',
   photo_previous: 'Show previous photos',
   photo_failed: 'Could not open photo',

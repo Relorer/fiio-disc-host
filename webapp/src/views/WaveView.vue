@@ -33,6 +33,8 @@ import {
   startWave,
   upcomingTracks,
 } from '../stores/wavePlayback'
+import UiIconButton from '../ui/UiIconButton.vue'
+import { t } from '../i18n'
 import UiIcon from '../ui/UiIcon.vue'
 
 prepareWave()
@@ -149,63 +151,59 @@ const currentCover = computed(() => (current.value ? coverFor(current.value) : n
 
   <!-- Immediate preview of the first tracks in the wave -->
   <section v-if="upcomingTracks.length" class="mt-24">
-    <div class="mb-12 flex items-center justify-between">
+    <div class="mb-12 flex flex-wrap items-baseline justify-between gap-6">
       <h2 class="m-0 text-title3 font-bold tracking-heading">Up next in your wave</h2>
       <span class="text-footnote text-muted">Endless auto-queue</span>
     </div>
-
-    <div class="ui-panel overflow-hidden p-0">
-      <div v-for="(item, idx) in upcomingTracks" :key="`${item.path ?? idx}-${idx}`" class="ui-media-row ui-line flex">
-        <div class="size-42 shrink-0 overflow-hidden rounded-8 bg-soft">
-          <Artwork :title="item.title" :cover="coverFor(item)" />
-        </div>
+    <ol class="@container m-0 min-w-0 list-none p-0">
+      <li
+        v-for="(item, idx) in upcomingTracks"
+        :key="`${item.path ?? idx}-${idx}`"
+        class="ui-media-row flex min-w-0 items-center rounded-12 px-10 py-8 @max-[400px]:gap-4 @max-[400px]:px-4"
+      >
         <button
           type="button"
-          class="grid size-32 shrink-0 place-items-center rounded-full bg-soft text-ink hover:bg-accent hover:text-white"
-          :aria-label="`Play ${item.title}`"
+          class="group flex min-w-0 flex-1 items-center gap-12 text-left @max-[400px]:gap-8"
+          :aria-label="`${t('play')} ${item.title}`"
           @click="playTrack(item)"
         >
-          <UiIcon name="play" filled class="size-14 translate-x-1" />
+          <span class="relative size-44 shrink-0 overflow-hidden rounded-8 bg-soft">
+            <Artwork :title="item.title" :cover="coverFor(item)" />
+            <span
+              class="absolute inset-0 grid place-items-center bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100"
+            >
+              <UiIcon name="play" filled class="size-16" />
+            </span>
+          </span>
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-body font-medium" :title="item.title">{{ item.title }}</span>
+            <span class="mt-3 flex items-baseline gap-6 text-caption text-muted">
+              <span class="truncate">{{
+                [item.artist, item.album].filter(Boolean).join(' · ') || 'Unknown artist'
+              }}</span>
+              <span class="shrink-0 tabular-nums @min-[401px]:hidden">{{ formatDuration(item.durationMs) }}</span>
+            </span>
+          </span>
         </button>
-        <div class="min-w-0 flex-1">
-          <p class="m-0 truncate text-body font-medium">{{ item.title }}</p>
-          <p class="m-0 truncate text-caption text-muted">
-            {{ [item.artist, item.album].filter(Boolean).join(' · ') || 'Unknown artist' }}
-          </p>
+        <span class="shrink-0 text-right text-footnote text-muted tabular-nums @max-[401px]:hidden">{{
+          formatDuration(item.durationMs) ?? '--:--'
+        }}</span>
+        <div v-if="item.path" class="flex shrink-0 items-center">
+          <UiIconButton
+            icon="heart"
+            :label="isLiked(item.path) ? 'Unlike' : 'Like'"
+            :pressed="isLiked(item.path)"
+            fill
+            @click="toggleLike(item.path)"
+          />
+          <UiIconButton icon="ban" :label="t('dislike')" @click="dislikeTrack(item.path, false)" />
+          <UiIconButton
+            icon="more"
+            :label="t('track_actions')"
+            @click="(e: MouseEvent) => openTrackMenu(item, null, e.currentTarget as HTMLElement)"
+          />
         </div>
-        <button
-          v-if="item.path"
-          type="button"
-          class="grid size-(--ui-compact) shrink-0 place-items-center rounded-full hover:bg-hover"
-          :class="isLiked(item.path) ? 'text-accent' : 'text-muted'"
-          :aria-label="isLiked(item.path) ? 'Unlike' : 'Like'"
-          @click="toggleLike(item.path)"
-        >
-          <UiIcon name="heart" :filled="isLiked(item.path)" class="size-16" />
-        </button>
-        <button
-          v-if="item.path"
-          type="button"
-          class="grid size-(--ui-compact) shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-accent"
-          aria-label="Dislike"
-          title="Add to Disliked playlist"
-          @click="dislikeTrack(item.path, false)"
-        >
-          <UiIcon name="ban" class="size-15" />
-        </button>
-        <button
-          v-if="item.path"
-          type="button"
-          class="grid size-(--ui-compact) shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
-          aria-label="Track actions"
-          @click="(e) => openTrackMenu(item, null, e.currentTarget as HTMLElement)"
-        >
-          <UiIcon name="more" class="size-16" />
-        </button>
-        <span class="w-44 shrink-0 text-right text-footnote text-muted tabular-nums">
-          {{ formatDuration(item.durationMs) ?? '--:--' }}
-        </span>
-      </div>
-    </div>
+      </li>
+    </ol>
   </section>
 </template>

@@ -20,6 +20,12 @@ import { artistRoute, trackAlbumRoute } from './captions'
 /** The current row's button: pause or resume where it plays, never the track again from its start. */
 export const toggleCurrent = (): void => (inBrowser.value ? toggleBrowser() : void transport('toggle'))
 
+export const trackColumnLabels = computed(() => ({
+  title: t('column_title'),
+  album: t('column_album'),
+  duration: t('column_duration'),
+}))
+
 export const trackRowProps = computed(() => ({
   currentPath: nowPlaying.value.track?.path ?? null,
   currentTitle: nowPlaying.value.track?.title ?? null,

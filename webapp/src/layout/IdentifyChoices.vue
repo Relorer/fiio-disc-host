@@ -27,7 +27,7 @@ import {
   identifying,
 } from '../stores/musicbrainzIds'
 import UiIcon from '../ui/UiIcon.vue'
-import UiCircleButton from '../ui/UiCircleButton.vue'
+import UiIconButton from '../ui/UiIconButton.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 import UiTextButton from '../ui/UiTextButton.vue'
 import UiTextField from '../ui/UiTextField.vue'
@@ -201,7 +201,8 @@ const CHOICE =
       @keydown.left.prevent="step(-1)"
       @keydown.right.prevent="step(1)"
     >
-      <UiCircleButton
+      <UiIconButton
+        variant="outlined"
         icon="chevron"
         :label="t('identify_previous')"
         :disabled="index <= 0"
@@ -235,7 +236,8 @@ const CHOICE =
           t('identify_position', { index: index + 1, count: identifying.editions.length })
         }}</span>
       </div>
-      <UiCircleButton
+      <UiIconButton
+        variant="outlined"
         icon="chevron"
         :label="t('identify_next')"
         :disabled="index >= identifying.editions.length - 1"

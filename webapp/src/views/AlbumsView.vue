@@ -28,17 +28,26 @@ const mixed = (album: Album) =>
   genre.value !== null &&
   albumTracks(tracks.value, album.title, albumScope(album)).some((track) => track.genre !== genre.value)
 // Pinned albums lead the list (combined-008), each order kept below them.
-const items = computed(() => pinnedFirst(sortAlbums(source.value, albumSort.value, locale.value), albumPinnedAt))
+const items = computed(() =>
+  pinnedFirst(
+    sortAlbums(
+      source.value.filter((album) => album.trackCount > 1),
+      albumSort.value,
+      locale.value,
+    ),
+    albumPinnedAt,
+  ),
+)
 const { visible: shownItems, sentinel, hasMore } = useProgressiveList(items, 48)
 </script>
 
 <template>
-  <CollectionGate :count="items.length">
+  <CollectionGate :count="items.length" :empty-text="source.length ? t('no_albums_in_your_library_yet') : ''">
     <template #heading="{ loading }">
       <CollectionHeading :title="t('albums')" :meta="loading ? null : countLine(genre !== null, items.length)" />
     </template>
     <template #skeleton>
-      <LibraryGrid><CoverCardSkeleton v-for="n in 10" :key="n" /></LibraryGrid>
+      <LibraryGrid><CoverCardSkeleton v-for="n in 10" :key="n" :lines="1" /></LibraryGrid>
     </template>
     <LibraryGrid>
       <CoverCard

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiProgress from '../ui/UiProgress.vue'
 import { computed } from 'vue'
 import { t } from '../i18n'
 import { browserPlayback, browserTrack, playInBrowser, toggleBrowser } from '../stores/browser'
@@ -63,10 +64,10 @@ function play(track: LibraryTrack) {
           <span class="absolute right-8 bottom-8 grid size-32 place-items-center rounded-full bg-black/70 text-white">
             <UiIcon :name="current && browserPlayback.playing ? 'pause' : 'play'" class="size-14" filled />
           </span>
-          <progress
+          <UiProgress
             v-if="saved?.duration && saved.position"
-            class="ui-progress absolute inset-x-0 bottom-0"
-            :aria-label="t('pc_resume')"
+            class="absolute inset-x-0 bottom-0"
+            :label="t('pc_resume')"
             :value="saved.position"
             :max="saved.duration"
           />

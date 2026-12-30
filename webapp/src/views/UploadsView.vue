@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiSectionHeader from '../ui/UiSectionHeader.vue'
 /** Background transfers to the player continue independently of this view. */
 import { computed, ref } from 'vue'
 import { t } from '../i18n'
@@ -14,9 +15,9 @@ import {
   uploadLocation,
   type UploadJob,
 } from '../stores/uploads'
+import UiProgress from '../ui/UiProgress.vue'
 import UiIcon from '../ui/UiIcon.vue'
 
-defineProps<{ overview?: boolean }>()
 const jobs = computed(() => uploadJobs.jobs)
 const hasFinished = computed(() => jobs.value.some((j) => j.status !== 'uploading' && j.status !== 'interrupted'))
 
@@ -54,27 +55,16 @@ function filePercent(job: Pick<UploadJob, 'fileTotalBytes' | 'fileLoadedBytes'>)
 <template>
   <input ref="resumeInput" type="file" multiple class="hidden" @change="onResumePicked" />
   <section class="grid min-w-0 gap-14">
-    <div class="ui-section-head">
-      <h2 class="flex items-center gap-8 text-title2 font-semibold">
-        <RouterLink v-if="overview" to="/uploads" class="inline-flex items-center gap-6 hover:underline"
-          >{{ t('to_player') }}<UiIcon name="arrow" class="size-16"
-        /></RouterLink>
-        <template v-else>{{ t('to_player') }}</template>
-        <span class="text-footnote font-normal text-muted tabular-nums">{{ jobs.length }}</span>
-      </h2>
+    <UiSectionHeader :title="t('to_player')" :count="jobs.length">
       <span v-if="activeUploadCount" class="mr-auto text-footnote text-muted"
         >{{ t('bt_active') }} · {{ activeUploadCount }}</span
       >
       <div v-if="hasFinished" class="flex items-center gap-8 self-end">
-        <button
-          type="button"
-          class="ui-action"
-          @click="clearFinishedUploads"
-        >
+        <button type="button" class="ui-action" @click="clearFinishedUploads">
           {{ t('transfer_clear') }}
         </button>
       </div>
-    </div>
+    </UiSectionHeader>
 
     <div v-if="!jobs.length" class="ui-empty">
       {{ t('transfer_empty') }}
@@ -154,13 +144,13 @@ function filePercent(job: Pick<UploadJob, 'fileTotalBytes' | 'fileLoadedBytes'>)
           </div>
         </div>
 
-        <div class="ui-progress mt-8">
-          <div
-            class="h-full rounded-full transition-[width] duration-150"
-            :class="job.status === 'error' || job.status === 'interrupted' ? 'bg-notice' : 'bg-progress-fill'"
-            :style="{ width: `${overallPercent(job)}%` }"
-          />
-        </div>
+        <UiProgress
+          class="mt-8"
+          :label="uploadLocation(job).name || job.targetFolder"
+          :max="100"
+          :value="overallPercent(job)"
+          :class="{ '[--tone:var(--color-notice)]': job.status === 'error' || job.status === 'interrupted' }"
+        />
 
         <div class="mt-8 flex items-center justify-between text-caption text-muted tabular-nums">
           <span v-if="job.status === 'uploading' && job.speedBps > 0">

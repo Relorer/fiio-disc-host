@@ -12,6 +12,7 @@ import {
   usbWebReady,
 } from '../stores/usb'
 
+const certificateHost = location.hostname
 const dismissed = ref(false)
 const dismissedError = ref(false)
 
@@ -54,7 +55,7 @@ function dismiss(): void {
     <p v-else-if="!showSetup && usbLastError" class="mt-8 mb-0 font-mono text-caption text-muted">{{ usbLastError }}</p>
     <details class="mt-14" open>
       <summary class="cursor-pointer font-semibold">{{ t('usb_help') }}</summary>
-      <p class="my-10">{{ t('usb_verify') }}</p>
+      <p class="my-10">{{ t('usb_verify', { host: certificateHost }) }}</p>
       <a
         class="font-semibold text-accent underline"
         download="Disc-Host.cer"
@@ -62,7 +63,7 @@ function dismiss(): void {
         @click.prevent="downloadFromPlayer()"
         >{{ t('usb_cert') }}</a
       >
-      <p class="mt-10 text-muted">{{ t('usb_install') }}</p>
+      <p class="mt-10 text-muted">{{ t('usb_install', { host: certificateHost }) }}</p>
     </details>
     <button v-if="isConnected" type="button" class="mt-12 mr-16 text-accent" @click="connectUsbWeb()">
       {{ t('usb_retry_web') }}

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-test('Transfers combines and separates both queues', async ({ page }) => {
+test('Transfers opens Torrents and keeps the queues separate', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
   await page.addInitScript(() => {
     const upload = {
@@ -40,7 +40,9 @@ test('Transfers combines and separates both queues', async ({ page }) => {
   const upload = page.getByText('Demo.flac')
   const torrent = page.getByText('Demo album')
   await expect(link).toBeVisible()
-  await expect(upload).toBeVisible()
+  await expect(page).toHaveURL(/#\/torrents$/)
+  await expect(tabs.locator('a[href="#/transfers"]')).toHaveCount(0)
+  await expect(upload).toHaveCount(0)
   await expect(torrent).toBeVisible()
   await tabs.locator('a[href="#/uploads"]').click()
   await expect(upload).toBeVisible()
@@ -50,7 +52,7 @@ test('Transfers combines and separates both queues', async ({ page }) => {
   await expect(upload).toHaveCount(0)
   await expect(link).toHaveAttribute('aria-current', 'page')
   await link.click()
-  await expect(upload).toBeVisible()
+  await expect(upload).toHaveCount(0)
   await expect(torrent).toBeVisible()
 })
 

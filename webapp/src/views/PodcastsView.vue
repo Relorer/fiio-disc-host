@@ -54,7 +54,7 @@ import { connection } from '../stores/connection'
 import { openTrackMenu } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
 import UiSkeleton from '../ui/UiSkeleton.vue'
-import UiChips from '../ui/UiChips.vue'
+import UiChoiceGroup from '../ui/UiChoiceGroup.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 import UiTextField from '../ui/UiTextField.vue'
 import LibraryGrid from '../components/collection/LibraryGrid.vue'
@@ -376,10 +376,7 @@ function showCover(s: Show) {
         <UiPillButton variant="secondary" icon="upload" :aria-expanded="adding" @click="adding = !adding">{{
           t('pc_add')
         }}</UiPillButton>
-        <RouterLink
-          class="ui-action"
-          to="/podcast-downloads"
-          :aria-label="t('pc_downloads')"
+        <RouterLink class="ui-action" to="/podcast-downloads" :aria-label="t('pc_downloads')"
           ><UiIcon name="download" class="size-18" /><span class="phone:hidden">{{ t('pc_downloads') }}</span
           >{{ activePodcastCount || '' }}</RouterLink
         >
@@ -580,7 +577,7 @@ function showCover(s: Show) {
     <section v-if="current || (!selected && !searched && episodes.length)" class="min-w-0">
       <div class="mb-12 flex flex-wrap items-center justify-between gap-10">
         <h2 class="text-title2 font-semibold">{{ t(current ? 'pc_episodes' : 'pc_latest') }}</h2>
-        <UiChips v-if="current" v-model="filter" :options="filters" :label="t('pc_episodes')" />
+        <UiChoiceGroup v-if="current" v-model="filter" :options="filters" :label="t('pc_episodes')" />
       </div>
       <p v-if="failed" role="status" class="text-muted">{{ t(failed) }}</p>
       <p v-else-if="refreshAt && !feed && !loading" class="text-muted">
@@ -598,11 +595,7 @@ function showCover(s: Show) {
         </div>
       </div>
       <template v-else>
-        <div
-          v-for="ep in filtered.slice(0, limit)"
-          :key="ep.id"
-          class="ui-line ui-media-row flex phone:gap-4"
-        >
+        <div v-for="ep in filtered.slice(0, limit)" :key="ep.id" class="ui-line ui-media-row flex phone:gap-4">
           <button
             v-if="ep.track"
             class="relative grid size-44 shrink-0 place-items-center overflow-hidden rounded-12 bg-soft"

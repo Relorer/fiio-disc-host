@@ -59,7 +59,7 @@ import {
 } from '../stores/musicbrainzIds'
 import { pairing } from '../stores/pairing'
 import { loadTrash, trash } from '../stores/trash'
-import UiChips from '../ui/UiChips.vue'
+import UiChoiceGroup from '../ui/UiChoiceGroup.vue'
 import UiDialog from '../ui/UiDialog.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 import UiSelect from '../ui/UiSelect.vue'
@@ -571,7 +571,7 @@ const sourcesMeta = computed(() =>
           </div>
           <div class="grid content-start gap-10 rounded-12 border border-line bg-raised px-16 py-14">
             <h3 class="m-0 text-callout font-semibold">{{ t('state_how') }}</h3>
-            <UiChips v-model="mode" :label="t('state_mode')" :options="modes" />
+            <UiChoiceGroup v-model="mode" :label="t('state_mode')" :options="modes" />
             <p class="m-0 text-caption leading-[1.5] text-muted">
               {{ t(mode === 'auto' ? 'state_mode_auto_note' : 'state_mode_manual_note') }}
             </p>

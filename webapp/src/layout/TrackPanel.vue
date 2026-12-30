@@ -34,7 +34,7 @@ import {
   trackSimilar,
 } from '../stores/recommendations'
 import { openPlaylistDialog, openTrackPanel, showCover, ui } from '../stores/ui'
-import UiCircleButton from '../ui/UiCircleButton.vue'
+import UiIconButton from '../ui/UiIconButton.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 import { artistRoute, trackAlbumRoute } from '../views/captions'
 import { playFrom } from '../views/playAlbum'
@@ -207,7 +207,8 @@ function addSimilarToPlaylist(): void {
         >{{ playLabel }}</UiPillButton
       >
       <template v-if="!connection.mediaServer">
-        <UiCircleButton
+        <UiIconButton
+          variant="outlined"
           icon="heart"
           fill
           :label="heartLabel"
@@ -217,7 +218,8 @@ function addSimilarToPlaylist(): void {
           @click="heart?.()"
         />
       </template>
-      <UiCircleButton
+      <UiIconButton
+        variant="outlined"
         icon="playlist"
         :label="t('add_to_playlist')"
         :disabled="!onCard || !track.path"

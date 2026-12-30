@@ -11,7 +11,6 @@ const group = computed(() => navigationSection(route.name))
 const tabs = computed(() => {
   if (group.value === 'transfers') {
     return [
-      { to: '/transfers', text: t('bt_queue'), current: route.name === 'transfers' },
       { to: '/torrents', text: t('torrents'), current: route.name === 'torrents' },
       { to: '/podcast-downloads', text: t('podcasts'), current: route.name === 'podcastDownloads' },
       { to: '/uploads', text: t('to_player'), current: route.name === 'uploads' },

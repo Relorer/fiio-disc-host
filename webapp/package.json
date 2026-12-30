@@ -11,6 +11,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:host": "vite --mode debug --host 127.0.0.1 --port 5174 --strictPort",
     "dev:mock": "node scripts/dev-mock.mjs",
     "dev:emulator": "vite --mode emulator",
     "lint": "eslint .",
@@ -18,6 +19,7 @@
     "format:check": "prettier --check .",
     "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
+    "test:host": "node --test scripts/test-debug.mjs",
     "build": "vite build && node scripts/check-bundle.mjs dist",
     "build:hosted": "vite build --mode hosted --outDir dist-hosted && node scripts/check-bundle.mjs dist-hosted",
     "e2e": "playwright test",

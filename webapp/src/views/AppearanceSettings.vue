@@ -5,12 +5,12 @@
  * in this browser. The player's own language is set on the player.
  */
 import { computed } from 'vue'
-import LanguageOptions from '../components/appearance/LanguageOptions.vue'
+import UiChoiceGroup from '../ui/UiChoiceGroup.vue'
 import PaletteOptions from '../components/appearance/PaletteOptions.vue'
 import TextSizeOptions from '../components/appearance/TextSizeOptions.vue'
 import ThemeOptions from '../components/appearance/ThemeOptions.vue'
 import { DARK_PALETTES, LIGHT_PALETTES, SWATCHES } from '../domain/palettes'
-import { chooseLocale, locale, LOCALES, t, type Locale } from '../i18n'
+import { chooseLocale, locale, t, type Locale } from '../i18n'
 import {
   appearance,
   chooseAppearance,
@@ -40,12 +40,9 @@ const sizeNames = computed(() => ({
 }))
 /** Each language by its own name. */
 const LANGUAGES = [
-  { value: 'en', name: 'English' },
-  { value: 'ru', name: 'Русский' },
-] as const satisfies readonly { value: Locale; name: string }[]
-const chooseLanguage = (value: string) => {
-  if (value in LOCALES) chooseLocale(value as Locale)
-}
+  { value: 'en', text: 'English', lang: 'en' },
+  { value: 'ru', text: 'Русский', lang: 'ru' },
+] as const satisfies readonly { value: Locale; text: string; lang: Locale }[]
 const darkNames = computed(() => ({
   charcoal: t('palette_charcoal'),
   olive: t('palette_olive'),
@@ -58,6 +55,7 @@ const darkNames = computed(() => ({
 <template>
   <div class="grid max-w-560 gap-0" data-testid="settings-appearance">
     <ThemeOptions
+      :label="t('appearance')"
       :value="appearance"
       :labels="{ light: t('light'), dark: t('dark'), system: t('system') }"
       :light="SWATCHES[lightPalette]"
@@ -100,6 +98,12 @@ const darkNames = computed(() => ({
       </span>
     </label>
     <h3 class="mt-22 mb-10 text-body font-semibold">{{ t('language') }}</h3>
-    <LanguageOptions :label="t('language')" :value="locale" :options="LANGUAGES" @choose="chooseLanguage" />
+    <UiChoiceGroup
+      variant="tiles"
+      :label="t('language')"
+      :model-value="locale"
+      :options="LANGUAGES"
+      @update:model-value="chooseLocale"
+    />
   </div>
 </template>

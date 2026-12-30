@@ -8,6 +8,7 @@
  * joint album ("A; B") shows the pair's other albums, else its first
  * artist's, and then its artists (owner, round 14).
  */
+import { formatDuration } from '../domain/track'
 import { isolateName } from '../domain/scripts'
 import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -48,13 +49,13 @@ import { albums, artists, genres, titleGroups, tracks as collection } from '../s
 import { connection } from '../stores/connection'
 import { isPinnedAlbum, pins, togglePinAlbum } from '../stores/pins'
 import { openInfoPanel, openPlaylistDialog, openTrackMenu, openTrackPanel, showCover, ui } from '../stores/ui'
-import UiCircleButton from '../ui/UiCircleButton.vue'
+import UiIconButton from '../ui/UiIconButton.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 import UiTextButton from '../ui/UiTextButton.vue'
 import { albumCardRoute, albumLines, albumRoute, artistRoute, genreRoute, withYear } from './captions'
 import { useCrumbs } from './crumbs'
 import CollectionGate from './CollectionGate.vue'
-import { onRowFavorite, onRowUnfavorite, trackRowProps } from './trackRows'
+import { onRowFavorite, onRowUnfavorite, trackRowProps, trackColumnLabels } from './trackRows'
 import { useHeadingAction } from './headingAction'
 import { playAlbumCard, playFrom } from './playAlbum'
 
@@ -173,6 +174,14 @@ const choices = computed(() => {
   return artists.length > 1 && (releases.value > 1 || scope.value !== null) ? artists : []
 })
 const items = computed(() => tracks.value)
+const runtime = computed(() => {
+  let total = 0
+  for (const track of tracks.value) {
+    if (!track.durationMs || track.durationMs < 0) return null
+    total += track.durationMs
+  }
+  return total ? formatDuration(total) : null
+})
 /** The page's joint credit ("A; B"): its scope, or the only track artist of the title. */
 const joint = computed(() => {
   const credit = scope.value ?? (group.value?.trackArtists.length === 1 ? group.value.trackArtists[0] : null)
@@ -321,22 +330,26 @@ const LINK = 'underline-offset-3 hover:text-ink hover:underline focus-visible:te
               }}<RouterLink :to="artistRoute(artist)" :class="LINK">{{ artist }}</RouterLink></template
             >
             <template v-if="year"><span v-if="credits.length"> · </span>{{ year }}</template>
-            <!-- No format here (owner, 2026-10-02): an album's tracks may differ in quality. -->
+            <span v-if="tracks.length" class="mt-6 block text-footnote text-muted">
+              {{ t('track_count', { count: tracks.length }) }}<template v-if="runtime"> · {{ runtime }}</template>
+            </span>
           </template>
         </template>
         <UiPillButton icon="play" :disabled="loading || !tracks.length" @click="playFrom(target())">{{
           t('play_album')
         }}</UiPillButton>
-        <UiCircleButton
+        <UiIconButton
           v-if="!connection.mediaServer"
+          variant="outlined"
           icon="playlist"
           :label="t('add_to_playlist')"
           :disabled="loading || !tracks.length"
           @click="openPlaylistDialog({ mode: 'add', tracks: tracks.map((track) => ({ ...track })), title: name })"
         />
 
-        <UiCircleButton
+        <UiIconButton
           v-if="pins.available && pinTarget"
+          variant="outlined"
           icon="pin"
           :label="t(isPinnedAlbum(pinTarget) ? 'unpin' : 'pin')"
           data-testid="pin-album"
@@ -344,8 +357,9 @@ const LINK = 'underline-offset-3 hover:text-ink hover:underline focus-visible:te
           :disabled="pins.busy"
           @click="pinTarget && togglePinAlbum(pinTarget)"
         />
-        <UiCircleButton
+        <UiIconButton
           v-if="group"
+          variant="outlined"
           icon="info"
           :label="t('info_open')"
           data-testid="info-open"
@@ -419,10 +433,20 @@ const LINK = 'underline-offset-3 hover:text-ink hover:underline focus-visible:te
       </nav>
     </template>
     <template #skeleton>
-      <TrackListSkeleton :rows="8" lead="number" :lines="1" :album="false" actions />
+      <TrackListSkeleton
+        class="album-tracks"
+        :header="trackColumnLabels"
+        :rows="8"
+        lead="number"
+        :lines="1"
+        :album="false"
+        actions
+      />
     </template>
     <TrackList
       v-bind="trackRowProps"
+      class="album-tracks"
+      :header="trackColumnLabels"
       lead="number"
       :tracks="items"
       :own-credit="ownCredit"

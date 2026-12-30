@@ -489,8 +489,9 @@ test('shows card covers, file durations and both kinds of lyrics on stock', asyn
   await page.goto('/#/album/Harbor/Kestrel')
   await expect(page.locator('main canvas').first()).toBeVisible({ timeout: 60_000 })
   // Stock keeps DURATION 0 until a track has played; the files say 0:25.
-  await expect(page.getByRole('row')).toHaveCount(2)
-  for (const row of await page.getByRole('row').all()) await expect(row).toContainText(/0:2\d/, { timeout: 60_000 })
+  const songs = page.getByRole('row').filter({ has: page.getByRole('cell') })
+  await expect(songs).toHaveCount(2)
+  for (const row of await songs.all()) await expect(row).toContainText(/0:2\d/, { timeout: 60_000 })
 
   await connectAndPair(page)
   await page.goto('/#/album/Night%20Lines/Lumen')

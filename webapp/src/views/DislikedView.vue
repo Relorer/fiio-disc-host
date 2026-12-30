@@ -3,7 +3,6 @@
  * Disliked tracks (combined-008): the store's `disliked` collection, shared
  * by every browser. Each row's menu takes the dislike back.
  */
-import { computed } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import TrackList from '../components/track/TrackList.vue'
 import { t } from '../i18n'
@@ -13,15 +12,10 @@ import { openTrackMenu, openTrackPanel } from '../stores/ui'
 import { countLine } from './captions'
 import CollectionGate from './CollectionGate.vue'
 import { useCrumbs } from './crumbs'
-import { onRowFavorite, onRowUnfavorite, trackRowProps } from './trackRows'
+import { onRowFavorite, onRowUnfavorite, trackRowProps, trackColumnLabels } from './trackRows'
 
 const items = dislikedTracks
 useCrumbs(() => [{ text: t('favorites'), to: '/favorites' }, { text: t('disliked_section') }])
-const columns = computed(() => ({
-  title: t('column_title'),
-  album: t('column_album'),
-  duration: t('column_duration'),
-}))
 </script>
 
 <template>
@@ -41,7 +35,7 @@ const columns = computed(() => ({
       v-else
       v-bind="trackRowProps"
       :tracks="items"
-      :header="columns"
+      :header="trackColumnLabels"
       data-testid="disliked-list"
       @menu="(index, anchor) => items[index] && openTrackMenu(items[index], null, anchor)"
       @open="(index, anchor) => items[index] && openTrackPanel(items[index], null, anchor)"

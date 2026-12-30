@@ -9,7 +9,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { t, locale } from '../i18n'
 import { formatBytes } from '../domain/device'
 import UiTextField from '../ui/UiTextField.vue'
-import UiChips from '../ui/UiChips.vue'
+import UiChoiceGroup from '../ui/UiChoiceGroup.vue'
+import UiProgress from '../ui/UiProgress.vue'
 import UiSkeleton from '../ui/UiSkeleton.vue'
 import PlaylistCover from '../layout/PlaylistCover.vue'
 import EmptyState from '../components/common/EmptyState.vue'
@@ -263,11 +264,13 @@ function closePlaylist() {
           <p class="text-caption wrap-anywhere text-muted" :class="{ 'text-accent': job.status === 'error' }">
             {{ [job.formatLabel, jobStatusText(job)].filter(Boolean).join(' · ') }}
           </p>
-          <progress
+          <UiProgress
             v-if="jobProgress(job) !== null"
-            class="mt-5 block h-4 w-full accent-current"
+            class="mt-5"
+            variant="thin"
+            :label="job.title"
             :value="jobProgress(job) ?? 0"
-            max="100"
+            :max="100"
           />
         </div>
         <a
@@ -362,14 +365,10 @@ function closePlaylist() {
         <h2 class="text-title2 font-semibold" :title="activeMirror">
           {{ t('pc_results') }} <span class="ml-6 text-footnote font-normal text-muted">{{ rows.length }}</span>
         </h2>
-        <UiChips v-if="mixed" v-model="kind" :label="t('pc_results')" :options="filters" />
+        <UiChoiceGroup v-if="mixed" v-model="kind" :label="t('pc_results')" :options="filters" />
       </div>
       <ul>
-        <li
-          v-for="(item, index) in rows"
-          :key="item.id + '-' + String(index)"
-          class="group ui-line ui-media-row flex"
-        >
+        <li v-for="(item, index) in rows" :key="item.id + '-' + String(index)" class="group ui-line ui-media-row flex">
           <span
             v-if="openPlaylist"
             class="w-24 shrink-0 text-center text-caption text-muted tabular-nums phone:hidden"

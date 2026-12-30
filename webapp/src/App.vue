@@ -192,7 +192,7 @@ watchEffect(() => {
   <div
     id="workspace"
     class="relative isolate ml-(--sidebar) min-h-screen pb-(--player) listening:mr-380"
-    :class="{ 'listening-open': ui.panel }"
+    :class="{ 'listening-open': ui.panel, 'album-detail': currentRoute.name === 'album' }"
   >
     <HomeBackdrop v-if="currentRoute.name === 'home'" />
     <AppTopbar />
@@ -203,8 +203,12 @@ watchEffect(() => {
     >
       <UsbSetup />
       <CollectionTabs
+        v-if="
+          currentRoute.name !== 'album' &&
+          navigationSection(currentRoute.name) === 'music' &&
+          sectionOf(currentRoute.name) !== currentRoute.name
+        "
         class="ui-stack-gap"
-        v-if="navigationSection(currentRoute.name) === 'music' && sectionOf(currentRoute.name) !== currentRoute.name"
       />
       <RouterView v-slot="{ Component, route }">
         <KeepAlive :max="12">

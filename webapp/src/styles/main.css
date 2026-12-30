@@ -286,6 +286,49 @@
 #workspace:has(> .album-colours) > header {
   border-bottom-color: transparent;
 }
+/* Album navigation stays opaque, even over saturated artwork. */
+#workspace.album-detail > header {
+  background: var(--paper);
+  backdrop-filter: none;
+  border-bottom: 1px solid var(--line);
+}
+#workspace.album-detail .sticky-colours {
+  background: var(--paper);
+  backdrop-filter: none;
+}
+.album-detail [data-detail-heading] {
+  margin-top: 12px;
+}
+.album-detail [data-heading-art] {
+  box-shadow:
+    0 8px 22px -8px rgb(0 0 0 / 24%),
+    0 0 0 1px var(--line);
+}
+:root:not([data-theme='dark']) .album-detail .album-colours {
+  opacity: 0.18;
+}
+.album-detail .album-tracks {
+  --ui-row-x: 12px;
+  --ui-row-y: 8px;
+}
+.album-tracks .ui-media-row {
+  border: 0;
+  border-radius: 10px;
+  min-height: 50px;
+}
+.album-tracks .ui-media-row[aria-current='true'] {
+  background: var(--selected);
+  color: var(--ink);
+}
+@media (max-width: 540px) {
+  .album-detail [data-heading-art] {
+    width: clamp(148px, 42vw, 190px);
+    margin-bottom: 16px;
+  }
+  .album-detail .album-tracks {
+    --ui-row-x: 4px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .album-colours {
     transition: none;

@@ -8,7 +8,7 @@
  * `checked` are the options of one choice (radio items with a check).
  */
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import UiCircleButton from './UiCircleButton.vue'
+import UiIconButton from './UiIconButton.vue'
 import UiIcon from './UiIcon.vue'
 import { backdropDismissal, trackOpen } from './dialogs'
 import type { IconName } from './icons'
@@ -33,7 +33,7 @@ defineOptions({ inheritAttrs: false })
 defineProps<{ label: string; items: readonly ActionItem[]; disabled?: boolean }>()
 const emit = defineEmits<{ choose: [id: string] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
-const trigger = ref<InstanceType<typeof UiCircleButton> | null>(null)
+const trigger = ref<InstanceType<typeof UiIconButton> | null>(null)
 const position = ref({ x: 0, y: 0 })
 
 const button = () => trigger.value?.$el as HTMLElement | undefined
@@ -100,9 +100,10 @@ defineExpose({ open })
 </script>
 
 <template>
-  <UiCircleButton
+  <UiIconButton
     v-bind="$attrs"
     ref="trigger"
+    variant="outlined"
     icon="more"
     :label="label"
     :disabled="disabled"

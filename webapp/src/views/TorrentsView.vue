@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiSectionHeader from '../ui/UiSectionHeader.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import TorrentRow from './TorrentRow.vue'
 import UiFilter from '../ui/UiFilter.vue'
@@ -10,7 +11,6 @@ import { locale, t, type MessageKey } from '../i18n'
 import { formatBytes } from '../domain/device'
 import { torrentRequest, totals, type TorrentFile, type TorrentJob } from '../stores/torrents'
 
-const props = defineProps<{ overview: boolean }>()
 const bytes = (v: number) => formatBytes(v, locale.value)
 const jobs = ref<TorrentJob[]>([])
 const rows = computed(() =>
@@ -43,7 +43,6 @@ const filters = computed(() =>
     })),
 )
 const visible = computed(() => {
-  if (props.overview) return rows.value
   const term = search.value.trim().toLowerCase()
   return rows.value.filter(
     (j) => (filter.value === 'queue' || statusGroup(j) === filter.value) && j.Name.toLowerCase().includes(term),
@@ -261,16 +260,11 @@ function navigate(event: Event) {
     >
       {{ t('bt_drop_here') }}
     </div>
-    <div class="ui-section-head">
-      <h2 class="flex items-center gap-8 text-title2 font-semibold" :class="{ 'phone:sr-only': !overview }">
-        <RouterLink v-if="overview" to="/torrents" class="inline-flex items-center gap-6 hover:underline"
-          >{{ t('torrents') }}<UiIcon name="arrow" class="size-16"
-        /></RouterLink>
-        <template v-else>{{ t('torrents') }}</template>
-        <span v-if="powered !== undefined && !offline" class="text-footnote font-normal text-muted tabular-nums">{{
-          rows.length
-        }}</span>
-      </h2>
+    <UiSectionHeader
+      hide-title-on-phone
+      :title="t('torrents')"
+      :count="powered !== undefined && !offline ? rows.length : undefined"
+    >
       <div class="flex items-center gap-8 phone:w-full phone:justify-between">
         <input
           ref="picker"
@@ -297,7 +291,7 @@ function navigate(event: Event) {
           >{{ t('bt_add') }}</UiPillButton
         >
       </div>
-    </div>
+    </UiSectionHeader>
     <div
       v-if="!offline && powered !== undefined"
       class="flex flex-wrap items-center gap-x-20 gap-y-10 rounded-18 bg-soft px-18 py-14 phone:px-12"
@@ -319,7 +313,6 @@ function navigate(event: Event) {
         </div>
       </div>
       <label
-        v-if="!overview"
         class="flex items-center gap-8 text-footnote text-secondary"
         :title="t(slots ? 'bt_slots_hint' : 'bt_upgrade')"
       >
@@ -370,7 +363,7 @@ function navigate(event: Event) {
       {{ t(error ?? 'bt_offline') }}
     </p>
     <template v-if="rows.length">
-      <div v-if="!overview" class="flex flex-wrap items-center justify-between gap-10 phone:flex-nowrap">
+      <div class="flex flex-wrap items-center justify-between gap-10 phone:flex-nowrap">
         <UiFilter v-model="filter" class="phone:max-w-[43%]" :options="filters" :label="t('torrents')" />
         <UiTextField
           v-model="search"
@@ -397,12 +390,11 @@ function navigate(event: Event) {
     </template>
     <button
       v-else-if="!offline && powered !== undefined"
-      class="flex flex-col items-center justify-center gap-8 rounded-18 border border-dashed border-line px-16 hover:bg-soft"
-      :class="overview ? 'py-20' : 'py-48'"
+      class="flex flex-col items-center justify-center gap-8 rounded-18 border border-dashed border-line px-16 py-48 hover:bg-soft"
       :disabled="busy"
       @click="picker?.click()"
     >
-      <span v-if="!overview" class="mb-6 grid size-54 place-items-center rounded-18 bg-soft text-secondary"
+      <span class="mb-6 grid size-54 place-items-center rounded-18 bg-soft text-secondary"
         ><UiIcon name="folder" class="size-26"
       /></span>
       <strong>{{ t('bt_empty') }}</strong

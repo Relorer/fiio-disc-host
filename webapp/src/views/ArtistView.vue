@@ -41,7 +41,7 @@ import { nowIsPlaying as isPlaying, nowPlaying } from '../stores/output'
 import { openInfoPanel, openTrackMenu, showCover, ui } from '../stores/ui'
 import { artistList, autoPlaylists, makeArtistList, removeAutoList } from '../stores/autoPlaylists'
 import { pairing } from '../stores/pairing'
-import UiCircleButton from '../ui/UiCircleButton.vue'
+import UiIconButton from '../ui/UiIconButton.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 import { albumIdentity, artistIdentity } from '../stores/musicbrainzIds'
 import { albumIdentityKey } from '../stores/coverSearch'
@@ -268,8 +268,9 @@ const recommendedNothing = computed(
           @click="playFrom({ kind: 'artist', artist: name })"
           >{{ t('play_artist') }}</UiPillButton
         >
-        <UiCircleButton
+        <UiIconButton
           v-if="pins.available && name"
+          variant="outlined"
           icon="pin"
           :label="t(isPinnedArtist(name) ? 'unpin' : 'pin')"
           data-testid="pin-artist"
@@ -277,8 +278,9 @@ const recommendedNothing = computed(
           :disabled="pins.busy"
           @click="togglePinArtist(name)"
         />
-        <UiCircleButton
+        <UiIconButton
           v-if="name"
+          variant="outlined"
           icon="info"
           :label="t('info_open')"
           data-testid="info-open"

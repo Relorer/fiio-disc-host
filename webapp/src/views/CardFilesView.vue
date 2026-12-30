@@ -44,7 +44,7 @@ import { operation, run } from '../stores/operation'
 import { pairing, pairingToken } from '../stores/pairing'
 import { openDialog, openTrackPanel, toast } from '../stores/ui'
 import HostFileManager from './HostFileManager.vue'
-import UiChips from '../ui/UiChips.vue'
+import UiChoiceGroup from '../ui/UiChoiceGroup.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import UiIcon from '../ui/UiIcon.vue'
 import UiNowPlaying from '../ui/UiNowPlaying.vue'
@@ -397,7 +397,7 @@ function addHere(): void {
           <span class="pt-11 text-caption2 font-semibold tracking-caps text-muted uppercase">{{
             t(row.kind === 'albums' ? 'files_albums' : 'files_artists')
           }}</span>
-          <UiChips
+          <UiChoiceGroup
             v-if="row.options.length <= MAX_CHIPS + 1"
             :model-value="row.kind === 'albums' ? chosenAlbum : chosenArtist"
             :label="t(row.kind === 'albums' ? 'files_albums_here' : 'files_artists_here')"

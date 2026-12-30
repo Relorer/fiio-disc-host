@@ -25,7 +25,7 @@ import {
 import AutoEqPanel from '../components/sound/AutoEqPanel.vue'
 import EqualizerPanel from '../components/sound/EqualizerPanel.vue'
 import { closeDialog, ui } from '../stores/ui'
-import UiChips from '../ui/UiChips.vue'
+import UiChoiceGroup from '../ui/UiChoiceGroup.vue'
 import UiDialog from '../ui/UiDialog.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 import UiSelect from '../ui/UiSelect.vue'
@@ -106,7 +106,7 @@ const applyDisabled = (name: SoundName, draft: number) => locked.value || sound.
           <strong class="block text-body">{{ t('sound_gain') }}</strong>
           <small class="text-footnote text-muted">{{ t('sound_gain_note') }}</small>
         </div>
-        <UiChips
+        <UiChoiceGroup
           v-model="gain"
           :label="t('sound_gain')"
           :options="[
@@ -180,7 +180,7 @@ const applyDisabled = (name: SoundName, draft: number) => locked.value || sound.
           <strong class="block text-body">DRE</strong>
           <small class="text-footnote text-muted">{{ t('sound_dre_note') }}</small>
         </div>
-        <UiChips
+        <UiChoiceGroup
           v-model="dre"
           label="DRE"
           :options="[
@@ -196,7 +196,7 @@ const applyDisabled = (name: SoundName, draft: number) => locked.value || sound.
             <strong class="block text-body">SPDIF</strong>
             <small class="text-footnote text-muted">{{ t('sound_spdif_note') }}</small>
           </div>
-          <UiChips
+          <UiChoiceGroup
             v-model="spdif"
             label="SPDIF"
             :options="[

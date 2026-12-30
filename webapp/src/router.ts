@@ -79,7 +79,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/genre/:name', name: 'genre', component: () => import('./views/GenreView.vue') },
   { path: '/tracks', name: 'tracks', component: () => import('./views/TracksView.vue') },
   {path:'/podcast-downloads',name:'podcastDownloads',component:transfersView,props:{tab:'podcasts'}},
-  { path: '/transfers', name: 'transfers', component: transfersView, props: { tab: 'transfers' } },
+  { path: '/transfers', name: 'transfers', redirect: '/torrents' },
   { path: '/torrents', name: 'torrents', component: transfersView, props: { tab: 'torrents' } },
   { path: '/podcasts', name: 'podcasts', component: () => import('./views/PodcastsView.vue') },
   { path: '/youtube', name: 'youtube', component: () => import('./views/YouTubeView.vue') },

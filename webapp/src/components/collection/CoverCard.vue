@@ -63,7 +63,7 @@ const emit = defineEmits<{ play: [] }>()
         <UiIcon name="play" filled class="size-15" />
       </button>
     </div>
-    <h3 class="mt-12 mb-5 text-body font-semibold wrap-anywhere" :class="{ 'min-h-[2lh]': !artist }">
+    <h3 class="mt-10 mb-2 text-body font-semibold wrap-anywhere">
       <RouterLink :to="to" tabindex="-1" class="hover:underline hover:underline-offset-3">{{ title }}</RouterLink>
     </h3>
     <p v-if="lines.length" class="m-0 text-footnote text-muted">

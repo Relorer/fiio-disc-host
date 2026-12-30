@@ -1,5 +1,7 @@
 # Disc Player
 
+[Develop against a running FiiO Host and reuse UI components](docs/debug.md)
+
 **Your SNOWSKY DISC's music in every browser at home: on the computer, the
 tablet and the phone.**
 
