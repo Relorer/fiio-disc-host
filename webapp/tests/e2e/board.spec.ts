@@ -6,12 +6,13 @@ import { mkdir, writeFile, readFile } from 'node:fs/promises'
 // These cases explicitly exchange one-use invitations. Keep automatic lobby
 // discovery from consuming offers left behind by a previously closed test tab.
 test.beforeEach(async ({ context }) => {
+  await context.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
   await context.route('**/api/board?lobby=*', (route) => route.fulfill({ status: 204 }))
 })
 
 async function connectionLink(page: Page) {
   await page.locator('.members').click()
-  const section = page.locator('details')
+  const section = page.locator('.whiteboard details')
   if (!(await section.evaluate((el) => el.hasAttribute('open')))) await section.locator('summary').click()
   else if (!(await section.locator('input').count())) {
     await section.locator('summary').click()
@@ -26,9 +27,8 @@ test('shared notes, large messages and area erasing', async ({ page, context }) 
   await page.goto('/')
   const link = page.getByRole('link', { name: 'Whiteboard' })
   await expect(link).toBeVisible()
-  const popup = page.waitForEvent('popup')
   await link.click()
-  const board = await popup
+  const board = page
   await expect(board.locator('.canvas')).toBeVisible()
   const text = 'Привет 🌎\n' + 'Long message. '.repeat(3500)
   async function add(x: number, y: number, value: string) {
@@ -48,8 +48,17 @@ test('shared notes, large messages and area erasing', async ({ page, context }) 
   expect(new Set(colors).size).toBe(3)
   const guest = await context.newPage()
   await guest.emulateMedia({ colorScheme: 'dark' })
-  await guest.goto(await connectionLink(board))
+  const invite = new URL(await connectionLink(board))
+  const id = new URLSearchParams(invite.hash.split('?')[1]).get('invite')
+  expect(id).toMatch(/^[a-f0-9]{32}$/)
+  await guest.goto(invite.pathname + '?board#' + id)
+  await expect(guest).toHaveURL(/#\/board\/[a-f0-9]{32}$/)
   await expect(guest.locator('.note')).toHaveCount(3, { timeout: 15000 })
+  const guestRoom = guest.url()
+  await guest.getByRole('link', { name: 'Home', exact: true }).click()
+  await guest.getByRole('link', { name: 'Whiteboard', exact: true }).click()
+  await expect(guest).toHaveURL(guestRoom)
+  await expect(guest.locator('.note')).toHaveCount(3)
   const note = guest.locator('.note').filter({ hasText: 'Привет' })
   await note.locator('.edit-note').click()
   await expect(guest.locator('.paper textarea')).toHaveValue(text)
@@ -70,9 +79,10 @@ test('shared notes, large messages and area erasing', async ({ page, context }) 
   await board.locator('.chat-toggle').click()
   await expect(board.locator('.chat')).toHaveCount(0)
   await board.getByRole('button', { name: 'Erase', exact: true }).click()
-  await board.mouse.move(350, 200)
+  const canvas = (await board.locator('.canvas').boundingBox())!
+  await board.mouse.move(canvas.x + 350, canvas.y + 200)
   await board.mouse.down()
-  await board.mouse.move(20, 105, { steps: 5 })
+  await board.mouse.move(canvas.x + 20, canvas.y + 105, { steps: 5 })
   await expect(board.locator('.erase-area')).toBeVisible()
   await expect(board.locator('.note')).toHaveCount(3)
   await board.mouse.up()
@@ -85,18 +95,18 @@ test('shared notes, large messages and area erasing', async ({ page, context }) 
 
 test('board peers share drawings after Host goes offline', async ({ page, context }) => {
   const unexpected: string[] = []
-  await context.route('**/api/**', async (route) => {
+  await context.route('**/api/board?*', async (route) => {
     const req = route.request()
-    if (!req.url().includes('/api/board?') || req.headers()['x-disc-board'] !== '1') {
+    if (req.headers()['x-disc-board'] !== '1') {
       unexpected.push(req.url())
       return route.abort()
     }
-    return route.continue()
+    return route.fallback()
   })
   await page.goto('/?board')
   await page.getByRole('button', { name: 'Pen', exact: true }).click()
   await page.locator('.canvas').click({ position: { x: 50, y: 150 } })
-  await expect(page.getByRole('button', { name: /Invite|Settings/ })).toHaveCount(0)
+  await expect(page.locator('.whiteboard').getByRole('button', { name: /Invite|Settings/ })).toHaveCount(0)
   await expect(page.locator('.members .avatar')).toHaveAttribute('aria-label', /^[A-Z][a-z]+ [A-Z][a-z]+$/)
   const guest = await context.newPage()
   await guest.emulateMedia({ colorScheme: 'dark' })
@@ -105,7 +115,7 @@ test('board peers share drawings after Host goes offline', async ({ page, contex
   const contents = Buffer.alloc(1200007)
   for (let n = 0; n < contents.length; n++) contents[n] = n % 251
   await guest
-    .locator('input[type=file]:not([webkitdirectory])')
+    .locator('.whiteboard input[type=file]:not([webkitdirectory])')
     .setInputFiles({ name: 'sample.bin', mimeType: 'application/octet-stream', buffer: contents })
   await expect(page.getByText('sample.bin')).toBeVisible()
   const card = guest.locator('.file')
@@ -123,11 +133,11 @@ test('board peers share drawings after Host goes offline', async ({ page, contex
   await expect(reader.getByText('sample.bin')).toBeVisible({ timeout: 15000 })
   await expect(reader.getByText('3 online')).toBeVisible()
   await context.route('**/*', (route) => {
-    unexpected.push(route.request().url())
+    if (new URL(route.request().url()).pathname === '/api/board') unexpected.push(route.request().url())
     return route.abort()
   })
   await guest.getByRole('button', { name: 'Note', exact: true }).click()
-  await guest.locator('textarea').fill('Local only')
+  await guest.locator('.whiteboard textarea').fill('Local only')
   await guest.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByText('Local only')).toBeVisible()
   await page.getByRole('button', { name: 'Erase', exact: true }).click()
@@ -144,8 +154,8 @@ test('board peers share drawings after Host goes offline', async ({ page, contex
   await reader.locator('.canvas').click({ position: { x: 85, y: 185 } })
   await expect(guest.locator('polyline')).toHaveCount(2)
   await guest.locator('.members').click()
-  await guest.getByText('Disconnect').click()
-  await expect(reader.getByText('Offline', { exact: true })).toBeVisible({ timeout: 10000 })
+  await guest.locator('.whiteboard').getByRole('button', { name: 'Disconnect', exact: true }).click()
+  await expect(reader.locator('.whiteboard').getByText('Offline', { exact: true })).toBeVisible({ timeout: 10000 })
   await reader.waitForTimeout(2300)
   expect(unexpected).toEqual([])
   await context.unroute('**/*')
@@ -164,7 +174,7 @@ test('board peers share drawings after Host goes offline', async ({ page, contex
   await expect(guest.locator('polyline')).toHaveCount(4)
   const picture = await guest.locator('.members').screenshot()
   await guest
-    .locator('input[type=file]:not([webkitdirectory])')
+    .locator('.whiteboard input[type=file]:not([webkitdirectory])')
     .setInputFiles({ name: 'picture.png', mimeType: 'image/png', buffer: picture })
   await expect(reader.locator('.file canvas')).toBeVisible()
   await expect.poll(() => reader.locator('.file canvas').evaluate((el: HTMLCanvasElement) => el.width)).not.toBe(300)
@@ -181,7 +191,7 @@ test('folder archive, resize, reload and confirmed clear', async ({ page, contex
   await writeFile(join(folder, 'empty.bin'), '')
   await writeFile(join(folder, 'bytes.bin'), Buffer.alloc(131111, 65))
   await page.goto('/?board')
-  await page.locator('[webkitdirectory]').setInputFiles(folder)
+  await page.locator('.whiteboard [webkitdirectory]').setInputFiles(folder)
   await expect(page.getByText('Music.tar')).toBeVisible()
   const grip = page.locator('.file .resize')
   const gripBox = await grip.boundingBox()
@@ -311,7 +321,7 @@ test('SVG and disk video cards generate previews and regenerate saved cards with
 
   await page.goto('/?board')
   const svgBytes = await readFile(svgPath)
-  const input = page.locator('input[type=file]:not([webkitdirectory])')
+  const input = page.locator('.whiteboard input[type=file]:not([webkitdirectory])')
   await input.setInputFiles({ name: 'shape.svg', mimeType: '', buffer: svgBytes })
   await input.setInputFiles([webmPath, mp4Path])
 

@@ -6,6 +6,7 @@
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 import type { MessageKey } from './i18n'
 import type { IconName } from './ui/icons'
+import { isBoardId, newBoardId } from './lib/boardAddress'
 
 export const SECTIONS = [
   { name: 'home', path: '/', icon: 'home', title: 'home' },
@@ -24,6 +25,7 @@ export const SECTIONS = [
   { name: 'favorites', path: '/favorites', icon: 'heart', title: 'favorites' },
   { name: 'playlists', path: '/playlists', icon: 'playlist', title: 'playlists' },
   { name: 'stats', path: '/stats', icon: 'clock', title: 'stats', phone: false },
+  { name: 'board', path: '/board', icon: 'board', title: 'board' },
   // Settings (owner, 2026-10-01: a page under Your player); on phones the top bar's gear opens it.
   { name: 'settings', path: '/settings', icon: 'settings', title: 'settings', phone: false },
   { name: 'uploads', path: '/uploads', icon: 'upload', title: 'uploads', phone: false },
@@ -93,6 +95,15 @@ const routes: RouteRecordRaw[] = [
   { path: '/stats', name: 'stats', component: () => import('./views/StatsView.vue') },
   // The global search's page (owner, 2026-09-30): #/search?q=…&from=albums.
   { path: '/search', name: 'search', component: () => import('./views/SearchView.vue') },
+  {
+    path: '/board/:room([a-f0-9]{32})?',
+    name: 'board',
+    component: () => import('./views/BoardView.vue'),
+    props: (route) => ({
+      room: isBoardId(route.params.room) ? route.params.room : 'local',
+      offer: isBoardId(route.query.invite) ? route.query.invite : undefined,
+    }),
+  },
   { path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue') },
   { path: '/uploads', name: 'uploads', component: transfersView, props: { tab: 'uploads' } },
   { path: '/card', name: 'card', component: () => import('./views/CardView.vue') },
@@ -114,6 +125,21 @@ export const router = createRouter({
   routes,
   // Every view opens at its top (Settings' parts are tabs since 2026-10-02, `?part=` naming one).
   scrollBehavior: () => ({ top: 0 }),
+})
+
+let pendingBoardInvite: { room: string; offer: string } | undefined
+router.beforeEach((to) => {
+  const offer = to.query.invite
+  if (to.name !== 'board' || !isBoardId(offer)) {
+    pendingBoardInvite = undefined
+    return
+  }
+  if (pendingBoardInvite?.offer === offer && pendingBoardInvite.room === to.params.room) return
+
+  // Joining must use fresh storage even if the invitation URL names an existing room.
+  const room = newBoardId()
+  pendingBoardInvite = { room, offer }
+  return { name: 'board', params: { room }, query: { invite: offer }, replace: true }
 })
 
 /**

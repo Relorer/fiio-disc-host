@@ -1,9 +1,12 @@
-// Keep the music application's background tasks out of board sessions.
-if (new URLSearchParams(location.search).has('board')) {
-  void import('./views/BoardView.vue').then(async ({ default: Board }) => {
-    const { createApp } = await import('vue')
-    createApp(Board).mount('#app')
-  })
-} else {
-  void import('./player')
+import { isBoardId } from './lib/boardAddress'
+
+const address = new URL(location.href)
+if (address.searchParams.has('board')) {
+  const room = address.searchParams.get('board')
+  const invite = address.hash.slice(1)
+  address.searchParams.delete('board')
+  address.hash = isBoardId(invite) ? '/board?invite=' + invite : isBoardId(room) ? '/board/' + room : '/board'
+  history.replaceState(history.state, '', address)
 }
+
+void import('./player')

@@ -1,16 +1,17 @@
 import { boardStorage, type CardInfo } from '../lib/boardStorage'
-import { ref, shallowReactive } from 'vue'
+import { onUnmounted, ref, shallowReactive } from 'vue'
 import { boardChannel } from '../lib/boardChannel'
 import { boardReplica } from '../domain/board'
+import { boardInviteUrl, isBoardId as valid, newBoardId as newId } from '../lib/boardAddress'
 import { useBoardFiles } from './boardFiles'
 
-export function newId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('')
-}
-const valid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 type Bridge = { via: RTCDataChannel; target: string; offer?: string }
 
-export function useBoard(receive: (message: string, time: number, by: string) => boolean) {
+export function useBoard(
+  board: string,
+  offer: string | undefined,
+  receive: (message: string, time: number, by: string) => boolean,
+) {
   const self = newId()
   const first =
     'Alex Ari Robin Mia Sam Sasha Max Kim Eli Kai Nik Vera Nina Leo Ira Remy Lina Alisa Mark Luca Ada Felix Nora Lena Dani Yuki Tim Eva Yan Zoe Maya Alexei'.split(
@@ -34,9 +35,6 @@ export function useBoard(receive: (message: string, time: number, by: string) =>
     const message = 'pointer:' + JSON.stringify({ name, x, y })
     for (const peer of peers) if (peer.bufferedAmount < 64000) send(peer, message)
   }
-  // Never publish an unrelated local board when following a link.
-  const key = new URLSearchParams(location.search).get('board')
-  const board = location.hash ? newId() : valid(key) ? key : 'local'
   const storage = boardStorage(board)
   const ready = ref(false)
   const replica = boardReplica(self, receive, (id, raw, deleted) => {
@@ -264,7 +262,7 @@ export function useBoard(receive: (message: string, time: number, by: string) =>
       }
       await signal(answering ? 'answer' : 'offer', sdp)
       if (!answering) {
-        invite.value = location.origin + location.pathname + '?board#' + id
+        invite.value = boardInviteUrl(id)
         while (!abort.signal.aborted) {
           await new Promise((resolve) => setTimeout(resolve, 2000))
           const waiting = await checkLobby(abort.signal)
@@ -313,27 +311,27 @@ export function useBoard(receive: (message: string, time: number, by: string) =>
     stopDiscovery()
     for (const close of sessions) close()
   }
-  function join(url: string) {
-    const key = url.trim().split('#')[1]
-    if (valid(key)) {
-      paused = false
-      void connect(key)
-    }
+  function join(id: string) {
+    paused = false
+    void connect(id)
   }
+  let disposed = false
   window.addEventListener('pagehide', disconnect)
+  onUnmounted(() => {
+    disposed = true
+    disconnect()
+    window.removeEventListener('pagehide', disconnect)
+  })
   void storage.load().then((records) => {
+    if (disposed) return
     for (const { kind, id, value } of records) if (kind === 'card') attachments.restore(id, value as CardInfo)
     for (const { kind, id, value } of records)
       if (kind === 'handle' && value && typeof value === 'object' && 'getFile' in value)
         void attachments.restoreHandle(id, value as FileSystemFileHandle)
     for (const { kind, value } of records) if (kind === 'object' && typeof value === 'string') replica.merge(value)
     ready.value = true
-    if (location.hash) {
-      join(location.hash)
-      history.replaceState(null, '', location.pathname + '?board=' + board)
-    } else {
-      void discover()
-    }
+    if (offer) join(offer)
+    else void discover()
   })
   return {
     ready,

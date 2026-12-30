@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** Navigation that collapses to an icon rail and becomes a bottom bar on phones. */
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { CardScanState } from '../cardmode/client'
 import BrandLogo from '../components/brand/BrandLogo.vue'
@@ -22,6 +22,14 @@ const scanPercent = computed(() =>
 const navItem =
   'group relative my-3 flex w-full items-center gap-12 rounded-12 px-11 py-11 compact:px-15 text-left font-medium min-[541px]:whitespace-nowrap text-ink hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-ink rail:text-[0px] rail:mb-10 rail:justify-center rail:gap-0 rail:p-14 phone:m-0 phone:w-auto phone:min-w-0 phone:flex-1 phone:flex-col phone:gap-4 phone:rounded-none phone:px-1 phone:py-8 phone:text-[clamp(9px,2.6vw,10px)] phone:font-medium phone:text-muted phone:aria-[current=page]:bg-transparent phone:aria-[current=page]:text-secondary short:py-9 short:rail:mb-6 short:rail:py-9'
 const route = useRoute()
+const boardPath = ref('/board')
+watch(
+  () => route.path,
+  (path) => {
+    if (route.name === 'board') boardPath.value = path
+  },
+  { immediate: true },
+)
 const sections = computed(() =>
   visibleSections(connection.mediaServer)
     .filter(({ name }) => name === 'albums' || name === 'movies' || navigationSection(name) === name)
@@ -59,30 +67,18 @@ const importActive = computed(() => imports.transferring || imports.scan.phase =
     >
       <template v-for="section in sections" :key="section.name">
         <p
-          v-if="section.name === 'music' || section.name === 'settings'"
+          v-if="section.name === 'music' || section.name === 'board'"
           class="relative mx-14 mt-20 mb-6 text-caption2 font-semibold tracking-caps whitespace-nowrap text-muted rail:hidden phone:hidden short:mt-16 short:mb-8"
         >
-          <span class="slim:invisible">{{ t(section.name === 'settings' ? 'your_player' : 'my_collection') }}</span>
+          <span class="slim:invisible">{{ t(section.name === 'board' ? 'your_player' : 'my_collection') }}</span>
           <span
             aria-hidden="true"
             data-testid="sidebar-section-divider"
             class="absolute top-1/2 left-1/2 hidden h-px w-16 -translate-x-1/2 rounded-full bg-muted/50 slim:block"
           />
         </p>
-        <a
-          v-if="section.name === 'settings'"
-          href="?board"
-          target="_blank"
-          rel="noopener"
-          :class="navItem"
-          :title="t('board')"
-          :aria-label="t('board')"
-        >
-          <UiIcon name="board" class="phone:size-19" />
-          <span class="slim:opacity-0 phone:opacity-100">{{ t('board') }}</span>
-        </a>
         <RouterLink
-          :to="section.path"
+          :to="section.name === 'board' ? boardPath : section.path"
           :title="railShown ? t(section.title) : undefined"
           :aria-current="navigationSection(route.name) === section.name ? 'page' : undefined"
           :class="[navItem, { 'phone:hidden': 'phone' in section }]"

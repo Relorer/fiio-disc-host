@@ -1,12 +1,19 @@
 <script setup lang="ts">
 import { boardFolders } from '../lib/boardFolder'
 import { pickedFiles, droppedFiles } from '../lib/dropFiles'
-import { computed, ref, reactive, onMounted, onUnmounted } from 'vue'
+import { computed, ref, reactive, onActivated, onDeactivated, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { paintThumbnail, videoName } from '../lib/boardPreview'
 import BoardChat, { type Message } from '../components/BoardChat.vue'
 import BoardAvatar from '../components/BoardAvatar.vue'
 import { t } from '../i18n'
-import { useBoard, newId } from '../stores/board'
+import { useBoard } from '../stores/board'
+import { boardInviteId, newBoardId as newId } from '../lib/boardAddress'
+import { chooseAppearance, darkActive as dark } from '../stores/appearance'
+
+const props = defineProps<{ room: string; offer?: string }>()
+const router = useRouter()
+const viewKey = 'disc-board-view:?board' + (props.room === 'local' ? '' : '=' + props.room)
 
 type Item = {
   id: string
@@ -53,15 +60,14 @@ const zoom = ref(1),
 // Viewport changes stay local to the tab.
 function rememberView() {
   try {
-    sessionStorage.setItem('disc-board-view:' + location.search, JSON.stringify([ox.value, oy.value, zoom.value]))
+    sessionStorage.setItem(viewKey, JSON.stringify([ox.value, oy.value, zoom.value]))
   } catch {
     return
   }
 }
 function restoreView() {
-  if (location.hash) return
   try {
-    const [x, y, scale] = JSON.parse(sessionStorage.getItem('disc-board-view:' + location.search) ?? '[]') as number[]
+    const [x, y, scale] = JSON.parse(sessionStorage.getItem(viewKey) ?? '[]') as number[]
     if (typeof x === 'number' && typeof y === 'number' && typeof scale === 'number' && scale >= 0.25 && scale <= 4) {
       ox.value = x
       oy.value = y
@@ -75,6 +81,11 @@ restoreView()
 const draft = ref<Item>()
 type Area = { x: number; y: number; width: number; height: number }
 const selection = ref<Area>()
+const canvasSelection = computed(() => {
+  const area = selection.value
+  const rect = canvas.value?.getBoundingClientRect()
+  if (area && rect) return { ...area, x: area.x - rect.left, y: area.y - rect.top }
+})
 let drag:
   { erase?: boolean; x: number; y: number; id: number; resize?: { w: number; h: number }; item?: Item } | undefined
 
@@ -157,7 +168,13 @@ const {
   self,
   people,
   presence,
-} = useBoard(receive)
+} = useBoard(props.room, props.offer, receive)
+watch(ready, (loaded) => {
+  const route = router.currentRoute.value
+  if (loaded && props.offer && route.name === 'board' && route.params.room === props.room && route.query.invite) {
+    void router.replace({ name: 'board', params: route.params })
+  }
+})
 const { files, previews, active, progress, error } = attachments
 const folder = ref<HTMLInputElement>()
 const folderError = ref(false)
@@ -186,22 +203,26 @@ const vThumbnail = {
 }
 function place(
   list: FileList | File[],
-  cx = innerWidth / 2,
-  cy = innerHeight / 2,
+  point?: { x: number; y: number },
   handles?: Array<FileSystemFileHandle | undefined>,
 ) {
+  const rect = canvas.value?.getBoundingClientRect()
+  if (!rect) return
   tool.value = 'board_move'
-  const columns = Math.max(1, Math.min(list.length, Math.floor(innerWidth / (248 * zoom.value))))
+  const columns = Math.max(1, Math.min(list.length, Math.floor(rect.width / (248 * zoom.value))))
   const rows = Math.ceil(list.length / columns)
-  const center = cx === innerWidth / 2 && cy === innerHeight / 2
-  const top = center ? Math.max(76, (innerHeight - (rows * 240 - 12) * zoom.value) / 2) : cy - 95 * zoom.value
+  const center = point === undefined
+  const cx = point ? point.x - rect.left : rect.width / 2
+  const top = point
+    ? point.y - rect.top - 95 * zoom.value
+    : Math.max(76, (rect.height - (rows * 240 - 12) * zoom.value) / 2)
   Array.from(list).forEach((file, n) => {
     const id = attachments.attach(file, undefined, handles?.[n])
     let x = Math.round((cx - ox.value) / zoom.value - 116 + ((n % columns) - (columns - 1) / 2) * 248)
     let y = Math.round((top - oy.value) / zoom.value + Math.floor(n / columns) * 240)
     if (center) {
       while (visible.value.some((i) => (i.file || i.text) && Math.abs(i.x - x) < 239 && Math.abs(i.y - y) < 234)) {
-        if ((x + 480) * zoom.value + ox.value < innerWidth) x += 248
+        if ((x + 480) * zoom.value + ox.value < rect.width) x += 248
         else if ((y - 240) * zoom.value + oy.value > 70) y -= 240
         else {
           while (visible.value.some((i) => (i.file || i.text) && Math.abs(i.x - x) < 239 && Math.abs(i.y - y) < 234))
@@ -250,7 +271,12 @@ function start(e: PointerEvent) {
   else if (hit) draft.value = { ...hit }
 }
 function move(e: PointerEvent) {
-  presence(Math.round((e.clientX - ox.value) / zoom.value), Math.round((e.clientY - oy.value) / zoom.value))
+  const rect = canvas.value?.getBoundingClientRect()
+  if (!rect) return
+  presence(
+    Math.round((e.clientX - rect.left - ox.value) / zoom.value),
+    Math.round((e.clientY - rect.top - oy.value) / zoom.value),
+  )
   if (!drag || drag.id !== e.pointerId) return
   const dx = e.clientX - drag.x,
     dy = e.clientY - drag.y
@@ -371,7 +397,6 @@ function scale(factor: number) {
   zoom.value = next
   rememberView()
 }
-const dark = ref(matchMedia('(prefers-color-scheme: dark)').matches)
 const participants = ref<HTMLDialogElement>(),
   editor = ref<HTMLDialogElement>()
 const entry = ref(''),
@@ -392,14 +417,18 @@ const icons = {
   sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
 }
 function openNote(e?: MouseEvent) {
+  const rect = canvas.value?.getBoundingClientRect()
+  if (!rect) return
+  const x = e ? e.clientX - rect.left : rect.width / 2
+  const y = e ? e.clientY - rect.top : rect.height / 2
   const hit = e ? items.get((e.target as Element).closest('[data-id]')?.getAttribute('data-id') ?? '') : undefined
   if (hit?.file || (e && tool.value !== 'board_move')) return
   editing.value = hit?.text
     ? { ...hit, paper: hit.paper ?? papers[0] }
     : {
         id: newId(),
-        x: Math.round(((e?.clientX ?? innerWidth / 2) - ox.value) / zoom.value - 94),
-        y: Math.round(((e?.clientY ?? innerHeight / 2) - oy.value) / zoom.value - 64),
+        x: Math.round((x - ox.value) / zoom.value - 94),
+        y: Math.round((y - oy.value) / zoom.value - 64),
         color: colors[0] ?? '#343951',
         paper: nextPaper(),
       }
@@ -409,7 +438,7 @@ function openNote(e?: MouseEvent) {
     while (visible.value.some((i) => i.text && Math.abs(i.x - note.x) < 28 && Math.abs(i.y - note.y) < 28)) {
       note.x += 32
       note.y += 32
-      if ((note.y + 132) * zoom.value + oy.value > innerHeight - 65) {
+      if ((note.y + 132) * zoom.value + oy.value > rect.height - 65) {
         note.y = Math.round((80 - oy.value) / zoom.value)
         note.x = Math.round((16 - ox.value) / zoom.value) + visible.value.length * 3
         break
@@ -452,7 +481,7 @@ async function choose(image: boolean) {
           : {}),
       })
       const files = await Promise.all(picked.map((handle) => handle.getFile()))
-      place(files, innerWidth / 2, innerHeight / 2, picked)
+      place(files, undefined, picked)
       return
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return
@@ -486,24 +515,24 @@ async function drop(e: DragEvent) {
           }
         }),
       )
-      place(fallback, e.clientX, e.clientY, handles.length === fallback.length ? handles : undefined)
+      place(fallback, { x: e.clientX, y: e.clientY }, handles.length === fallback.length ? handles : undefined)
       return
     }
     const { files } = await droppedFiles(transfer, empty)
-    place(boardFolders(files, empty), e.clientX, e.clientY)
+    place(boardFolders(files, empty), { x: e.clientX, y: e.clientY })
   } catch {
     folderError.value = true
   }
 }
 function paste(e: ClipboardEvent) {
-  if (e.target instanceof HTMLTextAreaElement) return
+  if (e.target instanceof Element && e.target.closest('textarea, [contenteditable="true"]')) return
+  if (e.target instanceof HTMLInputElement && !participants.value?.contains(e.target)) return
   if (participants.value?.open && !busy.value) {
-    const text = e.clipboardData?.getData('text/plain').trim() ?? ''
-    const prefix = location.origin + location.pathname + '?board#'
-    if (text.startsWith(prefix) && /^[a-f0-9]{32}$/.test(text.slice(prefix.length))) {
+    const id = boardInviteId(e.clipboardData?.getData('text/plain') ?? '')
+    if (id) {
       e.preventDefault()
       participants.value.close()
-      join(text)
+      join(id)
     }
     return
   }
@@ -515,10 +544,12 @@ function paste(e: ClipboardEvent) {
 function hue(id: string) {
   return 'hsl(' + String(parseInt(id.slice(0, 4), 16) % 360) + ' 59% 46%)'
 }
-onMounted(() => {
+onActivated(() => {
   window.addEventListener('paste', paste)
 })
-onUnmounted(() => {
+onDeactivated(() => {
+  for (const dialog of [clearing.value, participants.value, editor.value]) dialog?.close()
+  presence()
   window.removeEventListener('paste', paste)
 })
 function dismiss() {
@@ -538,8 +569,10 @@ function leave() {
 }
 </script>
 <template>
-  <main
+  <section
     v-if="ready"
+    class="whiteboard"
+    :aria-label="t('board')"
     :class="{ dark, dropping }"
     @dragover.prevent="dropping = true"
     @dragleave.self="dropping = false"
@@ -640,12 +673,12 @@ function leave() {
           />
         </g>
       </g>
-      <rect v-if="selection" class="erase-area" v-bind="selection" />
+      <rect v-if="canvasSelection" class="erase-area" v-bind="canvasSelection" />
     </svg>
 
     <div v-if="!visible.length && !draft" class="welcome">
       <div class="radar"></div>
-      <h1>{{ t('board_title') }}</h1>
+      <h2>{{ t('board_title') }}</h2>
       <p>{{ t('board_hint') }}</p>
       <small>{{ t('board_transfer') }}</small>
     </div>
@@ -659,7 +692,10 @@ function leave() {
       </div>
     </template>
     <header class="float">
-      <a href="./" :title="t('disc_home')"><i :class="{ live: count, waiting: busy }"></i>DISC</a>
+      <h1>
+        <i aria-hidden="true" :class="{ live: count, waiting: busy }"></i>
+        <span>{{ t('board') }}</span>
+      </h1>
       <button
         class="trash"
         :disabled="!items.size"
@@ -694,7 +730,11 @@ function leave() {
         <svg viewBox="0 0 24 24"><path :d="icons.chat" /></svg>
         <span v-if="unread">{{ unread }}</span>
       </button>
-      <button :title="t('board_theme')" :aria-label="t('board_theme')" @click="dark = !dark">
+      <button
+        :title="t('board_theme')"
+        :aria-label="t('board_theme')"
+        @click="chooseAppearance(dark ? 'light' : 'dark')"
+      >
         <svg viewBox="0 0 24 24"><path :d="dark ? icons.sun : icons.moon" /></svg>
       </button>
     </section>
@@ -792,41 +832,24 @@ function leave() {
       </form>
     </dialog>
     <div v-if="dropping" class="drop">{{ t('board_attach') }}</div>
-  </main>
+  </section>
 </template>
 <style scoped>
-main {
-  --bg: #f4f6fa;
-  --dot: #cbd5e1;
-  --panel: #ffffffef;
-  --ink: #1e293b;
-  --muted: #64748b;
-  --line: #e2e8f0;
-  --soft: #f1f5f9;
-  --accent: #4f46e5;
-  --shadow: 0 6px 22px #13213a13, 0 2px 5px #13213a09;
-  position: fixed;
-  inset: 0;
+.whiteboard {
+  --bg: var(--paper);
+  --dot: color-mix(in srgb, var(--muted) 32%, transparent);
+  --panel: var(--surface);
+  --shadow: 0 4px 16px #0001;
+  container: whiteboard / inline-size;
+  position: relative;
+  height: max(360px, calc(100dvh - var(--ui-topbar) - var(--player) - 48px));
   overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
   background: var(--bg);
   color: var(--ink);
-  font:
-    14px/1.45 Inter,
-    'Segoe UI',
-    sans-serif;
+  line-height: 1.45;
   user-select: none;
-}
-main.dark {
-  color-scheme: dark;
-  --bg: #0f172a;
-  --dot: #28364c;
-  --panel: #1e293bee;
-  --ink: #f1f5f9;
-  --muted: #a6b5c9;
-  --line: #35445a;
-  --soft: #334155;
-  --accent: #6366f1;
-  --shadow: 0 8px 26px #0004;
 }
 * {
   box-sizing: border-box;
@@ -928,7 +951,7 @@ dialog {
 .row,
 .zoom,
 button,
-a {
+h1 {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -948,11 +971,11 @@ header {
 .peers {
   right: 14px;
 }
-a {
+h1 {
   padding: 0 10px;
   color: inherit;
-  text-decoration: none;
-  font-weight: 750;
+  font-size: 15px;
+  font-weight: 650;
   letter-spacing: 0.03em;
 }
 i {
@@ -969,9 +992,7 @@ i {
   background: #f59e0b;
 }
 button {
-  font:
-    600 13px 'Segoe UI',
-    sans-serif;
+  font: 600 13px var(--font-sans);
   color: inherit;
   background: transparent;
   border: 0;
@@ -996,10 +1017,6 @@ button[aria-pressed='true'],
 .file button {
   color: var(--accent);
 }
-.dark button[aria-pressed='true'],
-.dark .file button {
-  color: #b4baff;
-}
 .primary {
   color: white;
   background: var(--accent);
@@ -1007,7 +1024,8 @@ button[aria-pressed='true'],
 }
 .primary:hover,
 .chip:hover {
-  background: #4338ca;
+  background: var(--accent);
+  filter: brightness(0.9);
   color: white;
 }
 svg:not(.canvas, .avatar) {
@@ -1109,8 +1127,8 @@ header.float {
     animation: none;
   }
 }
-h1,
-h2 {
+.welcome h2,
+dialog h2 {
   font-size: 20px;
   margin: 12px 0 7px;
   letter-spacing: -0.02em;
@@ -1323,14 +1341,14 @@ textarea {
 .drop {
   position: absolute;
   inset: 0;
-  background: #6366f126;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
   box-shadow: inset 0 0 0 4px var(--accent);
   display: grid;
   place-items: center;
   font-size: 24px;
   pointer-events: none;
 }
-@media (max-width: 640px) {
+@container whiteboard (max-width: 640px) {
   nav span,
   .members .avatar:nth-of-type(n + 4) {
     display: none;
@@ -1357,7 +1375,7 @@ textarea {
     gap: 0;
     padding: 4px;
   }
-  a {
+  h1 {
     padding: 0 6px;
     font-size: 12px;
   }
@@ -1373,7 +1391,7 @@ textarea {
     font-size: 12px;
   }
 }
-@media (max-width: 390px) {
+@container whiteboard (max-width: 390px) {
   .members .avatar:nth-of-type(n + 3) {
     display: none;
   }
@@ -1425,7 +1443,7 @@ textarea {
   background: #c33242;
   color: white;
 }
-@media (max-width: 365px) {
+@container whiteboard (max-width: 365px) {
   .members .avatar:not(:first-child) {
     display: none;
   }

@@ -59,7 +59,8 @@ const CSP = (() => {
     "script-src 'self'",
     "style-src 'self'",
     ["connect-src 'self'", ...of('connect-src')].join(' '),
-    ...(images.length ? [["img-src 'self'", ...images].join(' ')] : []),
+    ["img-src 'self' blob:", ...images].join(' '),
+    "media-src 'self' blob:",
     "frame-ancestors 'none'",
   ].join('; ')
 })()
@@ -1162,9 +1163,6 @@ const server = createServer((request, response) => {
   if (!body) return send(response, 404, 'Not found\n')
   return send(response, 200, body, TYPES[extname(path)] ?? 'application/octet-stream', {
     'Cache-Control': caching(path),
-    ...(path === 'index.html' && url.searchParams.has('board')
-      ? { 'Content-Security-Policy': CSP.replace(/; img-src [^;]+/, '') + "; media-src 'self' blob:; img-src 'self' blob:" }
-      : {}),
   })
 })
 
