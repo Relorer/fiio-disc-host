@@ -1762,6 +1762,15 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   const sidebar = page.getByRole('complementary', { name: 'Main navigation' })
   const width = async () => (await sidebar.boundingBox())?.width
   const full = await width()
+  const iconPositions = () =>
+    sidebar.locator('nav a svg').evaluateAll((icons) =>
+      icons.map((icon) => {
+        const { x, y } = icon.getBoundingClientRect()
+        return { x, y }
+      }),
+    )
+  const fullIconPositions = await iconPositions()
+  expect(fullIconPositions.length).toBeGreaterThan(0)
   const root = page.locator('html')
   const collapse = sidebar.getByRole('button', { name: 'Collapse sidebar' })
   await expect(collapse).toHaveAttribute('aria-expanded', 'true')
@@ -1780,6 +1789,7 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   })
   expect(transitionDuration).toBe('0.12s')
   await expect.poll(width).toBe(74)
+  await expect.poll(iconPositions).toEqual(fullIconPositions)
   const expand = sidebar.getByRole('button', { name: 'Expand sidebar' })
   await expect(expand).toHaveAttribute('aria-expanded', 'false')
   await expect(root).not.toHaveClass(/sidebar-transition/)
@@ -1794,6 +1804,13 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   await expand.press('Enter')
   await expect.poll(width).toBe(full)
   await expect(sidebar.getByRole('link', { name: 'Music' })).not.toHaveAttribute('title', /.*/)
+  await page.setViewportSize({ width: 950, height: 800 })
+  const compactIconPositions = await iconPositions()
+  await collapse.click()
+  await expect.poll(width).toBe(74)
+  await expect.poll(iconPositions).toEqual(compactIconPositions)
+  await expand.click()
+  await expect.poll(width).toBe(190)
   // Narrow windows always show the rail and need no toggle.
   await page.setViewportSize({ width: 760, height: 800 })
   await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeHidden()

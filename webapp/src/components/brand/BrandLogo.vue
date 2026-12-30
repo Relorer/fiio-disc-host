@@ -22,7 +22,7 @@ defineEmits<{ toggle: [] }>()
     :class="
       place === 'topbar'
         ? 'hidden gap-7 text-[29px] tracking-[-2px] phone:flex'
-        : 'w-fit shrink-0 gap-10 px-12 text-[43px] tracking-[-3px] compact:text-[38px] slim:px-10 phone:hidden'
+        : 'w-fit shrink-0 gap-10 px-4 text-[43px] tracking-[-3px] compact:px-8 compact:text-[38px] rail:px-10 phone:hidden'
     "
     :data-testid="place === 'topbar' ? 'topbar-logo' : undefined"
     @click="expanded !== undefined && $emit('toggle')"
@@ -33,9 +33,9 @@ defineEmits<{ toggle: [] }>()
       :class="
         place === 'topbar'
           ? 'size-23 border-[1.5px] after:size-8 after:border-[1.5px]'
-          : 'size-34 border-2 after:size-12 after:border-2 slim:size-30'
+          : 'size-34 border-2 after:size-12 after:border-2 rail:size-30'
       "
     />
-    <span :class="{ 'slim:hidden': place === 'sidebar' }">disc<span class="text-accent">.</span></span>
+    <span :class="{ 'rail:hidden slim:invisible': place === 'sidebar' }">disc<span class="text-accent">.</span></span>
   </component>
 </template>

@@ -1,6 +1,6 @@
 # Plan
 
-- [x] Collapse and expand the desktop sidebar from the Disc logo with a 120 ms snapshot transition that respects reduced motion. See tests/e2e/player.spec.ts.
+- [x] Collapse and expand the desktop sidebar from the Disc logo while keeping navigation icons in place. The 120 ms snapshot transition respects reduced motion. See tests/e2e/player.spec.ts.
 
 - [x] Remove the DISC status card from the sidebar and use the top bar device button to open the connection dialog at every width. See tests/e2e/player.spec.ts.
 
