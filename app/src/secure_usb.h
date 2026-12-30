@@ -7,9 +7,9 @@
 #define USB_TRANSFER_FLAG "/tmp/disc-usb-transfer"
 bool secure_usb_authorized(int fd, const char *value);
 void secure_usb_enable(bool on, const char *root, int port);
-const char *secure_usb_display(void);
+void secure_usb_display(const char *ip, char *out, size_t size);
 bool secure_usb_status(char *out, size_t size, bool secure);
-int secure_usb_cert(const unsigned char **data);
+int secure_usb_cert(int fd, const char *host, unsigned char *data, size_t capacity);
 int secure_usb_events_init(void);
 int usb_receiver(const char *token, int notify_fd);
 bool tls_accept_client(int fd);

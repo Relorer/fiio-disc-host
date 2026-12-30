@@ -165,6 +165,18 @@ def main():
     assert frame.tobytes() != home.tobytes(), "PIN tap ignored"
     tap(180, 316)
     assert frame.tobytes() == home.tobytes(), "PIN did not toggle back"
+    pin_box = (114, 302, 246, 331)
+    lib.preview_set_access(0, b"4321")
+    settle(24)
+    no_pin = frame.crop(pin_box)
+    assert no_pin.tobytes() != home.crop(pin_box).tobytes(), "PIN mask stayed visible"
+    assert len(no_pin.getcolors(65536)) > 2, "No PIN label missing"
+    save("18-no-pin", frame)
+    long_press(180, 316)
+    assert frame.crop(pin_box).tobytes() == no_pin.tobytes(), "Disabled PIN opened"
+    lib.preview_set_access(1, b"4321")
+    settle(24)
+    assert frame.crop(pin_box).tobytes() == home.crop(pin_box).tobytes(), "PIN mask not restored"
     tap(180, 169)
     save("19-qr", frame)
     tap(180, 180)

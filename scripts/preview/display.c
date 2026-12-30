@@ -211,7 +211,7 @@ EXPORT void preview_theme(int id)
 void power_manager_notify_input(void) {}
 void power_network_activity(void) {}
 void servers_sync_usb(void) {}
-const char *secure_usb_display(void) { return ""; }
+void secure_usb_display(const char *ip, char *out, size_t size) { if (size) out[0] = 0; }
 bool secure_usb_status(char *out, size_t size, bool secure) { return false; }
 static bool usb_connected;
 int wlan0_up(void) { return !usb_connected; }

@@ -9,8 +9,10 @@
 #include <pthread.h>
 #include <signal.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -21,12 +23,20 @@
 #define DEVICE_PEM "/usr/data/fiio-disc-host-tls.pem"
 #endif
 #define HOST_NAME "fiio-host.local"
+#define IP_PEM DEVICE_PEM ".ip"
 static SSL_CTX *context;
 static __thread SSL *connection __attribute__((tls_model("initial-exec")));
 static http_server *https;
-static unsigned char der[2048];
-static int der_size;
-static char fingerprint[180], token[65], serial_id[17];
+struct public_cert {
+    unsigned char der[2048];
+    int size;
+    char fingerprint[180];
+};
+static struct public_cert domain, numeric;
+static X509 *ip_cert;
+static EVP_PKEY *ip_key;
+static char ip_address[INET_ADDRSTRLEN];
+static char token[65], serial_id[17];
 static pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
 static pid_t launcher;
 /* Created before the servers start. Keep both ends for the app lifetime
@@ -51,8 +61,10 @@ static bool extension(X509 *cert, int nid, const char *value)
     return ok == 1;
 }
 
-static bool generate(X509 *cert, EVP_PKEY *key)
+static bool generate(X509 *cert, EVP_PKEY *key, const char *ip)
 {
+    char san[64];
+    snprintf(san, sizeof(san), "%s:%s", ip ? "IP" : "DNS", ip ? ip : HOST_NAME);
     EC_KEY *ec = EC_KEY_new_by_curve_name(415); /* prime256v1 */
     int ok = ec && EC_KEY_generate_key(ec) && EVP_PKEY_set1_EC_KEY(key, ec);
     EC_KEY_free(ec);
@@ -64,12 +76,12 @@ static bool generate(X509 *cert, EVP_PKEY *key)
         !X509_gmtime_adj(X509_getm_notBefore(cert), -86400L) ||
         !X509_gmtime_adj(X509_getm_notAfter(cert), 3650L*86400) ||
         !X509_set_pubkey(cert, key) ||
-        !X509_NAME_add_entry_by_txt(subject, "CN", 0x1001, (const unsigned char *)HOST_NAME, -1,-1,0) ||
+        !X509_NAME_add_entry_by_txt(subject, "CN", 0x1001, (const unsigned char *)(ip ? ip : HOST_NAME), -1,-1,0) ||
         !X509_set_issuer_name(cert, subject) ||
         !extension(cert, 87, "critical,CA:FALSE") ||
         !extension(cert, 83, "critical,digitalSignature") ||
         !extension(cert, 126, "serverAuth") ||
-        !extension(cert, 85, "DNS:" HOST_NAME) ||
+        !extension(cert, 85, san) ||
         X509_sign(cert, key, EVP_sha256()) <= 0) return false;
 
     char tmp[] = DEVICE_PEM ".XXXXXX";
@@ -79,8 +91,9 @@ static bool generate(X509 *cert, EVP_PKEY *key)
     if (!f) { close(fd); unlink(tmp); return false; }
     ok = PEM_write_X509(f, cert) && PEM_write_PrivateKey(f,key,NULL,NULL,0,NULL,NULL) &&
          !fflush(f) && !fsync(fd);
-    /* Publish only if absent, even if another Host started concurrently. */
-    if (fclose(f) || !ok || link(tmp, DEVICE_PEM)) ok = false;
+    /* The original domain identity also owns the WebUSB serial. Never
+     * replace it. Only the independent last-address slot can rotate. */
+    if (fclose(f) || !ok || (ip ? rename(tmp, IP_PEM) : link(tmp, DEVICE_PEM))) ok = false;
     unlink(tmp);
     return ok;
 }
@@ -88,6 +101,100 @@ static bool generate(X509 *cert, EVP_PKEY *key)
 static void hex(char *dest, const unsigned char *src, unsigned len)
 {
     for (unsigned i=0; i<len; ++i) sprintf(dest+2*i,"%02X",src[i]);
+}
+
+static bool describe(X509 *cert, struct public_cert *info, char *serial)
+{
+    unsigned char hash[64], *p = info->der;
+    unsigned len;
+    char sha1[41], sha256[65];
+    if (X509_digest(cert,EVP_sha1(),hash,&len) != 1 || len != 20) return false;
+    hex(sha1,hash,20);
+    if (X509_digest(cert,EVP_sha256(),hash,&len) != 1 || len != 32) return false;
+    hex(sha256,hash,32);
+    if (serial) hex(serial,hash,8);
+    info->size = i2d_X509(cert,NULL);
+    if (info->size <= 0 || info->size > (int)sizeof(info->der) || i2d_X509(cert,&p) != info->size)
+        return false;
+    snprintf(info->fingerprint,sizeof(info->fingerprint),
+             "SHA-1\n%.20s\n%s\nSHA-256\n%.16s\n%.16s\n%.16s\n%s",
+             sha1,sha1+20,sha256,sha256+16,sha256+32,sha256+48);
+    return true;
+}
+
+/* Called under guard, on demand only. The address comes from the local
+ * socket or the player's network interface, never from a client header. */
+static bool ensure_ip_cert(const char *ip)
+{
+    struct in_addr addr;
+    if (inet_pton(AF_INET, ip, &addr) != 1) return false;
+    if (!strcmp(ip, ip_address)) return true;
+
+    X509 *cert = NULL;
+    EVP_PKEY *key = NULL;
+    bool ok = false;
+    if (!ip_cert) {
+        FILE *f = fopen(IP_PEM, "r");
+        if (f) {
+            cert = PEM_read_X509(f,NULL,NULL,NULL);
+            key = PEM_read_PrivateKey(f,NULL,NULL,NULL);
+            fclose(f);
+            if (!cert || !key || X509_check_private_key(cert,key) != 1) goto done;
+            int match = X509_check_ip_asc(cert,ip,0);
+            if (match < 0) goto done;
+            if (!match) {
+                X509_free(cert);
+                EVP_PKEY_free(key);
+                cert = NULL;
+                key = NULL;
+            }
+        } else if (errno != ENOENT) return false;
+    }
+    if (!cert) {
+        cert = X509_new();
+        key = EVP_PKEY_new();
+        if (!cert || !key || !generate(cert,key,ip)) goto done;
+    }
+    struct public_cert info = {0};
+    if (!describe(cert,&info,NULL)) goto done;
+    X509_free(ip_cert);
+    EVP_PKEY_free(ip_key);
+    ip_cert = cert;
+    ip_key = key;
+    numeric = info;
+    snprintf(ip_address,sizeof(ip_address),"%s",ip);
+    ok = true;
+done:
+    if (!ok) {
+        X509_free(cert);
+        EVP_PKEY_free(key);
+    }
+    return ok;
+}
+
+static bool socket_address(int fd, char ip[INET_ADDRSTRLEN])
+{
+    struct sockaddr_in local;
+    socklen_t len = sizeof(local);
+    return !getsockname(fd,(struct sockaddr *)&local,&len) && local.sin_family == AF_INET &&
+           inet_ntop(AF_INET,&local.sin_addr,ip,INET_ADDRSTRLEN) != NULL;
+}
+
+/* RFC 6066: browsers omit host_name SNI for an IP literal. Change
+ * credentials on the individual handshake, leaving the shared context alone. */
+static int select_certificate(SSL *ssl, void *unused)
+{
+    (void)unused;
+    const char *name = SSL_get_servername(ssl,0);
+    if (name && !strcasecmp(name,HOST_NAME)) return 1;
+    char ip[INET_ADDRSTRLEN];
+    if (!socket_address(SSL_get_fd(ssl),ip)) return 0;
+    if (name && strcmp(name,ip)) return 1;
+    pthread_mutex_lock(&guard);
+    bool ok = ensure_ip_cert(ip) && SSL_use_certificate(ssl,ip_cert) == 1 &&
+              SSL_use_PrivateKey(ssl,ip_key) == 1 && SSL_check_private_key(ssl) == 1;
+    pthread_mutex_unlock(&guard);
+    return ok;
 }
 
 static bool init_tls(void)
@@ -108,26 +215,14 @@ static bool init_tls(void)
     if (!cert) {
         cert = X509_new();
         key = EVP_PKEY_new();
-        if (!cert || !key || !generate(cert,key)) goto done;
+        if (!cert || !key || !generate(cert,key,NULL)) goto done;
     }
     context = SSL_CTX_new(TLS_server_method());
-    unsigned char hash[64], *p = der;
-    unsigned len;
-    char sha1[41], sha256[65];
     /* SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION */
     if (!context || SSL_CTX_ctrl(context,123,0x0303,NULL) != 1 ||
         SSL_CTX_use_certificate(context,cert) != 1 || SSL_CTX_use_PrivateKey(context,key) != 1 ||
-        SSL_CTX_check_private_key(context) != 1 ||
-        X509_digest(cert,EVP_sha1(),hash,&len) != 1 || len != 20) goto done;
-    hex(sha1,hash,20);
-    if (X509_digest(cert,EVP_sha256(),hash,&len) != 1 || len!=32) goto done;
-    hex(sha256,hash,32);
-    hex(serial_id,hash,8);
-    der_size = i2d_X509(cert,NULL);
-    if (der_size<=0 || der_size>(int)sizeof(der) || i2d_X509(cert,&p)!=der_size) goto done;
-    snprintf(fingerprint,sizeof(fingerprint),
-             "SHA-1\n%.20s\n%s\nSHA-256\n%.16s\n%.16s\n%.16s\n%s",
-             sha1,sha1+20,sha256,sha256+16,sha256+32,sha256+48);
+        SSL_CTX_check_private_key(context) != 1 || !describe(cert,&domain,serial_id)) goto done;
+    SSL_CTX_set_cert_cb(context,select_certificate,NULL);
     ok = true;
 done:
     if (!ok) { SSL_CTX_free(context); context=NULL; }
@@ -159,16 +254,40 @@ ssize_t host_send(int fd, const void *data, size_t size, int flags)
     return connection ? SSL_write(connection,data,(int)size) : send(fd,data,size,flags);
 }
 
-const char *secure_usb_display(void)
-{
-    return https ? fingerprint : "HTTPS unavailable";
-}
-
-int secure_usb_cert(const unsigned char **data)
+void secure_usb_display(const char *ip, char *out, size_t size)
 {
     pthread_mutex_lock(&guard);
-    *data = der;
-    int n = https ? der_size : 0;
+    if (!https || (ip && !ensure_ip_cert(ip)))
+        snprintf(out,size,"HTTPS unavailable");
+    else
+        snprintf(out,size,"%s\n%s",ip ? ip : HOST_NAME,ip ? numeric.fingerprint : domain.fingerprint);
+    pthread_mutex_unlock(&guard);
+}
+
+int secure_usb_cert(int fd, const char *host, unsigned char *data, size_t capacity)
+{
+    char local[INET_ADDRSTRLEN];
+    struct in_addr addr;
+    int n = 0;
+    pthread_mutex_lock(&guard);
+    const struct public_cert *info = &domain;
+    if (!https) goto done;
+    if (inet_pton(AF_INET,host,&addr) == 1) {
+        if (!socket_address(fd,local)) goto done;
+        if (!strcmp(host,local)) {
+            if (!ensure_ip_cert(local)) goto done;
+        } else if (strcmp(local,"127.0.0.1") || strcmp(host,ip_address)) {
+            /* The USB bridge can request an already active IP certificate
+             * over loopback, but cannot select a new address. */
+            goto done;
+        }
+        info = &numeric;
+    }
+    if ((size_t)info->size <= capacity) {
+        n = info->size;
+        memcpy(data,info->der,n);
+    }
+done:
     pthread_mutex_unlock(&guard);
     return n;
 }

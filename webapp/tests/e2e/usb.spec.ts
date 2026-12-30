@@ -109,12 +109,13 @@ test('certificate setup is opt-in and offers only the public certificate', async
   await expect(cert).toBeVisible()
   await expect(cert).toHaveAttribute('href', '/api/usb/certificate.cer')
   await expect(page.getByText(/SHA-1/)).toBeVisible()
+  await expect(page.getByText(/SHA-1/)).toContainText('127.0.0.1')
   await expect(page.getByText(/automatic store selection|автоматический выбор хранилища/)).toBeVisible()
 })
 
-test('HTTPS offers USB pairing directly without certificate setup', async ({ page, baseURL }) => {
+test('HTTPS keeps the incoming IP and offers USB pairing directly', async ({ page, baseURL }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock Host only')
-  await page.route('https://fiio-host.local/**', async (route) => {
+  await page.route('https://127.0.0.1/**', async (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === '/api/usb') return route.fulfill({ json: { enabled: true, serial: '123' } })
     if (url.pathname === '/api/manifest') return route.fulfill({ json: { entries: [], root: '/', truncated: false } })
@@ -127,7 +128,7 @@ test('HTTPS offers USB pairing directly without certificate setup', async ({ pag
   })
   await page.route(new URL('/api/usb', baseURL).href, (route) => route.fulfill({ json: { enabled: true } }))
   await page.goto('/#/music')
-  await expect(page).toHaveURL('https://fiio-host.local/#/music')
+  await expect(page).toHaveURL('https://127.0.0.1/#/music')
   await expect(page.getByRole('button', { name: /Connect USB|Подключить USB/ })).toBeVisible()
   await expect(page.locator('a[download="Disc-Host.cer"]')).toHaveCount(0)
 })

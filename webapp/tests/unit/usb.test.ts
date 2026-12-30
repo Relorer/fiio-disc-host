@@ -103,7 +103,10 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
     device.transferIn
       .mockReturnValueOnce(ack(8, reply.length))
       .mockReturnValueOnce({ status: 'ok', data: new DataView(reply.buffer) })
+    vi.stubGlobal('location', { protocol: 'https:', origin: 'https://192.0.2.10' })
     expect(await (await fetchUSB(certificatePath))?.text()).toBe('DER')
+    expect(new TextDecoder().decode(blocks.at(-1)?.slice(16))).toContain('Host: 192.0.2.10')
+    vi.stubGlobal('location', { protocol: 'https:', origin: 'https://fiio-host.local' })
     expect(new TextDecoder().decode(blocks.at(-1)?.slice(16))).toContain('GET /api/usb/certificate.cer HTTP/1.1')
     device.transferIn
       .mockReturnValueOnce(ack(5, 3))

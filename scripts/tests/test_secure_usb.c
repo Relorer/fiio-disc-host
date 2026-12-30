@@ -7,25 +7,75 @@
 #include "secure_usb.c"
 #include "usb_receiver.c"
 
-int main(void)
+static void save_cert(const char *path, const struct public_cert *info)
+{
+    assert(info->size > 0 && info->size < (int)sizeof(info->der));
+    FILE *f = fopen(path, "wb");
+    assert(f && fwrite(info->der,1,info->size,f)==(size_t)info->size);
+    assert(!fclose(f));
+}
+
+/* Three real TLS connections to one socket, alternating domain and IP. */
+static void handshakes(void)
+{
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in local = {.sin_family=AF_INET, .sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(local);
+    assert(listener >= 0 && !bind(listener,(struct sockaddr *)&local,len));
+    assert(!listen(listener,3) && !getsockname(listener,(struct sockaddr *)&local,&len));
+    printf("%u\n",ntohs(local.sin_port));
+    fflush(stdout);
+    alarm(15);
+    https = (http_server *)&listener;
+    for (int i=0; i<3; ++i) {
+        int fd = accept(listener,NULL,NULL);
+        assert(fd >= 0 && tls_accept_client(fd));
+        const struct public_cert *info = i == 1 ? &numeric : &domain;
+        const char *name = i == 1 ? "127.0.0.1" : HOST_NAME;
+        unsigned char data[2048];
+        int n = secure_usb_cert(fd,name,data,sizeof(data));
+        assert(n == info->size && !memcmp(data,info->der,n));
+        assert(!secure_usb_cert(fd,"192.0.2.1",data,sizeof(data)));
+        char display[208];
+        secure_usb_display(i == 1 ? name : NULL,display,sizeof(display));
+        assert(strstr(display,name) && strstr(display,info->fingerprint));
+        assert(host_send(fd,data,n,0) == n);
+        tls_finish();
+        close(fd);
+    }
+    https = NULL;
+    close(listener);
+}
+
+int main(int argc, char **argv)
 {
     assert(init_tls());
-    assert(der_size > 0 && der_size < (int)sizeof(der));
-    FILE *f = fopen("test.cer", "wb");
-    assert(f && fwrite(der,1,der_size,f)==(size_t)der_size);
-    assert(!fclose(f));
-    char saved[sizeof(fingerprint)];
-    strcpy(saved,fingerprint);
+    if (argc == 2 && !strcmp(argv[1],"serve")) {
+        handshakes();
+        return 0;
+    }
+    save_cert("test.cer",&domain);
+    char saved[sizeof(domain.fingerprint)], serial[sizeof(serial_id)];
+    strcpy(saved,domain.fingerprint);
+    strcpy(serial,serial_id);
     /* A second attempted publication must never replace a trusted PEM. */
     X509 *other = X509_new();
     EVP_PKEY *other_key = EVP_PKEY_new();
-    assert(other && other_key && !generate(other, other_key));
+    assert(other && other_key && !generate(other, other_key, NULL));
     X509_free(other);
     EVP_PKEY_free(other_key);
+    assert(!ensure_ip_cert("bad,IP:192.0.2.20"));
+    assert(ensure_ip_cert("192.0.2.10"));
+    assert(X509_check_ip_asc(ip_cert,"192.0.2.10",0) == 1);
+    assert(ensure_ip_cert("127.0.0.1"));
+    assert(X509_check_ip_asc(ip_cert,"192.0.2.10",0) == 0);
+    save_cert("ip.cer",&numeric);
+    assert(!strcmp(saved,domain.fingerprint) && !strcmp(serial,serial_id));
     SSL_CTX_free(context);
     context = NULL;
-    assert(init_tls() && !strcmp(saved,fingerprint));
+    assert(init_tls() && !strcmp(saved,domain.fingerprint) && !strcmp(serial,serial_id));
     SSL_CTX_free(context);
+    FILE *f;
     assert(!mkdir(TEST_CARD,0700));
     secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     pkt.magic = MAGIC;

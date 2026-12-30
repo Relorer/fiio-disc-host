@@ -134,7 +134,7 @@ static void round_home(void)
     wifi_row = pill(180, 280, 232, 32, 0, -1);
     lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(wifi_row, LV_OPA_TRANSP, LV_STATE_PRESSED);
-    lv_obj_add_event_cb(wifi_row, wifi_row_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(wifi_row, wifi_row_clicked, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(wifi_row, round_clicked, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)ADDR_ZOOM);
     wifi_text = caption(wifi_row, 0, 0, "", font_title, COL_TEXT);
     lv_obj_set_width(wifi_text, 228);

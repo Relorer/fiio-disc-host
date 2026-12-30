@@ -322,7 +322,7 @@ static void send_status_conn(int fd, int status, const char *reason,
                              const char *content_type_header, long long length,
                              const char *extra_headers, bool keep_alive)
 {
-    char head[1024];
+    char head[1536];
     const char *conn_hdr = keep_alive
         ? "Connection: keep-alive\r\nKeep-Alive: timeout=5, max=64\r\n"
         : "Connection: close\r\n";
@@ -2486,10 +2486,13 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
 
 #ifdef DISC_USB
     if (strcmp(vpath, "/api/usb/certificate.cer") == 0 && !strcmp(method, "GET")) {
-        const unsigned char *cert;
-        int n = secure_usb_cert(&cert);
+        unsigned char cert[2048];
+        char host[64] = {0};
+        header_value(request_headers, "Host", host, sizeof(host));
+        host[strcspn(host, ":")] = '\0';
+        int n = secure_usb_cert(fd, host, cert, sizeof(cert));
         if (!n) {
-            send_simple_conn(fd, 404, "Not Found", "USB disabled", false);
+            send_simple_conn(fd, 404, "Not Found", "Certificate unavailable", false);
             return false;
         }
         send_status_conn(fd, 200, "OK", "application/pkix-cert", n,
@@ -2504,7 +2507,19 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         (strcmp(vpath, "/") == 0 || strcmp(vpath, "/index.html") == 0)) {
         char st[160];
         if (secure_usb_status(st, sizeof(st), false)) {
-            char extra[] = "Location: https://fiio-host.local/\r\nCache-Control: no-store\r\n";
+            /* Only retain a numeric Host matching this connection. Never
+             * copy an arbitrary Host header into Location. */
+            char host[64] = {0}, local[INET_ADDRSTRLEN], extra[1152];
+            struct sockaddr_in addr;
+            socklen_t len = sizeof(addr);
+            const char *name = "fiio-host.local";
+            header_value(request_headers, "Host", host, sizeof(host));
+            host[strcspn(host, ":")] = '\0';
+            if (!getsockname(fd, (struct sockaddr *)&addr, &len) && addr.sin_family == AF_INET &&
+                inet_ntop(AF_INET, &addr.sin_addr, local, sizeof(local)) && !strcmp(host, local))
+                name = local;
+            snprintf(extra, sizeof(extra), "Location: https://%s/%s%s\r\nCache-Control: no-store\r\n",
+                     name, query ? "?" : "", query ? query : "");
             send_status_conn(fd, 302, "Found", NULL, 0, extra, keep_alive);
             return keep_alive;
         }

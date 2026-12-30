@@ -175,7 +175,7 @@ static void wifi_row_clicked(lv_event_t *event)
 #ifdef DISC_USB
     if (wifi_suspended_by_usb || wifi_suspended_by_idle) return;
 #endif
-    if (!radio_ui_linked()) {
+    if (!current_ip[0] && !radio_ui_linked()) {
         radio_ui_retry();
         return;
     }
@@ -415,7 +415,8 @@ static void update_link_label(void)
         return;
     }
     if (servers.http_running) {
-        set_label_if_changed(wifi_text, !strncmp(http_url, "http://", 7) ? http_url + 7 : http_url);
+        const char *scheme = strstr(http_url, "://");
+        set_label_if_changed(wifi_text, scheme ? scheme + 3 : http_url);
         set_color_if_changed(wifi_text, lv_color_hex(COL_TEXT));
     } else {
         set_label_if_changed(wifi_text, servers.error[0] ? servers.error : T(HTTP_START_FAILED));
@@ -485,19 +486,21 @@ static void update_cred_label(void)
         lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    if (!(s.sftp_running || access_required())) {
-        /* The chip only carries the code; with no PIN set there is nothing
-         * to show and the plate stays away. */
-        lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_HIDDEN);
-        return;
+    /* SFTP always uses credentials, even when web access is open. */
+    bool has_pin = access_required() || (s.sftp_running && !s.http_running);
+    if (has_pin) {
+        lv_obj_add_flag(pin_chip, LV_OBJ_FLAG_CLICKABLE);
+    } else {
+        pin_hidden = true;
+        lv_obj_clear_flag(pin_chip, LV_OBJ_FLAG_CLICKABLE);
     }
-    if (pin_hidden) {
+    if (has_pin && pin_hidden) {
         lv_obj_add_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
         show_pin_mosaic();
     } else {
         if (pin_mosaic)
             lv_obj_add_flag(pin_mosaic, LV_OBJ_FLAG_HIDDEN);
-        const char *text = access_secret();
+        const char *text = has_pin ? access_secret() : "No PIN";
         if (strcmp(lv_label_get_text(pin_digits_label), text))
             lv_label_set_text(pin_digits_label, text);
         lv_obj_clear_flag(pin_digits_label, LV_OBJ_FLAG_HIDDEN);
@@ -531,6 +534,11 @@ static void update_connection(void)
         lv_obj_add_flag(shortcuts[3], LV_OBJ_FLAG_HIDDEN);
     }
     round_sync();
+}
+
+static bool numeric_url(void)
+{
+    return current_ip[0] && (show_ip_preferred || !link_settings_enabled(LINK_MDNS));
 }
 
 static void read_connection(void)
@@ -577,9 +585,7 @@ static void read_connection(void)
     if (has_ip) {
         /* The mDNS name is the default address; tapping the Wi-Fi row shows
          * the raw IP instead (and back). */
-        const char *host = link_settings_enabled(LINK_MDNS) && !show_ip_preferred
-                               ? "fiio-host.local"
-                               : ip;
+        const char *host = numeric_url() ? ip : "fiio-host.local";
         int http_port = servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT;
         char http_suffix[12];
         url_port(http_suffix, sizeof(http_suffix), http_port, 80);
@@ -587,7 +593,7 @@ static void read_connection(void)
 #ifdef DISC_USB
         char usb_status[160];
         if (link_settings_enabled(LINK_USB) && secure_usb_status(usb_status, sizeof(usb_status), false))
-            snprintf(http_url, sizeof(http_url), "https://fiio-host.local");
+            snprintf(http_url, sizeof(http_url), "https://%s", host);
 #endif
         snprintf(qr_http_url, sizeof(qr_http_url), "%s", http_url);
     }
@@ -623,7 +629,7 @@ static void read_connection(void)
          * address row on every tick. */
 #ifdef DISC_USB
         usb_link_state = read_usb_paired_flag();
-        if (servers.mode == SERVER_MODE_HTTP && usb_link_state) {
+        if (servers.mode == SERVER_MODE_HTTP && usb_link_state && !servers.http_running) {
             set_label_if_changed(wifi_text, usb_link_state == 1 ? "USB Web + Wi-Fi" : "USB files + Wi-Fi");
             set_color_if_changed(wifi_text, lv_color_hex(!link_settings_enabled(LINK_HTTP) ?
                                  COL_MUTED : servers.http_running ? COL_TEXT : COL_WARN));
@@ -1383,7 +1389,10 @@ static void update_cert_label(void)
         return;
     }
 #ifdef DISC_USB
-    lv_label_set_text(cert_label, link_settings_enabled(LINK_USB) ? secure_usb_display() : "");
+    char details[208] = {0};
+    if (link_settings_enabled(LINK_USB))
+        secure_usb_display(numeric_url() ? current_ip : NULL, details, sizeof(details));
+    lv_label_set_text(cert_label, details);
 #else
     lv_label_set_text(cert_label, "");
 #endif
@@ -1391,7 +1400,6 @@ static void update_cert_label(void)
 
 static void update_drawer_links(void)
 {
-    update_cert_label();
     servers_status servers;
     servers_get_status(&servers);
     for (int i = 0; i < LINK_COUNT; ++i) {
@@ -1407,9 +1415,12 @@ static void update_drawer_links(void)
                 snprintf(desc, sizeof(desc), T(HTTP_SERVER_DESC),
                          servers.http_running ? servers.http_port : DEFAULT_HTTP_PORT);
 #ifdef DISC_USB
-            else if (i == LINK_USB)
-                snprintf(desc, sizeof(desc), "%s", on ? "https://fiio-host.local" : "OFF");
-            else if (i == LINK_USB_WIFI_OFF)
+            else if (i == LINK_USB) {
+                if (on)
+                    snprintf(desc, sizeof(desc), "https://%s", numeric_url() ? current_ip : "fiio-host.local");
+                else
+                    snprintf(desc, sizeof(desc), "OFF");
+            } else if (i == LINK_USB_WIFI_OFF)
                 snprintf(desc, sizeof(desc), "%s", on ? T(USB_DELAY) : T(USB_KEEP_WIFI));
 #endif
             else

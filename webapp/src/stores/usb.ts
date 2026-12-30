@@ -376,7 +376,8 @@ export async function fetchUSB(input: RequestInfo | URL, init?: RequestInit): Pr
   headers.delete('accept-encoding')
 
   const path = url.pathname + url.search
-  let reqHead = `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n`
+  const host = url.pathname === certificatePath ? url.hostname : '127.0.0.1'
+  let reqHead = `${method} ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n`
   headers.forEach((v, k) => {
     const lk = k.toLowerCase()
     if (lk === 'host' || lk === 'connection' || lk === 'content-length') return
@@ -569,10 +570,9 @@ export async function initUSB() {
       } catch {
         // Proceed with redirect even if flushing preferences fails.
       }
-      const target = new URL('https://fiio-host.local/')
-      target.pathname = location.pathname
-      target.search = location.search
-      target.hash = location.hash
+      const target = new URL(location.href)
+      target.protocol = 'https:'
+      target.port = ''
       location.replace(target.href)
       return
     }
