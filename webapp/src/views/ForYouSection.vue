@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
 import ListArt from '../components/artwork/ListArt.vue'
 import { GLOBAL_KINDS } from '../domain/autoPlaylists'
 import { listArtists, listBackground } from '../domain/listArt'
@@ -8,10 +7,8 @@ import { t } from '../i18n'
 import { autoPlaylists, autoPreviews, kindList } from '../stores/autoPlaylists'
 import { trackByPath } from '../stores/library'
 import UiIcon from '../ui/UiIcon.vue'
-import UiTextButton from '../ui/UiTextButton.vue'
 import { listenToKind } from './autoLists'
 
-const router = useRouter()
 // Fill the fourth slot with new additions when listening history is sparse.
 const HOME_KINDS = [...GLOBAL_KINDS.filter((kind) => kind !== 'recently_added'), 'recently_added' as const]
 const cards = computed(() =>
@@ -57,11 +54,6 @@ const cards = computed(() =>
         <p class="mt-8 truncate font-semibold">{{ card.title }}</p>
         <p v-if="card.artists" class="mt-3 truncate text-footnote text-muted">{{ card.artists }}</p>
       </article>
-    </div>
-    <div class="mt-12 flex justify-end">
-      <UiTextButton icon="arrow" data-testid="for-you-all" @click="router.push('/playlists')">{{
-        t('all_playlists')
-      }}</UiTextButton>
     </div>
   </section>
 </template>

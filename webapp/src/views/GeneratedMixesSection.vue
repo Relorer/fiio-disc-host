@@ -1,7 +1,6 @@
 <script setup lang="ts">
 /**
  * Streaming-service generated mixes row for Home:
- *  - Uses the exact SectionHeading + UiTextButton style as "Your albums / All albums"
  *  - Single horizontal scrolling carousel of 4 square cards per view
  *  - Title & artists below each square cover
  *  - Clicking a card opens its dedicated album-style page (/mix/:id)
@@ -20,11 +19,9 @@ import {
   mixesProgressPct,
   mixesProgressText,
   mixesRefreshing,
-  refreshGeneratedMixes,
 } from '../stores/generatedMixes'
 import { trackByPath, tracks } from '../stores/library'
 import UiIcon from '../ui/UiIcon.vue'
-import UiTextButton from '../ui/UiTextButton.vue'
 
 const router = useRouter()
 const isRu = computed(() => locale.value.toLowerCase().startsWith('ru'))
@@ -169,10 +166,6 @@ function playMix(mix: GeneratedMix): void {
           </p>
         </button>
       </article>
-    </div>
-    <div class="mt-8 flex justify-end gap-14">
-      <UiTextButton :disabled="mixesRefreshing" @click="refreshGeneratedMixes(true)">{{ t('refresh') }}</UiTextButton>
-      <UiTextButton icon="arrow" @click="router.push('/playlists')">{{ t('all_playlists') }}</UiTextButton>
     </div>
   </section>
 </template>

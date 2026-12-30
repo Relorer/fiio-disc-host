@@ -18,6 +18,7 @@ let resizeObserver: ResizeObserver | null = null
 let visibilityObserver: IntersectionObserver | null = null
 let visible = typeof IntersectionObserver !== 'function'
 let pendingDecode = false
+let decodeVersion = 0
 
 /** Bucket target thumbnail dimensions (64, 96, 256, 512) to keep decoded GPU memory small. */
 function targetBitmapSize(element: HTMLCanvasElement | null): number | null {
@@ -60,6 +61,7 @@ function sampleColours(image: ImageBitmap): CoverColours | null {
 }
 
 async function decode(blob: Blob): Promise<void> {
+  const version = ++decodeVersion
   if (!visible) {
     pendingDecode = true
     return
@@ -72,6 +74,10 @@ async function decode(blob: Blob): Promise<void> {
           createImageBitmap(blob),
         )
       : await createImageBitmap(blob)
+    if (version !== decodeVersion) {
+      next.close()
+      return
+    }
     bitmap?.close()
     bitmap = next
     draw()
@@ -80,6 +86,8 @@ async function decode(blob: Blob): Promise<void> {
       if (colours) emit('tone', colours)
     }
   } catch {
+    if (version !== decodeVersion) return
+    bitmap?.close()
     bitmap = null
     drawn.value = false
     emit('error')
@@ -118,6 +126,7 @@ watch(
   (blob) => void decode(blob),
 )
 onBeforeUnmount(() => {
+  decodeVersion++
   visibilityObserver?.disconnect()
   resizeObserver?.disconnect()
   bitmap?.close()

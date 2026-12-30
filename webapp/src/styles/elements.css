@@ -2,7 +2,6 @@
 @layer components {
   :root {
     --ui-topbar: 78px;
-    --wave-height: clamp(222px, 32vh, 360px);
     --ui-control: 38px;
     --ui-compact: 32px;
     --ui-gap: 8px;
@@ -14,6 +13,16 @@
     --ui-hero: var(--hero);
     --ui-hero-text: #f5f3e8;
     --ui-hero-accent: var(--ui-hero-text);
+  }
+  .ui-wave-stage {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    align-content: end;
+    min-height: clamp(360px, 73svh, 960px);
+    min-width: 0;
+    padding: clamp(22px, 5vw, 68px);
+    color: #fff;
   }
   .ui-hero {
     @apply relative isolate flex min-h-242 items-center overflow-hidden rounded-24 px-34 py-26;

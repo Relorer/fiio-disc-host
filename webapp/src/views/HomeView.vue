@@ -7,6 +7,7 @@ import CoverGrid from '../components/collection/CoverGrid.vue'
 import CoverRow from '../components/collection/CoverRow.vue'
 import SectionHeading from '../components/common/SectionHeading.vue'
 import SourceTile from '../components/home/SourceTile.vue'
+import WaveCover from '../components/home/WaveCover.vue'
 import HomePodcasts from './HomePodcasts.vue'
 import UiIcon from '../ui/UiIcon.vue'
 import { recentAlbums, albumScope } from '../domain/album'
@@ -15,11 +16,11 @@ import { recentlyPlayedAlbums } from '../domain/history'
 import { t } from '../i18n'
 import { connection } from '../stores/connection'
 import { browserIsWave, browserPlayback, browserTrack, toggleBrowser } from '../stores/browser'
-import { playableMusic, prepareWave, startWave } from '../stores/wavePlayback'
+import { playableMusic, prepareWave, startWave, upcomingTracks } from '../stores/wavePlayback'
 import { autoPlaylists } from '../stores/autoPlaylists'
 import ForYouSection from './ForYouSection.vue'
 import GeneratedMixesSection from './GeneratedMixesSection.vue'
-import { albumCover } from '../stores/enrichment'
+import { albumCover, coverFor } from '../stores/enrichment'
 import { history, loadHistory, recentSourcesShown } from '../stores/history'
 import { albums, tracks } from '../stores/library'
 import { isPinnedAlbum, pins } from '../stores/pins'
@@ -33,6 +34,8 @@ const router = useRouter()
 const recent = computed(() => recentAlbums(albums.value, 5))
 const waveActive = computed(() => !!browserTrack.value && browserIsWave())
 const wavePlaying = computed(() => waveActive.value && browserPlayback.playing)
+const waveArtwork = computed(() => (waveActive.value ? browserTrack.value : upcomingTracks.value[0]))
+const waveCover = computed(() => (waveArtwork.value ? coverFor(waveArtwork.value) : null))
 function toggleWave() {
   if (waveActive.value) toggleBrowser()
   else startWave()
@@ -69,26 +72,33 @@ onActivated(() => {
 <template>
   <CollectionGate :count="1">
     <template #heading>
-      <section class="wave-stage" :aria-label="t('my_wave')">
-        <h1>{{ t('auto_name_my_wave') }}</h1>
-        <div class="wave-actions">
-          <button
-            type="button"
-            class="wave-start"
-            :disabled="!playableMusic.length && !waveActive"
-            :aria-label="t(wavePlaying ? 'pause' : 'home_play_wave')"
-            @click="toggleWave"
-          >
-            <UiIcon :name="wavePlaying ? 'pause' : 'play'" class="size-16" filled />
-            {{ t(wavePlaying ? 'pause' : 'listen') }}
-          </button>
-          <RouterLink to="/wave" class="wave-open" :title="t('home_open_wave')">
-            <UiIcon name="sliders" class="size-16 rotate-90" /> {{ t('home_tune_wave') }}
-          </RouterLink>
+      <section class="wave-stage ui-wave-stage" :aria-label="t('my_wave')">
+        <WaveCover
+          :track-key="waveArtwork?.path"
+          :title="waveArtwork?.album || waveArtwork?.title || t('my_wave')"
+          :cover="waveCover"
+        />
+        <div class="min-w-0">
+          <h1>{{ t('auto_name_my_wave') }}</h1>
+          <div class="wave-actions">
+            <button
+              type="button"
+              class="wave-start"
+              :disabled="!playableMusic.length && !waveActive"
+              :aria-label="t(wavePlaying ? 'pause' : 'home_play_wave')"
+              @click="toggleWave"
+            >
+              <UiIcon :name="wavePlaying ? 'pause' : 'play'" class="size-16" filled />
+              {{ t(wavePlaying ? 'pause' : 'listen') }}
+            </button>
+            <RouterLink to="/wave" class="wave-open" :title="t('home_open_wave')">
+              <UiIcon name="sliders" class="size-16 rotate-90" /> {{ t('home_tune_wave') }}
+            </RouterLink>
+          </div>
+          <p v-if="waveActive && browserTrack" class="wave-track">
+            {{ [browserTrack.title, browserTrack.artist].filter(Boolean).join(' · ') }}
+          </p>
         </div>
-        <p v-if="waveActive && browserTrack" class="wave-track">
-          {{ [browserTrack.title, browserTrack.artist].filter(Boolean).join(' · ') }}
-        </p>
       </section>
     </template>
     <template #skeleton>
@@ -194,14 +204,8 @@ onActivated(() => {
 </template>
 
 <style scoped>
-.wave-stage {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  min-height: var(--wave-height);
-  padding-block: 24px;
-  gap: 22px;
+.wave-actions {
+  margin-top: clamp(14px, 3vw, 22px);
 }
 .wave-stage h1 {
   font-size: clamp(36px, 4.6vw, 72px);
@@ -226,8 +230,8 @@ onActivated(() => {
   font-weight: 600;
 }
 .wave-start {
-  background: var(--ink);
-  color: var(--paper);
+  background: #fff;
+  color: #141816;
 }
 .wave-start:enabled:hover {
   opacity: 0.85;
@@ -236,15 +240,14 @@ onActivated(() => {
   opacity: 0.6;
 }
 .wave-open {
-  background: color-mix(in srgb, var(--paper) 52%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
-  backdrop-filter: blur(14px);
+  background: #1a1e20;
+  border: 1px solid #fff4;
 }
 .wave-open:hover {
-  background: var(--paper);
+  background: #303638;
 }
 .wave-track {
-  max-width: 80%;
+  margin-top: 12px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
