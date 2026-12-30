@@ -1,5 +1,7 @@
 # Plan
 
+- [x] Let snowflakes fall to the bottom of the viewport, including after a resize. See tests/e2e/layout.spec.ts.
+
 - [x] Remove the ribbed glass backdrop from My Wave on Home. See tests/e2e/layout.spec.ts.
 
 - [x] Open Whiteboard in the player with shared appearance, navigation and playback, plus a control to expand the board within the browser tab. Existing board and invitation links open the integrated view. See tests/e2e/board.spec.ts and tests/e2e/media-layout.spec.ts.

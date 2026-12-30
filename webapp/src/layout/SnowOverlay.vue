@@ -137,7 +137,7 @@ function draw(): void {
   if (!ctx) return
 
   const width = canvas.clientWidth || window.innerWidth
-  const height = canvas.clientHeight || Math.round(window.innerHeight * 0.65)
+  const height = canvas.clientHeight || window.innerHeight
   ctx.clearRect(0, 0, width, height)
 
   const dark = darkActive.value
@@ -157,8 +157,7 @@ function draw(): void {
     if (f.x < -10) f.x = width + 10
     else if (f.x > width + 10) f.x = -10
 
-    const fade = f.y > height * 0.7 ? Math.max(0, 1 - (f.y - height * 0.7) / (height * 0.3)) : 1
-    ctx.globalAlpha = f.alpha * fade
+    ctx.globalAlpha = f.alpha
     drawSnowflake(ctx, f)
   }
   ctx.globalAlpha = 1
@@ -170,7 +169,7 @@ function resize(): void {
   if (!canvas) return
   const dpr = Math.min(2, window.devicePixelRatio || 1)
   const w = window.innerWidth
-  const h = Math.round(window.innerHeight * 0.65)
+  const h = window.innerHeight
   canvas.width = Math.max(1, Math.round(w * dpr))
   canvas.height = Math.max(1, Math.round(h * dpr))
   canvas.style.width = `${w}px`

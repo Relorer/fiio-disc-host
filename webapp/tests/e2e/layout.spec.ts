@@ -1,5 +1,25 @@
 import { expect, test } from '@playwright/test'
 
+for (const theme of ['light', 'dark']) {
+  test(`snowfall covers the full viewport in the ${theme} theme`, async ({ page }) => {
+    await page.addInitScript((appearance) => {
+      localStorage.setItem('disc-player.appearance', appearance)
+      localStorage.setItem('disc-player.snowfall', '1')
+    }, theme)
+    await page.goto('/#/')
+    const snow = page.locator('canvas[aria-hidden="true"].fixed')
+    await expect
+      .poll(() => snow.evaluate((canvas) => canvas.getBoundingClientRect().bottom))
+      .toBe(await page.evaluate(() => window.innerHeight))
+    const viewport = page.viewportSize()
+    if (!viewport) throw new Error('Missing test viewport')
+    await page.setViewportSize({ width: viewport.width, height: viewport.height - 100 })
+    await expect
+      .poll(() => snow.evaluate((canvas) => canvas.getBoundingClientRect().bottom))
+      .toBe(await page.evaluate(() => window.innerHeight))
+  })
+}
+
 test('Home shows one recently played shelf and opens My Wave', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
   await page.goto('/#/')

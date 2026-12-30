@@ -837,7 +837,7 @@ export const ru: Messages = {
   palette_mist: 'Туман',
   palette_snow: 'Снежная',
   snowfall_label: 'Лёгкий снегопад',
-  snowfall_hint: 'Ненавязчивые снежинки сверху и по краям экрана',
+  snowfall_hint: 'Ненавязчивые снежинки по всей высоте экрана',
   palette_white: 'Белый',
   palette_charcoal: 'Тёплый графит',
   palette_olive: 'Олива',
