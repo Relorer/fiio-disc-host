@@ -62,6 +62,7 @@ struct obuf {
     size_t length;
     size_t capacity;
     bool failed;
+    bool legacy;
 };
 
 static void obuf_reserve(struct obuf *buffer, size_t extra)
@@ -111,7 +112,8 @@ static void obuf_name(struct obuf *buffer, const char *dotted)
         size_t label = dot ? (size_t)(dot - cursor) : strlen(cursor);
         if (label > 63)
             label = 63;
-        obuf_bytes(buffer, &label, 1);
+        unsigned char size = (unsigned char)label;
+        obuf_bytes(buffer, &size, 1);
         obuf_bytes(buffer, cursor, label);
         cursor += label;
         if (*cursor == '.')
@@ -125,8 +127,8 @@ static void obuf_record(struct obuf *buffer, const char *name, unsigned type,
 {
     obuf_name(buffer, name);
     obuf_u16(buffer, type);
-    obuf_u16(buffer, 0x8001); /* cache-flush + IN */
-    obuf_u32(buffer, MDNS_TTL);
+    obuf_u16(buffer, buffer->legacy || type == 12 ? 1 : 0x8001);
+    obuf_u32(buffer, buffer->legacy ? 10 : MDNS_TTL);
     obuf_u16(buffer, (unsigned)rdata_length);
     obuf_bytes(buffer, rdata, rdata_length);
 }
@@ -251,56 +253,56 @@ static void send_message(int socket_fd, const struct sockaddr_in *destination,
     free(message->data);
 }
 
-/* One response for a single question; echoes the question back. */
-static void send_response(int socket_fd, const struct sockaddr_in *source,
-                          const char *question_name, unsigned question_type,
-                          const char *ip)
+/* Android's one-shot resolver expects a conventional DNS reply on its
+ * ephemeral port (RFC 6762 section 6.7). Keep address replies small. */
+static void send_response(int fd, const struct sockaddr_in *source,
+                          const unsigned char *query, size_t question_end,
+                          bool address_only, const char *ip)
 {
-    struct obuf message = {0};
-    obuf_u16(&message, 0);         /* id: queries use 0, echo 0 back */
-    obuf_u16(&message, 0x8400);    /* response, authoritative */
-    obuf_u16(&message, 1);         /* qdcount */
-    obuf_u16(&message, 0);         /* ancount: patched below */
-    obuf_u16(&message, 0);         /* nscount */
-    obuf_u16(&message, 0);         /* arcount */
-    obuf_name(&message, question_name);
-    obuf_u16(&message, question_type);
-    obuf_u16(&message, 1);         /* qclass IN */
-
-    struct obuf answers = {0};
-    unsigned count = build_answers(&answers, ip);
-    obuf_bytes(&message, answers.data, answers.length);
-    free(answers.data);
-    patch_ancount(&message, count);
-    send_message(socket_fd, source, &message);
+    bool legacy = source && source->sin_port != htons(MDNS_PORT);
+    struct sockaddr_in group = {.sin_family = AF_INET, .sin_port = htons(MDNS_PORT)};
+    if (!source || (!legacy && !(query[question_end - 2] & 0x80))) {
+        inet_pton(AF_INET, MDNS_GROUP, &group.sin_addr);
+        source = &group;
+    }
+    struct obuf message = {.legacy = legacy};
+    obuf_u16(&message, legacy ? (query[0] << 8) | query[1] : 0);
+    obuf_u16(&message, 0x8400);
+    obuf_u16(&message, legacy ? 1 : 0);
+    obuf_u16(&message, 0);
+    obuf_u16(&message, 0);
+    obuf_u16(&message, 0);
+    if (legacy)
+        obuf_bytes(&message, query + 12, question_end - 12);
+    if (address_only) {
+        unsigned char packed[4];
+        char host[64];
+        full_host_name(host, sizeof(host));
+        if (inet_pton(AF_INET, ip, packed) == 1) {
+            obuf_record(&message, host, 1, packed, sizeof(packed));
+            patch_ancount(&message, 1);
+        }
+    } else {
+        unsigned count = build_answers(&message, ip);
+        patch_ancount(&message, count);
+    }
+    send_message(fd, source, &message);
 }
 
-/* Unsolicited announcement with cache-flush records. */
-static void send_announcement(int socket_fd, const char *ip)
+static void send_announcement(int fd, const char *ip)
 {
-    struct sockaddr_in group;
-    memset(&group, 0, sizeof(group));
-    group.sin_family = AF_INET;
-    group.sin_port = htons(MDNS_PORT);
-    inet_pton(AF_INET, MDNS_GROUP, &group.sin_addr);
+    send_response(fd, NULL, NULL, 0, false, ip);
+}
 
-    struct obuf message = {0};
-    obuf_u16(&message, 0);
-    obuf_u16(&message, 0x8400);
-    obuf_u16(&message, 1);
-    obuf_u16(&message, 0);
-    obuf_u16(&message, 0);
-    obuf_u16(&message, 0);
-    obuf_name(&message, SERVICE_NAME);
-    obuf_u16(&message, 12); /* PTR */
-    obuf_u16(&message, 1);  /* IN */
-
-    struct obuf answers = {0};
-    unsigned count = build_answers(&answers, ip);
-    obuf_bytes(&message, answers.data, answers.length);
-    free(answers.data);
-    patch_ancount(&message, count);
-    send_message(socket_fd, &group, &message);
+static void join_group(int fd, struct ip_mreqn *membership, const char *iface)
+{
+    if (membership->imr_multiaddr.s_addr)
+        setsockopt(fd, IPPROTO_IP, IP_DROP_MEMBERSHIP, membership, sizeof(*membership));
+    membership->imr_ifindex = iface[0] ? (int)if_nametoindex(iface) : 0;
+    inet_pton(AF_INET, MDNS_GROUP, &membership->imr_multiaddr);
+    if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, membership, sizeof(*membership)) < 0)
+        membership->imr_multiaddr.s_addr = 0;
+    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, membership, sizeof(*membership));
 }
 
 /* True when the query targets one of our names with a type we answer. */
@@ -326,9 +328,13 @@ static void *mdns_thread(void *unused)
     char iface[16] = {0};
     bool had_ip = responder.get_addr(ip, sizeof(ip), iface, sizeof(iface));
 
-    send_announcement(responder.socket_fd, had_ip ? ip : NULL);
-    usleep(200 * 1000);
-    send_announcement(responder.socket_fd, had_ip ? ip : NULL);
+    struct ip_mreqn membership = {0};
+    if (had_ip) {
+        join_group(responder.socket_fd, &membership, iface);
+        send_announcement(responder.socket_fd, ip);
+        usleep(200 * 1000);
+        send_announcement(responder.socket_fd, ip);
+    }
 
     unsigned char buffer[1500];
     time_t last_refresh = time(NULL);
@@ -364,30 +370,17 @@ static void *mdns_thread(void *unused)
         }
         if (!responder.running)
             break;
-        if (responder.announce_requested) {
-            responder.announce_requested = false;
-            char current[48] = {0};
-            char current_iface[16] = {0};
-            if (responder.get_addr(current, sizeof(current), current_iface,
-                                   sizeof(current_iface))) {
-                snprintf(ip, sizeof(ip), "%s", current);
-                snprintf(iface, sizeof(iface), "%s", current_iface);
-                had_ip = true;
-            } else {
-                had_ip = false;
-            }
-            send_announcement(responder.socket_fd, had_ip ? ip : NULL);
-            last_refresh = time(NULL);
-        }
         time_t now = time(NULL);
-        int refresh_interval = had_ip ? 30 : 5;
-        if (now - last_refresh >= refresh_interval) {
+        bool requested = responder.announce_requested;
+        if (requested || now - last_refresh >= (had_ip ? 30 : 5)) {
+            responder.announce_requested = false;
             last_refresh = now;
-            char current[48] = {0};
-            char current_iface[16] = {0};
-            if (responder.get_addr(current, sizeof(current), current_iface,
-                                   sizeof(current_iface))) {
-                if (!had_ip || strcmp(current, ip) != 0) {
+            char current[48] = {0}, current_iface[16] = {0};
+            if (responder.get_addr(current, sizeof(current), current_iface, sizeof(current_iface))) {
+                bool changed = !had_ip || strcmp(current, ip) || strcmp(current_iface, iface);
+                if (changed || !membership.imr_multiaddr.s_addr)
+                    join_group(responder.socket_fd, &membership, current_iface);
+                if (changed || requested) {
                     snprintf(ip, sizeof(ip), "%s", current);
                     snprintf(iface, sizeof(iface), "%s", current_iface);
                     had_ip = true;
@@ -425,10 +418,11 @@ static void *mdns_thread(void *unused)
         if (!offset || offset + 4 > (size_t)got)
             continue;
         unsigned question_type = (unsigned)((buffer[offset] << 8) | buffer[offset + 1]);
-        if (!answers_question(question_name, question_type))
+        unsigned qclass = ((buffer[offset + 2] & 0x7f) << 8) | buffer[offset + 3];
+        if (!had_ip || (qclass != 1 && qclass != 255) || !answers_question(question_name, question_type))
             continue;
-        send_response(responder.socket_fd, &source, question_name, question_type,
-                      had_ip ? ip : NULL);
+        send_response(responder.socket_fd, &source, buffer, offset + 4,
+                      !strcasecmp(question_name, "fiio-host.local"), ip);
     }
     return NULL;
 }
@@ -445,7 +439,8 @@ void mdns_start(mdns_get_addr_fn get_addr, mdns_get_port_fn get_port)
         return;
     int one = 1;
     setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    unsigned char ttl = 2;
+    int ttl = 255;
+    setsockopt(socket_fd, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl));
     setsockopt(socket_fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
 
     struct sockaddr_in bind_addr;
@@ -457,19 +452,6 @@ void mdns_start(mdns_get_addr_fn get_addr, mdns_get_port_fn get_port)
         close(socket_fd);
         return;
     }
-
-    /* Join the multicast group on the interface that owns the address. */
-    char iface[16] = {0};
-    char ip[48] = {0};
-    struct ip_mreqn request;
-    memset(&request, 0, sizeof(request));
-    inet_pton(AF_INET, MDNS_GROUP, &request.imr_multiaddr);
-    if (get_addr(ip, sizeof(ip), iface, sizeof(iface)) && iface[0]) {
-        unsigned index = if_nametoindex(iface);
-        if (index)
-            request.imr_ifindex = index;
-    }
-    setsockopt(socket_fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &request, sizeof(request));
 
     responder.wake_pipe[0] = -1;
     responder.wake_pipe[1] = -1;

@@ -101,8 +101,13 @@ for packet in (reply, query[:4] + b"\x00\x00" + query[6:],
         continue
     raise AssertionError("mDNS answered a response or invalid query")
 host = b"\x09fiio-host\x05local\x00"
-probe.send(query[:12] + host + struct.pack(">HH", 1, 1))
-assert socket.inet_aton("10.77.0.9") in probe.recv(2048)
+# Android's one-shot resolver sends a nonzero query ID from an ephemeral port.
+lookup = b"\x8a\x19" + query[2:12] + host + struct.pack(">HH", 1, 1)
+probe.send(lookup)
+reply = probe.recv(2048)
+assert reply[:2] == lookup[:2] and reply[12:len(lookup)] == lookup[12:]
+assert reply[4:8] == struct.pack(">HH", 1, 1)
+assert reply[len(lookup):] == host + struct.pack(">HHIH", 1, 1, 10, 4) + socket.inet_aton("10.77.0.9")
 print("  ok   ignores echoed answers and still resolves fiio-host.local")
 PYEOF
 [ $? -eq 0 ] || exit 1
