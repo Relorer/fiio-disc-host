@@ -1784,16 +1784,31 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
       button.click()
       if (!captured.transition) return null
       await captured.transition.ready
-      const { animationDuration, animationTimingFunction } = getComputedStyle(
-        document.documentElement,
-        '::view-transition-new(root)',
-      )
-      return { animationDuration, animationTimingFunction }
+      const animation = document
+        .getAnimations()
+        .find(
+          (candidate): candidate is CSSAnimation =>
+            candidate instanceof CSSAnimation && candidate.animationName === 'sidebar-slide',
+        )
+      if (!animation) return null
+      animation.pause()
+      const clipAt = (time: number) => {
+        animation.currentTime = time
+        return getComputedStyle(document.documentElement, '::view-transition-group(sidebar)').clipPath
+      }
+      const startClip = clipAt(0)
+      const middleClip = clipAt(80)
+      const endClip = clipAt(160)
+      animation.currentTime = 0
+      animation.play()
+      return { startClip, middleClip, endClip }
     } finally {
       document.startViewTransition = start
     }
   })
-  expect(transitionStyle).toEqual({ animationDuration: '0.12s', animationTimingFunction: 'ease-in' })
+  expect(transitionStyle?.startClip).toBe('inset(0px)')
+  expect(transitionStyle?.middleClip).toMatch(/^inset\(0px [\d.]+px 0px 0px\)$/)
+  expect(transitionStyle?.endClip).toBe('inset(0px 150px 0px 0px)')
   await expect(dividers.first()).toBeVisible()
   await expect(dividers.last()).toBeVisible()
   await expect.poll(width).toBe(74)

@@ -1,6 +1,6 @@
 # Plan
 
-- [x] Collapse and expand the desktop sidebar from the Disc logo while keeping navigation icons in place. Dividers replace section headings in the rail. The 120 ms snapshot transition accelerates on collapse and respects reduced motion. See tests/e2e/player.spec.ts.
+- [x] Collapse and expand the desktop sidebar from the Disc logo while keeping navigation icons in place. Dividers replace section headings in the rail. The 160 ms slide moves the panel edge and respects reduced motion. See tests/e2e/player.spec.ts.
 
 - [x] Remove the DISC status card from the sidebar and use the top bar device button to open the connection dialog at every width. See tests/e2e/player.spec.ts.
 
