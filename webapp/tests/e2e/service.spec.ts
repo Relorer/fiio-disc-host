@@ -203,6 +203,28 @@ test('plays in this browser once the switch says so: a track from its menu, an a
   expect(errors).toEqual([])
 })
 
+test('retries the same browser track after an audio request fails', async ({ page }) => {
+  await english(page)
+  await toBrowser(page)
+  await page.goto('/#/album/Blue%20Hours/Mira%20Sol')
+  const audioRequests = '**/api/media/audio/**'
+  await page.route(audioRequests, (route) => route.abort('failed'))
+
+  await page.getByRole('button', { name: 'Play album' }).click()
+  const message = 'Could not load this track. Press Play to retry.'
+  await expect(status(page, message)).toHaveCount(1)
+  await expect(status(page, message)).toBeVisible()
+  const title = page.getByTestId('track-title')
+  const failedTitle = (await title.textContent()) ?? ''
+  const toggle = page.getByTestId('toggle')
+  await expect(toggle).toHaveAttribute('aria-label', 'Play')
+
+  await page.unroute(audioRequests)
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-label', 'Pause')
+  await expect(title).toHaveText(failedTitle)
+})
+
 test('draws what plays in this browser as the disc visualizer', async ({ page }, info) => {
   test.skip(info.project.name === 'phone', 'The visualizer button is in the desktop bar')
   const errors = watchErrors(page)

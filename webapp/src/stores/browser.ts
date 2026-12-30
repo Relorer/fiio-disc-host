@@ -13,8 +13,8 @@
  * the switch (stores/handoff.ts) pauses the player before this browser starts
  * with the player's track, position and queue. The queue keeps every row, so
  * its positions stay the player's for the way back; a file this browser
- * cannot play is skipped, a decoding error moves on to the next track, and a
- * network error (the player off or away) stops with the reason.
+ * cannot play is skipped by the format check. A media load or decoding error
+ * pauses on the current track so the listener can retry.
  *
  * Plays here go into the play history (owner, 2026-09-29; combined-009): the
  * service's observer sees only the player's open files, so this page counts
@@ -201,8 +201,6 @@ let prefetchAudio: HTMLAudioElement | null = null
 let prefetchedUrl = ''
 let context: AudioContext | null = null
 let analyser: AnalyserNode | null = null
-/** Rows of the current queue that failed to decode here. */
-let failed = new Set<number>()
 
 const CROSSFADE_KEY = 'fiio-disc-host.crossfade.v1'
 interface CrossfadePrefs {
@@ -302,6 +300,7 @@ const trackAudioUrl = (path: string) => (/^https?:\/\//i.test(path) ? path : aud
 
   const nextUrl = trackAudioUrl(nextTrack.path)
   if (!incoming.src.endsWith(nextUrl)) incoming.src = nextUrl
+  else if (incoming.error) return
   incoming.currentTime = nextTrack.offsetMs / 1000
   incoming.volume = 0
   incoming.muted = outgoing.muted
@@ -463,7 +462,7 @@ function createDeck(): HTMLAudioElement {
     saveSession(true)
   })
   el.addEventListener('timeupdate', () => {
-    if (el !== audio) return
+    if (el !== audio || el.error) return
     const current = browserTrack.value
     if (!current) return
     state.position = Math.max(0, el.currentTime * 1000 - current.offsetMs)
@@ -508,18 +507,19 @@ function createDeck(): HTMLAudioElement {
     advance(false)
   })
   el.addEventListener('error', () => {
-    if (el !== audio) return
-    const code = el.error?.code
-    if (code === MediaError.MEDIA_ERR_ABORTED || !browserTrack.value) return
-    if (code === MediaError.MEDIA_ERR_NETWORK) {
-      // The file comes from the player: it went off or away. Moving on would fail the same way.
-      el.pause()
-      toast('browser_unreachable', true)
+    const error = el.error
+    if (!error || error.code === MediaError.MEDIA_ERR_ABORTED) return
+    if (el !== audio) {
+      if (el === crossfadeDeck && crossfading) cancelCrossfade()
       return
     }
-    failed.add(state.index)
-    toast('browser_skipped', true)
-    advance(true)
+    if (!browserTrack.value) return
+    // A failed HTTP request can also surface as MEDIA_ERR_SRC_NOT_SUPPORTED.
+    cancelCrossfade()
+    el.pause()
+    state.playing = false
+    setSchedulerPlayback(false, false)
+    toast('browser_load_failed', true)
   })
   return el
 }
@@ -530,10 +530,10 @@ function element(): HTMLAudioElement {
   return audio
 }
 
-/** Whether this browser can play the row: by its file's name, and not failed here already. */
+/** Whether this browser can play the row: by its file's name, and MIME support. */
 function playable(index: number): boolean {
   const path = state.queue[index]?.path ?? null
-  if (!path || failed.has(index)) return false
+  if (!path) return false
   if (/^https?:\/\//i.test(path)) return true
   return playableIn(path, (type) => element().canPlayType(type))
 }
@@ -641,11 +641,15 @@ function load(index: number, positionMs?: number, play = true, smoothMs = 0): vo
   if (!play) return
   fadeIn(player, smoothMs)
   wakeGraph()
-  const loadIndex = index
+  playDeck(player)
+}
+
+function playDeck(player: HTMLAudioElement): void {
+  const track = browserTrack.value
   void player.play().catch((err: unknown) => {
-    // Rapidly skipping tracks aborts the previous play() promise — never treat that as unsupported!
-    const name = err instanceof Error ? err.name : ''
-    if (name === 'AbortError' || state.index !== loadIndex) return
+    // The media error event already handles load failures.
+    if (player !== audio || browserTrack.value !== track || player.error) return
+    if (err instanceof Error && err.name === 'AbortError') return
     toast('browser_play_unsupported', true)
   })
 }
@@ -759,7 +763,6 @@ export function playInBrowser(
   context: PlayContext | null = null,
   options: PlayOptions = {},
 ): boolean {
-  failed = new Set()
   if (!options.keepWave) {
     waveProvider = null
     isWaveMode = false
@@ -786,7 +789,8 @@ export function toggleBrowser(): void {
   if (audio.paused) {
     wakeGraph()
     audio.muted = false
-    void audio.play().catch(() => toast('browser_play_unsupported', true))
+    if (audio.error) load(state.index, state.position)
+    else playDeck(audio)
   } else audio.pause()
 }
 
@@ -839,7 +843,6 @@ export function stopInBrowser(): void {
   cancelCrossfade()
   audio?.pause()
   if (audio) audio.removeAttribute('src')
-  failed = new Set()
   waveProvider = null
   waveFeedbackListener = null
   isWaveMode = false

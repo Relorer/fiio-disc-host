@@ -1549,9 +1549,9 @@ offers (no new image is needed):
   track starts from its beginning.
 - A file the browser cannot play (APE, DSD; ALAC outside Safari) is found by
   its name before switching: the switch is refused with the reason and the
-  player keeps playing. In the browser's queue such files are skipped, and a
-  decoding error moves on to the next track; a network error (the player off
-  or away) stops with the reason instead.
+  player keeps playing. In the browser's queue such files are skipped. A media
+  load or decoding error pauses on the current track. Play reloads the same
+  file from its saved position.
 
 Earlier notes, still valid:
 
@@ -1572,7 +1572,11 @@ Earlier notes, still valid:
 
 Stages:
 
-- [x] The browser engine: a start position, previous, seek, volume, repeat, skipping files it cannot play (by name before starting, by a decoding error while playing; a network error stops with the reason), the queue's rows kept in place for the way back (`src/stores/browser.ts`, `src/domain/browserQueue.ts`).
+- [x] The browser engine: a start position, previous, seek, volume, repeat, skipping files it cannot play by name before starting, the queue's rows kept in place for the way back (`src/stores/browser.ts`, `src/domain/browserQueue.ts`).
+- [x] Keep the current row on a media load failure, including when a failed
+      request is reported as an unsupported source. Evidence: the
+      `browserPlayback` unit test checks retry at the saved position, and
+      the service e2e test aborts the audio request and retries from Play.
 - [x] The bar, the Now tab, lyrics, karaoke, the rows' marks and the shortcuts show and control whichever side plays (`src/stores/output.ts`); every Play follows the chosen side (`playFrom`, `src/stores/browserTargets.ts`); the "Play in this browser" entries and the separate browser card are gone; the visualizer button shows in the bar (on phones in the full-screen player) while the browser plays.
 - [x] The switch both ways (`src/stores/handoff.ts`): to the browser after a confirmed pause, from the player's position, with its queue and repeat; back through the same queue row when the player's queue did not change, else the source from the track, then the seek at once; refusals with reasons; the player started by hand pauses the browser.
 - [x] The icon in the bar (a device or a browser window; on phones in the full-screen player), tests on the mock, then the emulator acceptance. Checks (2026-09-30): 275 unit tests; the mock suite 163 passed, 67 skipped; the emulator acceptance with release `2026.09.30-3f2570f`: 38 desktop cases (the switch's own case re-run after a fix to its last step: play and pause report only problems), among them stock paused before the browser sounds, the play recorded, and stock back on the same row sought to the browser's position; the guest cleaned up and rescanned.
