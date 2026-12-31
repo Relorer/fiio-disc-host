@@ -594,7 +594,7 @@
   animation-timing-function: var(--sidebar-slide-easing);
 }
 
-/* My Wave's flex and grid contents reflow at every width in the live page. */
+/* Reflow the live flex and grid layout as the workspace resizes. */
 .sidebar-live-workspace #workspace {
   transition: margin-left var(--sidebar-slide-duration) var(--sidebar-slide-easing);
 }

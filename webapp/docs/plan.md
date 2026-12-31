@@ -16,6 +16,8 @@
 
 - [x] Reflow the featured controls and track queue on My Wave while the desktop sidebar moves. Verify intermediate positions during collapse and expansion in tests/e2e/layout.spec.ts.
 
+- [x] Keep the controls, track rows, and playlist cards visible while the desktop sidebar resizes the Tracks and Playlists tabs. See tests/e2e/layout.spec.ts.
+
 - [x] Remove the DISC status card from the sidebar and use the top bar device button to open the connection dialog at every width. See tests/e2e/player.spec.ts.
 
 - [x] Share choice groups, icon buttons, transfer headers and progress indicators. Run the same frontend against Host with `npm run dev:host`. See [debugging](debug.md), `tests/unit/uiLibrary.test.ts` and `scripts/test-debug.mjs`.

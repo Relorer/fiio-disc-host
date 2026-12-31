@@ -43,8 +43,8 @@ export function toggleSidebar(liveWorkspace: boolean): void {
   const root = document.documentElement
   if (root.classList.contains('sidebar-transition')) return
 
-  // Grid pages interpolate the movement of blocks between rows. My Wave's table
-  // can instead reflow in place as its workspace resizes.
+  // Capture blocks on pages that animate row changes separately. Live layouts
+  // reflow in place as their workspace resizes.
   const blocks = liveWorkspace
     ? []
     : Array.from(

@@ -171,63 +171,87 @@ test('My Wave keeps its featured cover and track when playback starts', async ({
   await expect(feature.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
 })
 
-test('My Wave reflows its featured controls and queue during the sidebar transition', async ({ page }, info) => {
-  test.skip(info.project.use.isMobile === true || !!process.env.E2E_BASE_URL, 'Desktop mock gateway')
-  await page.setViewportSize({ width: 950, height: 900 })
-  await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
-  await page.goto('/#/wave')
-  await expect(page.getByRole('button', { name: 'Start My Wave' })).toBeVisible()
-  await expect(page.locator('[data-track-open]').first()).toBeVisible()
+for (const { path, name, selectors } of [
+  {
+    path: 'wave',
+    name: 'My Wave',
+    selectors: { controls: '.wave-feature .ui-toolbar', content: '[role="table"]', item: '[data-track-open]' },
+  },
+  {
+    path: 'tracks',
+    name: 'Tracks',
+    selectors: { controls: 'main .ui-toolbar', content: '[role="table"]', item: '[data-track-open]' },
+  },
+  {
+    path: 'playlists',
+    name: 'Playlists',
+    selectors: {
+      controls: 'main .ui-stack-gap > button.ui-pill',
+      content: '.library-tiles',
+      item: '.library-tiles article h2',
+    },
+  },
+]) {
+  test(`${name} reflows its controls and content during the sidebar transition`, async ({ page }, info) => {
+    test.skip(info.project.use.isMobile === true || !!process.env.E2E_BASE_URL, 'Desktop mock gateway')
+    await page.setViewportSize({ width: 950, height: 900 })
+    await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
+    await page.goto('/#/' + path)
+    await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible()
+    await expect(page.locator(selectors.item).first()).toBeVisible()
 
-  for (const [theme, action] of [
-    ['light', 'Collapse sidebar'],
-    ['dark', 'Expand sidebar'],
-  ] as const) {
-    await page.emulateMedia({ colorScheme: theme })
-    const result = await page.getByRole('button', { name: action }).evaluate(async (button) => {
-      if (!(button instanceof HTMLButtonElement)) throw new Error('Missing sidebar toggle')
-      const workspace = document.querySelector('#workspace')
-      const feature = workspace?.querySelector('.wave-feature .ui-toolbar')
-      const queue = workspace?.querySelector('[role="table"]')
-      const track = queue?.querySelector('[data-track-open]')
-      if (!workspace || !feature || !queue || !track) throw new Error('Missing My Wave content')
-      const measure = () => ({
-        controlsLeft: feature.getBoundingClientRect().left,
-        queueWidth: queue.getBoundingClientRect().width,
-        trackLeft: track.getBoundingClientRect().left,
-      })
-      const before = measure()
-      const start = document.startViewTransition.bind(document)
-      let transition: ViewTransition | undefined
-      document.startViewTransition = (update) => (transition = start(update))
-      try {
-        button.click()
-        if (!transition) throw new Error('Missing sidebar transition')
-        await transition.ready
-        const root = document.documentElement
-        const old = getComputedStyle(root, '::view-transition-old(root)')
-        const live = getComputedStyle(root, '::view-transition-new(root)')
-        const showsLivePage = old.display === 'none' && live.animationName === 'none' && live.opacity === '1'
-        const movement = workspace.getAnimations().find((animation) => {
-          return animation instanceof CSSTransition && animation.transitionProperty === 'margin-left'
-        })
-        if (!movement) throw new Error('Missing workspace margin transition')
-        movement.currentTime = 80
-        const middle = measure()
-        movement.finish()
-        await transition.finished
-        return { showsLivePage, before, middle, after: measure() }
-      } finally {
-        document.startViewTransition = start
+    for (const [theme, action] of [
+      ['light', 'Collapse sidebar'],
+      ['dark', 'Expand sidebar'],
+    ] as const) {
+      await page.emulateMedia({ colorScheme: theme })
+      const result = await page
+        .getByRole('button', { name: action })
+        .evaluate(async (button, { controls, content, item }) => {
+          if (!(button instanceof HTMLButtonElement)) throw new Error('Missing sidebar toggle')
+          const workspace = document.querySelector('#workspace')
+          const toolbar = workspace?.querySelector(controls)
+          const collection = workspace?.querySelector(content)
+          const entry = workspace?.querySelector(item)
+          if (!workspace || !toolbar || !collection || !entry) throw new Error('Missing layout elements')
+          const measure = () => ({
+            controlsLeft: toolbar.getBoundingClientRect().left,
+            collectionWidth: collection.getBoundingClientRect().width,
+            itemLeft: entry.getBoundingClientRect().left,
+          })
+          const before = measure()
+          const start = document.startViewTransition.bind(document)
+          let transition: ViewTransition | undefined
+          document.startViewTransition = (update) => (transition = start(update))
+          try {
+            button.click()
+            if (!transition) throw new Error('Missing sidebar transition')
+            await transition.ready
+            const root = document.documentElement
+            const old = getComputedStyle(root, '::view-transition-old(root)')
+            const live = getComputedStyle(root, '::view-transition-new(root)')
+            const showsLivePage = old.display === 'none' && live.animationName === 'none' && live.opacity === '1'
+            const movement = workspace.getAnimations().find((animation) => {
+              return animation instanceof CSSTransition && animation.transitionProperty === 'margin-left'
+            })
+            if (!movement) throw new Error('Missing workspace margin transition')
+            movement.currentTime = 80
+            const middle = measure()
+            movement.finish()
+            await transition.finished
+            return { showsLivePage, before, middle, after: measure() }
+          } finally {
+            document.startViewTransition = start
+          }
+        }, selectors)
+      expect(result.showsLivePage).toBe(true)
+      for (const key of ['controlsLeft', 'collectionWidth', 'itemLeft'] as const) {
+        expect(result.middle[key]).toBeGreaterThan(Math.min(result.before[key], result.after[key]))
+        expect(result.middle[key]).toBeLessThan(Math.max(result.before[key], result.after[key]))
       }
-    })
-    expect(result.showsLivePage).toBe(true)
-    for (const key of ['controlsLeft', 'queueWidth', 'trackLeft'] as const) {
-      expect(result.middle[key]).toBeGreaterThan(Math.min(result.before[key], result.after[key]))
-      expect(result.middle[key]).toBeLessThan(Math.max(result.before[key], result.after[key]))
     }
-  }
-})
+  })
+}
 
 test('My Wave and Stats share the library heading position in Russian', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')

@@ -22,6 +22,7 @@ const scanPercent = computed(() =>
 const navItem =
   'group relative my-3 flex w-full items-center gap-12 rounded-12 px-11 py-11 compact:px-15 text-left font-medium min-[541px]:whitespace-nowrap text-ink hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-ink rail:text-[0px] rail:mb-10 rail:justify-center rail:gap-0 rail:p-14 phone:m-0 phone:w-auto phone:min-w-0 phone:flex-1 phone:flex-col phone:gap-4 phone:rounded-none phone:px-1 phone:py-8 phone:text-[clamp(9px,2.6vw,10px)] phone:font-medium phone:text-muted phone:aria-[current=page]:bg-transparent phone:aria-[current=page]:text-secondary short:py-9 short:rail:mb-6 short:rail:py-9'
 const route = useRoute()
+const liveSidebarLayout = computed(() => route.name === 'wave' || route.name === 'tracks' || route.name === 'playlists')
 const boardPath = ref('/board')
 watch(
   () => route.path,
@@ -56,7 +57,7 @@ const importActive = computed(() => imports.transferring || imports.scan.phase =
     <BrandLogo
       :label="t(narrowWindow ? 'disc_home' : sidebarRail ? 'sidebar_expand' : 'sidebar_collapse')"
       :expanded="narrowWindow ? undefined : !sidebarRail"
-      @toggle="toggleSidebar(route.name === 'wave')"
+      @toggle="toggleSidebar(liveSidebarLayout)"
     />
     <span
       class="px-12 pt-10 pb-18 text-[8px] font-bold tracking-[1.7px] whitespace-nowrap text-muted compact:text-[7px] compact:tracking-[1px] rail:hidden slim:invisible short:pb-22"
