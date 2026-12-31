@@ -20,6 +20,70 @@ for (const theme of ['light', 'dark']) {
   })
 }
 
+test('page zoom preserves the snowflakes and their displayed size', async ({ page, context }, testInfo) => {
+  await page.addInitScript(() => localStorage.setItem('disc-player.snowfall', '1'))
+  await page.goto('/#/')
+  const snow = page.locator('canvas[aria-hidden="true"].fixed')
+  const readFrame = () =>
+    snow.evaluate((canvas) => {
+      if (!(canvas instanceof HTMLCanvasElement)) throw new Error('Missing snowfall canvas')
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('Missing snowfall context')
+      return new Promise<{ shapes: number[][]; size: number; width: number; viewportWidth: number }>((resolve) => {
+        const shapes: number[][] = []
+        const lineTo = ctx.lineTo.bind(ctx)
+        const stroke = ctx.stroke.bind(ctx)
+        let shape: number[] = []
+        ctx.lineTo = function (x, y) {
+          shape.push(x, y)
+          lineTo(x, y)
+        }
+        ctx.stroke = function () {
+          shapes.push(shape)
+          shape = []
+          stroke()
+        }
+        requestAnimationFrame(() => {
+          ctx.lineTo = lineTo
+          ctx.stroke = stroke
+          const width = canvas.getBoundingClientRect().width
+          const viewportScale = window.visualViewport?.scale ?? 1
+          resolve({
+            shapes,
+            size: (ctx.getTransform().a * width * window.devicePixelRatio * viewportScale) / canvas.width,
+            width,
+            viewportWidth: window.visualViewport?.width ?? window.innerWidth,
+          })
+        })
+      })
+    })
+
+  await expect.poll(async () => (await readFrame()).shapes.length).toBeGreaterThan(0)
+  const before = await readFrame()
+  const session = await context.newCDPSession(page)
+  const zoom = 1.5
+  if (testInfo.project.use.isMobile) {
+    await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: zoom })
+  } else {
+    const metrics = await page.evaluate(() => ({
+      width: window.innerWidth,
+      height: window.innerHeight,
+      deviceScaleFactor: window.devicePixelRatio,
+    }))
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: Math.round(metrics.width / zoom),
+      height: Math.round(metrics.height / zoom),
+      deviceScaleFactor: metrics.deviceScaleFactor * zoom,
+      mobile: false,
+    })
+  }
+  await expect.poll(async () => (await readFrame()).width).toBeLessThan(before.width)
+  const after = await readFrame()
+  expect(after.width).toBeCloseTo(after.viewportWidth, 1)
+  expect(after.shapes).toEqual(before.shapes)
+  expect(after.size).toBeCloseTo(before.size, 2)
+})
+
 test('Home backdrop stays on Home and respects increased contrast', async ({ page }) => {
   await page.goto('/#/')
   const backdrop = page.locator('.home-backdrop')

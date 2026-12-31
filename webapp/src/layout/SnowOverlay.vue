@@ -34,6 +34,9 @@ const canvasRef = ref<HTMLCanvasElement | null>(null)
 let raf = 0
 let stopVis: (() => void) | null = null
 let flakes: Flake[] = []
+let width = 0
+let height = 0
+let initialDpr = 1
 
 function makeShape(): Pick<Flake, 'hexCore' | 'forkTip' | 'branches'> {
   const branchCount = 1 + Math.floor(Math.random() * 3)
@@ -144,9 +147,10 @@ function draw(): void {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
 
-  const width = canvas.clientWidth || window.innerWidth
-  const height = canvas.clientHeight || window.innerHeight
-  ctx.clearRect(0, 0, width, height)
+  ctx.save()
+  ctx.resetTransform()
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  ctx.restore()
 
   const dark = darkActive.value
   ctx.strokeStyle = dark ? '#dce8ff' : '#3b82f6'
@@ -177,21 +181,49 @@ function draw(): void {
 function resize(): void {
   const canvas = canvasRef.value
   if (!canvas) return
-  const dpr = Math.min(2, window.devicePixelRatio || 1)
-  const w = window.innerWidth
-  const h = window.innerHeight
-  canvas.width = Math.max(1, Math.round(w * dpr))
-  canvas.height = Math.max(1, Math.round(h * dpr))
+  const viewport = window.visualViewport
+  const w = viewport?.width || window.innerWidth
+  const h = viewport?.height || window.innerHeight
+  const dpr = (window.devicePixelRatio || 1) * (viewport?.scale || 1)
+  // Keep the simulation in units of the original displayed CSS pixel.
+  const scale = initialDpr / dpr
+  const nextWidth = Math.max(1, Math.round(w / scale))
+  const nextHeight = Math.max(1, Math.round(h / scale))
+  if (!flakes.length) initFlakes(nextWidth, nextHeight)
+  else if (nextWidth !== width || nextHeight !== height) {
+    for (const f of flakes) {
+      f.x *= nextWidth / width
+      f.y *= nextHeight / height
+      f.fadeEndY *= nextHeight / height
+    }
+  }
+  width = nextWidth
+  height = nextHeight
+
+  const pixelRatio = Math.min(2, dpr)
+  const pixelWidth = Math.max(1, Math.round(w * pixelRatio))
+  const pixelHeight = Math.max(1, Math.round(h * pixelRatio))
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight
   canvas.style.width = `${w}px`
   canvas.style.height = `${h}px`
-  const ctx = canvas.getContext('2d')
-  if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  initFlakes(w, h)
+  canvas.getContext('2d')?.setTransform((pixelWidth / w) * scale, 0, 0, (pixelHeight / h) * scale, 0, 0)
+  positionCanvas()
+}
+
+function positionCanvas(): void {
+  const canvas = canvasRef.value
+  if (!canvas) return
+  canvas.style.left = `${window.visualViewport?.offsetLeft ?? 0}px`
+  canvas.style.top = `${window.visualViewport?.offsetTop ?? 0}px`
 }
 
 onMounted(() => {
+  initialDpr = window.devicePixelRatio || 1
   resize()
   window.addEventListener('resize', resize)
+  window.visualViewport?.addEventListener('resize', resize)
+  window.visualViewport?.addEventListener('scroll', positionCanvas)
   stopVis = onPageVisibilityChange(() => {
     if (isPageVisible() && !raf) raf = requestAnimationFrame(draw)
     else if (!isPageVisible() && raf) {
@@ -204,6 +236,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', resize)
+  window.visualViewport?.removeEventListener('resize', resize)
+  window.visualViewport?.removeEventListener('scroll', positionCanvas)
   stopVis?.()
   if (raf) cancelAnimationFrame(raf)
 })
