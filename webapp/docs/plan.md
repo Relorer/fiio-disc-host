@@ -2,10 +2,9 @@
 
 ## Host card file manager (2026-12-31)
 
-The Host view currently clones the recursive manifest and filters the whole
-card on navigation. A write triggers a forced card walk before the UI can
-settle. Measure folder latency and library convergence separately. Keep the
-stock gateway flow in CardFilesView intact.
+The previous Host view cloned the recursive manifest and filtered the whole
+card on navigation. Writes forced another full walk. This work separates
+folder latency from library convergence and keeps the stock gateway flow.
 
 - [x] **Directory store.** Use the [Host file contract](../../docs/host-files.md)
       to read one level. Share up to 24 listings across tabs and panes,
@@ -14,10 +13,12 @@ stock gateway flow in CardFilesView intact.
       races, scoped invalidation and legacy fallback.
 - [ ] **Directory integration.** Keep the last listing visible during refresh. Load the destination
       picker the same way. Refresh only affected folders after a batch.
-- [ ] **File operations.** Extend the existing Host HTTP implementation with
+- [x] **File operations.** Extend the existing Host HTTP implementation with
       guarded rename, server-side copy and explicit recursive deletion. Add
       conditional create and edit. Test conflicts, reserved paths, partial
       failures and names containing non-ASCII text and URL delimiters.
+      Linux run_server_tests.sh passed 131 file checks and 53 other checks
+      with undefined behavior sanitization in the shared working tree.
 - [ ] **Workspace.** Give each tab its own folder, history, selection,
       scroll position, filter and sort. Support one pane or two side by side
       or stacked. Allow drop onto a pane, folder or tab and provide equivalent
@@ -26,10 +27,14 @@ stock gateway flow in CardFilesView intact.
       progress and downloads. Preview images, audio, video and small UTF-8
       documents. Save plain text only with a matching version. Confirm
       permanent removal including nested contents and keep failed items selected.
-- [ ] **Native index.** Coalesce changed paths and update a warm manifest
+- [x] **Native index.** Coalesce changed paths and update a warm manifest
       without scanning unrelated directories. Preserve immutable snapshots,
       revision and ETag semantics. Fall back to a walk on a cold cache, a
       card change, an unknown change, overflow or an explicit full refresh.
+      run_manifest_cache_tests.sh passed 374 checks and a 64 KiB stack test.
+      With 5,000 synthetic files in 252 directories the development machine
+      averaged 1.029 ms and one directory read for a warm edit versus 17.814 ms
+      and 252 reads for a full walk. These figures exclude network and UI time.
 - [ ] **Browser index.** Decouple mutations from background library work.
       Coalesce changes across overlapping batches, reuse metadata for unchanged
       tracks and moves, and handle USB writes. Keep sidecars, playlists and
@@ -41,6 +46,8 @@ stock gateway flow in CardFilesView intact.
       and drop, conflict handling and keyboard/touch controls in Playwright.
       Check desktop and phone, light and dark, English and Russian. Run native
       tests, npm run check and npm run e2e. Record results here.
+
+## Previous work
 
 - [x] Keep page geometry continuous while the desktop sidebar moves: switch Home, media libraries, Podcasts, Photos, Transfers, Stats, Board, Settings and Card to the live workspace transition so text, controls, cards and images reflow without snapshot scaling; clip the sidebar cross-fade to the animated width and wait for the CSS margin transition before cleanup. Keep shared tabs/toolbars, Photos timeline, Board and Transfers at the expanded layout width; make Home's banner dimensions fluid with viewport thresholds and generated-mix card ratios viewport-based. Detail routes keep the snapshot transition with the pinned heading aligned. See tests/e2e/layout.spec.ts: live element checks at before, 0/40/80/120/160 ms and cleanup for 15 routes at 950/1280 px in four theme/direction passes, 1100/1101 px breakpoints, 810 px Photos toolbar, 850/851 and 1119/1120 px Home thresholds, 1920 px Home/top bar, real-time playback, Photos row/sticky/scroll checks, Home podcast and album actions, remaining snapshot routes, scrolled detail pinned heading, reduced motion, fallback and phone tests.
 

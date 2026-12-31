@@ -41,10 +41,20 @@ typedef struct {
     bool building;
     uint64_t cache_hits;
     uint64_t cache_misses;
+    /* Diagnostics for incremental cache tests and benchmarks. */
+    uint64_t full_builds;
+    uint64_t incremental_builds;
+    uint64_t directory_scans;
 } manifest_status_t;
 
 void manifest_cache_init(void);
 void manifest_cache_invalidate(void);
+
+/* Report successful filesystem changes for incremental manifest updates.
+ * Paths are absolute decoded card paths such as "/Album/song.mp3" without
+ * the /files prefix or a trailing slash. second_vpath is non-NULL only for a
+ * MOVE (old, new); for COPY pass the destination as vpath and NULL second. */
+void manifest_cache_changed(const char *vpath, const char *second_vpath);
 
 /* Returns a refcounted snapshot (builds on first access or when dirty/forced).
  * Returns NULL only on OOM or missing root. Caller must release the snapshot. */

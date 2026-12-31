@@ -441,13 +441,6 @@ static bool should_keep_alive(const char *version, const char *conn_header, int 
     return strcasecmp(version, "HTTP/1.1") == 0;
 }
 
-static void make_file_etag(const struct stat *info, char *out, size_t out_size)
-{
-    snprintf(out, out_size, "W/\"%llx-%llx\"",
-             (unsigned long long)info->st_size,
-             (unsigned long long)info->st_mtime);
-}
-
 static bool etag_equal_weak(const char *a, const char *b)
 {
     if (a[0] == 'W' && a[1] == '/')
@@ -543,6 +536,8 @@ static bool header_value(const char *headers, const char *name, char *out, size_
     return false;
 }
 
+#include "http_files.inc"
+
 /* HTTP Basic auth: any username, the configured access secret as password. */
 static int base64_value(char c)
 {
@@ -630,12 +625,16 @@ static bool read_directory(const char *full_path, listing_entry **out, size_t *c
     while ((item = readdir(directory)) != NULL) {
         if (strcmp(item->d_name, ".") == 0 || strcmp(item->d_name, "..") == 0)
             continue;
+        if (file_name_is_hidden(item->d_name))
+            continue;
         char child[PATH_MAX];
         if (snprintf(child, sizeof(child), "%s/%s", full_path, item->d_name)
                 >= (int)sizeof(child))
             continue;
         struct stat info;
-        if (stat(child, &info) != 0)
+        if (lstat(child, &info) != 0)
+            continue;
+        if (!S_ISREG(info.st_mode) && !S_ISDIR(info.st_mode))
             continue;
         if (count == capacity) {
             capacity *= 2;
@@ -923,8 +922,7 @@ static void render_listing(text_buffer *html, const char *vpath, const char *ful
             const listing_entry *entry = &entries[i];
             /* Hidden files and the Windows recycle bin stay out of the
              * browser, exactly like the /api/manifest walk. */
-            if (entry->name[0] == '.' ||
-                strcmp(entry->name, "System Volume Information") == 0)
+            if (file_name_is_hidden(entry->name))
                 continue;
             char size_text[32] = "-";
             char date_text[32] = "-";
@@ -1342,13 +1340,15 @@ static void handle_zip(int fd, const char *root, const char *query, bool head_on
             encoded[length] = '\0';
             cursor = end ? end + 1 : cursor + length;
             char vpath[PATH_MAX];
-            if (!url_decode(encoded, vpath, sizeof(vpath)))
+            if (!url_decode(encoded, vpath, sizeof(vpath)) ||
+                !file_vpath_is_valid(vpath, false))
                 continue;
             char full[PATH_MAX];
             if (!pathutil_resolve(root, vpath, full, sizeof(full)))
                 continue;
             struct stat info;
-            if (stat(full, &info) != 0)
+            if (lstat(full, &info) != 0 ||
+                (!S_ISREG(info.st_mode) && !S_ISDIR(info.st_mode)))
                 continue;
             /* Archive root name: the selected item's own basename. */
             char base[PATH_MAX];
@@ -1498,6 +1498,7 @@ typedef struct {
     const char *if_none_match;
     const char *extra_headers;
     const char *cache_control;
+    const char *etag_path;
     bool head_only;
     bool keep_alive;
     bool allow_gzip;
@@ -1515,7 +1516,7 @@ static bool serve_file_ex(struct http_server *server, int fd, const char *full_p
     }
 
     char etag[64];
-    make_file_etag(&info, etag, sizeof(etag));
+    make_card_file_etag(&info, opts->etag_path, etag, sizeof(etag));
     const char *cache_ctl = opts->cache_control ? opts->cache_control : "private, no-cache";
     const char *tail = opts->extra_headers ? opts->extra_headers : "";
 
@@ -1658,41 +1659,69 @@ static bool serve_file_ex(struct http_server *server, int fd, const char *full_p
     return ok && opts->keep_alive;
 }
 
-/* Uploads the request body into full_path. The data lands in a ".part"
- * file first and is renamed into place so readers never see a half file.
+/* Uploads the request body into full_path. The data lands in a hidden
+ * sibling temporary file first and is renamed into place so readers never
+ * see a half file and a visible ".part" file is never exposed in listings.
+ * Guarded PUT requests check their validator before streaming and again
+ * while holding publish_lock immediately before publication; a failed
+ * condition removes the temporary file and changes nothing.
  * "buffered"/"buffered_length" are body bytes that already arrived together
  * with the request headers and must be written before reading the socket.
  * Returns true if the connection framing is clean and can stay alive. */
 static bool handle_put(int fd, const char *full_path, long long body_length,
                        const char *buffered, size_t buffered_length,
                        size_t *consumed_from_buffered, bool keep_alive,
-                       bool *modified_out)
+                       const put_guard_t *guard)
 {
-    if (modified_out)
-        *modified_out = false;
     if (consumed_from_buffered)
         *consumed_from_buffered = 0;
     if (body_length < 0) {
         send_simple_conn(fd, 411, "Length Required", "Send a Content-Length header.", false);
         return false;
     }
-    char part_path[PATH_MAX + 8];
-    if (snprintf(part_path, sizeof(part_path), "%s.part", full_path) >= (int)sizeof(part_path)) {
+    if (guard && ((guard->if_match && guard->if_match[0]) ||
+                  (guard->if_none_match && guard->if_none_match[0]))) {
+        int status = file_put_condition_status(full_path, guard->vpath,
+                                               guard->if_match, guard->if_none_match);
+        if (status != 0) {
+            send_simple_conn(fd, status,
+                             status == 409 ? "Conflict" : "Precondition Failed",
+                             status == 409 ? "That name is a directory."
+                                           : "The file changed or already exists.", false);
+            return false;
+        }
+    }
+    char temp_path[PATH_MAX];
+    const char *slash = strrchr(full_path, '/');
+    int written;
+    if (!slash) {
+        written = snprintf(temp_path, sizeof(temp_path), ".fiio-put-XXXXXX");
+    } else if (slash == full_path) {
+        written = snprintf(temp_path, sizeof(temp_path), "/.fiio-put-XXXXXX");
+    } else {
+        written = snprintf(temp_path, sizeof(temp_path), "%.*s/.fiio-put-XXXXXX",
+                           (int)(slash - full_path), full_path);
+    }
+    if (written < 0 || (size_t)written >= sizeof(temp_path)) {
         send_simple_conn(fd, 400, "Bad Request", "Path too long.", false);
         return false;
     }
-    struct stat info;
-    bool existed = stat(full_path, &info) == 0 && S_ISREG(info.st_mode);
+    int file = mkstemp(temp_path);
+    if (file < 0) {
+        int error = errno;
+        send_simple_conn(fd, error == ENOENT ? 409 : (error == EACCES || error == EPERM || error == EROFS) ? 403 : 500,
+                         error == ENOENT ? "Conflict" : (error == EACCES || error == EPERM || error == EROFS) ? "Forbidden" : "Internal Server Error",
+                         error == ENOENT ? "Parent folder is missing or not writable."
+                                         : "Cannot create this file.", false);
+        return false;
+    }
+    (void)fchmod(file, 0644);
 
     char *chunk = malloc(HTTP_COPY_SIZE);
     if (!chunk) {
+        close(file);
+        unlink(temp_path);
         send_simple_conn(fd, 500, "Internal Server Error", "Out of memory.", false);
-        return false;
-    }
-    int file = open(part_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (file < 0) {
-        free(chunk);
-        send_simple_conn(fd, 403, "Forbidden", "Cannot create this file.", false);
         return false;
     }
 
@@ -1721,12 +1750,12 @@ static bool handle_put(int fd, const char *full_path, long long body_length,
             if (got == 0)
                 break;
         }
-        ssize_t written = write(file, chunk, (size_t)got);
-        if (written != got) {
+        ssize_t produced = write(file, chunk, (size_t)got);
+        if (produced != got) {
             failed = true;
             break;
         }
-        transfer_stats_add_upload((uint64_t)written);
+        transfer_stats_add_upload((uint64_t)produced);
         power_network_activity();
         remaining -= got;
         transfer_progress(fd, body_length - remaining, body_length);
@@ -1738,24 +1767,69 @@ static bool handle_put(int fd, const char *full_path, long long body_length,
         *consumed_from_buffered = consumed;
 
     if (failed || remaining > 0) {
-        unlink(part_path);
+        unlink(temp_path);
         send_simple_conn(fd, 400, "Bad Request", "Upload was interrupted.", false);
         return false;
     }
     pthread_mutex_lock(&publish_lock);
-    int published = rename(part_path, full_path);
+    if (guard && ((guard->if_match && guard->if_match[0]) ||
+                  (guard->if_none_match && guard->if_none_match[0]))) {
+        int status = file_put_condition_status(full_path, guard->vpath,
+                                               guard->if_match, guard->if_none_match);
+        if (status != 0) {
+            pthread_mutex_unlock(&publish_lock);
+            unlink(temp_path);
+            send_simple_conn(fd, status,
+                             status == 409 ? "Conflict" : "Precondition Failed",
+                             status == 409 ? "That name is a directory."
+                                           : "The file changed or already exists.", keep_alive);
+            return keep_alive;
+        }
+    }
+    struct stat target_info;
+    bool existed = false;
+    if (lstat(full_path, &target_info) == 0) {
+        if (S_ISDIR(target_info.st_mode)) {
+            pthread_mutex_unlock(&publish_lock);
+            unlink(temp_path);
+            send_simple_conn(fd, 409, "Conflict", "That name is a directory.", keep_alive);
+            return keep_alive;
+        }
+        if (!S_ISREG(target_info.st_mode)) {
+            pthread_mutex_unlock(&publish_lock);
+            unlink(temp_path);
+            send_simple_conn(fd, 403, "Forbidden", "That name is not a regular file.", keep_alive);
+            return keep_alive;
+        }
+        existed = true;
+    } else if (errno != ENOENT) {
+        pthread_mutex_unlock(&publish_lock);
+        unlink(temp_path);
+        send_simple_conn(fd, 500, "Internal Server Error", "Cannot inspect the destination.", keep_alive);
+        return keep_alive;
+    }
+    int published = rename(temp_path, full_path);
+    char validator[96] = {0};
+    if (published == 0 && guard && guard->vpath) {
+        file_version_bump(guard->vpath);
+        /* Return the version of this write, even if a second editor
+         * publishes a newer version while the response is in flight. */
+        if (lstat(full_path, &target_info) == 0) {
+            char etag[64];
+            make_card_file_etag(&target_info, guard->vpath, etag, sizeof(etag));
+            snprintf(validator, sizeof(validator), "ETag: %s\r\n", etag);
+        }
+        if (!file_vpath_is_internal(guard->vpath))
+            manifest_cache_changed(guard->vpath, NULL);
+    }
     pthread_mutex_unlock(&publish_lock);
     if (published != 0) {
-        unlink(part_path);
-        send_simple_conn(fd, 500, "Internal Server Error", "Cannot finish the upload.", false);
-        return false;
+        unlink(temp_path);
+        send_simple_conn(fd, 500, "Internal Server Error", "Cannot finish the upload.", keep_alive);
+        return keep_alive;
     }
-    if (modified_out)
-        *modified_out = true;
-    if (!existed)
-        send_status_conn(fd, 201, "Created", NULL, 0, NULL, keep_alive);
-    else
-        send_status_conn(fd, 204, "No Content", NULL, 0, NULL, keep_alive);
+    send_status_conn(fd, existed ? 204 : 201, existed ? "No Content" : "Created",
+                     NULL, 0, validator, keep_alive);
     return keep_alive;
 }
 
@@ -2297,11 +2371,12 @@ static bool handle_library_index_put(int fd, const char *root, long long body_le
         return false;
     }
     mkdir(dir_path, 0755);
-    bool dummy = false;
     return handle_put(fd, idx_path, body_length, buffered, buffered_length,
-                      consumed_from_buffered, keep_alive, &dummy);
+                      consumed_from_buffered, keep_alive, NULL);
 }
 
+/* Caller must hold publish_lock: publication and its condition check must be
+ * one step on kernels without RENAME_NOREPLACE. */
 static int move_without_replace(const char *from, const char *to)
 {
 #ifdef SYS_renameat2
@@ -2311,13 +2386,13 @@ static int move_without_replace(const char *from, const char *to)
         return errno;
 #endif
     struct stat st;
-    pthread_mutex_lock(&publish_lock);
     int error = lstat(to, &st) == 0 ? EEXIST : errno;
     if (error == ENOENT)
         error = rename(from, to) == 0 ? 0 : errno;
-    pthread_mutex_unlock(&publish_lock);
     return error;
 }
+
+#include "http_files_ops.inc"
 
 /* Handles one request parsed from headers/request_headers.
  * Returns true if the connection should stay open for another request. */
@@ -2434,6 +2509,19 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         send_simple_conn(fd, 400, "Bad Request", "Malformed request line.", false);
         return false;
     }
+    {
+        const char *line_end = strstr(headers, "\r\n");
+        const char *first_space = memchr(headers, ' ', line_end ? (size_t)(line_end - headers) : strlen(headers));
+        if (first_space) {
+            const char *second_space = memchr(first_space + 1, ' ',
+                                             line_end ? (size_t)(line_end - first_space - 1)
+                                                      : strlen(first_space + 1));
+            if (second_space && (size_t)(second_space - first_space - 1) >= sizeof(target)) {
+                send_simple_conn(fd, 414, "URI Too Long", "Request path is too long.", false);
+                return false;
+            }
+        }
+    }
 
     char content_length[32] = {0};
     char range[128] = {0};
@@ -2447,21 +2535,26 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
     header_value(request_headers, "If-None-Match", if_none_match, sizeof(if_none_match));
 
     bool keep_alive = !server->stopping && should_keep_alive(version, conn_header, req_count);
+    /* A rejected PUT whose body has not been read must not leave the body in a
+     * keep-alive stream for the next request. Route handlers that reject
+     * before consuming a PUT body close the connection for this response. */
+    bool reject_keep_alive = strcmp(method, "PUT") == 0 ? false : keep_alive;
     bool accept_gz = header_contains_token(accept_encoding, "gzip");
 
     bool method_known =
         strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 ||
         strcmp(method, "PUT") == 0 || strcmp(method, "POST") == 0 ||
         strcmp(method, "DELETE") == 0 || strcmp(method, "MOVE") == 0 ||
+        strcmp(method, "COPY") == 0 ||
         strcmp(method, "MKCOL") == 0 || strcmp(method, "OPTIONS") == 0;
     if (!method_known) {
         send_status_conn(fd, 405, "Method Not Allowed", "text/plain", 0,
-                         "Allow: GET, HEAD, PUT, DELETE, MOVE, MKCOL, OPTIONS\r\n", keep_alive);
+                         "Allow: GET, HEAD, PUT, DELETE, MOVE, COPY, MKCOL, OPTIONS\r\n", keep_alive);
         return keep_alive;
     }
     if (strcmp(method, "OPTIONS") == 0) {
         send_status_conn(fd, 200, "OK", "text/plain", 0,
-                         "Allow: GET, HEAD, PUT, DELETE, MOVE, MKCOL, OPTIONS\r\n", keep_alive);
+                         "Allow: GET, HEAD, PUT, DELETE, MOVE, COPY, MKCOL, OPTIONS\r\n", keep_alive);
         return keep_alive;
     }
 
@@ -2479,8 +2572,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
     }
     char vpath[PATH_MAX];
     if (!url_decode(target, vpath, sizeof(vpath))) {
-        send_simple_conn(fd, 400, "Bad Request", "Path too long.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 400, "Bad Request", "Path too long.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/websocket") == 0) {
@@ -2557,8 +2650,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
 #endif
         if (!authorized) {
             send_status_conn(fd, 401, "Unauthorized", "text/plain", 0,
-                             "WWW-Authenticate: Basic realm=\"FiiO Host\"\r\n", keep_alive);
-            return keep_alive;
+                             "WWW-Authenticate: Basic realm=\"FiiO Host\"\r\n", reject_keep_alive);
+            return reject_keep_alive;
         }
     }
 
@@ -2666,8 +2759,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             handle_zip(fd, root, query, strcmp(method, "HEAD") == 0);
             return false; /* streaming ZIP has no Content-Length */
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     bool head_only = strcmp(method, "HEAD") == 0;
@@ -2688,22 +2781,22 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             };
             return serve_file_ex(server, fd, web_index, &opts);
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/manifest") == 0) {
         if (is_get_or_head)
             return handle_manifest(server, fd, root, query, if_none_match, head_only, keep_alive);
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/library/status") == 0) {
         if (is_get_or_head)
             return handle_library_status(server, fd, root, head_only, keep_alive);
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/library/index") == 0) {
@@ -2711,8 +2804,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             char idx_path[PATH_MAX];
             if (snprintf(idx_path, sizeof(idx_path), "%s/%s", root, LIBRARY_INDEX_FILE)
                     >= (int)sizeof(idx_path)) {
-                send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", keep_alive);
-                return keep_alive;
+                send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", reject_keep_alive);
+                return reject_keep_alive;
             }
             serve_opts_t opts = {
                 .background = true,
@@ -2731,8 +2824,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             return handle_library_index_put(fd, root, body, buffered_body,
                                             buffered_body_length, consumed_body, keep_alive);
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/host/state") == 0) {
@@ -2740,8 +2833,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             char state_path[PATH_MAX];
             if (snprintf(state_path, sizeof(state_path), "%s/%s", root, HOST_STATE_FILE)
                     >= (int)sizeof(state_path)) {
-                send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", keep_alive);
-                return keep_alive;
+                send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", reject_keep_alive);
+                return reject_keep_alive;
             }
             serve_opts_t opts = {
                 .background = true,
@@ -2771,12 +2864,11 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                 return false;
             }
             mkdir(dir_path, 0755);
-            bool dummy = false;
             return handle_put(fd, state_path, body, buffered_body, buffered_body_length,
-                              consumed_body, keep_alive, &dummy);
+                              consumed_body, keep_alive, NULL);
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/stock-db/status") == 0) {
@@ -2787,8 +2879,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             stock_db_json_free(&out);
             return ok;
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/stock-db/favorites") == 0) {
@@ -2799,8 +2891,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             stock_db_json_free(&out);
             return ok;
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/stock-db/favorites/toggle") == 0) {
@@ -2809,8 +2901,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             return handle_stock_db_toggle(fd, body, buffered_body, buffered_body_length,
                                           consumed_body, keep_alive);
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
 #ifdef __linux__
@@ -2830,8 +2922,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             podcast_dl_detect_json(root, resp, sizeof(resp));
             return send_json_buf(fd, 200, "OK", resp, head_only, keep_alive);
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/podcasts/downloads") == 0) {
@@ -2840,8 +2932,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             podcast_dl_list_json(resp, sizeof(resp));
             return send_json_buf(fd, 200, "OK", resp, head_only, keep_alive);
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/podcasts/download") == 0) {
@@ -2850,8 +2942,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             return handle_podcast_download(fd, root, body, buffered_body,
                                            buffered_body_length, consumed_body, keep_alive);
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/podcasts/proxy") == 0) {
@@ -2869,8 +2961,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             }
             char target_url[1024];
             if (!encoded[0] || !url_decode(encoded, target_url, sizeof(target_url))) {
-                send_simple_conn(fd, 400, "Bad Request", "Missing url parameter.", keep_alive);
-                return keep_alive;
+                send_simple_conn(fd, 400, "Bad Request", "Missing url parameter.", reject_keep_alive);
+                return reject_keep_alive;
             }
             char *body = NULL;
             size_t body_len = 0;
@@ -2881,8 +2973,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                                      code == 501 ? "Not Implemented" :
                                      code == 400 ? "Bad Request" : "Bad Gateway";
                 send_simple_conn(fd, code, reason, code == 501 ? "libcurl not available." :
-                                 code == 413 ? "RSS feed exceeds 4 MiB." : "Feed fetch failed.", keep_alive);
-                return keep_alive;
+                                 code == 413 ? "RSS feed exceeds 4 MiB." : "Feed fetch failed.", reject_keep_alive);
+                return reject_keep_alive;
             }
             send_status_conn(fd, 200, "OK", "application/xml; charset=utf-8",
                              (long long)body_len, "Cache-Control: no-store\r\n", keep_alive);
@@ -2892,8 +2984,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             free(body);
             return ok ? keep_alive : false;
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/stock-db/playlists") == 0) {
@@ -2904,8 +2996,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             stock_db_json_free(&out);
             return ok;
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/stock-db/playlists/save") == 0) {
@@ -2914,8 +3006,8 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             return handle_stock_db_playlist_save(fd, body, buffered_body, buffered_body_length,
                                                  consumed_body, keep_alive);
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/stock-db/playlists/delete") == 0) {
@@ -2924,28 +3016,31 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             return handle_stock_db_playlist_delete(fd, body, buffered_body, buffered_body_length,
                                                    consumed_body, keep_alive);
         }
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use POST or PUT.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
     if (strcmp(vpath, "/api/metrics") == 0) {
         if (is_get_or_head)
             return handle_metrics(server, fd, root, head_only, keep_alive);
-        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET.", reject_keep_alive);
+        return reject_keep_alive;
     }
 
-    char share_vpath[PATH_MAX];
-    if (strcmp(vpath, "/files") == 0) {
-        snprintf(share_vpath, sizeof(share_vpath), "/");
-    } else if (strncmp(vpath, "/files/", 7) == 0) {
-        snprintf(share_vpath, sizeof(share_vpath), "%s", vpath + 6);
-    } else {
-        /* Anything else at the root is a static asset of the web UI. */
+    if (strcmp(vpath, "/files") == 0 || strncmp(vpath, "/files/", 7) == 0) {
+        long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
+        return handle_file_route(server, fd, root, target, query, method,
+                                 request_headers, if_none_match, range, body,
+                                 buffered_body, buffered_body_length, consumed_body,
+                                 head_only, keep_alive);
+    }
+
+    /* Anything else at the root is a static asset of the web UI. */
+    {
         char web_full[PATH_MAX];
         if (!pathutil_resolve(WEB_ROOT, vpath, web_full, sizeof(web_full))) {
-            send_simple_conn(fd, 403, "Forbidden", "Path outside the web root.", keep_alive);
-            return keep_alive;
+            send_simple_conn(fd, 403, "Forbidden", "Path outside the web root.", reject_keep_alive);
+            return reject_keep_alive;
         }
         if (is_get_or_head) {
             struct stat web_info;
@@ -2966,153 +3061,9 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                 return serve_file_ex(server, fd, web_full, &opts);
             }
         }
-        send_simple_conn(fd, 404, "Not Found", "No such file.", keep_alive);
-        return keep_alive;
+        send_simple_conn(fd, 404, "Not Found", "No such file.", reject_keep_alive);
+        return reject_keep_alive;
     }
-
-    char full[PATH_MAX];
-    if (!pathutil_resolve(root, share_vpath, full, sizeof(full))) {
-        send_simple_conn(fd, 403, "Forbidden", "Path outside the share.", keep_alive);
-        return keep_alive;
-    }
-
-    if (is_get_or_head) {
-        struct stat info;
-        if (stat(full, &info) != 0) {
-            send_simple_conn(fd, 404, "Not Found", "No such file or folder.", keep_alive);
-            return keep_alive;
-        }
-        if (S_ISDIR(info.st_mode)) {
-            if (strcmp(vpath, "/files") == 0) {
-                char extra[] = "Location: /files/\r\n";
-                send_status_conn(fd, 301, "Moved Permanently", NULL, 0, extra, keep_alive);
-                return keep_alive;
-            }
-            size_t length = strlen(vpath);
-            if (length && vpath[length - 1] != '/') {
-                text_buffer location = {0};
-                buffer_string(&location, "Location: /files");
-                buffer_url_encode(&location, vpath + 6, length - 6);
-                buffer_string(&location, "/\r\n");
-                if (location.data && !location.failed)
-                    send_status_conn(fd, 301, "Moved Permanently", NULL, 0,
-                                     location.data, keep_alive);
-                else
-                    send_simple_conn(fd, 500, "Internal Server Error", "Out of memory.", false);
-                free(location.data);
-                return keep_alive;
-            }
-            text_buffer html = {0};
-            render_listing(&html, share_vpath, full);
-            bool ok = true;
-            if (html.data && !html.failed) {
-                send_status_conn(fd, 200, "OK", "text/html; charset=utf-8",
-                                 (long long)html.length, "Cache-Control: no-store\r\n",
-                                 keep_alive);
-                if (!head_only && send_all(fd, html.data, html.length) < 0)
-                    ok = false;
-                else
-                    note_response(server, (uint64_t)html.length, false, false, false, false);
-            } else {
-                send_simple_conn(fd, 500, "Internal Server Error",
-                                 "Cannot build the listing.", keep_alive);
-            }
-            free(html.data);
-            return ok && keep_alive;
-        }
-        serve_opts_t opts = {
-            .range = range,
-            .if_none_match = if_none_match,
-            .cache_control = "private, no-cache",
-            .head_only = head_only,
-            .keep_alive = keep_alive,
-            .allow_gzip = false,
-            .client_accepts_gzip = false,
-        };
-        return serve_file_ex(server, fd, full, &opts);
-    }
-
-    if (strcmp(method, "PUT") == 0) {
-        struct stat info;
-        if (stat(full, &info) == 0 && S_ISDIR(info.st_mode)) {
-            send_simple_conn(fd, 409, "Conflict", "That name is a directory.", keep_alive);
-            return keep_alive;
-        }
-        long long body = content_length[0] ? strtoll(content_length, NULL, 10) : -1;
-        bool modified = false;
-        bool ok = handle_put(fd, full, body, buffered_body, buffered_body_length,
-                             consumed_body, keep_alive, &modified);
-        if (modified)
-            manifest_cache_invalidate();
-        return ok;
-    }
-
-    if (strcmp(method, "MOVE") == 0) {
-        char encoded[PATH_MAX], dest[PATH_MAX], to[PATH_MAX];
-        size_t prefix = strlen(root);
-        /* Require canonical card paths with the same leaf name. Reject links,
-         * dot segments and truncated URLs instead of moving a different item. */
-        if (strlen(target) == sizeof(target) - 1 || strstr(target, "%00") ||
-            !header_value(request_headers, "Destination", encoded, sizeof(encoded)) ||
-            strlen(encoded) == sizeof(encoded) - 1 || strstr(encoded, "%00") ||
-            !url_decode(encoded, dest, sizeof(dest)) || strncmp(dest, "/files/", 7) ||
-            !pathutil_resolve(root, dest + 6, to, sizeof(to)) ||
-            !full[prefix] || !to[prefix] || strcmp(full + prefix, share_vpath) ||
-            strcmp(to + prefix, dest + 6) || strcmp(strrchr(full, '/'), strrchr(to, '/'))) {
-            send_simple_conn(fd, 403, "Forbidden", "Invalid card move.", keep_alive);
-            return keep_alive;
-        }
-        int error = move_without_replace(full, to);
-        if (!error) {
-            manifest_cache_invalidate();
-            send_status_conn(fd, 201, "Created", NULL, 0, NULL, keep_alive);
-        } else if (error == EEXIST || error == ENOTEMPTY) {
-            send_simple_conn(fd, 412, "Precondition Failed", "Name already exists.", keep_alive);
-        } else {
-            send_simple_conn(fd, 409, "Conflict", strerror(error), keep_alive);
-        }
-        return keep_alive;
-    }
-
-    if (strcmp(method, "DELETE") == 0) {
-        if (strcmp(full, root) == 0) {
-            send_simple_conn(fd, 403, "Forbidden", "The share root cannot be deleted.", keep_alive);
-            return keep_alive;
-        }
-        struct stat info;
-        if (lstat(full, &info) != 0) {
-            send_simple_conn(fd, 404, "Not Found", "No such file or folder.", keep_alive);
-            return keep_alive;
-        }
-        int result = S_ISDIR(info.st_mode) ? rmdir(full) : unlink(full);
-        if (result != 0) {
-            send_simple_conn(fd, errno == ENOTEMPTY ? 409 : 403,
-                             errno == ENOTEMPTY ? "Conflict" : "Forbidden",
-                             strerror(errno), keep_alive);
-            return keep_alive;
-        }
-        manifest_cache_invalidate();
-        send_status_conn(fd, 204, "No Content", NULL, 0, NULL, keep_alive);
-        return keep_alive;
-    }
-
-    if (strcmp(method, "MKCOL") == 0) {
-        pthread_mutex_lock(&publish_lock);
-        int created = mkdir(full, 0755);
-        pthread_mutex_unlock(&publish_lock);
-        if (created == 0) {
-            manifest_cache_invalidate();
-            send_status_conn(fd, 201, "Created", NULL, 0, NULL, keep_alive);
-        } else if (errno == EEXIST) {
-            send_simple_conn(fd, 405, "Method Not Allowed", "That name already exists.",
-                             keep_alive);
-        } else {
-            send_simple_conn(fd, 409, "Conflict", "Parent folder missing or no permission.",
-                             keep_alive);
-        }
-        return keep_alive;
-    }
-    return false;
 }
 
 static void handle_connection(struct http_server *server, int fd, const char *root)
