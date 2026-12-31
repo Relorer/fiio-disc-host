@@ -1989,7 +1989,7 @@ test("keeps the page's context in a compact bar once its header scrolls away", a
   // The bar goes on in the album's top colour, see-through (2026-09-30); the layer blends in over 0.7 s.
   const topOf = (locator: Locator) =>
     locator.evaluate((element) => getComputedStyle(element).getPropertyValue('--head-a'))
-  await expect(bar).toHaveCSS('background-color', /^(rgba|oklab|color)\(/)
+  await expect(bar).toHaveCSS('background-color', /^(rgb|rgba|oklab|color)\(/)
   await expect.poll(async () => (await topOf(bar)) === (await topOf(page.getByTestId('album-colours')))).toBe(true)
   await expect(bar.getByRole('link', { name: 'Northline' })).toBeVisible()
   // Not connected: nothing plays from here yet, but the button is there.
@@ -3960,7 +3960,7 @@ test("offers a track's similar ones from its panel, by the edition's recording, 
   }
 })
 
-test('offers My wave among the automatic playlists, drawn from the newest plays, and puts it on the player', async ({
+test('offers My Wave among the automatic playlists, drawn from the newest plays, and puts it on the player', async ({
   page,
 }) => {
   test.skip(external, 'Needs the mock collection')
@@ -3971,16 +3971,16 @@ test('offers My wave among the automatic playlists, drawn from the newest plays,
   await page.goto('/#/')
   const card = page.getByTestId('for-you').locator('[data-kind="my_wave"]')
   await expect(card).toBeVisible({ timeout: 15_000 })
-  await expect(card).toContainText('My wave')
+  await expect(card).toContainText('My Wave')
   await page.goto('/#/playlists')
   const row = page.getByTestId('auto-playlists').locator('[data-kind="my_wave"]')
-  await expect(row).toContainText('My wave')
+  await expect(row).toContainText('My Wave')
   await row.getByRole('button', { name: 'Add to the player' }).click()
-  await expect(row.getByRole('button', { name: 'Play My wave' })).toBeVisible({ timeout: 15_000 })
+  await expect(row.getByRole('button', { name: 'Play My Wave' })).toBeVisible({ timeout: 15_000 })
   await expect(row).toContainText('updated daily')
   // The list: neighbours of what the mock's history played (Inner Space, Forma: the rest of Ambient), never the plays themselves.
-  await row.getByRole('link', { name: 'My wave' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'My wave' })).toBeVisible()
+  await row.getByRole('link', { name: 'My Wave' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'My Wave' })).toBeVisible()
   const rows = page.getByRole('row')
   await expect(rows.first()).toBeVisible({ timeout: 15_000 })
   const titles = await rows.allInnerTexts()
