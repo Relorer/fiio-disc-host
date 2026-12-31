@@ -1,6 +1,7 @@
 import { effectScope, ref } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import { invalidateHostFolders, useHostFolder } from '../../src/stores/hostFolders'
+import { readHostFolder } from '../../src/lib/hostFolderRead'
 
 const mock = vi.hoisted(() => vi.fn())
 vi.mock('../../src/stores/manifestStore', () => ({ getManifest: mock }))
@@ -29,7 +30,9 @@ it('shares a read across panes, revalidates by ETag and ignores unrelated invali
   vi.stubGlobal('fetch', fetcher)
   const path = ref('/A #')
   const [a, b] = scoped(() => [useHostFolder(path), useHostFolder(path)] as const)
+  const indexRead = readHostFolder(path.value)
   await a.refresh()
+  expect((await indexRead).entries).toBe(a.entries.value)
   expect(fetcher).toHaveBeenCalledTimes(1)
   expect(fetcher.mock.calls[0]?.[0]).toBe('/files/A%20%23/?list=1')
   expect(a.entries.value).toEqual([entry('/A #/1')])
@@ -39,6 +42,9 @@ it('shares a read across panes, revalidates by ETag and ignores unrelated invali
   await b.refresh()
   expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ headers: { 'If-None-Match': '"v1"' } })
   expect(b.entries.value).toBe(a.entries.value)
+  fetcher.mockResolvedValueOnce(listing('/A #/2'))
+  await b.refresh()
+  expect(a.entries.value[0]?.name).toBe('2')
   expect(mock).not.toHaveBeenCalled()
 })
 
