@@ -1,17 +1,10 @@
 <script setup lang="ts">
-/**
- * Streaming-service generated mixes row for Home:
- *  - Single horizontal scrolling carousel of 4 square cards per view
- *  - Title & artists below each square cover
- *  - Clicking a card opens its dedicated album-style page (/mix/:id)
- *  - Live progress indicator while generating client-side in RAM
- */
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import MixCover from './MixCover.vue'
+import { onMounted, ref, watch } from 'vue'
+import SectionHeading from '../components/common/SectionHeading.vue'
+import MixCard from '../components/home/MixCard.vue'
 import type { GeneratedMix } from '../domain/generatedMixes'
 import type { LibraryTrack } from '../domain/track'
-import { locale, t } from '../i18n'
+import { t } from '../i18n'
 import { playInBrowser } from '../stores/browser'
 import {
   ensureGeneratedMixes,
@@ -21,10 +14,8 @@ import {
   mixesRefreshing,
 } from '../stores/generatedMixes'
 import { trackByPath, tracks } from '../stores/library'
-import UiIcon from '../ui/UiIcon.vue'
+import UiIconButton from '../ui/UiIconButton.vue'
 
-const router = useRouter()
-const isRu = computed(() => locale.value.toLowerCase().startsWith('ru'))
 const scroller = ref<HTMLElement | null>(null)
 
 onMounted(() => ensureGeneratedMixes())
@@ -91,9 +82,35 @@ function onPointerUp(): void {
     }, 0)
 }
 
-function openMixPage(mix: GeneratedMix): void {
-  if (dragged) return
-  void router.push({ name: 'mix', params: { id: mix.id } })
+const hasPrevious = ref(false)
+const hasNext = ref(false)
+function updateArrows() {
+  const el = scroller.value
+  if (!el) return
+  hasPrevious.value = el.scrollLeft > 1
+  hasNext.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 1
+}
+watch(scroller, (el, _, cleanup) => {
+  if (!el) return
+  const resize = new ResizeObserver(updateArrows)
+  resize.observe(el)
+  cleanup(() => resize.disconnect())
+})
+watch(generatedMixes, updateArrows, { flush: 'post' })
+
+function scroll(direction: number) {
+  const el = scroller.value
+  if (el)
+    el.scrollBy({
+      left: el.clientWidth * direction,
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    })
+}
+
+function preventDragClick(event: MouseEvent) {
+  if (!dragged) return
+  event.preventDefault()
+  event.stopPropagation()
 }
 
 function playMix(mix: GeneratedMix): void {
@@ -104,10 +121,25 @@ function playMix(mix: GeneratedMix): void {
 </script>
 
 <template>
-  <section
-    v-if="generatedMixes.length || mixesRefreshing"
-    :aria-label="isRu ? 'Подобранные плейлисты для вас' : 'Featured playlists for you'"
-  >
+  <section v-if="generatedMixes.length || mixesRefreshing" :aria-label="t('for_you')" class="@container">
+    <SectionHeading :title="t('home_mixes')">
+      <div v-if="hasPrevious || hasNext" class="flex gap-4">
+        <UiIconButton
+          icon="chevron"
+          class="rotate-90"
+          :disabled="!hasPrevious"
+          :label="t('home_previous_mixes')"
+          @click="scroll(-1)"
+        />
+        <UiIconButton
+          icon="chevron"
+          class="-rotate-90"
+          :disabled="!hasNext"
+          :label="t('home_next_mixes')"
+          @click="scroll(1)"
+        />
+      </div>
+    </SectionHeading>
     <div
       v-if="mixesRefreshing"
       class="mb-12 flex items-center gap-10 text-footnote text-muted"
@@ -115,7 +147,7 @@ function playMix(mix: GeneratedMix): void {
       aria-live="polite"
     >
       <span class="size-12 shrink-0 animate-spin rounded-full border-2 border-line border-t-accent" />
-      <span>{{ mixesProgressText || (isRu ? 'Генерация плейлистов…' : 'Generating playlists…') }}</span>
+      <span>{{ mixesProgressText }}</span>
       <div class="h-4 w-88 overflow-hidden rounded-full bg-soft">
         <div
           class="h-full rounded-full bg-accent transition-[width] duration-300"
@@ -126,46 +158,24 @@ function playMix(mix: GeneratedMix): void {
 
     <div
       ref="scroller"
-      class="flex cursor-grab snap-x snap-mandatory [scrollbar-width:none] gap-20 overflow-x-auto pb-8 select-none active:cursor-grabbing phone:gap-12 [&::-webkit-scrollbar]:hidden"
+      class="-m-4 flex snap-x snap-mandatory scroll-px-4 [scrollbar-width:none] gap-16 overflow-x-auto overscroll-x-contain p-4 select-none @max-[605px]:gap-10"
+      @scroll="updateArrows"
+      @click.capture="preventDragClick"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
       @pointerleave="onPointerUp"
     >
-      <article
-        v-for="mix in generatedMixes"
+      <MixCard
+        v-for="(mix, index) in generatedMixes"
         :key="mix.id"
-        class="group w-[calc((100%-60px)/4)] shrink-0 snap-start phone:w-[calc((100%-12px)/2)]"
-      >
-        <div class="relative aspect-square w-full overflow-hidden rounded-10 bg-soft">
-          <button type="button" class="block size-full border-0 bg-transparent p-0" @click="openMixPage(mix)">
-            <MixCover
-              :title="displayTitle(mix)"
-              :cover-paths="mix.coverPaths"
-              :cover-style="mix.coverStyle"
-              :palette="mix.palette"
-              :seed="mix.seed"
-            />
-          </button>
-          <button
-            type="button"
-            :aria-label="displayTitle(mix)"
-            class="absolute right-10 bottom-10 grid size-36 translate-y-4 place-items-center rounded-full border border-white/30 bg-black/55 p-0 text-white opacity-0 backdrop-blur-md transition-[opacity,translate,scale,background-color] duration-200 group-hover:translate-y-0 group-hover:opacity-100 hover:scale-[1.06] hover:bg-black/75"
-            @click.stop="playMix(mix)"
-          >
-            <UiIcon name="play" filled class="size-14 translate-x-1" />
-          </button>
-        </div>
-
-        <button type="button" class="mt-8 block w-full border-0 bg-transparent p-0 text-left" @click="openMixPage(mix)">
-          <p class="m-0 line-clamp-2 text-[14px] leading-snug font-semibold text-ink">
-            {{ displayTitle(mix) }}
-          </p>
-          <p class="mt-2 mb-0 line-clamp-2 text-[12px] leading-snug text-muted">
-            {{ mixArtists(mix) }}
-          </p>
-        </button>
-      </article>
+        :index="index"
+        :title="displayTitle(mix)"
+        :artists="mixArtists(mix)"
+        :to="{ name: 'mix', params: { id: mix.id } }"
+        class="w-[calc((100%-48px)/4)] shrink-0 snap-start @max-[605px]:w-[calc((100%-10px)/2)]"
+        @play="playMix(mix)"
+      />
     </div>
   </section>
 </template>

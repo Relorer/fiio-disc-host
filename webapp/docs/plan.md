@@ -1,5 +1,7 @@
 # Plan
 
+- [x] Give Home a large My Wave sleeve and vinyl record. Show the current Wave track or its next preview, tint the background from the cover and use an illustrated sleeve for missing, unreadable or blank art. Keep the controls clear of the artwork in both themes and show each mix title once. See tests/e2e/home-artwork.spec.ts, tests/e2e/home-mixes.spec.ts, tests/e2e/layout.spec.ts and tests/unit/mixCard.test.ts.
+
 - [x] Restore the ribbed glass artwork on Home and the original My Wave cover layout. Keep the manual refresh and all-playlists shortcuts removed. See tests/e2e/layout.spec.ts.
 
 - [x] Let snowflakes fall to the bottom of the viewport, including after a resize. See tests/e2e/layout.spec.ts.

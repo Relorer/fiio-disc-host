@@ -56,7 +56,6 @@ const bgGradient = computed(() => {
   <div
     aria-hidden="true"
     class="@container relative size-full overflow-hidden text-white transition-transform duration-500 ease-[cubic-bezier(.22,.61,.36,1)] group-hover:scale-[1.035]"
-    :class="{ 'mix-poster': effectiveStyle === 'abstract' }"
     :style="{ background: effectiveStyle === 'collage' ? '#0f172a' : bgGradient }"
   >
     <!-- Collage mode: 2×2 real covers -->
