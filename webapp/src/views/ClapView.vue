@@ -10,12 +10,9 @@ import { computed, onMounted, ref } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
 import { t } from '../i18n'
 import { isUsbConnected } from '../stores/usb'
-import type { ClapCluster, ClapDtype, ClapProfile, ClapWindowCount } from '../domain/clap'
-import type { LibraryTrack } from '../domain/track'
-import { playInBrowser } from '../stores/browser'
+import type { ClapDtype, ClapProfile, ClapWindowCount } from '../domain/clap'
 import {
   activeProfileLabel,
-  buildClapClusters,
   clapState,
   clapStats,
   clearClapIndex,
@@ -24,32 +21,19 @@ import {
   importClapIndexJson,
   isClapBusy,
   pauseClapIndexing,
-  playableMusicTracks,
   retryFailedClapTracks,
   selectClapProfile,
   setClapAutoIndexNew,
   startClapIndexing,
   storedProfiles,
 } from '../stores/clap'
-import { addTrackToHostPlaylist, createHostPlaylist } from '../stores/hostState'
 import { toast } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
 
-const clusterK = ref(5)
-const clusters = ref<ClapCluster[]>([])
-const savedClusterIds = ref<Set<number>>(new Set())
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
 onMounted(() => {
   void hydrateClapIndex()
-})
-
-const trackByPath = computed(() => {
-  const map = new Map<string, LibraryTrack>()
-  for (const t of playableMusicTracks.value) {
-    if (t.path) map.set(t.path, t)
-  }
-  return map
 })
 
 const statusLabel = computed(() => {
@@ -81,8 +65,6 @@ const etaText = computed(() => {
   return `~${hr}h left`
 })
 
-const maxClusters = computed(() => Math.max(2, Math.min(16, clapStats.value.indexed)))
-
 const concurrencyBadge = computed(() => {
   if (clapState.concurrencyMode === 0) {
     if (!isClapBusy.value && clapState.activeConcurrency === 1 && !clapState.concurrencyLocked) return 'Auto'
@@ -104,8 +86,6 @@ function toggleRun(): void {
 async function onClear(): Promise<void> {
   if (!clapStats.value.totalStored && !clapStats.value.failed) return
   await clearClapIndex()
-  clusters.value = []
-  savedClusterIds.value = new Set()
   toast('clap_cleared')
 }
 
@@ -128,8 +108,6 @@ function onExport(): void {
 
 function onSelectProfile(next: Partial<Pick<ClapProfile, 'model' | 'dtype' | 'windows'>>): void {
   if (isClapBusy.value) return
-  clusters.value = []
-  savedClusterIds.value = new Set()
   void selectClapProfile(next)
 }
 
@@ -155,58 +133,10 @@ async function onImportFile(event: Event): Promise<void> {
   try {
     const text = await file.text()
     const count = await importClapIndexJson(text)
-    clusters.value = []
-    savedClusterIds.value = new Set()
     toast('clap_imported', false, { count })
   } catch (err) {
     toast('clap_import_failed', true, { error: err instanceof Error ? err.message : String(err) })
   }
-}
-
-function generateClusters(): void {
-  const k = Math.max(1, Math.min(clusterK.value, maxClusters.value))
-  clusters.value = buildClapClusters(k)
-  savedClusterIds.value = new Set()
-}
-
-function clusterTitle(cluster: ClapCluster): string {
-  const rep = trackByPath.value.get(cluster.representativePath)
-  const genre = rep?.genre?.trim()
-  if (genre) return `Sound Mix ${cluster.id + 1} · ${genre}`
-  return `Sound Mix ${cluster.id + 1}`
-}
-
-function clusterArtists(cluster: ClapCluster): string {
-  const seen = new Set<string>()
-  const names: string[] = []
-  for (const path of cluster.paths) {
-    const artist = trackByPath.value.get(path)?.artist?.trim()
-    if (!artist || seen.has(artist)) continue
-    seen.add(artist)
-    names.push(artist)
-    if (names.length >= 4) break
-  }
-  return names.join(', ') || 'Mixed artists'
-}
-
-function playCluster(cluster: ClapCluster): void {
-  const queue = cluster.paths
-    .map((p) => trackByPath.value.get(p))
-    .filter((t): t is LibraryTrack => Boolean(t))
-  if (queue.length) playInBrowser(queue, 0)
-}
-
-async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
-  const name = clusterTitle(cluster)
-  const pl = await createHostPlaylist(name)
-  if (!pl) return
-  for (const path of cluster.paths) {
-    await addTrackToHostPlaylist(pl.id, path)
-  }
-  const next = new Set(savedClusterIds.value)
-  next.add(cluster.id)
-  savedClusterIds.value = next
-  toast('clap_playlist_saved', false, { name, count: cluster.paths.length })
 }
 </script>
 
@@ -247,11 +177,16 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
           <span
             class="inline-flex items-center rounded-full border border-line bg-soft px-10 py-3 text-caption text-secondary"
           >
-            My Wave: {{ clapStats.waveReady ? `CLAP active (${activeProfileLabel})` : `Fallback (${clapStats.indexed}/${clapStats.minForWave})` }}
+            My Wave:
+            {{
+              clapStats.waveReady
+                ? `CLAP active (${activeProfileLabel})`
+                : `Fallback (${clapStats.indexed}/${clapStats.minForWave})`
+            }}
           </span>
           <span
             v-if="clapState.backend"
-            class="inline-flex items-center rounded-full border border-line bg-soft px-10 py-3 text-caption uppercase text-muted"
+            class="inline-flex items-center rounded-full border border-line bg-soft px-10 py-3 text-caption text-muted uppercase"
           >
             {{ clapState.backend }}
           </span>
@@ -296,14 +231,11 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
           @click="toggleRun"
         >
           <UiIcon :name="isClapBusy ? 'pause' : 'play'" filled class="size-15" />
-          <span>{{ isClapBusy ? 'Pause' : clapStats.indexed > 0 && clapStats.remaining > 0 ? 'Resume' : 'Start indexing' }}</span>
+          <span>{{
+            isClapBusy ? 'Pause' : clapStats.indexed > 0 && clapStats.remaining > 0 ? 'Resume' : 'Start indexing'
+          }}</span>
         </button>
-        <button
-          v-if="clapStats.failed > 0"
-          type="button"
-          class="ui-action"
-          @click="onRetryFailed"
-        >
+        <button v-if="clapStats.failed > 0" type="button" class="ui-action" @click="onRetryFailed">
           <UiIcon name="refresh" class="size-15" />
           <span>Retry failed ({{ clapStats.failed }})</span>
         </button>
@@ -314,7 +246,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
     <div v-if="clapState.status === 'loading-model'" class="mt-18 rounded-12 border border-line bg-soft p-14">
       <div class="flex items-center justify-between text-caption text-secondary">
         <span>{{ clapState.modelStatusText || 'Downloading model weights…' }}</span>
-        <span class="tabular-nums font-semibold">{{ clapState.modelProgress }}%</span>
+        <span class="font-semibold tabular-nums">{{ clapState.modelProgress }}%</span>
       </div>
       <div class="mt-8 h-6 overflow-hidden rounded-full bg-line/60">
         <div
@@ -349,7 +281,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
       </div>
       <div class="rounded-12 border border-line bg-soft p-14">
         <div class="text-caption text-muted">Indexed</div>
-        <div class="mt-4 text-title3 font-bold tabular-nums text-accent">{{ clapStats.indexed }}</div>
+        <div class="mt-4 text-title3 font-bold text-accent tabular-nums">{{ clapStats.indexed }}</div>
       </div>
       <div class="rounded-12 border border-line bg-soft p-14">
         <div class="text-caption text-muted">Remaining</div>
@@ -367,7 +299,10 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
     <div v-if="clapState.currentTitle" class="mt-14 truncate rounded-10 bg-soft px-12 py-8 text-caption text-secondary">
       Now analyzing: <strong class="text-ink">{{ clapState.currentTitle }}</strong>
     </div>
-    <div v-if="clapState.lastError" class="mt-10 rounded-10 border border-danger/30 bg-danger/10 px-12 py-8 text-caption text-danger">
+    <div
+      v-if="clapState.lastError"
+      class="border-danger/30 bg-danger/10 text-danger mt-10 rounded-10 border px-12 py-8 text-caption"
+    >
       {{ clapState.lastError }}
     </div>
 
@@ -397,24 +332,14 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
       <div class="flex flex-wrap items-center gap-14 text-footnote text-secondary">
         <label class="inline-flex items-center gap-6">
           <span>Model:</span>
-          <select
-            :value="clapState.dtype"
-            :disabled="isClapBusy"
-            class="ui-field"
-            @change="onDtypeChange"
-          >
+          <select :value="clapState.dtype" :disabled="isClapBusy" class="ui-field" @change="onDtypeChange">
             <option value="q8">q8 (~163 MB)</option>
             <option value="fp32">fp32 (~620 MB)</option>
           </select>
         </label>
         <label class="inline-flex items-center gap-6">
           <span>Windows:</span>
-          <select
-            :value="clapState.windowsPerTrack"
-            :disabled="isClapBusy"
-            class="ui-field"
-            @change="onWindowsChange"
-          >
+          <select :value="clapState.windowsPerTrack" :disabled="isClapBusy" class="ui-field" @change="onWindowsChange">
             <option :value="1">1 × 10s (middle, fast)</option>
             <option :value="3">3 × 10s (start/mid/end)</option>
             <option :value="5">5 × 10s (even, 50s)</option>
@@ -423,10 +348,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
         </label>
         <label class="inline-flex items-center gap-6">
           <span>Parallel:</span>
-          <select
-            v-model.number="clapState.concurrencyMode"
-            class="ui-field"
-          >
+          <select v-model.number="clapState.concurrencyMode" class="ui-field">
             <option :value="0">Auto (adaptive)</option>
             <option :value="1">1×</option>
             <option :value="2">2×</option>
@@ -437,10 +359,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
         </label>
         <label class="inline-flex items-center gap-6">
           <span>Pause:</span>
-          <select
-            v-model.number="clapState.pacingMs"
-            class="ui-field"
-          >
+          <select v-model.number="clapState.pacingMs" class="ui-field">
             <option :value="0">0 ms</option>
             <option :value="400">400 ms</option>
             <option :value="800">800 ms</option>
@@ -459,11 +378,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
           <UiIcon name="download" class="size-14" />
           <span>Export</span>
         </button>
-        <button
-          type="button"
-          class="ui-action"
-          @click="triggerImport"
-        >
+        <button type="button" class="ui-action" @click="triggerImport">
           <UiIcon name="upload" class="size-14" />
           <span>Import</span>
         </button>
@@ -471,7 +386,7 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
         <button
           type="button"
           :disabled="!clapStats.totalStored && !clapStats.failed"
-          class="inline-flex items-center gap-6 rounded-full border border-line px-12 py-6 text-footnote text-muted hover:border-danger/40 hover:text-danger disabled:opacity-40"
+          class="hover:border-danger/40 hover:text-danger inline-flex items-center gap-6 rounded-full border border-line px-12 py-6 text-footnote text-muted disabled:opacity-40"
           @click="onClear"
         >
           <UiIcon name="trash" class="size-14" />
@@ -482,11 +397,12 @@ async function saveClusterPlaylist(cluster: ClapCluster): Promise<void> {
   </section>
 
   <!-- Generated mixes now live on Home -->
-  <section class="mt-24 flex flex-wrap items-center justify-between gap-14 ui-panel">
+  <section class="ui-panel mt-24 flex flex-wrap items-center justify-between gap-14">
     <div class="min-w-0">
       <h2 class="m-0 text-title3 font-bold tracking-heading">Generated Mixes</h2>
       <p class="mt-4 mb-0 text-footnote text-muted">
-        Personalized playlists (For You, Daily, Weekly, Recently Added, Weekday, Forgotten Favorites) now appear on Home and use your CLAP embeddings automatically.
+        Personalized playlists (For You, Daily, Weekly, Recently Added, Weekday, Forgotten Favorites) now appear on Home
+        and use your CLAP embeddings automatically.
       </p>
     </div>
     <RouterLink

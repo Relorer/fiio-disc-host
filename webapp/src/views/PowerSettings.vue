@@ -21,12 +21,7 @@ async function load(save?: IdleTimers) {
 onMounted(() => void load())
 </script>
 <template>
-  <form
-    v-if="timers"
-    class="grid max-w-720 gap-16 ui-panel"
-    @submit.prevent="load(timers)"
-    @input="status = undefined"
-  >
+  <form v-if="timers" class="ui-panel grid max-w-720 gap-16" @submit.prevent="load(timers)" @input="status = undefined">
     <label
       v-for="key in ['wifi', 'off'] as const"
       :key="key"
@@ -41,7 +36,7 @@ onMounted(() => void load())
         max="1440"
         step="1"
         :disabled="busy"
-        class="w-116 ui-field"
+        class="ui-field w-116"
       />
     </label>
     <p class="text-footnote text-secondary">{{ t('idle_hint') }}</p>

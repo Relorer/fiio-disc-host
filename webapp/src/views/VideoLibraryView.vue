@@ -389,7 +389,14 @@ watch(manifestRevision, () => {
         </button>
       </div>
     </div>
-    <video ref="playerVideo" :src="videoSrc(active)" controls autoplay playsinline class="max-h-[70vh] w-full bg-black" />
+    <video
+      ref="playerVideo"
+      :src="videoSrc(active)"
+      controls
+      autoplay
+      playsinline
+      class="max-h-[70vh] w-full bg-black"
+    />
     <div
       v-if="audioTracks.length || wasmAudioError"
       class="flex flex-wrap items-center justify-between gap-10 border-t border-line bg-raised px-14 py-8 text-caption"
@@ -406,10 +413,7 @@ watch(manifestRevision, () => {
             {{ track.label }}{{ track.needsWasm ? ' (WASM)' : '' }}
           </option>
         </select>
-        <span
-          v-if="wasmAudioActive"
-          class="rounded-6 bg-accent/15 px-7 py-2 text-[11px] font-medium text-accent"
-        >
+        <span v-if="wasmAudioActive" class="rounded-6 bg-accent/15 px-7 py-2 text-[11px] font-medium text-accent">
           Software decoded in browser
         </span>
         <span v-if="wasmAudioError" class="text-danger">{{ wasmAudioError }}</span>
@@ -428,8 +432,8 @@ watch(manifestRevision, () => {
   <p v-if="loading" class="text-body text-muted">Loading…</p>
   <div v-else-if="!videos.length" class="ui-empty">
     No video files found in
-    <code class="text-ink">{{ folders.join(', ') }}</code>. Upload files here or change the folders in Settings →
-    Media &amp; folders.
+    <code class="text-ink">{{ folders.join(', ') }}</code
+    >. Upload files here or change the folders in Settings → Media &amp; folders.
   </div>
 
   <template v-else>
@@ -463,7 +467,7 @@ watch(manifestRevision, () => {
             :key="item.path"
             role="button"
             tabindex="0"
-            class="group relative flex cursor-pointer select-none flex-col overflow-hidden rounded-12 border bg-raised text-left transition-colors"
+            class="group relative flex cursor-pointer flex-col overflow-hidden rounded-12 border bg-raised text-left transition-colors select-none"
             :class="
               selectedPaths.has(item.path)
                 ? 'border-accent bg-accent/10 ring-1 ring-accent/40'

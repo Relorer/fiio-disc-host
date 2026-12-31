@@ -366,7 +366,9 @@ function setBucket(profile: ClapProfile, bucket: ProfileBucket): void {
   buckets.value = next
 }
 
-function hydrateEntries(raw: Record<string, Partial<StoredClapEntry> | null> | undefined): Map<string, StoredClapEntry> {
+function hydrateEntries(
+  raw: Record<string, Partial<StoredClapEntry> | null> | undefined,
+): Map<string, StoredClapEntry> {
   const out = new Map<string, StoredClapEntry>()
   for (const [path, entry] of Object.entries(raw ?? {})) {
     if (!entry?.vector) continue
@@ -380,13 +382,12 @@ function hydrateEntries(raw: Record<string, Partial<StoredClapEntry> | null> | u
 
 /** Load cached profile buckets from IndexedDB once (migrating v1 if present). */
 export function hydrateClapIndex(): Promise<void> {
-  return hydration ??= restoreClapIndex().then(() => {
+  return (hydration ??= restoreClapIndex().then(() => {
     if (clapState.autoIndexNew) ensureAutoIndexWatcher()
-  })
+  }))
 }
 
 async function restoreClapIndex(): Promise<void> {
-
   // Previously saved buckets can be incomplete. Validate before restoring.
   const rawV2 = await cacheGet<{
     version?: number
@@ -488,7 +489,9 @@ function schedulePersist(immediate = false): Promise<void> | void {
 }
 
 /** Switch the active CLAP profile and remember it as the last selected. */
-export async function selectClapProfile(next: Partial<Pick<ClapProfile, 'model' | 'dtype' | 'windows'>>): Promise<void> {
+export async function selectClapProfile(
+  next: Partial<Pick<ClapProfile, 'model' | 'dtype' | 'windows'>>,
+): Promise<void> {
   if (isClapBusy.value) return
   if (typeof next.model === 'string' && next.model) clapState.modelId = next.model
   if (next.dtype === 'q8' || next.dtype === 'fp32') clapState.dtype = next.dtype

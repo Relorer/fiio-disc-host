@@ -100,11 +100,12 @@ export async function probeLocalAi(force = false): Promise<LocalAiAvailability> 
     }
     const isSecure = typeof window !== 'undefined' ? window.isSecureContext : true
     const api = getApi()
-    apiSourceRef.value = g.LanguageModel && typeof g.LanguageModel.create === 'function'
-      ? 'LanguageModel'
-      : g.ai?.languageModel && typeof g.ai.languageModel.create === 'function'
-        ? 'ai.languageModel'
-        : 'none'
+    apiSourceRef.value =
+      g.LanguageModel && typeof g.LanguageModel.create === 'function'
+        ? 'LanguageModel'
+        : g.ai?.languageModel && typeof g.ai.languageModel.create === 'function'
+          ? 'ai.languageModel'
+          : 'none'
     if (!isSecure) {
       rawStatusRef.value = 'insecure-context'
       detailRef.value = 'Requires HTTPS (or localhost) secure context.'
@@ -120,12 +121,12 @@ export async function probeLocalAi(force = false): Promise<LocalAiAvailability> 
     try {
       if (typeof api.availability === 'function') {
         const raw = await api.availability()
-        rawStatusRef.value = String(raw)
+        rawStatusRef.value = raw
         availabilityRef.value = normalizeAvailability(raw)
       } else if (typeof api.capabilities === 'function') {
         const cap = await api.capabilities()
-        rawStatusRef.value = String(cap?.available ?? '')
-        availabilityRef.value = normalizeAvailability(cap?.available)
+        rawStatusRef.value = cap.available ?? ''
+        availabilityRef.value = normalizeAvailability(cap.available)
       } else {
         rawStatusRef.value = 'present'
         availabilityRef.value = 'available'

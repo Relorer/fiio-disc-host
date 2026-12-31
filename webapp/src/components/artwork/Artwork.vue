@@ -6,11 +6,14 @@ import type { CoverColours } from '../../domain/coverColours'
 import ArtworkSleeve from './ArtworkSleeve.vue'
 import CoverCanvas from './CoverCanvas.vue'
 
-const props = withDefaults(defineProps<{ title: string | null; cover?: Blob | null; artist?: boolean; tone?: boolean }>(), {
-  cover: null,
-  artist: false,
-  tone: false,
-})
+const props = withDefaults(
+  defineProps<{ title: string | null; cover?: Blob | null; artist?: boolean; tone?: boolean }>(),
+  {
+    cover: null,
+    artist: false,
+    tone: false,
+  },
+)
 const emit = defineEmits<{ tone: [colours: CoverColours]; error: [] }>()
 const failed = ref(false)
 watch(

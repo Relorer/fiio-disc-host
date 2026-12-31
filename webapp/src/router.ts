@@ -57,7 +57,7 @@ export const MEDIA_SERVER_ROUTES: readonly string[] = []
 
 /** The section a route belongs to (detail pages highlight their list); the search page belongs to none. */
 export function sectionOf(name: unknown): SectionName | null {
-  if(name==='podcastDownloads')return 'transfers'
+  if (name === 'podcastDownloads') return 'transfers'
   if (name === 'search') return null
   if (name === 'album') return 'albums'
   if (name === 'artist') return 'artists'
@@ -80,7 +80,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/genres', name: 'genres', component: () => import('./views/GenresView.vue') },
   { path: '/genre/:name', name: 'genre', component: () => import('./views/GenreView.vue') },
   { path: '/tracks', name: 'tracks', component: () => import('./views/TracksView.vue') },
-  {path:'/podcast-downloads',name:'podcastDownloads',component:transfersView,props:{tab:'podcasts'}},
+  { path: '/podcast-downloads', name: 'podcastDownloads', component: transfersView, props: { tab: 'podcasts' } },
   { path: '/transfers', name: 'transfers', redirect: '/torrents' },
   { path: '/torrents', name: 'torrents', component: transfersView, props: { tab: 'torrents' } },
   { path: '/podcasts', name: 'podcasts', component: () => import('./views/PodcastsView.vue') },
@@ -90,7 +90,12 @@ const routes: RouteRecordRaw[] = [
   { path: '/photos', name: 'photos', component: () => import('./views/PhotosView.vue') },
   { path: '/favorites', redirect: { path: '/tracks', query: { favorites: '1' } } },
   { path: '/disliked', name: 'disliked', component: () => import('./views/DislikedView.vue') },
-  { path: '/playlists/:id', name: 'hostPlaylist', props: true, component: () => import('./views/HostPlaylistView.vue') },
+  {
+    path: '/playlists/:id',
+    name: 'hostPlaylist',
+    props: true,
+    component: () => import('./views/HostPlaylistView.vue'),
+  },
   { path: '/playlists', name: 'playlists', component: () => import('./views/PlaylistsView.vue') },
   { path: '/stats', name: 'stats', component: () => import('./views/StatsView.vue') },
   // The global search's page (owner, 2026-09-30): #/search?q=…&from=albums.

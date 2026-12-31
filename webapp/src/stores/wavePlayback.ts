@@ -31,8 +31,8 @@ const negativeArtists = ref<Map<string, number>>(new Map())
 const feedbackRevision = ref(0)
 
 const waveScore = computed(() => {
-  void feedbackRevision.value
-  return clapStats.value.waveReady
+  const ready = feedbackRevision.value >= 0 && clapStats.value.waveReady
+  return ready
     ? createWaveScorer(likedSet.value, { positive: positiveSignals.value, negative: negativeSignals.value })
     : null
 })

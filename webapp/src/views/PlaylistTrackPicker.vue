@@ -63,11 +63,7 @@ async function submit() {
     <UiTextField v-model="query" variant="search" :label="t('pl_find')" />
     <div class="my-12 max-h-[45dvh] overflow-y-auto">
       <p v-if="query.trim() && !results.length" class="p-12 text-footnote text-muted">{{ t('bt_none') }}</p>
-      <label
-        v-for="track in visible"
-        :key="track.path!"
-        class="ui-media-row ui-line flex cursor-pointer"
-      >
+      <label v-for="track in visible" :key="track.path!" class="ui-media-row ui-line flex cursor-pointer">
         <input
           v-model="selected"
           type="checkbox"

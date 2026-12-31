@@ -30,7 +30,15 @@ withDefaults(
     /** Where playback comes from; shown after the artist on wide screens. */
     context?: { text: string; to: RouteLocationRaw | null } | null
   }>(),
-  { showDislike: false, disliked: false, showMenu: false, quality: null, titleTo: null, subtitleLinks: null, context: null },
+  {
+    showDislike: false,
+    disliked: false,
+    showMenu: false,
+    quality: null,
+    titleTo: null,
+    subtitleLinks: null,
+    context: null,
+  },
 )
 const emit = defineEmits<{ open: [opener: HTMLElement]; favorite: []; dislike: []; menu: [opener: HTMLElement] }>()
 </script>

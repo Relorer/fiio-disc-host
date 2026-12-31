@@ -25,9 +25,7 @@ import UiPillButton from '../ui/UiPillButton.vue'
 
 onMounted(() => void probeLocalAi())
 const localAiChecked = computed({
-  get: () =>
-    localAiPref.value === 'on' ||
-    (localAiPref.value === 'auto' && localAiAvailability.value === 'available'),
+  get: () => localAiPref.value === 'on' || (localAiPref.value === 'auto' && localAiAvailability.value === 'available'),
   set: (val: boolean) => {
     setLocalAiPref(val ? 'on' : 'off')
     if (val) void generateAiTitlesForMixes()
@@ -75,11 +73,7 @@ async function testMirror(idx: number): Promise<void> {
 }
 
 type SingleField =
-  | 'musicImportFolder'
-  | 'podcastImportFolder'
-  | 'movieImportFolder'
-  | 'seriesImportFolder'
-  | 'photoImportFolder'
+  'musicImportFolder' | 'podcastImportFolder' | 'movieImportFolder' | 'seriesImportFolder' | 'photoImportFolder'
 type ListField = 'podcastFolders' | 'movieFolders' | 'seriesFolders' | 'photoFolders'
 
 const pickerOpen = ref(false)
@@ -184,7 +178,7 @@ async function save(): Promise<void> {
 
 <template>
   <form class="grid max-w-720 gap-18" @submit.prevent="save">
-    <div class="grid gap-14 ui-panel">
+    <div class="ui-panel grid gap-14">
       <h3 class="m-0 text-callout font-semibold">Podcast rules</h3>
       <p class="m-0 -mt-8 text-caption text-muted">
         Audio files matching these genres or inside these folders appear under Podcasts (grouped by album) and are
@@ -192,23 +186,13 @@ async function save(): Promise<void> {
       </p>
       <label class="grid gap-6 text-footnote text-muted">
         Podcast genres (comma separated)
-        <input
-          v-model="podcastGenres"
-          type="text"
-          class="ui-field"
-          placeholder="podcast, podcasts, подкаст"
-        />
+        <input v-model="podcastGenres" type="text" class="ui-field" placeholder="podcast, podcasts, подкаст" />
       </label>
 
       <div class="grid gap-8">
         <span class="text-footnote text-muted">Podcast folders</span>
         <div v-for="(_, idx) in podcastFolders" :key="idx" class="flex gap-8">
-          <input
-            v-model="podcastFolders[idx]"
-            type="text"
-            class="min-w-0 flex-1 ui-field"
-            placeholder="/Podcasts"
-          />
+          <input v-model="podcastFolders[idx]" type="text" class="ui-field min-w-0 flex-1" placeholder="/Podcasts" />
           <button
             type="button"
             class="inline-flex shrink-0 items-center gap-6 rounded-8 border border-line bg-surface px-12 text-footnote text-ink hover:bg-hover"
@@ -226,28 +210,19 @@ async function save(): Promise<void> {
             <UiIcon name="close" class="size-14" />
           </button>
         </div>
-        <button
-          type="button"
-          class="ui-action w-fit"
-          @click="addFolderRow('podcastFolders', 'Add podcast folder')"
-        >
+        <button type="button" class="ui-action w-fit" @click="addFolderRow('podcastFolders', 'Add podcast folder')">
           <span>+ Add folder</span>
         </button>
       </div>
     </div>
 
-    <div class="grid gap-14 ui-panel">
+    <div class="ui-panel grid gap-14">
       <h3 class="m-0 text-callout font-semibold">Video libraries</h3>
 
       <div class="grid gap-8">
         <span class="text-footnote text-muted">Movies folders</span>
         <div v-for="(_, idx) in movieFolders" :key="idx" class="flex gap-8">
-          <input
-            v-model="movieFolders[idx]"
-            type="text"
-            class="min-w-0 flex-1 ui-field"
-            placeholder="/Movies"
-          />
+          <input v-model="movieFolders[idx]" type="text" class="ui-field min-w-0 flex-1" placeholder="/Movies" />
           <button
             type="button"
             class="inline-flex shrink-0 items-center gap-6 rounded-8 border border-line bg-surface px-12 text-footnote text-ink hover:bg-hover"
@@ -265,11 +240,7 @@ async function save(): Promise<void> {
             <UiIcon name="close" class="size-14" />
           </button>
         </div>
-        <button
-          type="button"
-          class="ui-action w-fit"
-          @click="addFolderRow('movieFolders', 'Add movies folder')"
-        >
+        <button type="button" class="ui-action w-fit" @click="addFolderRow('movieFolders', 'Add movies folder')">
           <span>+ Add folder</span>
         </button>
       </div>
@@ -277,12 +248,7 @@ async function save(): Promise<void> {
       <div class="grid gap-8">
         <span class="text-footnote text-muted">Series folders</span>
         <div v-for="(_, idx) in seriesFolders" :key="idx" class="flex gap-8">
-          <input
-            v-model="seriesFolders[idx]"
-            type="text"
-            class="min-w-0 flex-1 ui-field"
-            placeholder="/Series"
-          />
+          <input v-model="seriesFolders[idx]" type="text" class="ui-field min-w-0 flex-1" placeholder="/Series" />
           <button
             type="button"
             class="inline-flex shrink-0 items-center gap-6 rounded-8 border border-line bg-surface px-12 text-footnote text-ink hover:bg-hover"
@@ -300,27 +266,19 @@ async function save(): Promise<void> {
             <UiIcon name="close" class="size-14" />
           </button>
         </div>
-        <button
-          type="button"
-          class="ui-action w-fit"
-          @click="addFolderRow('seriesFolders', 'Add series folder')"
-        >
+        <button type="button" class="ui-action w-fit" @click="addFolderRow('seriesFolders', 'Add series folder')">
           <span>+ Add folder</span>
         </button>
       </div>
     </div>
 
-    <div class="grid gap-14 ui-panel">
+    <div class="ui-panel grid gap-14">
       <h3 class="m-0 text-callout font-semibold">Import &amp; download destinations</h3>
       <div class="grid grid-cols-2 gap-12 phone:grid-cols-1">
         <label class="grid gap-6 text-footnote text-muted">
           Music folder
           <div class="flex gap-6">
-            <input
-              v-model="musicImportFolder"
-              type="text"
-              class="min-w-0 flex-1 ui-field"
-            />
+            <input v-model="musicImportFolder" type="text" class="ui-field min-w-0 flex-1" />
             <button
               type="button"
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
@@ -334,11 +292,7 @@ async function save(): Promise<void> {
         <label class="grid gap-6 text-footnote text-muted">
           Podcasts folder
           <div class="flex gap-6">
-            <input
-              v-model="podcastImportFolder"
-              type="text"
-              class="min-w-0 flex-1 ui-field"
-            />
+            <input v-model="podcastImportFolder" type="text" class="ui-field min-w-0 flex-1" />
             <button
               type="button"
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
@@ -352,11 +306,7 @@ async function save(): Promise<void> {
         <label class="grid gap-6 text-footnote text-muted">
           Movies folder
           <div class="flex gap-6">
-            <input
-              v-model="movieImportFolder"
-              type="text"
-              class="min-w-0 flex-1 ui-field"
-            />
+            <input v-model="movieImportFolder" type="text" class="ui-field min-w-0 flex-1" />
             <button
               type="button"
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
@@ -370,11 +320,7 @@ async function save(): Promise<void> {
         <label class="grid gap-6 text-footnote text-muted">
           Series folder
           <div class="flex gap-6">
-            <input
-              v-model="seriesImportFolder"
-              type="text"
-              class="min-w-0 flex-1 ui-field"
-            />
+            <input v-model="seriesImportFolder" type="text" class="ui-field min-w-0 flex-1" />
             <button
               type="button"
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
@@ -388,11 +334,7 @@ async function save(): Promise<void> {
         <label class="grid gap-6 text-footnote text-muted">
           Photos folder
           <div class="flex gap-6">
-            <input
-              v-model="photoImportFolder"
-              type="text"
-              class="min-w-0 flex-1 ui-field"
-            />
+            <input v-model="photoImportFolder" type="text" class="ui-field min-w-0 flex-1" />
             <button
               type="button"
               class="grid w-38 shrink-0 place-items-center rounded-8 border border-line bg-surface text-ink hover:bg-hover"
@@ -479,7 +421,9 @@ async function save(): Promise<void> {
           </span>
           <small class="mt-4 block text-caption text-muted">
             API: <code>{{ localAiApiSource }}</code>
-            <template v-if="localAiRawStatus"> · status: <code>{{ localAiRawStatus }}</code></template>
+            <template v-if="localAiRawStatus">
+              · status: <code>{{ localAiRawStatus }}</code></template
+            >
             <template v-if="localAiDetail"> — {{ localAiDetail }}</template>
           </small>
           <div class="mt-8 flex flex-wrap items-center gap-8">
@@ -503,17 +447,28 @@ async function save(): Promise<void> {
             <summary class="cursor-pointer font-medium text-secondary">How to enable &amp; download in Chrome</summary>
             <ol class="mt-6 mb-0 list-decimal space-y-4 pl-18">
               <li>Use desktop Google Chrome 138+ over <code>https://</code> or <code>localhost</code>.</li>
-              <li>Open <code>chrome://flags/#prompt-api-for-gemini-nano</code> and set it to <strong>Enabled</strong>.</li>
-              <li>Open <code>chrome://flags/#optimization-guide-on-device-model</code> and set it to <strong>Enabled BypassPerfRequirement</strong>.</li>
-              <li>Relaunch Chrome, then open <code>chrome://components</code> and update <strong>Optimization Guide On Device Model</strong>.</li>
-              <li>Return here and click <strong>Re-check status</strong> (or <strong>Download model in Chrome</strong> if shown).</li>
+              <li>
+                Open <code>chrome://flags/#prompt-api-for-gemini-nano</code> and set it to <strong>Enabled</strong>.
+              </li>
+              <li>
+                Open <code>chrome://flags/#optimization-guide-on-device-model</code> and set it to
+                <strong>Enabled BypassPerfRequirement</strong>.
+              </li>
+              <li>
+                Relaunch Chrome, then open <code>chrome://components</code> and update
+                <strong>Optimization Guide On Device Model</strong>.
+              </li>
+              <li>
+                Return here and click <strong>Re-check status</strong> (or <strong>Download model in Chrome</strong> if
+                shown).
+              </li>
             </ol>
           </details>
         </span>
       </label>
     </div>
 
-    <div class="grid gap-14 ui-panel">
+    <div class="ui-panel grid gap-14">
       <h3 class="m-0 text-callout font-semibold">YouTube (Invidious)</h3>
       <p class="m-0 -mt-8 text-caption text-muted">
         Optional. Add one or more Invidious mirror URLs (including a local server like
@@ -526,7 +481,7 @@ async function save(): Promise<void> {
             <input
               v-model="invidiousMirrors[idx]"
               type="url"
-              class="min-w-0 flex-1 ui-field"
+              class="ui-field min-w-0 flex-1"
               placeholder="http://192.168.1.158:3000"
             />
             <button
@@ -557,25 +512,16 @@ async function save(): Promise<void> {
                 · v{{ (mirrorProbe[String(idx)] as MirrorProbeResult).version }}
               </template>
             </template>
-            <template v-else>
-              Offline · {{ (mirrorProbe[String(idx)] as MirrorProbeResult).error }}
-            </template>
+            <template v-else> Offline · {{ (mirrorProbe[String(idx)] as MirrorProbeResult).error }} </template>
           </span>
         </div>
-        <button
-          type="button"
-          class="ui-action w-fit"
-          @click="addMirrorRow"
-        >
+        <button type="button" class="ui-action w-fit" @click="addMirrorRow">
           <span>+ Add mirror</span>
         </button>
       </div>
       <label class="grid max-w-360 gap-6 text-footnote text-muted">
         Download quality &amp; format
-        <select
-          v-model="invidiousQuality"
-          class="ui-field"
-        >
+        <select v-model="invidiousQuality" class="ui-field">
           <option value="m4a">Best compatible (M4A / AAC)</option>
           <option value="highest-wav">Highest bitrate (convert to WAV in browser)</option>
         </select>

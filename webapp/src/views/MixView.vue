@@ -31,14 +31,10 @@ const mix = computed(() => generatedMixes.value.find((m) => m.id === mixId.value
 const displayTitle = computed(() => (mix.value ? mix.value.aiTitle || mix.value.title : ''))
 
 const mixTracks = computed<LibraryTrack[]>(() =>
-  (mix.value?.paths ?? [])
-    .map((p) => trackByPath.value.get(p))
-    .filter((t): t is LibraryTrack => Boolean(t)),
+  (mix.value?.paths ?? []).map((p) => trackByPath.value.get(p)).filter((t): t is LibraryTrack => Boolean(t)),
 )
 
-const totalDurationMs = computed(() =>
-  mixTracks.value.reduce((sum, track) => sum + (track.durationMs ?? 0), 0),
-)
+const totalDurationMs = computed(() => mixTracks.value.reduce((sum, track) => sum + (track.durationMs ?? 0), 0))
 
 const totalDurationLabel = computed(() => {
   const mins = Math.round(totalDurationMs.value / 60_000)
@@ -157,7 +153,9 @@ async function saveCopy(): Promise<void> {
 
     <!-- Album-style tracklist -->
     <section aria-label="Tracks" class="grid">
-      <div class="grid grid-cols-[36px_minmax(0,1fr)_minmax(0,0.8fr)_70px_36px] items-center gap-12 px-(--ui-media-x) pb-8 phone:gap-(--ui-gap) text-caption font-medium text-muted phone:grid-cols-[28px_minmax(0,1fr)_56px_32px]">
+      <div
+        class="grid grid-cols-[36px_minmax(0,1fr)_minmax(0,0.8fr)_70px_36px] items-center gap-12 px-(--ui-media-x) pb-8 text-caption font-medium text-muted phone:grid-cols-[28px_minmax(0,1fr)_56px_32px] phone:gap-(--ui-gap)"
+      >
         <span class="text-right">#</span>
         <span>{{ isRu ? 'Трек' : 'Title' }}</span>
         <span class="phone:hidden">{{ isRu ? 'Альбом' : 'Album' }}</span>
@@ -168,7 +166,7 @@ async function saveCopy(): Promise<void> {
       <div
         v-for="(track, idx) in mixTracks"
         :key="track.path ?? idx"
-        class="group grid grid-cols-[36px_minmax(0,1fr)_minmax(0,0.8fr)_70px_36px] ui-media-row ui-line phone:grid-cols-[28px_minmax(0,1fr)_56px_32px]"
+        class="group ui-media-row ui-line grid grid-cols-[36px_minmax(0,1fr)_minmax(0,0.8fr)_70px_36px] phone:grid-cols-[28px_minmax(0,1fr)_56px_32px]"
       >
         <button
           type="button"
@@ -201,7 +199,7 @@ async function saveCopy(): Promise<void> {
         <button
           type="button"
           aria-label="Menu"
-          class="grid size-(--ui-compact) place-items-center rounded-full border-0 bg-transparent text-muted opacity-0 hover:bg-soft hover:text-ink group-hover:opacity-100"
+          class="grid size-(--ui-compact) place-items-center rounded-full border-0 bg-transparent text-muted opacity-0 group-hover:opacity-100 hover:bg-soft hover:text-ink"
           @click="openTrackMenu(track, { kind: 'library', track }, $event.currentTarget as HTMLElement)"
         >
           <UiIcon name="more" class="size-15" />
@@ -212,11 +210,7 @@ async function saveCopy(): Promise<void> {
 
   <div v-else class="grid justify-items-start gap-12 py-40">
     <p class="m-0 text-body text-muted">{{ isRu ? 'Плейлист не найден.' : 'Playlist not found.' }}</p>
-    <button
-      type="button"
-      class="ui-action"
-      @click="router.push('/')"
-    >
+    <button type="button" class="ui-action" @click="router.push('/')">
       {{ isRu ? 'На главную' : 'Back to Home' }}
     </button>
   </div>

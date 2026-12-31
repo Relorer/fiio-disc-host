@@ -335,7 +335,7 @@ async function chooseRole(event: Event, role: ImageRole): Promise<void> {
                   spellcheck="false"
                   :disabled="frozen(source.name)"
                   :aria-invalid="malformed[source.name] === true"
-                  class="w-full min-w-0 ui-field outline-offset-3 focus:border-secondary disabled:opacity-60 aria-invalid:border-accent"
+                  class="ui-field w-full min-w-0 outline-offset-3 focus:border-secondary disabled:opacity-60 aria-invalid:border-accent"
                 />
               </label>
               <p class="m-0 text-caption leading-[1.5] text-muted">

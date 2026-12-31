@@ -71,12 +71,7 @@ async function empty(): Promise<void> {
         {{ t('trash_nothing') }}
       </p>
       <ul v-else class="m-0 list-none p-0" data-testid="trash-list">
-        <li
-          v-for="entry in entries"
-          :key="entry.id"
-          class="ui-line ui-media-row flex flex-wrap"
-          :class="CARD_ROW"
-        >
+        <li v-for="entry in entries" :key="entry.id" class="ui-line ui-media-row flex flex-wrap" :class="CARD_ROW">
           <span class="grid size-36 shrink-0 place-items-center rounded-6 bg-soft text-secondary">
             <UiIcon :name="entry.kind === 'file' ? 'music' : 'folder'" class="size-16" />
           </span>

@@ -321,34 +321,15 @@ onBeforeUnmount(() => cleanup())
       <form v-if="editingMeta" class="grid gap-10 px-4 py-6" @submit.prevent="saveMetaEdit">
         <label class="grid gap-4 text-caption text-muted">
           <span>Artist</span>
-          <input
-            v-model="editArtist"
-            type="text"
-            class="w-full ui-field"
-          />
+          <input v-model="editArtist" type="text" class="ui-field w-full" />
         </label>
         <label class="grid gap-4 text-caption text-muted">
           <span>Album</span>
-          <input
-            v-model="editAlbum"
-            type="text"
-            class="w-full ui-field"
-          />
+          <input v-model="editAlbum" type="text" class="ui-field w-full" />
         </label>
         <div class="mt-4 flex justify-end gap-8">
-          <button
-            type="button"
-            class="ui-action"
-            @click="editingMeta = false"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            class="ui-pill bg-strong text-strong-ink hover:bg-strong-hover"
-          >
-            Save
-          </button>
+          <button type="button" class="ui-action" @click="editingMeta = false">Cancel</button>
+          <button type="submit" class="ui-pill bg-strong text-strong-ink hover:bg-strong-hover">Save</button>
         </div>
       </form>
       <div v-else role="menu" :aria-label="t('track_actions')">
@@ -356,13 +337,7 @@ onBeforeUnmount(() => cleanup())
         <input ref="lyricsInput" type="file" accept=".lrc,.txt,text/plain" class="hidden" @change="onLyricsFile" />
         <template v-for="item in items" :key="item.id">
           <div v-if="item.id === 'album'" role="separator" class="mx-10 my-7 h-1 bg-line" />
-          <button
-            type="button"
-            role="menuitem"
-            :disabled="!item.enabled"
-            class="ui-menu-item"
-            @click="choose(item.id)"
-          >
+          <button type="button" role="menuitem" :disabled="!item.enabled" class="ui-menu-item" @click="choose(item.id)">
             <UiIcon :name="item.icon" class="size-18" />{{ item.label }}
           </button>
         </template>

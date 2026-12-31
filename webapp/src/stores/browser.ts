@@ -126,7 +126,7 @@ export function restoreBrowserSession(): boolean {
     state.repeat = data.repeat === 'one' || data.repeat === 'all' ? data.repeat : 'off'
     isWaveMode = Boolean(data.isWave)
     const position = typeof data.position === 'number' ? Math.max(0, data.position) : 0
-    load(idx, current.podcast ? progress.get(current.path)?.position ?? position : position, false)
+    load(idx, current.podcast ? (progress.get(current.path)?.position ?? position) : position, false)
     return true
   } catch {
     return false
@@ -188,10 +188,11 @@ let sleepTimer: ReturnType<typeof setTimeout> | undefined
 export function setPodcastTimer(minutes: number) {
   clearTimeout(sleepTimer)
   sleepUntil.value = minutes ? Date.now() + minutes * 60000 : 0
-  if (minutes) sleepTimer = setTimeout(() => {
-    sleepUntil.value = 0
-    if (browserTrack.value?.podcast) pauseBrowser()
-  }, minutes * 60000)
+  if (minutes)
+    sleepTimer = setTimeout(() => {
+      sleepUntil.value = 0
+      if (browserTrack.value?.podcast) pauseBrowser()
+    }, minutes * 60000)
 }
 export function setPodcastRate(value: number) {
   setRate(value)
@@ -296,7 +297,7 @@ function startOverlappingCrossfade(remainingSec: number): void {
 
   const outgoing = audio
   const incoming = ensureCrossfadeDeck()
-const trackAudioUrl = (path: string) => (/^https?:\/\//i.test(path) ? path : audioUrl(path))
+  const trackAudioUrl = (path: string) => (/^https?:\/\//i.test(path) ? path : audioUrl(path))
 
   const nextUrl = trackAudioUrl(nextTrack.path)
   if (!incoming.src.endsWith(nextUrl)) incoming.src = nextUrl
@@ -349,7 +350,8 @@ const trackAudioUrl = (path: string) => (/^https?:\/\//i.test(path) ? path : aud
           lastTime = incoming.currentTime
           reported = false
           state.position = Math.max(0, heardMs)
-          state.lengthMs = nextTrack.durationMs ?? (Number.isFinite(incoming.duration) ? incoming.duration * 1000 : null)
+          state.lengthMs =
+            nextTrack.durationMs ?? (Number.isFinite(incoming.duration) ? incoming.duration * 1000 : null)
           state.playing = true
           topUpWaveIfNeeded()
           saveSession(true)
@@ -492,8 +494,7 @@ function createDeck(): HTMLAudioElement {
   el.addEventListener('durationchange', () => {
     if (el !== audio) return
     const current = browserTrack.value
-    if (current && current.durationMs === null && Number.isFinite(el.duration))
-      state.lengthMs = el.duration * 1000
+    if (current && current.durationMs === null && Number.isFinite(el.duration)) state.lengthMs = el.duration * 1000
   })
   el.addEventListener('seeked', () => {
     if (el !== audio) return
@@ -622,7 +623,7 @@ function topUpWaveIfNeeded(): void {
 function load(index: number, positionMs?: number, play = true, smoothMs = 0): void {
   const current = state.queue[index]
   if (!current?.path) return
-  positionMs ??= current.podcast ? progress.get(current.path)?.position ?? 0 : 0
+  positionMs ??= current.podcast ? (progress.get(current.path)?.position ?? 0) : 0
   if (!current.podcast && sleepUntil.value) setPodcastTimer(0)
   cancelCrossfade()
   state.index = index
@@ -667,7 +668,12 @@ function advance(pressed: boolean): void {
       const extra = waveProvider(state.queue.at(-1) ?? null, existing)
       if (extra) {
         state.queue.push(toBrowserTrack(extra))
-        load(state.queue.length - 1, 0, true, state.crossfadeEnabled ? (pressed ? 180 : Math.min(2400, state.crossfadeSeconds * 450)) : 0)
+        load(
+          state.queue.length - 1,
+          0,
+          true,
+          state.crossfadeEnabled ? (pressed ? 180 : Math.min(2400, state.crossfadeSeconds * 450)) : 0,
+        )
         if (feedback && waveFeedbackListener) waveFeedbackListener(feedback)
         return
       }
@@ -677,11 +683,7 @@ function advance(pressed: boolean): void {
     if (state.index >= 0) load(state.index, 0, false)
     return
   }
-  const smoothMs = state.crossfadeEnabled
-    ? pressed
-      ? 180
-      : Math.min(2400, state.crossfadeSeconds * 450)
-    : 0
+  const smoothMs = state.crossfadeEnabled ? (pressed ? 180 : Math.min(2400, state.crossfadeSeconds * 450)) : 0
   load(next, undefined, true, smoothMs)
   if (feedback && waveFeedbackListener) waveFeedbackListener(feedback)
 }

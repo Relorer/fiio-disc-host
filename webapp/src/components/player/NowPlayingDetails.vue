@@ -130,9 +130,7 @@ const emit = defineEmits<{
 
 <template>
   <div>
-    <div
-      class="mx-auto mb-24 aspect-square w-full overflow-hidden rounded-14 phone:mb-22 phone:w-[min(100%,30dvh)]"
-    >
+    <div class="mx-auto mb-24 aspect-square w-full overflow-hidden rounded-14 phone:mb-22 phone:w-[min(100%,30dvh)]">
       <Transition
         mode="out-in"
         enter-from-class="opacity-0 scale-[0.96]"
