@@ -42,3 +42,18 @@ In Playwright, wait for the real content, then wrap `document.startViewTransitio
 - Run the smallest test that demonstrates the fix, then the surrounding layout suite and the build. Record failures in the wider checks separately from the result of the animation regression.
 
 The current browser regressions live in [layout.spec.ts](../tests/e2e/layout.spec.ts) and [player.spec.ts](../tests/e2e/player.spec.ts).
+
+## OpenCode audit
+
+The follow-up audit of the shared grid fix ran 177 Chromium samples against the synthetic gateway. The matrix covered desktop widths of 810, 950, 1280, and 1600 px, both themes, and both sidebar directions across the sampled routes. It recorded zero errors, timeouts, or live-layout anomalies.
+
+| Coverage            | Routes and states                                                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Live reflow         | My Wave, Tracks and the Favorites redirect, Playlists, Albums, Artists, Genres, and populated Search                                                               |
+| Snapshot transition | Home, CLAP, YouTube, Movies, Series, Photos, Disliked, Whiteboard, Card and its file, trash, and state tabs, Transfers and its tabs, Stats, Settings, and Podcasts |
+| Detail and scroll   | Album, artist, genre, stock playlist, and automatic list routes. The scrolled album, artist, genre, and playlist checks reached their pinned headings.             |
+| Host shell          | 34 samples with the synthetic health response reporting Host mode                                                                                                  |
+
+Keep the detail routes on the snapshot transition while the pinned heading in `DetailHeading.vue` uses a fixed left offset from `--sidebar`. In live mode the offset moves to its endpoint before the workspace margin completes its animation.
+
+The synthetic gateway supplied empty or placeholder content for Host media libraries, `/mix/1`, and `/playlists/1`. The audit checked their page shells. Populated content on those routes requires fixtures that supply the corresponding media or playlist data.
