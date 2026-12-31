@@ -84,6 +84,49 @@ test('page zoom preserves the snowflakes and their displayed size', async ({ pag
   expect(after.size).toBeCloseTo(before.size, 2)
 })
 
+test('snowfall stays visible while the sidebar collapses and expands', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.use.isMobile === true, 'Phones use the bottom navigation')
+  await page.addInitScript(() => {
+    localStorage.setItem('disc-player.language', 'en')
+    localStorage.setItem('disc-player.snowfall', '1')
+  })
+  await page.goto('/#/')
+  await expect(page.locator('canvas[aria-hidden="true"].fixed')).toBeVisible()
+
+  for (const [theme, action] of [
+    ['light', 'Collapse sidebar'],
+    ['dark', 'Expand sidebar'],
+  ] as const) {
+    await page.emulateMedia({ colorScheme: theme })
+    const layers = await page.getByRole('button', { name: action }).evaluate(async (button) => {
+      if (!(button instanceof HTMLButtonElement)) throw new Error('Missing sidebar toggle')
+      const start = document.startViewTransition.bind(document)
+      let transition: ViewTransition | undefined
+      document.startViewTransition = (update) => (transition = start(update))
+      try {
+        button.click()
+        if (!transition) throw new Error('Missing sidebar transition')
+        await transition.ready
+        const root = document.documentElement
+        const group = getComputedStyle(root, '::view-transition-group(sidebar-snow)')
+        const player = getComputedStyle(root, '::view-transition-group(sidebar-player)')
+        const old = getComputedStyle(root, '::view-transition-old(sidebar-snow)')
+        const live = getComputedStyle(root, '::view-transition-new(sidebar-snow)')
+        const layers = {
+          abovePlayer: Number(group.zIndex) > Number(player.zIndex),
+          oldHidden: old.display === 'none',
+          liveVisible: live.opacity === '1' && live.animationName === 'none' && live.mixBlendMode === 'normal',
+        }
+        await transition.finished
+        return layers
+      } finally {
+        document.startViewTransition = start
+      }
+    })
+    expect(layers).toEqual({ abovePlayer: true, oldHidden: true, liveVisible: true })
+  }
+})
+
 test('Home backdrop stays on Home and respects increased contrast', async ({ page }) => {
   await page.goto('/#/')
   const backdrop = page.locator('.home-backdrop')

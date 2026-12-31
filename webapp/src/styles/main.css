@@ -566,6 +566,10 @@
   view-transition-name: sidebar-player;
 }
 
+.sidebar-transition .snow-overlay {
+  view-transition-name: sidebar-snow;
+}
+
 :root.sidebar-transition::view-transition-group(*),
 :root.sidebar-transition::view-transition-old(*),
 :root.sidebar-transition::view-transition-new(*) {
@@ -589,6 +593,21 @@
 
 :root.sidebar-transition::view-transition-group(sidebar-player) {
   z-index: 3;
+}
+
+/* Keep the live canvas above the moving panels without a cross-fade. */
+:root.sidebar-transition::view-transition-group(sidebar-snow) {
+  z-index: 60;
+  animation-name: none;
+}
+
+:root.sidebar-transition::view-transition-old(sidebar-snow) {
+  display: none;
+}
+
+:root.sidebar-transition::view-transition-new(sidebar-snow) {
+  animation-name: none;
+  mix-blend-mode: normal;
 }
 
 :root.sidebar-transition::view-transition-old(sidebar),

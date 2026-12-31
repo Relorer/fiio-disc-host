@@ -244,5 +244,5 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <canvas ref="canvasRef" aria-hidden="true" class="pointer-events-none fixed top-0 left-0 z-60" />
+  <canvas ref="canvasRef" aria-hidden="true" class="snow-overlay pointer-events-none fixed top-0 left-0 z-60" />
 </template>
