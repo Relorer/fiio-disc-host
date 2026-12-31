@@ -194,7 +194,9 @@ for (const { path, name, selectors } of [
 ]) {
   test(`${name} reflows its controls and content during the sidebar transition`, async ({ page }, info) => {
     test.skip(info.project.use.isMobile === true || !!process.env.E2E_BASE_URL, 'Desktop mock gateway')
-    await page.setViewportSize({ width: 950, height: 900 })
+    const playlistGrid = path === 'playlists'
+    // At 1280px the extra width from the collapsed rail used to add a column.
+    await page.setViewportSize({ width: playlistGrid ? 1280 : 950, height: 900 })
     await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
     await page.goto('/#/' + path)
     await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible()
@@ -205,15 +207,22 @@ for (const { path, name, selectors } of [
       ['dark', 'Expand sidebar'],
     ] as const) {
       await page.emulateMedia({ colorScheme: theme })
-      const result = await page
-        .getByRole('button', { name: action })
-        .evaluate(async (button, { controls, content, item }) => {
+      const result = await page.getByRole('button', { name: action }).evaluate(
+        async (button, { selectors: { controls, content, item }, playlistGrid }) => {
           if (!(button instanceof HTMLButtonElement)) throw new Error('Missing sidebar toggle')
           const workspace = document.querySelector('#workspace')
           const toolbar = workspace?.querySelector(controls)
           const collection = workspace?.querySelector(content)
           const entry = workspace?.querySelector(item)
           if (!workspace || !toolbar || !collection || !entry) throw new Error('Missing layout elements')
+          const cover = playlistGrid ? entry.previousElementSibling : null
+          if (playlistGrid && !cover) throw new Error('Missing playlist cover')
+          const measureCover = (element: Element) => {
+            const { width, height } = element.getBoundingClientRect()
+            const columns = getComputedStyle(collection).gridTemplateColumns.split(' ').length
+            return { width, height, columns }
+          }
+          const covers = cover ? [measureCover(cover)] : []
           const measure = () => ({
             controlsLeft: toolbar.getBoundingClientRect().left,
             collectionWidth: collection.getBoundingClientRect().width,
@@ -237,17 +246,37 @@ for (const { path, name, selectors } of [
             if (!movement) throw new Error('Missing workspace margin transition')
             movement.currentTime = 80
             const middle = measure()
+            if (cover) {
+              for (const time of [40, 80, 120]) {
+                movement.currentTime = time
+                covers.push(measureCover(cover))
+              }
+            }
             movement.finish()
             await transition.finished
-            return { showsLivePage, before, middle, after: measure() }
+            if (cover) covers.push(measureCover(cover))
+            return { showsLivePage, before, middle, after: measure(), covers }
           } finally {
             document.startViewTransition = start
           }
-        }, selectors)
+        },
+        { selectors, playlistGrid },
+      )
       expect(result.showsLivePage).toBe(true)
       for (const key of ['controlsLeft', 'collectionWidth', 'itemLeft'] as const) {
         expect(result.middle[key]).toBeGreaterThan(Math.min(result.before[key], result.after[key]))
         expect(result.middle[key]).toBeLessThan(Math.max(result.before[key], result.after[key]))
+      }
+      if (playlistGrid) {
+        expect(result.covers).toHaveLength(5)
+        for (const [index, cover] of result.covers.entries()) {
+          expect(cover.columns).toBe(5)
+          expect(cover.width).toBeCloseTo(cover.height)
+          if (index === 0) continue
+          const previous = result.covers[index - 1]
+          if (action === 'Collapse sidebar') expect(cover.width).toBeGreaterThan(previous.width)
+          else expect(cover.width).toBeLessThan(previous.width)
+        }
       }
     }
   })

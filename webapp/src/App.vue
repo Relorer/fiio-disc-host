@@ -187,14 +187,14 @@ watchEffect(() => {
   <AppSidebar :scan="cardScan" />
   <div
     id="workspace"
-    class="relative isolate ml-(--sidebar) min-h-screen pb-(--player) listening:mr-380"
+    class="relative isolate mr-(--workspace-panel) ml-(--sidebar) min-h-screen pb-(--player) [--workspace-panel:0px] listening:[--workspace-panel:380px]"
     :class="{ 'listening-open': ui.panel, 'album-detail': currentRoute.name === 'album' }"
   >
     <AppTopbar />
     <main
       id="main"
       tabindex="-1"
-      class="mx-auto max-w-1680 px-44 pt-14 pb-36 outline-none wide:px-60 wide:pt-18 wide:pb-48 compact:px-26 compact:pt-14 phone:px-18 phone:pt-10 phone:pb-28 listening:px-30"
+      class="mx-auto max-w-(--workspace-max-width) px-(--workspace-gutter) pt-14 pb-36 outline-none [--workspace-gutter:44px] [--workspace-max-width:1680px] wide:pt-18 wide:pb-48 wide:[--workspace-gutter:60px] compact:pt-14 compact:[--workspace-gutter:26px] phone:pt-10 phone:pb-28 phone:[--workspace-gutter:18px] listening:[--workspace-gutter:30px]"
     >
       <UsbSetup />
       <CollectionTabs

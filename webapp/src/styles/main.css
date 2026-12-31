@@ -417,7 +417,8 @@
   --control-ground: color-mix(in srgb, var(--soft) 88%, transparent);
   --control-edge: color-mix(in srgb, var(--ink) 11%, transparent);
   /* Layout: sidebar width and bottom player height per breakpoint. */
-  --sidebar: 224px;
+  --sidebar-open-width: 224px;
+  --sidebar: var(--sidebar-open-width);
   --player: 100px;
   color-scheme: light;
 }
@@ -464,12 +465,6 @@
   --hero-from: #221f1c;
   --hero-mid: #2a2623;
   --toast: #2e2a26;
-}
-
-@media (min-width: 1500px) {
-  :root {
-    --sidebar: 224px;
-  }
 }
 
 /* Headings per screen width, as the page titles and the home banner had them. */
@@ -530,7 +525,7 @@
 }
 @media (max-width: 1100px) {
   :root {
-    --sidebar: 190px;
+    --sidebar-open-width: 190px;
   }
 }
 @media (max-width: 800px) {
@@ -539,15 +534,8 @@
   }
 }
 :root.sidebar-transition {
-  --sidebar-open-width: 224px;
   --sidebar-slide-duration: 160ms;
   --sidebar-slide-easing: cubic-bezier(0.55, 0.06, 0.7, 0.98);
-}
-
-@media (max-width: 1100px) {
-  :root.sidebar-transition {
-    --sidebar-open-width: 190px;
-  }
 }
 
 .sidebar-transition .app-navigation {
