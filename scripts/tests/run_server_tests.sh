@@ -316,7 +316,7 @@ def open_ws(sock_ref, key_value):
          "Sec-WebSocket-Version: 13\r\n\r\n").encode())
     head_ref = b""
     while b"\r\n\r\n" not in head_ref:
-        head_ref += sock_ref.recv(1)
+        head_ref += recv_exact(sock_ref, 1)
     return head_ref.partition(b"\r\n")[0]
 
 sock2 = socket.create_connection(("127.0.0.1", port), timeout=10)
@@ -326,13 +326,38 @@ send_record(sock2, "0599", "0000")
 check("second connection answered on its own", read_frame(sock2).startswith("a599"))
 send_record(sock, "0599", "0000")
 check("first connection still alive", read_frame(sock).startswith("a599"))
-sock2.close()
-sock.sendall(bytes([0x88, 0x80, 0, 0, 0, 0]))
-sock.close()
+def close_ws(sock_ref):
+    sock_ref.shutdown(socket.SHUT_WR)
+    assert sock_ref.recv(1) == b""
+    sock_ref.close()
 
-sock3 = socket.create_connection(("127.0.0.1", port), timeout=10)
-check("connect again after every close", b"101" in open_ws(sock3, "dGhlIHNhbXBsZSBub25jZQ=="))
-sock3.close()
+close_ws(sock2)
+close_ws(sock)
+
+sessions = []
+try:
+    for _ in range(8):
+        session = socket.create_connection(("127.0.0.1", port), timeout=5)
+        sessions.append(session)
+        assert b"101" in open_ws(session, key)
+
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as http:
+        http.sendall(b"GET /files/hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        with http.makefile("rb") as response:
+            status = response.readline()
+            check("file remains available with eight WebSockets",
+                  status.split()[1:2] == [b"200"] and response.read().endswith(b"hello fiio disc\n"))
+
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as extra:
+        check("ninth WebSocket rejected", b"503" in open_ws(extra, key))
+
+    close_ws(sessions.pop())
+    session = socket.create_connection(("127.0.0.1", port), timeout=5)
+    sessions.append(session)
+    check("WebSocket slot reused after close", b"101" in open_ws(session, key))
+finally:
+    for session in sessions:
+        session.close()
 
 failed = [n for n, okk in results if not okk]
 for n, okk in results:

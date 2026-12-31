@@ -40,6 +40,7 @@
 #include "disc_crc32.h"
 
 #define HTTP_MAX_WORKERS 8
+#define HTTP_MAX_WEBSOCKETS 8
 /* Serialize HTTP publishers on older kernels without RENAME_NOREPLACE. */
 static pthread_mutex_t publish_lock = PTHREAD_MUTEX_INITIALIZER;
 #define HTTP_HEADER_LIMIT (16 * 1024)
@@ -56,12 +57,16 @@ static pthread_mutex_t publish_lock = PTHREAD_MUTEX_INITIALIZER;
 struct http_server {
     int listen_fd;
     bool secure, released;
-    int clients[HTTP_MAX_WORKERS];
+    struct {
+        int fd;
+        bool websocket;
+    } clients[HTTP_MAX_WORKERS + HTTP_MAX_WEBSOCKETS];
     int wake_pipe[2];
     _Atomic bool stopping;
     pthread_t accept_thread;
     pthread_mutex_t lock;
     int workers;
+    int websockets;
     char root[PATH_MAX];
     /* In-memory diagnostics counters (no disk writes). */
     uint64_t requests_total;
@@ -2478,9 +2483,24 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return keep_alive;
     }
 
-    /* WebSocket upgrade takes over the socket and closes on exit. */
     if (strcmp(vpath, "/api/websocket") == 0) {
-        ws_handle_upgrade(fd, request_headers);
+        /* Keep the socket tracked for shutdown while freeing its HTTP slot. */
+        pthread_mutex_lock(&server->lock);
+        bool has_slot = server->websockets < HTTP_MAX_WEBSOCKETS;
+        if (has_slot) {
+            for (int i = 0; i < server->workers; ++i) {
+                if (server->clients[i].fd == fd) {
+                    server->clients[i].websocket = true;
+                    ++server->websockets;
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&server->lock);
+        if (has_slot)
+            ws_handle_upgrade(fd, request_headers);
+        else
+            send_simple(fd, 503, "Service Unavailable", "Too many WebSocket connections.");
         return false;
     }
 
@@ -3196,15 +3216,17 @@ static void *worker_thread(void *argument)
 #else
     handle_connection(server, arg->fd, server->root);
 #endif
+    transfer_disconnected(arg->fd);
     pthread_mutex_lock(&server->lock);
     for (int i=0; i<server->workers; ++i)
-        if (server->clients[i] == arg->fd) {
+        if (server->clients[i].fd == arg->fd) {
+            if (server->clients[i].websocket)
+                --server->websockets;
             server->clients[i] = server->clients[--server->workers];
             break;
         }
     bool last = server->released && !server->workers;
     pthread_mutex_unlock(&server->lock);
-    transfer_disconnected(arg->fd);
     close(arg->fd);
     free(arg);
     if (last) {
@@ -3258,21 +3280,8 @@ static void *accept_thread(void *argument)
                 continue;
             break;
         }
-        pthread_mutex_lock(&server->lock);
-        bool overloaded = server->workers >= HTTP_MAX_WORKERS;
-        if (!overloaded)
-            server->clients[server->workers++] = fd;
-        pthread_mutex_unlock(&server->lock);
-        if (overloaded) {
-            if (!server->secure) send_simple(fd, 503, "Service Unavailable", "Too many transfers, try again.");
-            close(fd);
-            continue;
-        }
         worker_arg *arg = malloc(sizeof(*arg));
         if (!arg) {
-            pthread_mutex_lock(&server->lock);
-            --server->workers;
-            pthread_mutex_unlock(&server->lock);
             close(fd);
             continue;
         }
@@ -3283,17 +3292,31 @@ static void *accept_thread(void *argument)
         pthread_attr_setstacksize(&attributes, 192 * 1024);
         pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
         pthread_t thread;
-        if (pthread_create(&thread, &attributes, worker_thread, arg) != 0) {
-            pthread_attr_destroy(&attributes);
-            pthread_mutex_lock(&server->lock);
-            --server->workers;
-            pthread_mutex_unlock(&server->lock);
-            free(arg);
-            if (!server->secure) send_simple(fd, 500, "Internal Server Error", "Cannot start a worker.");
-            close(fd);
-            continue;
+
+        pthread_mutex_lock(&server->lock);
+        bool overloaded = server->workers - server->websockets >= HTTP_MAX_WORKERS;
+        int thread_error = 0;
+        if (!overloaded) {
+            int slot = server->workers++;
+            server->clients[slot].fd = fd;
+            server->clients[slot].websocket = false;
+            thread_error = pthread_create(&thread, &attributes, worker_thread, arg);
+            if (thread_error)
+                --server->workers;
         }
+        pthread_mutex_unlock(&server->lock);
         pthread_attr_destroy(&attributes);
+
+        if (overloaded || thread_error) {
+            free(arg);
+            if (!server->secure) {
+                if (overloaded)
+                    send_simple(fd, 503, "Service Unavailable", "Too many HTTP connections. Try again shortly.");
+                else
+                    send_simple(fd, 500, "Internal Server Error", "Cannot start a worker.");
+            }
+            close(fd);
+        }
     }
     return NULL;
 }
@@ -3421,7 +3444,7 @@ void http_server_stop(http_server *server)
     server->released = true;
     bool last = !server->workers;
     for (int i=0; i<server->workers; ++i)
-        shutdown(server->clients[i], SHUT_RDWR);
+        shutdown(server->clients[i].fd, SHUT_RDWR);
     pthread_mutex_unlock(&server->lock);
     if (last) {
         pthread_mutex_destroy(&server->lock);
