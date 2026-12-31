@@ -281,10 +281,9 @@ test('draws what plays in this browser as the disc visualizer', async ({ page },
   expect(errors).toEqual([])
 })
 
-test("shows the service's diagnostics in the connection dialog", async ({ page }) => {
+test("shows the service's diagnostics in the player settings", async ({ page }) => {
   await english(page)
-  await openConnection(page)
-  const diagnostics = page.getByRole('dialog').getByTestId('diagnostics')
+  const diagnostics = (await openConnection(page)).getByTestId('diagnostics')
   await diagnostics.getByText('Diagnostics', { exact: true }).click()
   await expect(diagnostics).toContainText('0.9.0 · build mock')
   await expect(diagnostics).toContainText('usb-engineering · 2.57')
@@ -304,8 +303,7 @@ test("names the boot layer's package rather than the gateway's own version", asy
   await request.post('/__mock/boot?on=1')
   try {
     await english(page)
-    await openConnection(page)
-    const diagnostics = page.getByRole('dialog').getByTestId('diagnostics')
+    const diagnostics = (await openConnection(page)).getByTestId('diagnostics')
     await diagnostics.getByText('Diagnostics', { exact: true }).click()
     await expect(diagnostics).toContainText('disc-server 2.57.2 · build mock')
     await expect(diagnostics).not.toContainText('0.9.0')
@@ -322,8 +320,7 @@ test('says when the service cannot write plays, and why', async ({ page, request
     await english(page)
     // Home says it where Recently played stands still.
     await expect(page.getByTestId('history-failing')).toContainText('not recording plays right now')
-    await openConnection(page)
-    const diagnostics = page.getByRole('dialog').getByTestId('diagnostics')
+    const diagnostics = (await openConnection(page)).getByTestId('diagnostics')
     await diagnostics.getByText('Diagnostics', { exact: true }).click()
     await expect(diagnostics.getByTestId('about-writes')).toHaveText('2 plays not written: the card is full')
     await page.keyboard.press('Escape')

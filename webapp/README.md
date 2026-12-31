@@ -135,12 +135,12 @@ and a command whose result is unknown is never repeated by itself.
 
 1. Open the player's address, `http://<player-ip>:7870/`, in a browser on the
    same network.
-2. Press **Connect**. One client controls the player at a time: disconnect
-   the FiiO app or another page first.
-3. To control playback, open **Pairing** and enter the player's serial number
-   (SN, under About device on the player). It is kept in this browser only.
-   After five wrong attempts the player refuses pairing from that device for
-   ten minutes.
+2. Select a track to play it in the browser. FiiO Host serves the collection
+   directly.
+3. If you use a DISC service gateway and want to control the player's own
+   playback, open **Settings → DISC connection**, enter the player's serial
+   number (SN, under About device) and press **Connect**. The serial number
+   is kept in this browser. One client controls the player at a time.
 
 The page starts in the player's own language when it is Russian or English.
 Language, theme and text size are on the Settings page (the gear in the top

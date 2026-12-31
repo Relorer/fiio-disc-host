@@ -354,11 +354,9 @@ test('keeps a play history with its source, favorites any row and reads the devi
   await english(page)
   await connectAndPair(page)
   // Device facts from the service: the guest's gauge (its battery overlay) and the card.
-  await openConnection(page)
-  const facts = page.getByRole('dialog').getByTestId('player-facts')
+  const facts = (await openConnection(page)).getByTestId('player-facts')
   await expect(facts).toContainText(/Battery\d+%/)
   await expect(facts).toContainText(/Card.+ free of /)
-  await page.keyboard.press('Escape')
   // An album played past its track's threshold is a "Recently played" tile (an album
   // the other tests do not play, so none of them finds its track current and paused).
   const album = 'Quiet Meridian (The Complete Anniversary Recordings)'
@@ -726,13 +724,11 @@ test('removes a favorite that is not playing from its row on stock', async ({ pa
 
 test("pairs with the emulator's all-zero serial number, the only credential", async ({ page }) => {
   await english(page)
-  await openConnection(page)
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Serial number', { exact: true }).fill('0000 0000 0000 00')
-  await dialog.getByRole('button', { name: 'Pair' }).click()
-  await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
-  await expect(dialog.getByTestId('connection-state')).toContainText('Connected')
-  await page.keyboard.press('Escape')
+  const settings = await openConnection(page)
+  await settings.getByLabel('Serial number', { exact: true }).fill('0000 0000 0000 00')
+  await settings.getByRole('button', { name: 'Pair' }).click()
+  await settings.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(settings.getByTestId('connection-state')).toContainText('Connected')
   await page.goto('/#/album/Night%20Lines/Lumen')
   await verified(page, () => page.getByRole('button', { name: 'Play Signal' }).click())
   await disconnect(page)
@@ -955,8 +951,7 @@ test('keeps an artist’s most played on the player as an M3U list and plays it 
 
 test("shows the running service's diagnostics on stock", async ({ page }) => {
   await english(page)
-  await openConnection(page)
-  const diagnostics = page.getByRole('dialog').getByTestId('diagnostics')
+  const diagnostics = (await openConnection(page)).getByTestId('diagnostics')
   await diagnostics.getByText('Diagnostics', { exact: true }).click()
   // The service names itself by its release: the boot layer's package (disc-server 2.57.x) since 2.57.4, the
   // combined images' 0.9.0 before.

@@ -52,38 +52,37 @@ test('a connected tab reconnects after a reload; after Disconnect it waits', asy
   await english(page)
   await connectAndPair(page)
   await page.reload()
-  await openConnection(page)
-  await expect(page.getByRole('dialog').getByTestId('connection-state')).toContainText('Connected', {
+  const settings = await openConnection(page)
+  await expect(settings.getByTestId('connection-state')).toContainText('Connected', {
     timeout: 15_000,
   })
-  await page.keyboard.press('Escape')
   await disconnect(page)
   await page.reload()
   await page.waitForTimeout(2_000)
   await openConnection(page)
-  await expect(page.getByRole('dialog').getByTestId('connection-state')).not.toContainText('Connected')
+  await expect(settings.getByTestId('connection-state')).toContainText('Disconnected')
 })
 
 test('connects as the single owner and reads identity, then disconnects', async ({ page }) => {
   const errors = watchErrors(page)
   await english(page)
-  await openConnection(page)
-  const dialog = page.getByRole('dialog')
-  await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
-  await expect(dialog.getByTestId('connection-state')).toContainText('Connected')
-  await expect(dialog.getByTestId('connection-state')).toContainText('0306')
-  await expect(dialog.getByTestId('connection-state')).toContainText('257')
-  await dialog.getByRole('button', { name: 'Disconnect' }).click()
-  await expect(dialog.getByTestId('connection-state')).toContainText('Disconnected')
+  const settings = await openConnection(page)
+  await settings.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(settings.getByTestId('connection-state')).toContainText('Connected')
+  await expect(settings.getByTestId('connection-state')).toContainText('0306')
+  await expect(settings.getByTestId('connection-state')).toContainText('257')
+  await settings.getByRole('button', { name: 'Disconnect' }).click()
+  await expect(settings.getByTestId('connection-state')).toContainText('Disconnected')
   expect(errors).toEqual([])
 })
 
-test('keeps the DISC connection control out of the navigation', async ({ page }) => {
+test('keeps DISC connection controls on the settings page', async ({ page }) => {
   await english(page)
   const aside = page.getByRole('complementary', { name: 'Main navigation' })
   await expect(aside).toBeVisible()
-  await expect(aside.getByRole('button', { name: 'DISC connection', includeHidden: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'DISC connection', includeHidden: true })).toHaveCount(0)
   await openConnection(page)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
 test('pairs with the serial number and toggles playback there and back', async ({ page }) => {
@@ -439,13 +438,11 @@ test('shows genre spellings that differ only in case and spacing as one genre', 
 test('pairs with the player serial number, typed with spaces', async ({ page }) => {
   test.skip(external, 'Needs the mock collection')
   await english(page)
-  await openConnection(page)
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByText('SN under About device')).toBeVisible()
-  await dialog.getByLabel('Serial number', { exact: true }).fill('0000 0000 0000 00')
-  await dialog.getByRole('button', { name: 'Pair' }).click()
-  await expect(dialog.getByTestId('paired')).toBeVisible()
-  await page.keyboard.press('Escape')
+  const settings = await openConnection(page)
+  await expect(settings.getByText('SN under About device')).toBeVisible()
+  await settings.getByLabel('Serial number', { exact: true }).fill('0000 0000 0000 00')
+  await settings.getByRole('button', { name: 'Pair' }).click()
+  await expect(settings.getByTestId('paired')).toBeVisible()
   await page.goto('/#/album/Inner%20Space')
   await page.getByRole('button', { name: 'Play Weightless' }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Done. Verified on DISC.' })).toBeVisible({ timeout: 15_000 })
@@ -455,24 +452,21 @@ test('pairs with the player serial number, typed with spaces', async ({ page }) 
 test('forgets a credential the player refuses at once', async ({ page }) => {
   test.skip(external, 'Needs the mock collection')
   await english(page)
-  await openConnection(page)
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Serial number', { exact: true }).fill('1111 1111 1111 11')
-  await dialog.getByRole('button', { name: 'Pair' }).click()
-  await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
-  await expect(dialog.getByText('did not accept the saved serial number')).toBeVisible()
-  await expect(dialog.getByLabel('Serial number', { exact: true })).toBeVisible()
+  const settings = await openConnection(page)
+  await settings.getByLabel('Serial number', { exact: true }).fill('1111 1111 1111 11')
+  await settings.getByRole('button', { name: 'Pair' }).click()
+  await settings.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(settings.getByText('did not accept the saved serial number')).toBeVisible()
+  await expect(settings.getByLabel('Serial number', { exact: true })).toBeVisible()
 })
 
 test('connects on the first Play when paired, then follows keyboard shortcuts', async ({ page }) => {
   test.skip(!SERIAL || external, 'Needs the mock collection and a serial number')
   const errors = watchErrors(page)
   await english(page)
-  await openConnection(page)
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel(PAIRING_FIELD).fill(SERIAL ?? '')
-  await dialog.getByRole('button', { name: 'Pair' }).click()
-  await page.keyboard.press('Escape')
+  const settings = await openConnection(page)
+  await settings.getByLabel(PAIRING_FIELD).fill(SERIAL ?? '')
+  await settings.getByRole('button', { name: 'Pair' }).click()
   await page.goto('/#/album/Inner%20Space')
   await page.getByRole('button', { name: 'Play Weightless' }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Done. Verified on DISC.' })).toBeVisible({ timeout: 15_000 })
@@ -1111,8 +1105,7 @@ test.describe('player controls on the mock', () => {
   test('shows the collection size, battery, card space and audio quality', async ({ page }) => {
     await english(page)
     await connectAndPair(page)
-    await openConnection(page)
-    const facts = page.getByRole('dialog').getByTestId('player-facts')
+    const facts = (await openConnection(page)).getByTestId('player-facts')
     // The live gauge (72 %), not what stock last stored (87 %), and the card's space.
     await expect(facts).toContainText('Battery72%')
     await expect(facts).toContainText('Card18 GB free of 64 GB')
@@ -1122,7 +1115,6 @@ test.describe('player controls on the mock', () => {
     await expect(meter).toHaveAttribute('data-level', 'ok')
     await expect(facts).toContainText(/Albums\d+/)
     await expect(facts).toContainText(/Tracks\d+/)
-    await page.keyboard.press('Escape')
     await page.goto('/#/album/Inner%20Space/Forma')
     // No format under the album's name (owner, 2026-10-02): its tracks may differ in quality.
     await expect(page.getByRole('heading', { level: 1, name: 'Inner Space' })).toBeVisible({ timeout: 15_000 })
@@ -1422,19 +1414,18 @@ test.describe('player controls on the mock', () => {
     await dialog.getByTestId('import-connect').click()
     await expect(dialog.getByTestId('import-connect')).toHaveCount(0, { timeout: 15_000 })
     await page.keyboard.press('Escape')
-    // Without a kept serial number, pairing opens the connection dialog, which brings adding music back.
+    // Without a kept serial number, Add music links to Settings and keeps its pending files.
     await disconnect(page)
-    await openConnection(page)
-    await page.getByRole('dialog').getByRole('button', { name: 'Forget serial number' }).click()
-    await page.keyboard.press('Escape')
+    const settings = await openConnection(page)
+    await settings.getByRole('button', { name: 'Forget serial number' }).click()
     await command(page, 'Add music')
     await dialog.getByTestId('import-connect').click()
-    await expect(dialog.getByLabel(PAIRING_FIELD)).toBeVisible()
-    await dialog.getByLabel(PAIRING_FIELD).fill(SERIAL ?? '')
-    await dialog.getByRole('button', { name: 'Pair' }).click()
-    await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
-    await expect(dialog.getByTestId('connection-state')).toContainText('Connected')
-    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await settings.getByLabel(PAIRING_FIELD).fill(SERIAL ?? '')
+    await settings.getByRole('button', { name: 'Pair' }).click()
+    await settings.getByRole('button', { name: 'Connect', exact: true }).click()
+    await expect(settings.getByTestId('connection-state')).toContainText('Connected')
+    await command(page, 'Add music')
     await expect(dialog.getByTestId('import-files')).toContainText(`B After ${tag}`)
     await expect(dialog.getByTestId('import-connect')).toHaveCount(0)
     await page.keyboard.press('Escape')
@@ -2014,13 +2005,13 @@ test("opens the search page from the phone's top bar", async ({ page }, info) =>
   await expect(page).toHaveURL(/#\/artists$/)
 })
 
-test('reads the collection again from the connection dialog', async ({ page }) => {
+test('reads the collection again from the player settings', async ({ page }) => {
   test.skip(external, 'Needs the mock gateway')
   await english(page)
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Music' }).first()).toBeVisible()
-  await openConnection(page)
+  const settings = await openConnection(page)
   const read = page.waitForRequest((request) => request.url().includes('/api/data/'))
-  await page.getByRole('dialog').getByTestId('refresh-collection').click()
+  await settings.getByTestId('refresh-collection').click()
   await read
 })
 
@@ -3293,12 +3284,8 @@ test('shows what takes space on the card by format, album and artist', async ({ 
   const walks = async () => ((await (await request.get('/__mock/tree-reads')).json()) as { reads: number }).reads
   const before = await walks()
   await english(page)
-  // The connection dialog's card bar leads to the view.
-  await openConnection(page)
-  await page
-    .getByRole('dialog')
-    .getByRole('link', { name: /What takes space/ })
-    .click()
+  const settings = await openConnection(page)
+  await settings.getByRole('link', { name: /What takes space/ }).click()
   await expect(page).toHaveURL(/#\/card$/)
   await expect(page.getByRole('heading', { level: 1, name: 'Card' })).toBeVisible()
   // Combined-009: every library file is measured in one walk of the card.
@@ -3394,22 +3381,24 @@ test('counts the tracks while the summary answers busy, and reads the summary ag
   test.skip(external, 'Needs the mock gateway')
   test.setTimeout(90_000)
   // As while stock scans after USB storage mode: every read of the counts is busy.
+  await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
   await request.post('/__mock/summary-busy?times=1000')
   try {
-    await english(page)
-    await expect(page.getByRole('navigation').getByRole('link', { name: 'Music' }).first()).toBeVisible()
-    await openConnection(page)
-    const tracksFact = page.getByRole('dialog').getByTestId('player-facts').locator('div').filter({ hasText: 'Tracks' })
+    const settings = await openConnection(page)
+    const tracksFact = settings.getByTestId('player-facts').locator('div').filter({ hasText: 'Tracks' })
     await expect(tracksFact).toContainText(/\d+/, { timeout: 30_000 })
     const shown = (await tracksFact.locator('dd').textContent())?.trim()
-    await page.keyboard.press('Escape')
-    // The counts answer again: opening the dialog reads them, and they agree with the loaded tracks.
+    await page.goto('/#/tracks')
+    // The counts answer again: reopening Settings reads them, and they agree with the loaded tracks.
+    const refreshed = page.waitForResponse(
+      (response) => response.url().endsWith('/api/data/library_summary') && response.ok(),
+    )
     await request.post('/__mock/summary-busy?times=0')
     const summary = (await (await request.get('/api/data/library_summary')).json()) as { rows: number[][] }
     expect(shown).toBe(String(summary.rows[0]?.[0]))
     await openConnection(page)
+    await refreshed
     await expect(tracksFact.locator('dd')).toHaveText(String(summary.rows[0]?.[0]))
-    await page.keyboard.press('Escape')
   } finally {
     await request.post('/__mock/summary-busy?times=0')
   }

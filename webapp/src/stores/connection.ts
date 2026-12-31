@@ -96,7 +96,7 @@ const state = reactive<ConnectionModel>({
 
 export const connection = readonly(state)
 
-/** Only gateways that advertise serial-number pairing need the connection dialog. */
+/** Only compatible gateway types expose serial-number pairing in Settings. */
 export const playerPairingAvailable = computed(() => connection.snPairing && !connection.mediaServer)
 
 export function activeSession(): GatewaySession | null {

@@ -42,6 +42,8 @@ describe('settings of a media server', () => {
     expect(activeSettingsPart(settingsParts(true), 'sources').id).toBe('appearance')
     expect(activeSettingsPart(settingsParts(true), 'media').id).toBe('media')
     expect(activeSettingsPart(settingsParts(false), 'nope').id).toBe('appearance')
+    expect(activeSettingsPart(settingsParts(false, true), 'player').id).toBe('player')
+    expect(activeSettingsPart(settingsParts(true, true), 'player').id).toBe('appearance')
   })
 })
 

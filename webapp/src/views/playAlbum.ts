@@ -1,13 +1,16 @@
 /**
  * Playback actions shared by views: whole albums and single tracks. They play
  * where the bar's switch says (owner, 2026-09-30): on the player through the
- * guarded selection, or in this browser at once.
+ * guarded selection, or in this browser at once. A reachable media gateway
+ * can play in the browser without a serial number.
  */
 import { albumScope, type Album } from '../domain/album'
 import type { SelectionTarget } from '../gateway/selection'
 import type { MessageKey } from '../i18n'
+import { connection } from '../stores/connection'
 import { playTargetInBrowser } from '../stores/handoff'
-import { output } from '../stores/output'
+import { output, setSide } from '../stores/output'
+import { pairing } from '../stores/pairing'
 import { play } from '../stores/selection'
 import { toast } from '../stores/ui'
 import { ensureControl } from './ensureControl'
@@ -23,8 +26,8 @@ const MESSAGES: Record<string, [MessageKey, boolean]> = {
 }
 
 export async function playFrom(target: SelectionTarget): Promise<void> {
-  if (output.side === 'browser') {
-    await playTargetInBrowser(target)
+  if (output.side === 'browser' || (connection.gateway && connection.media && !pairing.stored)) {
+    if (await playTargetInBrowser(target)) setSide('browser')
     return
   }
   if (!(await ensureControl())) return

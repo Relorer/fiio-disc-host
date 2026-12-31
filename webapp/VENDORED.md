@@ -34,7 +34,7 @@ context, so browsers refuse to register one.
   `mediaServer` health flag, browser-side output default, no control-session
   resume, and no contract files (`compatibility.json`, `commands.json`,
   `origins.json`) fetched from a media server, which has none.
-- `src/layout/ConnectionDialog.vue`, `src/layout/AppSidebar.vue`,
+- `src/views/PlayerSettings.vue`, `src/layout/AppSidebar.vue`,
   `src/layout/ImportDialog.vue`, `src/layout/paletteCommands.ts`,
   `src/views/CardView.vue`, `src/views/CollectionGate.vue`,
   `src/components/card/CardTabs.vue`, `src/views/CardFilesView.vue`,

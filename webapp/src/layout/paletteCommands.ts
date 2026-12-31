@@ -1,7 +1,7 @@
 /**
  * The search palette's commands (owner, 2026-09-30): a section, settings, the
  * theme, adding music, sound, the side that plays, a refresh of the
- * collection and the connection. Each runs after the palette has closed.
+ * collection. Each runs after the palette has closed.
  */
 import { computed } from 'vue'
 import type { Router } from 'vue-router'
@@ -9,7 +9,7 @@ import { indexOf } from '../domain/globalSearch'
 import { t } from '../i18n'
 import { visibleSections } from '../router'
 import { chooseAppearance, darkActive } from '../stores/appearance'
-import { connection, playerPairingAvailable } from '../stores/connection'
+import { connection } from '../stores/connection'
 import { switchSide } from '../stores/handoff'
 import { setImportDestination } from '../stores/imports'
 import { library, loadCollection } from '../stores/library'
@@ -95,16 +95,6 @@ export const commands = computed<Command[]>(() => [
     enabled: library.status !== 'loading',
     run: () => void loadCollection(true),
   },
-  ...(playerPairingAvailable.value
-    ? [
-        {
-          id: 'connection',
-          label: t('disc_connection'),
-          icon: 'device' as const,
-          run: () => openDialog('connection'),
-        },
-      ]
-    : []),
 ])
 
 export const commandIndex = computed(() => indexOf(commands.value, (command) => [command.label, command.words]))

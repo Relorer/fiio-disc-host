@@ -13,7 +13,7 @@ import { useRouter } from 'vue-router'
 import { sizeLabel, splitPath } from '../domain/imports'
 import { t, type MessageKey } from '../i18n'
 import { droppedFiles, pickedFiles } from '../lib/dropFiles'
-import { connect, connection } from '../stores/connection'
+import { connect, connection, playerPairingAvailable } from '../stores/connection'
 import {
   addSelection,
   clearSelection,
@@ -33,7 +33,7 @@ import {
 import { library } from '../stores/library'
 import { operation } from '../stores/operation'
 import { pairing } from '../stores/pairing'
-import { closeDialog, openDialog, ui } from '../stores/ui'
+import { closeDialog, ui } from '../stores/ui'
 import UiDialog from '../ui/UiDialog.vue'
 import UiIcon from '../ui/UiIcon.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
@@ -47,11 +47,6 @@ const dragging = ref(false)
 const ready = computed(
   () => connection.connection === 'connected' && connection.identity?.compatible === true && pairing.paired,
 )
-/** Not ready: connect here when the serial number is kept, else pair in the connection dialog, which comes back here. */
-function reconnect(): void {
-  if (pairing.stored && connection.connection === 'disconnected') void connect()
-  else openDialog('connection', 'import')
-}
 const locked = computed(() => imports.transferring || imports.scan.phase === 'scanning' || operation.busy)
 const limit = computed(() => sizeLabel(uploadLimit.value))
 const counts = computed(() => ({
@@ -136,12 +131,20 @@ function openTracks(): void {
     >
       {{ ready ? t(importFlow.message) : t('import_connect') }}
       <UiTextButton
-        v-if="!ready"
+        v-if="!ready && pairing.stored && connection.connection !== 'connected'"
         class="inline-flex text-footnote"
         :disabled="connection.connection === 'connecting'"
         data-testid="import-connect"
-        @click="reconnect"
-        >{{ t(pairing.stored ? 'import_connect_action' : 'pairing') }} →</UiTextButton
+        @click="connect"
+        >{{ t('import_connect_action') }} →</UiTextButton
+      >
+      <RouterLink
+        v-else-if="!ready && playerPairingAvailable"
+        :to="{ path: '/settings', query: { part: 'player' } }"
+        class="text-secondary underline underline-offset-3 hover:text-ink"
+        data-testid="import-connect"
+        @click="closeDialog"
+        >{{ t('disc_connection') }} →</RouterLink
       >
     </p>
 

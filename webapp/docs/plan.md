@@ -3307,9 +3307,11 @@ reaches) and against a compromised dependency reaching an unknown host.
 ## Host network access
 
 - [x] Open the Host library and play music directly. Show a retry action when
-      the device is unreachable. The connection dialog is available only on
-      gateways that advertise serial-number pairing. Verified on desktop and
-      phone in `tests/e2e/host-connection.spec.ts`.
+      the device is unreachable. Remove the connection dialog from the app
+      shell and use browser playback when a media-capable gateway has no
+      saved credential. Gateways that explicitly require a serial number
+      offer their controls in Settings. Desktop and phone coverage is in
+      `tests/e2e/host-connection.spec.ts`.
 
 ## Later
 

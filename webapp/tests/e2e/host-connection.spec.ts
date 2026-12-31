@@ -5,6 +5,16 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
 })
 
+test('a gateway advertising pairing still plays in the browser without a popup', async ({ page }) => {
+  await page.goto('/#/album/Inner%20Space/Forma')
+  await page.getByRole('button', { name: 'Play Weightless', exact: true }).click()
+  await expect(page.getByTestId('toggle')).toHaveAccessibleName('Pause')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'DISC connection', includeHidden: true })).toHaveCount(0)
+  await expect(page.getByText('Connect your DISC', { exact: true })).toHaveCount(0)
+  await expect(page.getByLabel('Serial number', { exact: true })).toHaveCount(0)
+})
+
 test('a reachable Host plays a track without opening a connection dialog', async ({ page, request }) => {
   await page.route(/\/$/, async (route) => {
     const response = await route.fetch()

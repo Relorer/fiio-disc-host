@@ -4,9 +4,8 @@ import type { RouteLocationRaw } from 'vue-router'
 import type { SelectionTarget } from '../gateway/selection'
 import { sameTrack, type Track } from '../domain/track'
 import type { MessageKey } from '../i18n'
-import { playerPairingAvailable } from './connection'
 
-export type DialogName = 'connection' | 'sound' | 'import'
+export type DialogName = 'sound' | 'import'
 /**
  * The listening panel's sheets, without tabs (owner, 2026-10-02): what plays with its lyrics, the queue, a track
  * opened from a row (2026-09-30) and an artist's or album's details.
@@ -58,8 +57,6 @@ const state = reactive({
   /** The search palette (owner, 2026-09-30): the whole collection and the page's commands. */
   palette: false,
   dialog: null as DialogName | null,
-  /** The dialog to come back to when this one closes (adding music opened the connection, 2026-10-01). */
-  dialogReturn: null as DialogName | null,
   panel: null as PanelSection | null,
   /** What the panel was opened for; the lyrics ask the Now sheet to scroll to them. */
   panelTarget: null as PanelTarget | null,
@@ -118,10 +115,8 @@ export function closePalette(): void {
   state.palette = false
 }
 
-export function openDialog(name: DialogName, returnTo: DialogName | null = null): void {
-  if (name === 'connection' && !playerPairingAvailable.value) return
+export function openDialog(name: DialogName): void {
   state.dialog = name
-  state.dialogReturn = returnTo
 }
 
 export function setKaraoke(open: boolean): void {
@@ -133,8 +128,7 @@ export function setVisualizer(open: boolean): void {
 }
 
 export function closeDialog(): void {
-  state.dialog = state.dialogReturn
-  state.dialogReturn = null
+  state.dialog = null
 }
 
 /** One toast slot; 4.5 s, errors 11 s (reference app.js toast()). */

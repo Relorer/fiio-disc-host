@@ -2,9 +2,9 @@
 import type { MessageKey } from '../i18n'
 
 export interface SettingsPart {
-  id: 'appearance' | 'media' | 'sources' | 'modes' | 'power'
+  id: 'appearance' | 'media' | 'sources' | 'modes' | 'power' | 'player'
   title: MessageKey
-  note: MessageKey
+  note?: MessageKey
 }
 
 export const SETTINGS_PARTS: readonly SettingsPart[] = [
@@ -14,14 +14,14 @@ export const SETTINGS_PARTS: readonly SettingsPart[] = [
 ]
 
 /** The parts a page offers, in tab order. */
-export function settingsParts(mediaServer: boolean): SettingsPart[] {
+export function settingsParts(mediaServer: boolean, playerPairing = false): SettingsPart[] {
   return mediaServer
     ? [
         ...SETTINGS_PARTS.filter((part) => part.id !== 'sources'),
         { id: 'power', title: 'idle_power', note: 'idle_note' },
         { id: 'modes', title: 'server_modes', note: 'server_modes_note' },
       ]
-    : [...SETTINGS_PARTS]
+    : [...SETTINGS_PARTS, ...(playerPairing ? [{ id: 'player', title: 'disc_connection' } as const] : [])]
 }
 
 /** The part `?part=` names, or the first when it names nothing this page offers. */

@@ -1,5 +1,5 @@
 /** Shared browser-test helpers: target, token, language and connection steps. */
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { requestId } from '../../src/gateway/ids'
 
 export const external = Boolean(process.env.E2E_BASE_URL)
@@ -128,26 +128,27 @@ export async function command(page: Page, label: string): Promise<void> {
   await palette.getByRole('option', { name: label, exact: true }).click()
 }
 
-export async function openConnection(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'DISC connection' }).filter({ visible: true }).first().click()
-  await expect(page.getByRole('dialog')).toBeVisible()
+export async function openConnection(page: Page): Promise<Locator> {
+  await page.goto('/#/settings?part=player')
+  const settings = page.getByTestId('settings-player')
+  await expect(settings).toBeVisible()
+  return settings
 }
 
 /** The pairing field's label. */
 export const PAIRING_FIELD = 'Serial number'
 
 export async function connectAndPair(page: Page): Promise<void> {
-  await openConnection(page)
-  const dialog = page.getByRole('dialog')
-  const field = dialog.getByLabel(PAIRING_FIELD)
+  const previous = page.url()
+  const settings = await openConnection(page)
+  const field = settings.getByLabel(PAIRING_FIELD)
   if (SERIAL && (await field.count())) {
     await field.fill(SERIAL)
-    await dialog.getByRole('button', { name: 'Pair' }).click()
+    await settings.getByRole('button', { name: 'Pair' }).click()
   }
-  await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
-  await expect(dialog.getByTestId('connection-state')).toContainText('Connected')
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog')).toBeHidden()
+  await settings.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(settings.getByTestId('connection-state')).toContainText('Connected')
+  await page.goto(previous)
 }
 
 export async function disconnect(page: Page): Promise<void> {
@@ -155,10 +156,11 @@ export async function disconnect(page: Page): Promise<void> {
   const panel = page.getByRole('complementary', { name: /^(Player view|Queue|Details)$/ })
   // The queue opened from the full-screen player leads back to it first.
   for (let step = 0; step < 3 && (await panel.isVisible()); step++) await page.keyboard.press('Escape')
-  await openConnection(page)
-  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect' }).click()
-  await expect(page.getByRole('dialog').getByTestId('connection-state')).toContainText('Disconnected')
-  await page.keyboard.press('Escape')
+  const previous = page.url()
+  const settings = await openConnection(page)
+  await settings.getByRole('button', { name: 'Disconnect' }).click()
+  await expect(settings.getByTestId('connection-state')).toContainText('Disconnected')
+  await page.goto(previous)
 }
 
 /**

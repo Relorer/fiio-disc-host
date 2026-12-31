@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
+import { routerKey } from 'vue-router'
 import CardTabs from '../../../src/components/card/CardTabs.vue'
 import PairingForm from '../../../src/components/connection/PairingForm.vue'
-import ConnectionDialog from '../../../src/layout/ConnectionDialog.vue'
 import ImportDialog from '../../../src/layout/ImportDialog.vue'
 import { chooseLocale } from '../../../src/i18n'
-import { connection, probeGateway } from '../../../src/stores/connection'
-import { closeDialog, openDialog, ui } from '../../../src/stores/ui'
+import { connection, playerPairingAvailable, probeGateway } from '../../../src/stores/connection'
+import { closeDialog, openDialog } from '../../../src/stores/ui'
+import PlayerSettings from '../../../src/views/PlayerSettings.vue'
 
 describe('PairingForm', () => {
   it('asks for the serial number and checks its shape before emitting it', async () => {
@@ -51,42 +52,45 @@ describe('media-server mode (health mediaServer)', () => {
     closeDialog()
   })
 
-  it('keeps pairing and the one-owner note for a real player', async () => {
+  it('renders legacy pairing on a settings page without a dialog', async () => {
     chooseLocale('en')
     stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, snPairing: true })
     expect(await probeGateway()).toBe(true)
     expect(connection.mediaServer).toBe(false)
-    openDialog('connection')
-    const dialog = mount(ConnectionDialog)
-    expect(dialog.text()).toContain('Serial number')
-    expect(dialog.text()).toContain('DISC accepts one control connection')
+    expect(playerPairingAvailable.value).toBe(true)
+    const settings = mount(PlayerSettings, { global: { stubs: ['RouterLink'] } })
+    expect(settings.text()).toContain('Serial number')
+    expect(settings.find('dialog').exists()).toBe(false)
+    settings.unmount()
   })
 
-  it('omits the connection dialog when health says media server', async () => {
+  it('omits player pairing when health says media server', async () => {
     chooseLocale('en')
     stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, mediaServer: true })
     expect(await probeGateway()).toBe(true)
     expect(connection.mediaServer).toBe(true)
-    openDialog('connection')
-    expect(ui.dialog).toBeNull()
-    expect(mount(ConnectionDialog).find('dialog').exists()).toBe(false)
+    expect(playerPairingAvailable.value).toBe(false)
   })
 
-  it('omits the connection dialog when health does not offer pairing', async () => {
+  it('omits player pairing when health does not offer it', async () => {
     stubHealth({ api: 1, controlActive: false, readOnly: false, media: true })
     expect(await probeGateway()).toBe(true)
-    openDialog('connection')
-    expect(ui.dialog).toBeNull()
-    expect(mount(ConnectionDialog).find('dialog').exists()).toBe(false)
+    expect(playerPairingAvailable.value).toBe(false)
   })
 
-  it('shows the import connect/pairing line for a real player', async () => {
+  it('links from import to player settings on a pairing-capable gateway', async () => {
     chooseLocale('en')
-    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true })
+    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, snPairing: true })
     await probeGateway()
     openDialog('import')
-    const dialog = mount(ImportDialog, { global: { plugins: [{ install: (app) => app.provide('router', {}) }] } })
-    expect(dialog.get('[data-testid=import-flow]').text()).toContain('Pairing')
+    const dialog = mount(ImportDialog, {
+      global: {
+        provide: { [routerKey]: {} },
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    expect(dialog.get('[data-testid=import-connect]').text()).toContain('DISC connection')
+    dialog.unmount()
   })
 
   it('hides the import connect/pairing line on a media server', async () => {
@@ -94,8 +98,9 @@ describe('media-server mode (health mediaServer)', () => {
     stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, mediaServer: true })
     await probeGateway()
     openDialog('import')
-    const dialog = mount(ImportDialog, { global: { plugins: [{ install: (app) => app.provide('router', {}) }] } })
+    const dialog = mount(ImportDialog, { global: { provide: { [routerKey]: {} } } })
     expect(dialog.find('[data-testid=import-flow]').exists()).toBe(false)
+    dialog.unmount()
   })
 
   it('hides the card management tabs on a media server', async () => {

@@ -22,7 +22,7 @@ describe('palette commands', () => {
     expect(ids).toContain('import')
     expect(ids).toContain('side')
     expect(ids).toContain('sound')
-    expect(ids).toContain('connection')
+    expect(ids).not.toContain('connection')
     expect(ids).toContain('go:favorites')
     expect(ids).toContain('go:playlists')
   })

@@ -1,28 +1,19 @@
 <script setup lang="ts">
-/**
- * Reference connection dialog, adapted: the page is served by the player,
- * so there is no address form. Connect/Disconnect, identity, the one-owner
- * note, pairing with the player's serial number, and the service's
- * diagnostics (combined-008) behind a disclosure, and reading the collection
- * again (from the top bar, 2026-09-30). This dialog is for gateways that
- * advertise serial-number pairing. Opening never connects.
- */
-import { computed, watch, type DeepReadonly } from 'vue'
+/** Connection controls and diagnostics for legacy player gateways. */
+import { computed, onMounted, type DeepReadonly } from 'vue'
 import ConnectionStatus from '../components/connection/ConnectionStatus.vue'
 import PairingForm from '../components/connection/PairingForm.vue'
 import { cardSpace, formatBytes } from '../domain/device'
 import { locale, t, type MessageKey } from '../i18n'
 import { about, loadAbout } from '../stores/about'
 import type { About } from '../domain/about'
-import { connect, connection, disconnect, playerPairingAvailable } from '../stores/connection'
+import { connect, connection, disconnect } from '../stores/connection'
 import { device, refreshDevice } from '../stores/device'
 import { albums, library, loadCollection, refreshPlayerFacts, refreshSummary, tracks } from '../stores/library'
 import { playerOptions } from '../stores/playerOptions'
 import { forgetToken, pairing, saveToken } from '../stores/pairing'
-import { closeDialog, ui } from '../stores/ui'
-import UiDialog from '../ui/UiDialog.vue'
 import { hosted } from '../gateway/address'
-import HostedPlayer from '../views/HostedPlayer.vue'
+import HostedPlayer from './HostedPlayer.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 import UiTextButton from '../ui/UiTextButton.vue'
 
@@ -57,16 +48,12 @@ const card = computed(() => {
   }
 })
 const LEVEL_FILL = { ok: 'bg-progress-fill', low: 'bg-[var(--caution)]', critical: 'bg-accent' } as const
-watch(
-  () => ui.dialog === 'connection',
-  (open) => {
-    if (open && connection.gateway !== false) {
-      void refreshPlayerFacts()
-      void refreshDevice()
-      if (!library.summary) void refreshSummary()
-    }
-  },
-)
+onMounted(() => {
+  if (!connection.gateway) return
+  void refreshPlayerFacts()
+  void refreshDevice()
+  if (!library.summary) void refreshSummary()
+})
 
 /** Diagnostics: read when the disclosure opens. */
 function onDiagnostics(event: Event): void {
@@ -114,30 +101,8 @@ const status = computed(() => {
 </script>
 
 <template>
-  <UiDialog
-    v-if="playerPairingAvailable"
-    :open="ui.dialog === 'connection'"
-    :eyebrow="t('your_player')"
-    :close-label="t('close')"
-    wide
-    @close="closeDialog"
-  >
-    <!-- The hosted page: which player it talks to on the local network (2026-09-30). -->
-    <HostedPlayer v-if="hosted" class="mt-18" />
-    <div class="my-22 flex items-center gap-22 narrow:gap-16">
-      <span
-        aria-hidden="true"
-        class="relative size-76 shrink-0 rounded-full border border-[var(--art-edge)] bg-[repeating-radial-gradient(circle,var(--art-a)_0_2px,var(--art-b)_3px_6px)] after:absolute after:top-1/2 after:left-1/2 after:size-26 after:-translate-1/2 after:rounded-full after:border-5 after:border-[var(--art-edge-2)] after:bg-paper"
-      />
-      <div>
-        <h2 class="mt-0 mb-8 text-title2 font-bold tracking-heading">
-          {{ t('connection_title') }}
-        </h2>
-        <p class="m-0 text-footnote leading-[1.55] text-muted">
-          {{ t('connection_intro') }}
-        </p>
-      </div>
-    </div>
+  <div class="max-w-560" data-testid="settings-player">
+    <HostedPlayer v-if="hosted" class="mb-20" />
     <ConnectionStatus :text="status" :connected="connection.connection === 'connected'" />
     <dl v-if="facts.length || card" class="-mt-4 mb-18 grid grid-cols-3 gap-10" data-testid="player-facts">
       <div v-for="fact in facts" :key="fact.key" class="rounded-10 bg-soft px-14 py-10">
@@ -162,10 +127,7 @@ const status = computed(() => {
           >
             <div class="h-full rounded-full" :class="LEVEL_FILL[card.level]" :style="{ width: `${card.percent}%` }" />
           </div>
-          <RouterLink
-            to="/card"
-            class="mt-8 inline-block text-footnote text-muted hover:text-ink hover:underline"
-            @click="closeDialog"
+          <RouterLink to="/card" class="mt-8 inline-block text-footnote text-muted hover:text-ink hover:underline"
             >{{ t('card_details') }} →</RouterLink
           >
         </dd>
@@ -200,9 +162,6 @@ const status = computed(() => {
       </div>
     </div>
     <PairingForm :stored="pairing.stored" @save="saveToken" @forget="forgetToken" />
-    <p class="mt-23 text-footnote leading-[1.55] text-muted">
-      {{ t('one_control_connection') }}
-    </p>
     <details class="mt-16 border-t border-line pt-14 text-footnote" data-testid="diagnostics" @toggle="onDiagnostics">
       <summary class="cursor-pointer text-body font-medium">{{ t('about_title') }}</summary>
       <p v-if="!about.about" class="mt-10 text-muted">{{ about.loading ? '…' : t('about_unavailable') }}</p>
@@ -235,5 +194,5 @@ const status = computed(() => {
         </dd>
       </dl>
     </details>
-  </UiDialog>
+  </div>
 </template>

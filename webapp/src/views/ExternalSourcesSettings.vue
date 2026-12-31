@@ -13,7 +13,7 @@ import { computed, reactive } from 'vue'
 import { t, type MessageKey } from '../i18n'
 import { artistPhotoOriginsAdmitted } from '../stores/artistPictures'
 import { autoeqAdmitted } from '../stores/autoeq'
-import { originAllowed, originHosts } from '../stores/connection'
+import { originAllowed, originHosts, playerPairingAvailable } from '../stores/connection'
 import { coverOriginsAdmitted } from '../stores/coverSearch'
 import {
   chooseAutoImageRole,
@@ -33,7 +33,6 @@ import {
 import { lyricsSourceAdmitted } from '../stores/lyrics'
 import { pairing } from '../stores/pairing'
 import { recommendationsAdmitted } from '../stores/recommendations'
-import { openDialog } from '../stores/ui'
 import UiPillButton from '../ui/UiPillButton.vue'
 import UiTextButton from '../ui/UiTextButton.vue'
 
@@ -175,9 +174,12 @@ async function chooseRole(event: Event, role: ImageRole): Promise<void> {
       data-testid="sources-blocked"
     >
       {{ t(blocked) }}
-      <UiTextButton v-if="blocked === 'sources_pair'" @click="openDialog('connection')">{{
-        t('sources_pair_open')
-      }}</UiTextButton>
+      <RouterLink
+        v-if="blocked === 'sources_pair' && playerPairingAvailable"
+        :to="{ path: '/settings', query: { part: 'player' } }"
+        class="text-secondary underline underline-offset-3 hover:text-ink"
+        >{{ t('disc_connection') }}</RouterLink
+      >
     </p>
     <section v-for="group in groups" :key="group.kind" class="mb-24" :aria-labelledby="`sources-${group.kind}`">
       <h3

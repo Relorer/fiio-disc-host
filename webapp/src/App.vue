@@ -28,7 +28,7 @@ import { onCardScanState, type CardScanState } from './cardmode/client'
 import { lookupTrackMedia } from './cardmode/mediaSync'
 import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/podcasts'
 import { browserTrack, restoreBrowserSession } from './stores/browser'
-import { connection, playerPairingAvailable, probeGateway, resumeAfterReload } from './stores/connection'
+import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
 import { checkSubscriptions } from './stores/podcastDownloads'
 import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
@@ -45,7 +45,6 @@ import { handleShortcut } from './views/shortcuts'
 import { readLocalAccess } from './stores/localAccess'
 
 /* Lazy-loaded overlays and dialogs to shrink the initial JS bundle. */
-const ConnectionDialog = defineAsyncComponent(() => import('./layout/ConnectionDialog.vue'))
 const ImportDialog = defineAsyncComponent(() => import('./layout/ImportDialog.vue'))
 const KaraokeMode = defineAsyncComponent(() => import('./layout/KaraokeMode.vue'))
 const VisualizerMode = defineAsyncComponent(() => import('./layout/VisualizerMode.vue'))
@@ -216,7 +215,6 @@ watchEffect(() => {
   <AppPlayerBar v-if="barVisible" class="app-player-bar" />
   <ListeningPanel />
   <SearchPalette />
-  <ConnectionDialog v-if="playerPairingAvailable" />
   <TrackMenuDialog />
   <SoundDialog />
   <ImportDialog />

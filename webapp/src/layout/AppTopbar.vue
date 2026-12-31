@@ -6,8 +6,7 @@ import BrandLogo from '../components/brand/BrandLogo.vue'
 import { t } from '../i18n'
 import { clapState, clapStats, hydrateClapIndex, isClapBusy } from '../stores/clap'
 import { chooseAppearance, darkActive } from '../stores/appearance'
-import { playerPairingAvailable } from '../stores/connection'
-import { openDialog, openPalette, pageCrumbs, toast, type Crumb } from '../stores/ui'
+import { openPalette, pageCrumbs, toast, type Crumb } from '../stores/ui'
 import { connectUSB, connectUsbWeb, fetchUSB, usbLastError, usbState, usbWebError, usbWebReady } from '../stores/usb'
 import UiIcon from '../ui/UiIcon.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
@@ -127,13 +126,6 @@ async function onUsbClick(): Promise<void> {
           <UiIcon name="search" class="size-16" /><span class="truncate">{{ t('search') }}</span>
         </button>
       </span>
-      <UiIconButton
-        v-if="playerPairingAvailable"
-        icon="device"
-        :label="t('disc_connection')"
-        class="phone:w-28"
-        @click="openDialog('connection')"
-      />
       <button
         type="button"
         data-testid="clap-status"
