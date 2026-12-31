@@ -157,7 +157,7 @@ async function saveCopy(): Promise<void> {
 
     <!-- Album-style tracklist -->
     <section aria-label="Tracks" class="grid">
-      <div class="grid grid-cols-[36px_minmax(0,1fr)_minmax(0,0.8fr)_70px_36px] items-center gap-12 px-(--ui-row-x) pb-8 phone:gap-(--ui-gap) text-caption font-medium text-muted phone:grid-cols-[28px_minmax(0,1fr)_56px_32px]">
+      <div class="grid grid-cols-[36px_minmax(0,1fr)_minmax(0,0.8fr)_70px_36px] items-center gap-12 px-(--ui-media-x) pb-8 phone:gap-(--ui-gap) text-caption font-medium text-muted phone:grid-cols-[28px_minmax(0,1fr)_56px_32px]">
         <span class="text-right">#</span>
         <span>{{ isRu ? 'Трек' : 'Title' }}</span>
         <span class="phone:hidden">{{ isRu ? 'Альбом' : 'Album' }}</span>

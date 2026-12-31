@@ -1,5 +1,7 @@
 # Plan
 
+- [x] Keep list dividers straight and inset from rounded row highlights. Align media headers with the artwork and leave space around the action buttons on phones and desktops. See tests/e2e/media-layout.spec.ts.
+
 - [x] Align Stats and My Wave with library headings and controls in both languages and themes. Split listening rankings into tabs, make daily totals accessible on touch and keyboard, and use the shared track list on My Wave. Keep the queue populated after playing the last suggestion or skipping. See tests/e2e/layout.spec.ts, tests/e2e/media-layout.spec.ts, tests/e2e/usb.spec.ts and tests/unit/components/shell.test.ts.
 
 - [x] Give Home a large My Wave sleeve and vinyl record. Show the current Wave track or its next preview, tint the background from the cover and use an illustrated sleeve for missing, unreadable or blank art. Keep the controls clear of the artwork in both themes and show each mix title once. See tests/e2e/home-artwork.spec.ts, tests/e2e/home-mixes.spec.ts, tests/e2e/layout.spec.ts and tests/unit/mixCard.test.ts.

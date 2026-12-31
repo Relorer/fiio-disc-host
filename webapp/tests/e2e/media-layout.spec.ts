@@ -87,6 +87,38 @@ test('Stats links to rankings, returns to the overview and confirms reset', asyn
   await expect(reset).toHaveCount(0)
 })
 
+test('Card, My Wave and Tracks keep straight dividers inside rounded rows', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
+  for (const route of ['card', 'wave', 'tracks']) {
+    await page.goto('/#/' + route)
+    const rows =
+      route === 'card'
+        ? page.getByTestId('space-albums').locator('li')
+        : page.locator('main [role=row]:has([role=cell])')
+    const row = rows.nth(1)
+    await expect(row).toBeVisible()
+    const { paddingLeft, paddingRight, borderRadius, borderTop, divider } = await row.evaluate((el) => {
+      const style = getComputedStyle(el)
+      const line = getComputedStyle(el, '::before')
+      return {
+        paddingLeft: style.paddingLeft,
+        paddingRight: style.paddingRight,
+        borderRadius: style.borderRadius,
+        borderTop: style.borderTopWidth,
+        divider: [line.left, line.right, line.borderTopWidth, line.borderRadius],
+      }
+    })
+    expect(parseFloat(paddingLeft)).toBeGreaterThan(0)
+    expect(paddingRight).toBe(paddingLeft)
+    expect(parseFloat(borderRadius)).toBeGreaterThan(0)
+    expect(borderTop).toBe('0px')
+    expect(divider).toEqual([paddingLeft, paddingRight, '1px', '0px'])
+    if (route !== 'card') {
+      await expect(page.locator('main [role=row]').first()).toHaveCSS('padding-left', paddingLeft)
+    }
+  }
+})
+
 test('Wave queue keeps artwork and actions within each row', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
   await page.goto('/#/wave')
@@ -98,7 +130,7 @@ test('Wave queue keeps artwork and actions within each row', async ({ page }) =>
   await expect(row.locator('button')).toHaveCount(5)
   await expect(row.locator('[data-track-open]')).toBeVisible()
   await expect(row.locator('[data-track-menu]')).toBeVisible()
-  for (const width of [320, 390, 768, 1280]) {
+  for (const width of [320, 390, 541, 768, 1280]) {
     await page.setViewportSize({ width, height: 920 })
     expect(
       await row.evaluate(

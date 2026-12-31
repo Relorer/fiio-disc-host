@@ -7,6 +7,7 @@
     --ui-gap: 8px;
     --ui-section: 20px;
     --ui-row-x: 0px;
+    --ui-media-x: 12px;
     --ui-row-y: 10px;
     --ui-tile: 14px;
     --ui-panel: 16px;
@@ -177,12 +178,22 @@
     min-height: var(--ui-control);
   }
   .ui-line {
-    @apply min-w-0 border-t border-line/70 first:border-t-0;
+    @apply min-w-0;
     padding: var(--ui-row-y) var(--ui-row-x);
   }
+  .ui-line:not(.ui-media-row):not(:first-child) {
+    @apply border-t border-line/70;
+  }
   .ui-media-row {
-    @apply items-center gap-12;
+    @apply relative items-center gap-12 rounded-8;
+    padding-inline: var(--ui-media-x);
     min-height: 64px;
+  }
+  /* The divider stays straight inside the rounded hover and selection backgrounds. */
+  .ui-media-row.ui-line:not(:first-child)::before {
+    @apply pointer-events-none absolute top-0 border-t border-line/70;
+    content: '';
+    inset-inline: var(--ui-media-x);
   }
   .ui-media-row:is(:hover, :focus-within):not([aria-current='true']) {
     @apply bg-soft;
@@ -210,6 +221,11 @@
   .ui-empty {
     @apply min-h-120 content-center bg-soft p-24 text-center text-footnote wrap-anywhere text-muted;
     border-radius: var(--ui-panel);
+  }
+  @media (max-width: 600px) {
+    :root {
+      --ui-media-x: 6px;
+    }
   }
   @media (max-width: 540px) {
     .ui-hero {

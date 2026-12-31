@@ -65,7 +65,7 @@ export interface TrackColumnLabels {
 
 /** The muted column header row: same grid and gutters, smaller caps text. */
 export const TRACK_HEADER =
-  'grid items-center gap-12 px-(--ui-row-x) pb-9 text-caption2 font-semibold tracking-caps text-muted uppercase phone:gap-(--ui-gap)'
+  'grid items-center gap-12 px-(--ui-media-x) pb-9 text-caption2 font-semibold tracking-caps text-muted uppercase phone:gap-(--ui-gap)'
 
 /** Quiet separators between rows (owner's request; the reference had none). */
 export const ROW_DIVIDER = 'ui-line'
