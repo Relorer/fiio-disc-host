@@ -7,6 +7,34 @@ UTF-8 and individually percent encoded. Card paths start with a slash.
 The Host uses selected WebDAV methods and a lightweight JSON directory
 representation. It does not advertise full DAV compliance.
 
+## Using the workspace
+
+Open **Card → Files** on a Host. Use **Two panes** for side-by-side or
+stacked views and **+** to add tabs. Each tab keeps its current directory,
+history, sort order, selection, filter and scroll position. A single click
+selects a row. Double click, press Enter or use the arrow to open it.
+
+- Use the checkboxes, Shift for a range or Ctrl/Cmd for individual items.
+  Escape clears the selection. F2 renames an item. Delete opens a confirmation.
+  Confirming a Host delete permanently removes the selected contents.
+- Drop onto a folder, a tab or the open space in a pane to move. Hold Ctrl,
+  Cmd or Alt while dropping to copy instead. **Move** and **Copy** open a
+  destination picker and also work on touch screens.
+- Drop files or a directory from the computer to start a background upload.
+  The file manager uses conditional HTTP creation. The raw USB protocol
+  checks for an existing file immediately before transfer with HEAD. This
+  leaves a race if another client writes the same path during a USB upload.
+  Directory uploads reconstruct the tree from files. Empty directories can
+  be created separately.
+- Open an image, audio track or video for browser playback or preview.
+  UTF-8 text files of supported types up to 256 KiB can be edited. Use
+  Ctrl/Cmd+S to save. On a conflict, copy the draft before reloading.
+- Select a single file to download it directly. Select a directory or
+  multiple entries to download one uncompressed TAR of the visible files
+  and folders. The browser fetches files sequentially, then assembles the
+  archive using blobs. Allow space for the whole archive. Cancel stops the
+  download without modifying anything on the card.
+
 ## Read a directory
 
 Request `GET /files/Music/?list=1` or `GET /files/?list=1` for the root.

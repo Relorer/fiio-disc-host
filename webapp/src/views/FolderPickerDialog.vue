@@ -150,6 +150,11 @@ function selectCurrent(): void {
   emit('close')
 }
 
+function navigatePicker(path: string): void {
+  currentPath.value = norm(path)
+  error.value = ''
+}
+
 function openDialog(): void {
   currentPath.value = norm(props.initialPath ?? '/')
   newFolderName.value = ''
@@ -184,7 +189,7 @@ onMounted(() => {
       @keydown.esc.stop.prevent="emit('close')"
     >
       <div
-        class="flex max-h-[86vh] w-full max-w-520 flex-col overflow-hidden rounded-16 border border-line bg-paper text-ink"
+        class="rounded-16 flex max-h-[86vh] w-full max-w-520 flex-col overflow-hidden border border-line bg-paper text-ink"
       >
         <header class="flex items-center justify-between gap-10 border-b border-line px-18 py-14">
           <strong class="truncate text-callout font-semibold">{{ title || t('host_choose_folder') }}</strong>
@@ -198,11 +203,7 @@ onMounted(() => {
           </button>
         </header>
 
-        <HostFolderPickerBrowser
-          v-if="effectiveHost"
-          :path="currentPath"
-          @navigate="currentPath = $event"
-        />
+        <HostFolderPickerBrowser v-if="effectiveHost" :path="currentPath" @navigate="navigatePicker" />
         <template v-else>
           <nav
             class="flex flex-wrap items-center gap-4 border-b border-line bg-surface px-16 py-8 text-caption"
@@ -214,7 +215,7 @@ onMounted(() => {
                 type="button"
                 class="rounded-6 px-6 py-2 hover:bg-hover"
                 :class="c.path === currentPath ? 'font-semibold text-accent' : 'text-ink'"
-                @click="currentPath = c.path"
+                @click="navigatePicker(c.path)"
               >
                 {{ c.name }}
               </button>
@@ -243,7 +244,7 @@ onMounted(() => {
                 :key="dir.path"
                 type="button"
                 class="flex min-h-(--ui-control) items-center gap-10 rounded-10 px-12 py-9 text-left text-body hover:bg-soft"
-                @click="currentPath = dir.path"
+                @click="navigatePicker(dir.path)"
               >
                 <UiIcon name="folder" class="size-17 shrink-0 text-accent" />
                 <span class="min-w-0 flex-1 truncate">{{ dir.name }}</span>
@@ -270,7 +271,6 @@ onMounted(() => {
               {{ t('files_create') }}
             </button>
           </div>
-          <p v-if="error && !effectiveHost" role="alert" class="m-0 mt-6 text-footnote text-accent">{{ error }}</p>
           <p v-if="error && effectiveHost" role="alert" class="m-0 mt-6 text-footnote text-accent">{{ error }}</p>
         </form>
 

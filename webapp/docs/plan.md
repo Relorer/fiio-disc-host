@@ -11,22 +11,32 @@ folder latency from library convergence and keeps the stock gateway flow.
       deduplicate simultaneous reads, and discard stale replies after writes.
       See tests/unit/hostFolders.test.ts for conditional requests, navigation
       races, scoped invalidation and legacy fallback.
-- [ ] **Directory integration.** Keep the last listing visible during refresh. Load the destination
+- [x] **Directory integration.** Keep the last listing visible during refresh. Load the destination
       picker the same way. Refresh only affected folders after a batch.
+      The picker searches across the full list and renders 100 destinations
+      at a time. A component test finds the last of 1,200 folders. The cached
+      stock Files view also reloads after restoring a folder from Trash.
 - [x] **File operations.** Extend the existing Host HTTP implementation with
       guarded rename, server-side copy and explicit recursive deletion. Add
       conditional create and edit. Test conflicts, reserved paths, partial
       failures and names containing non-ASCII text and URL delimiters.
       Linux run_server_tests.sh passed 131 file checks and 53 other checks
       with undefined behavior sanitization in the shared working tree.
-- [ ] **Workspace.** Give each tab its own folder, history, selection,
+- [x] **Workspace.** Give each tab its own folder, history, selection,
       scroll position, filter and sort. Support one pane or two side by side
       or stacked. Allow drop onto a pane, folder or tab and provide equivalent
       buttons and keyboard actions. Limit rendered rows in large directories.
-- [ ] **Content.** Keep background uploads of files and directory trees,
+      The Host files Playwright suite covers retained tabs, both layouts,
+      drag targets, modifier copy, the compact Russian toolbar and double
+      click stability. File list tests cover edge scrolling and lazy icons.
+- [x] **Content.** Keep background uploads of files and directory trees,
       progress and downloads. Preview images, audio, video and small UTF-8
       documents. Save plain text only with a matching version. Confirm
       permanent removal including nested contents and keep failed items selected.
+      Component and transport tests cover conflicts, the 256 KiB UTF-8 limit,
+      reload guards and conditional saves. Single downloads use the player
+      download flow. Multiple files and directories use a cancellable TAR.
+      See [controls and limits](../../docs/host-files.md#using-the-workspace).
 - [x] **Native index.** Coalesce changed paths and update a warm manifest
       without scanning unrelated directories. Preserve immutable snapshots,
       revision and ETag semantics. Fall back to a walk on a cold cache, a

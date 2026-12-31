@@ -1,592 +1,943 @@
 <script setup lang="ts">
 /**
- * Full SD-card file manager shown as an optional subtab on the Card page.
- * Features: folder navigation, create folder (MKCOL), multi-select, delete
- * (with confirmation), drag-and-drop upload of whole files and folders via the
- * persistent background upload queue, and inline previews for images & video.
+ * Host Card → Files workspace: one or two panes, independent retained tabs,
+ * virtualized lists, drag/move/copy, create/rename/delete, background uploads
+ * and downloads, previews with conditional text editing. Every listing uses
+ * useHostFolder; mutations go through stores/hostFileActions and refresh once
+ * per batch through hostState.
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { encodeCardPath, type ManifestEntry } from '../cardmode/scan'
-import { refreshCardAfterChange } from '../stores/hostState'
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import type { ManifestEntry } from '../cardmode/scan'
+import HostConfirmDialog from '../components/host/HostConfirmDialog.vue'
+import HostFileNameDialog from '../components/host/HostFileNameDialog.vue'
+import { pickedFiles } from '../lib/dropFiles'
+import {
+  captureDropTransfer,
+  decodeHostDrag,
+  dragTypes,
+  hasExternalFiles,
+  hasHostDrag,
+  HOST_DRAG_MIME,
+  hostBaseName,
+  invalidHostDrop,
+  normalizeHostPath,
+  parentHostPath,
+  wantsCopy,
+  type HostFileTabApi,
+  type HostSelectionItem,
+  type HostTabInfo,
+} from '../domain/hostFiles'
+import { t } from '../i18n'
 import { downloadFromPlayer } from '../stores/download'
-import { getManifest, manifestSnapshot } from '../stores/manifestStore'
+import { downloadHostArchive } from '../stores/hostArchive'
+import {
+  createFileAt,
+  createFolderAt,
+  deleteHostEntries,
+  renameHostEntry,
+  transferHostEntries,
+  type HostOpFailure,
+} from '../stores/hostFileActions'
 import { startUpload, type UploadItemWithHandle } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
 import FolderPickerDialog from './FolderPickerDialog.vue'
+import HostFilePreviewDialog from './HostFilePreviewDialog.vue'
+import HostFileTab from './HostFileTab.vue'
 
-const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp)$/i
-const VID_EXT = /\.(mp4|m4v|mkv|webm|avi|mov)$/i
-const AUD_EXT = /\.(mp3|flac|m4a|aac|ogg|oga|opus|wav)$/i
+interface TabState {
+  id: string
+  initialFolder: string
+}
 
-const entries = ref<ManifestEntry[]>([])
-const currentPath = ref('/')
-const selected = ref<Set<string>>(new Set())
-const lastClickedPath = ref<string | null>(null)
-const loading = ref(false)
+interface PaneState {
+  id: string
+  tabs: TabState[]
+  activeTabId: string
+}
+
+type NameMode = 'new-folder' | 'new-file' | 'rename'
+
+interface NameDialogState {
+  mode: NameMode
+  parent: string
+  initial: string
+  targetPath?: string
+  takenNames: string[]
+  isDir: boolean
+}
+
+interface PickerState {
+  paths: string[]
+  sourceFolder: string
+  mode: 'move' | 'copy'
+}
+
+interface DeleteDialogState {
+  targets: HostSelectionItem[]
+}
+
+const EMPTY_INFO: HostTabInfo = {
+  folder: '/',
+  selection: [],
+  legacy: false,
+  loading: false,
+  failed: false,
+  count: 0,
+}
+
+let tabSequence = 0
+const tabInfo = reactive<Record<string, HostTabInfo>>({})
+const tabRefs = new Map<string, HostFileTabApi>()
+
+function newTab(initialFolder: string): TabState {
+  const id = `host-tab-${++tabSequence}`
+  const folder = normalizeHostPath(initialFolder)
+  tabInfo[id] = { ...EMPTY_INFO, folder, selection: [] }
+  return { id, initialFolder: folder }
+}
+
+const props = defineProps<{ initialFolder?: string }>()
+const firstTab = newTab(props.initialFolder || '/')
+const panes = reactive<PaneState[]>([
+  { id: 'pane-1', tabs: [firstTab], activeTabId: firstTab.id },
+  { id: 'pane-2', tabs: [], activeTabId: '' },
+])
+
+const showSecond = ref(false)
+const splitDirection = ref<'side' | 'stacked'>(
+  typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 700 ? 'stacked' : 'side',
+)
+const activePaneId = ref('pane-1')
+const busy = ref(false)
+const notice = ref('')
 const error = ref('')
-const note = ref('')
-const newFolder = ref('')
-const pickingDestination = ref(false)
-const moving = ref(false)
-const previewItem = ref<ManifestEntry | null>(null)
+const tabDragOverId = ref<string | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const dirInput = ref<HTMLInputElement | null>(null)
+const nameDialog = ref<NameDialogState | null>(null)
+const nameError = ref('')
+const deleteDialog = ref<DeleteDialogState | null>(null)
+const pickerState = ref<PickerState | null>(null)
+const preview = ref<{ entry: ManifestEntry; legacy: boolean } | null>(null)
 
-function norm(p: string): string {
-  let clean = (p || '/').trim().replace(/\\/g, '/')
-  if (!clean.startsWith('/')) clean = `/${clean}`
-  clean = clean.replace(/\/+/g, '/')
-  if (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1)
-  return clean
-}
-
-function parentDirOf(p: string): string {
-  const n = norm(p)
-  const slash = n.lastIndexOf('/')
-  return slash <= 0 ? '/' : n.slice(0, slash)
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
-
-const isImage = (name: string) => IMG_EXT.test(name)
-const isVideo = (name: string) => VID_EXT.test(name)
-const isAudio = (name: string) => AUD_EXT.test(name)
-const fileUrl = (path: string) => `/files${encodeCardPath(path)}`
-
-function applyManifestEntries(raw: readonly ManifestEntry[]): void {
-  entries.value = raw.map((e) => ({ ...e, path: norm(e.path) }))
-}
-
-async function load(force = false): Promise<void> {
-  if (!entries.value.length && manifestSnapshot.value) {
-    applyManifestEntries(manifestSnapshot.value.entries)
-  }
-  loading.value = !entries.value.length
-  error.value = ''
-  try {
-    const manifest = await getManifest(force)
-    if (!manifest) {
-      if (!entries.value.length) error.value = 'Could not load SD card contents.'
-      return
-    }
-    applyManifestEntries(manifest.entries)
-  } catch {
-    if (!entries.value.length) error.value = 'Network error.'
-  } finally {
-    loading.value = false
-  }
-}
-
-watch(manifestSnapshot, (next) => {
-  if (next?.entries) applyManifestEntries(next.entries)
+const activePaneIndex = computed(() =>
+  Math.max(
+    0,
+    panes.findIndex((pane) => pane.id === activePaneId.value),
+  ),
+)
+const activePane = computed(() => panes[activePaneIndex.value] ?? panes[0])
+const activeTab = computed(() => {
+  const pane = activePane.value
+  if (!pane) return undefined
+  return pane.tabs.find((tab) => tab.id === pane.activeTabId) ?? pane.tabs[0]
 })
-
-const breadcrumbs = computed(() => {
-  const parts = currentPath.value.split('/').filter(Boolean)
-  const out = [{ name: 'SD Card', path: '/' }]
-  let acc = ''
-  for (const p of parts) {
-    acc += `/${p}`
-    out.push({ name: p, path: acc })
-  }
-  return out
+const activeInfo = computed<HostTabInfo>(() => {
+  const tab = activeTab.value
+  return (tab && tabInfo[tab.id]) || EMPTY_INFO
 })
-
-const itemsHere = computed(() => {
-  const cur = currentPath.value
-  return entries.value
-    .filter((e) => e.path !== cur && !e.name.startsWith('.') && parentDirOf(e.path) === cur)
-    .sort((a, b) => {
-      if (a.is_dir !== b.is_dir) return b.is_dir - a.is_dir
-      return a.name.localeCompare(b.name)
-    })
+const activeSelection = computed<HostSelectionItem[]>(() => activeInfo.value.selection)
+const pickerTitle = computed(() => {
+  const state = pickerState.value
+  if (!state) return ''
+  return t(state.mode === 'move' ? 'host_move_title' : 'host_copy_title', { count: state.paths.length })
 })
-
-const allSelected = computed(
-  () => itemsHere.value.length > 0 && itemsHere.value.every((e) => selected.value.has(e.path)),
+const pickerConfirm = computed(() =>
+  pickerState.value ? t(pickerState.value.mode === 'move' ? 'host_move_here' : 'host_copy_here') : '',
+)
+const nameDialogTitle = computed(() => {
+  const state = nameDialog.value
+  if (!state) return ''
+  if (state.mode === 'new-folder') return t('host_new_folder')
+  if (state.mode === 'new-file') return t('host_new_file')
+  return t('host_rename_title', { name: state.initial })
+})
+const nameDialogLabel = computed(() => {
+  const state = nameDialog.value
+  if (!state) return ''
+  return state.isDir ? t('host_folder_name') : t('host_file_name')
+})
+const nameDialogConfirm = computed(() => (nameDialog.value?.mode === 'rename' ? t('host_rename') : t('files_create')))
+const deleteMessage = computed(() => {
+  const state = deleteDialog.value
+  if (!state) return ''
+  if (state.targets.length === 1) return t('host_delete_confirm_one', { name: state.targets[0]?.name ?? '' })
+  return t('host_delete_confirm_many', { count: state.targets.length })
+})
+const deleteDetail = computed(() =>
+  deleteDialog.value?.targets.some((item) => item.isDir) ? t('host_delete_confirm_folder') : '',
 )
 
-function goTo(path: string): void {
-  currentPath.value = norm(path)
-  selected.value = new Set()
-  lastClickedPath.value = null
+function setTabRef(id: string, element: unknown): void {
+  if (element && typeof element === 'object' && 'getFolder' in element && 'getSelection' in element) {
+    tabRefs.set(id, element as HostFileTabApi)
+  } else {
+    tabRefs.delete(id)
+  }
 }
 
-function handleItemClick(entry: ManifestEntry, event: MouseEvent): void {
-  const path = entry.path
-  const list = itemsHere.value
-  if (event.shiftKey && lastClickedPath.value) {
-    const a = list.findIndex((e) => e.path === lastClickedPath.value)
-    const b = list.findIndex((e) => e.path === path)
-    if (a >= 0 && b >= 0) {
-      const [lo, hi] = a <= b ? [a, b] : [b, a]
-      const next = event.ctrlKey || event.metaKey ? new Set(selected.value) : new Set<string>()
-      for (let i = lo; i <= hi; ++i) {
-        const item = list[i]
-        if (item) next.add(item.path)
-      }
-      selected.value = next
-      return
-    }
+function setActivePane(id: string): void {
+  if (id === 'pane-2' && !showSecond.value) return
+  activePaneId.value = id
+}
+
+function updateTabInfo(id: string, info: HostTabInfo): void {
+  if (tabInfo[id]) tabInfo[id] = info
+}
+
+function addTab(paneId: string, initialFolder = '/', activatePane = true): void {
+  const pane = panes.find((item) => item.id === paneId)
+  if (!pane) return
+  const tab = newTab(initialFolder)
+  pane.tabs.push(tab)
+  pane.activeTabId = tab.id
+  if (activatePane) setActivePane(paneId)
+}
+
+function selectTab(paneId: string, tabId: string): void {
+  const pane = panes.find((item) => item.id === paneId)
+  if (!pane) return
+  pane.activeTabId = tabId
+  setActivePane(paneId)
+}
+
+function closeTab(paneId: string, tabId: string): void {
+  const pane = panes.find((item) => item.id === paneId)
+  if (!pane || pane.tabs.length <= 1) return
+  const index = pane.tabs.findIndex((tab) => tab.id === tabId)
+  if (index < 0) return
+  pane.tabs.splice(index, 1)
+  Reflect.deleteProperty(tabInfo, tabId)
+  tabRefs.delete(tabId)
+  if (pane.activeTabId === tabId) {
+    const next = pane.tabs[Math.min(index, pane.tabs.length - 1)]
+    if (next) pane.activeTabId = next.id
   }
-  if (event.ctrlKey || event.metaKey) {
-    const next = new Set(selected.value)
-    if (next.has(path)) next.delete(path)
-    else next.add(path)
-    selected.value = next
-    lastClickedPath.value = path
+}
+
+function setShowSecond(show: boolean): void {
+  if (show) {
+    if (!panes[1]?.tabs.length) addTab('pane-2', '/', false)
+    showSecond.value = true
     return
   }
-  // Single click selects only this item (Windows Explorer behaviour).
-  selected.value = new Set([path])
-  lastClickedPath.value = path
+  showSecond.value = false
+  if (activePaneId.value === 'pane-2') activePaneId.value = 'pane-1'
 }
 
-function handleItemDblClick(entry: ManifestEntry): void {
-  if (entry.is_dir) goTo(entry.path)
-  else previewItem.value = entry
+function tabFolder(tabId: string): string {
+  for (const pane of panes) {
+    const tab = pane.tabs.find((item) => item.id === tabId)
+    if (tab) return tabInfo[tab.id]?.folder ?? tab.initialFolder
+  }
+  return '/'
 }
 
-function toggleSelectAll(): void {
-  if (allSelected.value) {
-    selected.value = new Set()
+function tabLabel(tab: TabState): string {
+  const folder = tabInfo[tab.id]?.folder ?? tab.initialFolder
+  return folder === '/' ? t('host_root') : hostBaseName(folder)
+}
+
+function failureReason(failure: HostOpFailure): string {
+  if (failure === 'conflict') return t('host_conflict')
+  if (failure === 'same') return t('host_same_folder')
+  if (failure === 'missing') return t('host_missing')
+  if (failure === 'unsupported') return t('host_unsupported')
+  if (failure === 'network') return t('host_network_error')
+  if (failure === 'incomplete') return t('host_incomplete')
+  if (failure === 'invalid') return t('host_invalid_target')
+  if (failure === 'validator') return t('host_preview_no_validator')
+  return t('host_op_failed')
+}
+
+function formatFailure(item: { name: string; failure: HostOpFailure }): string {
+  return `${item.name} (${failureReason(item.failure)})`
+}
+
+function beginAction(): void {
+  busy.value = true
+  notice.value = ''
+  error.value = ''
+}
+
+function handleTabNotify(payload: { text: string; error?: boolean }): void {
+  if (payload.error) {
+    error.value = payload.text
+    notice.value = ''
   } else {
-    selected.value = new Set(itemsHere.value.map((e) => e.path))
+    notice.value = payload.text
+    error.value = ''
   }
 }
 
-async function createDir(): Promise<void> {
-  const name = newFolder.value
-    .trim()
-    .replace(/[\\/:*?"<>|]+/g, ' ')
-    .trim()
-  if (!name) return
-  const target = currentPath.value === '/' ? `/${name}` : `${currentPath.value}/${name}`
+function updateAllTabsMoved(moves: ReadonlyMap<string, string>, completed: readonly string[]): void {
+  const removed = new Set(completed)
+  for (const tabRef of tabRefs.values()) tabRef.applyMoved(moves, removed)
+}
+
+function updateAllTabsDeleted(completed: readonly string[]): void {
+  const removed = new Set(completed)
+  for (const tabRef of tabRefs.values()) tabRef.applyDeleted(removed)
+}
+
+async function performTransfer(paths: string[], destination: string, mode: 'move' | 'copy'): Promise<void> {
+  if (busy.value) return
+  beginAction()
   try {
-    const res = await fetch(fileUrl(target), { method: 'MKCOL' })
-    if (!res.ok && res.status !== 405 && res.status !== 409) {
-      error.value = `Could not create folder (HTTP ${res.status})`
-      return
+    const result = await transferHostEntries(paths, destination, mode)
+    if (mode === 'move' && result.completed.length) updateAllTabsMoved(result.moved, result.completed)
+    if (result.completed.length) {
+      notice.value = t(mode === 'move' ? 'host_moved_count' : 'host_copied_count', { count: result.completed.length })
     }
-    newFolder.value = ''
-    note.value = `Created ${name}`
-    await load(true)
-  } catch {
-    error.value = 'Network error.'
-  }
-}
-
-function invalidDestination(folder: string): boolean {
-  if (folder === currentPath.value) return true
-  for (const path of selected.value) {
-    if (folder === path || folder.startsWith(path + '/')) return true
-  }
-  return false
-}
-
-async function moveSelected(folder: string): Promise<void> {
-  if (moving.value || !selected.value.size || invalidDestination(folder)) return
-  const targets = [...selected.value]
-  const moved = new Map<string, string>()
-  const failures: string[] = []
-  moving.value = true
-  error.value = note.value = ''
-  try {
-    for (const path of targets) {
-      const name = path.slice(path.lastIndexOf('/') + 1)
-      const dest = (folder === '/' ? '' : folder) + '/' + name
-      try {
-        const res = await fetch(fileUrl(path), {
-          method: 'MOVE',
-          headers: { Destination: fileUrl(dest), Overwrite: 'F' },
-        })
-        if (res.ok) moved.set(path, dest)
-        else failures.push(name + (res.status === 412 ? ' (already exists)' : ` (HTTP ${res.status})`))
-      } catch {
-        failures.push(name + ' (network error)')
-      }
-    }
-    for (const path of moved.keys()) selected.value.delete(path)
-    if (moved.size) {
-      note.value = `Moved ${moved.size} to ${folder}`
-      await refreshCardAfterChange(new Set([...moved.keys(), ...moved.values()]))
-    }
-  } catch {
-    failures.push('Refresh the card to see the changes.')
+    if (result.failed.length) error.value = result.failed.map(formatFailure).join('; ')
   } finally {
-    if (failures.length) error.value = failures.join(', ')
-    moving.value = false
+    busy.value = false
   }
 }
 
-async function deleteSelected(): Promise<void> {
-  const targets = [...selected.value]
-  if (!targets.length) return
-  const msg = targets.length === 1 ? `Delete "${targets[0]}"?` : `Delete ${targets.length} selected items?`
-  if (!window.confirm(msg)) return
-  const removed = new Set<string>()
-  let fail = 0
-  for (const path of targets) {
-    try {
-      const res = await fetch(fileUrl(path), { method: 'DELETE' })
-      if (res.ok) removed.add(path)
-      else fail++
-    } catch {
-      fail++
-    }
-  }
-  selected.value = new Set()
-  const ok = removed.size
-  note.value = fail ? `Deleted ${ok}, failed ${fail}` : `Deleted ${ok}`
-  if (ok) await refreshCardAfterChange(removed)
+function handleTabTransfer(request: { paths: string[]; destination: string; copy: boolean }): void {
+  void performTransfer(request.paths, request.destination, request.copy ? 'copy' : 'move')
 }
 
-async function deleteSingle(entry: ManifestEntry): Promise<void> {
-  if (!window.confirm(`Delete "${entry.name}"?`)) return
-  try {
-    const res = await fetch(fileUrl(entry.path), { method: 'DELETE' })
-    if (res.ok) {
-      note.value = `Deleted ${entry.name}`
-      await refreshCardAfterChange(new Set([entry.path]))
-    } else {
-      error.value = `Delete failed (HTTP ${res.status})`
-    }
-  } catch {
-    error.value = 'Network error.'
-  }
-}
-
-async function collectDroppedEntry(entry: FileSystemEntry, prefix = ''): Promise<{ relPath: string; file: File }[]> {
-  if (entry.isFile) {
-    const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject))
-    return [{ relPath: prefix ? `${prefix}/${file.name}` : file.name, file }]
-  }
-  if (entry.isDirectory) {
-    const reader = (entry as FileSystemDirectoryEntry).createReader()
-    const sub: { relPath: string; file: File }[] = []
-    const dirPrefix = prefix ? `${prefix}/${entry.name}` : entry.name
-    for (;;) {
-      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject))
-      if (!batch.length) break
-      for (const child of batch) {
-        sub.push(...(await collectDroppedEntry(child, dirPrefix)))
-      }
-    }
-    return sub
-  }
-  return []
-}
-
-async function onDrop(event: DragEvent): Promise<void> {
-  event.preventDefault()
-  const dt = event.dataTransfer
-  if (!dt) return
-  const uploadItems: UploadItemWithHandle[] = []
-  // The drop data store is readable only during the synchronous event.
-  // Capture every handle, entry and fallback File before the first await.
-  const destination = currentPath.value
-  const files = Array.from(dt.files)
-  const sources = Array.from(dt.items)
-    .filter((item) => item.kind === 'file')
-    .map((item) => {
-      const source = item as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }
-      return {
-        handle: source.getAsFileSystemHandle?.().catch(() => null),
-        entry: 'webkitGetAsEntry' in item ? item.webkitGetAsEntry() : null,
-        file: item.getAsFile(),
-      }
-    })
-  for (const source of sources) {
-    const handle = await source.handle
-    if (handle?.kind === 'file' && source.file) {
-      uploadItems.push({ relPath: source.file.name, file: source.file, handle: handle as FileSystemFileHandle })
-    } else if (source.entry) {
-      uploadItems.push(...(await collectDroppedEntry(source.entry)))
-    } else if (source.file) {
-      uploadItems.push({ relPath: source.file.name, file: source.file })
-    }
-  }
-  if (!sources.length) {
-    for (const file of files) uploadItems.push({ relPath: file.name, file })
-  }
-  if (!uploadItems.length) return
-  note.value = `Queued ${uploadItems.length} file(s) for upload (see Uploads tab)`
-  void startUpload(destination, uploadItems)
-}
-
-function onPickedFiles(files: FileList | null): void {
-  if (!files?.length) return
-  const items = Array.from(files).map((file) => ({
-    relPath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
-    file,
+function uploadItems(
+  items: readonly { relPath: string; file: File; handle?: FileSystemFileHandle }[],
+): UploadItemWithHandle[] {
+  return items.map((item) => ({
+    relPath: item.relPath,
+    file: item.file,
+    ...(item.handle ? { handle: item.handle } : {}),
   }))
-  if (fileInput.value) fileInput.value.value = ''
-  if (dirInput.value) dirInput.value.value = ''
-  note.value = `Queued ${items.length} file(s) for upload (see Uploads tab)`
-  void startUpload(currentPath.value, items)
 }
 
-function onWindowDragOver(event: DragEvent): void {
-  if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
-}
-
-function handleDrop(event: DragEvent) {
-  void onDrop(event).catch(() => {
-    error.value = 'Could not read the dropped files.'
+function handleTabUpload(request: { destination: string; items: UploadItemWithHandle[] }): void {
+  if (!request.items.length) return
+  const queued = t('host_upload_queued', { count: request.items.length })
+  notice.value = queued
+  error.value = ''
+  void startUpload(
+    request.destination,
+    request.items.map((item) => ({ ...item, createOnly: true })),
+  ).then((result) => {
+    if (notice.value === queued) notice.value = ''
+    if (result.failed > 0) {
+      error.value = t('host_upload_failed_count', { uploaded: result.uploaded, failed: result.failed })
+    }
   })
 }
 
-onMounted(() => {
-  void load(false)
-  window.addEventListener('dragover', onWindowDragOver)
-  window.addEventListener('drop', handleDrop)
-})
-onBeforeUnmount(() => {
-  window.removeEventListener('dragover', onWindowDragOver)
-  window.removeEventListener('drop', handleDrop)
-})
+function openPreview(context: { entry: ManifestEntry; legacy: boolean }): void {
+  preview.value = { entry: context.entry, legacy: context.legacy }
+}
+
+function openCreateDialog(mode: 'new-folder' | 'new-file'): void {
+  if (busy.value) return
+  if (mode === 'new-file' && activeInfo.value.legacy) return
+  const tab = activeTab.value
+  if (!tab) return
+  const names = tabRefs.get(tab.id)?.getExistingNames() ?? []
+  nameDialog.value = {
+    mode,
+    parent: activeInfo.value.folder,
+    initial: '',
+    takenNames: names,
+    isDir: mode === 'new-folder',
+  }
+  nameError.value = ''
+}
+
+function openRenameDialog(): void {
+  if (busy.value) return
+  const selection = activeSelection.value
+  if (selection.length !== 1) return
+  const item = selection[0]
+  if (!item) return
+  const tab = activeTab.value
+  if (!tab) return
+  const names = (tabRefs.get(tab.id)?.getExistingNames() ?? []).filter((name) => name !== item.name)
+  nameDialog.value = {
+    mode: 'rename',
+    parent: parentHostPath(item.path),
+    initial: item.name,
+    targetPath: item.path,
+    takenNames: names,
+    isDir: item.isDir,
+  }
+  nameError.value = ''
+}
+
+function closeNameDialog(): void {
+  if (busy.value) return
+  nameDialog.value = null
+  nameError.value = ''
+}
+
+function onNameChange(): void {
+  nameError.value = ''
+  error.value = ''
+}
+
+async function confirmName(name: string): Promise<void> {
+  const state = nameDialog.value
+  if (!state || busy.value) return
+  beginAction()
+  nameError.value = ''
+  try {
+    if (state.mode === 'rename') {
+      if (!state.targetPath) return
+      const result = await renameHostEntry(state.targetPath, name)
+      if (result.completed.length) {
+        updateAllTabsMoved(result.moved, result.completed)
+        nameDialog.value = null
+        notice.value = t('host_renamed', { name })
+        if (result.failed.length) error.value = result.failed.map(formatFailure).join('; ')
+      } else {
+        const failed = result.failed[0]
+        nameError.value = failed ? failureReason(failed.failure) : t('host_op_failed')
+        if (failed) error.value = formatFailure(failed)
+      }
+      return
+    }
+    const result =
+      state.mode === 'new-folder' ? await createFolderAt(state.parent, name) : await createFileAt(state.parent, name)
+    if (result.ok) {
+      nameDialog.value = null
+      notice.value = t(state.mode === 'new-folder' ? 'host_created_folder' : 'host_created_file', { name })
+      return
+    }
+    const failure = result.failure ?? 'failed'
+    nameError.value = failureReason(failure)
+    error.value = `${name} (${failureReason(failure)})`
+  } finally {
+    busy.value = false
+  }
+}
+
+function pickerDisabled(path: string): boolean {
+  const state = pickerState.value
+  if (!state) return false
+  return invalidHostDrop(state.paths, path)
+}
+
+function openPicker(mode: 'move' | 'copy'): void {
+  if (busy.value) return
+  const paths = activeSelection.value.map((item) => item.path)
+  if (!paths.length) return
+  pickerState.value = { paths, sourceFolder: activeInfo.value.folder, mode }
+}
+
+function onPickerSelect(path: string): void {
+  const state = pickerState.value
+  pickerState.value = null
+  if (!state) return
+  void performTransfer(state.paths, path, state.mode)
+}
+
+function requestDelete(): void {
+  if (busy.value) return
+  const targets = activeSelection.value.map((item) => ({ ...item }))
+  if (!targets.length) return
+  deleteDialog.value = { targets }
+}
+
+function clearSelection() {
+  const tab = activeTab.value
+  if (tab) tabRefs.get(tab.id)?.removeSelection(activeSelection.value.map((item) => item.path))
+}
+
+function onWorkspaceKey(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+  if (nameDialog.value || deleteDialog.value || pickerState.value || preview.value) return
+  const target = event.target
+  if (target instanceof Element && target.closest('input, textarea, select, button, a, [contenteditable="true"]')) {
+    return
+  }
+  if (event.key === 'Escape') {
+    clearSelection()
+  } else if (event.key === 'F2') {
+    event.preventDefault()
+    openRenameDialog()
+  } else if (event.key === 'Delete') {
+    event.preventDefault()
+    requestDelete()
+  }
+}
+
+function closeDeleteDialog(): void {
+  if (busy.value) return
+  deleteDialog.value = null
+}
+
+async function confirmDelete(): Promise<void> {
+  const state = deleteDialog.value
+  if (!state || busy.value) return
+  beginAction()
+  try {
+    const result = await deleteHostEntries(state.targets.map((item) => ({ path: item.path, isDirectory: item.isDir })))
+    if (result.completed.length) updateAllTabsDeleted(result.completed)
+    deleteDialog.value = null
+    if (result.completed.length) {
+      notice.value = t('host_deleted_count', { count: result.completed.length })
+    }
+    if (result.failed.length) error.value = result.failed.map(formatFailure).join('; ')
+  } finally {
+    busy.value = false
+  }
+}
+
+const archiveName = ref('')
+const archiveSelected = computed(() => activeSelection.value.length > 1 || activeSelection.value[0]?.isDir)
+let downloading: AbortController | undefined
+onBeforeUnmount(() => downloading?.abort())
+
+async function downloadSelected() {
+  const selection = [...activeSelection.value]
+  const item = selection[0]
+  if (!item || downloading) return
+  if (!archiveSelected.value) return downloadFromPlayer(item.path)
+  downloading = new AbortController()
+  archiveName.value = item.name
+  error.value = notice.value = ''
+  try {
+    await downloadHostArchive(selection, downloading.signal, (name) => {
+      archiveName.value = name
+    })
+  } catch {
+    if (!downloading.signal.aborted) error.value = t('host_archive_failed')
+  } finally {
+    archiveName.value = ''
+    downloading = undefined
+  }
+}
+
+function onPickedFiles(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const files = input.files
+  if (!files?.length) return
+  const items = pickedFiles(files).map(({ file, path }) => ({ relPath: path, file }))
+  if (fileInput.value) fileInput.value.value = ''
+  if (dirInput.value) dirInput.value.value = ''
+  handleTabUpload({ destination: activeInfo.value.folder, items })
+}
+
+function onTabDragOver(tabId: string, event: DragEvent): void {
+  const types = dragTypes(event.dataTransfer)
+  if (!hasHostDrag(types) && !hasExternalFiles(types)) return
+  event.preventDefault()
+  tabDragOverId.value = tabId
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = hasExternalFiles(types) ? 'copy' : wantsCopy(event) ? 'copy' : 'move'
+  }
+}
+
+function onTabDragLeave(tabId: string, event: DragEvent): void {
+  if (tabDragOverId.value !== tabId) return
+  const current = event.currentTarget
+  if (current instanceof Node && event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) return
+  tabDragOverId.value = null
+}
+
+function onTabDrop(tabId: string, event: DragEvent): void {
+  const transfer = event.dataTransfer
+  if (!transfer) return
+  const types = dragTypes(transfer)
+  const destination = tabFolder(tabId)
+  if (hasHostDrag(types)) {
+    event.preventDefault()
+    event.stopPropagation()
+    tabDragOverId.value = null
+    const paths = decodeHostDrag(transfer.getData(HOST_DRAG_MIME))
+    const copy = wantsCopy(event)
+    if (invalidHostDrop(paths, destination)) {
+      error.value = t('host_drop_invalid')
+      notice.value = ''
+      return
+    }
+    void performTransfer(paths, destination, copy ? 'copy' : 'move')
+    return
+  }
+  if (hasExternalFiles(types)) {
+    event.preventDefault()
+    event.stopPropagation()
+    tabDragOverId.value = null
+    const resolve = captureDropTransfer(transfer)
+    void resolve()
+      .then((items) => {
+        if (items.length) handleTabUpload({ destination, items: uploadItems(items) })
+      })
+      .catch(() => {
+        error.value = t('host_drop_failed')
+      })
+  }
+}
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-12">
-    <FolderPickerDialog
-      :open="pickingDestination"
-      :initial-path="currentPath"
-      :title="`Move selected items (${selected.size})`"
-      confirm-label="Move here"
-      :is-disabled="invalidDestination"
-      @close="pickingDestination = false"
-      @select="moveSelected"
-    />
-    <!-- Toolbar -->
-    <div class="flex flex-wrap items-center gap-8 border-b border-line pb-12">
-      <nav class="flex min-w-0 flex-1 flex-wrap items-center gap-4 text-footnote">
-        <template v-for="(c, idx) in breadcrumbs" :key="c.path">
-          <span v-if="idx > 0" class="text-muted">/</span>
-          <button
-            type="button"
-            class="rounded-6 px-6 py-2 hover:bg-hover"
-            :class="c.path === currentPath ? 'font-semibold text-accent' : 'text-ink'"
-            @click="goTo(c.path)"
-          >
-            {{ c.name }}
-          </button>
-        </template>
-      </nav>
-
-      <input
-        ref="fileInput"
-        type="file"
-        multiple
-        class="hidden"
-        @change="onPickedFiles(($event.target as HTMLInputElement).files)"
-      />
-      <input
-        ref="dirInput"
-        type="file"
-        webkitdirectory
-        multiple
-        class="hidden"
-        @change="onPickedFiles(($event.target as HTMLInputElement).files)"
-      />
-      <button
-        type="button"
-        class="ui-action"
-        @click="fileInput?.click()"
-      >
-        <UiIcon name="upload" class="size-14" />
-        <span>Upload files</span>
-      </button>
-      <button
-        type="button"
-        class="ui-action"
-        @click="dirInput?.click()"
-      >
-        <UiIcon name="folder" class="size-14" />
-        <span>Upload folder</span>
-      </button>
-      <button
-        type="button"
-        class="grid size-(--ui-compact) place-items-center rounded-full border border-line bg-surface text-muted hover:bg-hover hover:text-ink"
-        title="Refresh"
-        @click="load(true)"
-      >
-        <UiIcon name="refresh" class="size-14" />
-      </button>
-    </div>
-
-    <!-- New folder & bulk selection bar -->
-    <div class="flex flex-wrap items-center gap-8">
-      <form class="flex min-w-220 flex-1 gap-6" @submit.prevent="createDir">
-        <input
-          v-model="newFolder"
-          type="text"
-          placeholder="New folder name…"
-          class="min-w-0 flex-1 ui-field"
-        />
-        <button
-          type="submit"
-          :disabled="!newFolder.trim()"
-          class="shrink-0 ui-action disabled:opacity-40"
-        >
-          + Folder
-        </button>
-      </form>
-
-      <button
-        type="button"
-        :disabled="moving || !selected.size"
-        class="rounded-full border border-line bg-surface px-12 py-5 text-caption font-medium hover:bg-hover disabled:opacity-45"
-        @click="pickingDestination = true"
-      >
-        {{ moving ? 'Moving…' : 'Move…' }}
-      </button>
-      <button
-        type="button"
-        :disabled="moving || !selected.size"
-        class="inline-flex shrink-0 items-center gap-6 rounded-full border px-12 py-5 text-caption font-medium transition-opacity"
-        :class="
-          selected.size
-            ? 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/20'
-            : 'border-line bg-surface text-muted opacity-45'
-        "
-        @click="deleteSelected"
-      >
-        <UiIcon name="trash" class="size-13" />
-        <span>Delete{{ selected.size ? ` (${selected.size})` : '' }}</span>
-      </button>
-
-      <label v-if="itemsHere.length" class="flex shrink-0 cursor-pointer items-center gap-6 text-caption text-muted">
-        <input type="checkbox" :checked="allSelected" class="accent-accent" @change="toggleSelectAll" />
-        <span>Select all</span>
-      </label>
-    </div>
-
-    <p v-if="error" class="m-0 mb-10 text-footnote text-accent">{{ error }}</p>
-    <p v-if="note" class="m-0 mb-10 text-footnote text-muted">{{ note }}</p>
-
-    <p v-if="loading" class="m-0 text-footnote text-muted">Loading…</p>
-    <p v-else-if="!itemsHere.length" class="ui-empty">
-      Empty folder. Drag &amp; drop files or folders here to upload.
-    </p>
-    <div v-else class="grid grid-cols-6 gap-12 wide:grid-cols-8 compact:grid-cols-4 phone:grid-cols-2">
-      <div
-        v-for="entry in itemsHere"
-        :key="entry.path"
-        role="button"
-        tabindex="0"
-        class="group relative flex cursor-pointer flex-col overflow-hidden rounded-12 border bg-raised transition-colors select-none"
-        :class="
-          selected.has(entry.path) ? 'border-accent bg-accent/10 ring-1 ring-accent/40' : 'border-line hover:bg-soft'
-        "
-        @click="handleItemClick(entry, $event)"
-        @dblclick="handleItemDblClick(entry)"
-      >
+  <section class="flex min-w-0 flex-col gap-10" data-testid="host-file-manager" @keydown="onWorkspaceKey">
+    <div class="ui-toolbar min-w-0 gap-4" data-testid="host-toolbar">
+      <div class="flex min-w-0 flex-wrap items-center gap-4">
         <button
           type="button"
-          class="absolute top-4 right-4 z-10 grid size-20 place-items-center rounded-full bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-accent"
-          aria-label="Delete"
-          :disabled="moving"
-          @click.stop="deleteSingle(entry)"
+          class="ui-chip px-8 text-caption phone:px-7"
+          :aria-pressed="!showSecond"
+          data-testid="host-one-pane"
+          @click="setShowSecond(false)"
         >
-          <UiIcon name="trash" class="size-11" />
+          {{ t('host_single_pane') }}
         </button>
-
-        <div class="grid aspect-square w-full place-items-center overflow-hidden bg-soft">
-          <img
-            v-if="!entry.is_dir && isImage(entry.name)"
-            :src="fileUrl(entry.path)"
-            alt=""
-            loading="lazy"
-            class="size-full object-cover"
-          />
-          <video
-            v-else-if="!entry.is_dir && isVideo(entry.name)"
-            :src="`${fileUrl(entry.path)}#t=1`"
-            preload="metadata"
-            muted
-            playsinline
-            class="size-full object-cover"
-          />
-          <UiIcon
-            v-else
-            :name="entry.is_dir ? 'folder' : isAudio(entry.name) ? 'music' : 'album'"
-            class="size-24"
-            :class="entry.is_dir ? 'text-accent' : 'text-muted'"
-          />
-        </div>
-        <div class="flex items-center justify-between gap-4 px-7 py-6">
+        <button
+          type="button"
+          class="ui-chip px-8 text-caption phone:px-7"
+          :aria-pressed="showSecond"
+          data-testid="host-two-panes"
+          @click="setShowSecond(true)"
+        >
+          {{ t('host_two_panes') }}
+        </button>
+        <template v-if="showSecond">
           <button
             type="button"
-            class="min-w-0 flex-1 cursor-pointer text-left hover:underline"
-            :title="`Open ${entry.name}`"
-            @click.stop="handleItemDblClick(entry)"
+            class="ui-chip px-8 text-caption phone:px-7"
+            :aria-pressed="splitDirection === 'side'"
+            data-testid="host-split-side"
+            @click="splitDirection = 'side'"
           >
-            <span class="block truncate text-[12px] font-medium text-ink">{{ entry.name }}</span>
-            <span class="block text-[10px] text-muted tabular-nums">{{
-              entry.is_dir ? 'Folder' : formatBytes(entry.size)
+            {{ t('host_side_by_side') }}
+          </button>
+          <button
+            type="button"
+            class="ui-chip px-8 text-caption phone:px-7"
+            :aria-pressed="splitDirection === 'stacked'"
+            data-testid="host-split-stacked"
+            @click="splitDirection = 'stacked'"
+          >
+            {{ t('host_stacked') }}
+          </button>
+        </template>
+      </div>
+
+      <input ref="fileInput" type="file" multiple class="hidden" @change="onPickedFiles" />
+      <input ref="dirInput" type="file" webkitdirectory multiple class="hidden" @change="onPickedFiles" />
+
+      <div class="host-commands">
+        <div v-if="!activeSelection.length" class="host-actions">
+          <button
+            type="button"
+            class="ui-action phone:size-(--ui-control) phone:px-0"
+            :aria-label="t('host_upload_files')"
+            :title="t('host_upload_files')"
+            data-testid="host-upload-files"
+            @click="fileInput?.click()"
+          >
+            <UiIcon name="upload" class="size-14" />
+            <span class="phone:hidden">{{ t('host_upload_files') }}</span>
+          </button>
+          <button
+            type="button"
+            class="ui-action phone:size-(--ui-control) phone:px-0"
+            :aria-label="t('host_upload_folder')"
+            :title="t('host_upload_folder')"
+            data-testid="host-upload-folder"
+            @click="dirInput?.click()"
+          >
+            <UiIcon name="folder" class="size-14" />
+            <span class="phone:hidden">{{ t('host_upload_folder') }}</span>
+          </button>
+          <button
+            type="button"
+            class="ui-action phone:size-(--ui-control) phone:px-0"
+            :disabled="busy"
+            :aria-label="t('host_new_folder')"
+            :title="t('host_new_folder')"
+            data-testid="host-new-folder"
+            @click="openCreateDialog('new-folder')"
+          >
+            <span class="relative hidden phone:block"
+              ><UiIcon name="folder" class="size-14" /><b class="absolute -right-5 -bottom-6">+</b></span
+            >
+            <span class="phone:hidden">{{ t('host_new_folder') }}</span>
+          </button>
+          <button
+            type="button"
+            class="ui-action phone:size-(--ui-control) phone:px-0"
+            :disabled="busy || activeInfo.legacy"
+            :aria-label="t('host_new_file')"
+            :title="t('host_new_file')"
+            data-testid="host-new-file"
+            @click="openCreateDialog('new-file')"
+          >
+            <span class="relative hidden phone:block"
+              ><UiIcon name="lyrics" class="size-14" /><b class="absolute -right-5 -bottom-6">+</b></span
+            >
+            <span class="phone:hidden">{{ t('host_new_file') }}</span>
+          </button>
+        </div>
+
+        <div v-else class="host-actions" data-testid="host-selection-actions">
+          <span class="text-caption text-muted tabular-nums phone:hidden" data-testid="host-selection-count">
+            {{ t('host_selected_count', { count: activeSelection.length }) }}
+          </span>
+          <button
+            type="button"
+            class="ui-action phone:size-(--ui-control) phone:px-0"
+            :disabled="busy"
+            :aria-label="t('host_move')"
+            :title="t('host_move')"
+            data-testid="host-move"
+            @click="openPicker('move')"
+          >
+            <UiIcon name="arrow" class="hidden size-14 phone:block" />
+            <span class="phone:hidden">{{ t('host_move') }}</span>
+          </button>
+          <button
+            type="button"
+            class="ui-action phone:size-(--ui-control) phone:px-0"
+            :disabled="busy"
+            :aria-label="t('host_copy')"
+            :title="t('host_copy')"
+            data-testid="host-copy"
+            @click="openPicker('copy')"
+          >
+            <UiIcon name="playlist" class="hidden size-14 phone:block" />
+            <span class="phone:hidden">{{ t('host_copy') }}</span>
+          </button>
+          <button
+            type="button"
+            class="ui-action phone:size-(--ui-control) phone:px-0"
+            :disabled="busy || activeSelection.length !== 1"
+            :aria-label="t('host_rename')"
+            :title="t('host_rename')"
+            data-testid="host-rename"
+            @click="openRenameDialog"
+          >
+            <UiIcon name="pencil" class="hidden size-14 phone:block" />
+            <span class="phone:hidden">{{ t('host_rename') }}</span>
+          </button>
+          <button
+            type="button"
+            class="ui-action phone:size-(--ui-control) phone:px-0"
+            :disabled="busy"
+            :aria-label="
+              activeSelection.length ? t('host_delete_count', { count: activeSelection.length }) : t('host_delete')
+            "
+            :title="t('host_delete')"
+            data-testid="host-delete"
+            @click="requestDelete"
+          >
+            <UiIcon name="trash" class="size-13" />
+            <span class="phone:hidden">{{
+              activeSelection.length ? t('host_delete_count', { count: activeSelection.length }) : t('host_delete')
             }}</span>
+          </button>
+          <button
+            type="button"
+            class="ui-action phone:size-(--ui-control) phone:px-0"
+            :disabled="busy || !!archiveName || (archiveSelected && activeInfo.legacy)"
+            :aria-label="t(archiveSelected ? 'host_archive' : 'host_download')"
+            :title="t(archiveSelected ? 'host_archive' : 'host_download')"
+            data-testid="host-download"
+            @click="downloadSelected"
+          >
+            <UiIcon name="download" class="hidden size-14 phone:block" />
+            <span class="phone:hidden">{{ t(archiveSelected ? 'host_archive' : 'host_download') }}</span>
+          </button>
+          <button
+            type="button"
+            class="ui-action size-(--ui-control) px-0"
+            :aria-label="t('cancel')"
+            :title="t('cancel')"
+            @click="clearSelection"
+          >
+            <UiIcon name="close" class="size-14" />
           </button>
         </div>
       </div>
     </div>
 
-    <!-- Lightweight preview dialog -->
-    <Teleport to="body">
-      <div
-        v-if="previewItem"
-        role="dialog"
-        aria-modal="true"
-        class="fixed inset-0 z-100 grid place-items-center bg-black/75 p-20 backdrop-blur-xs"
-        @click.self="previewItem = null"
+    <div v-if="archiveName" class="flex items-center gap-8 text-footnote">
+      <span class="min-w-0 truncate">{{ t('host_archiving', { name: archiveName }) }}</span>
+      <button type="button" class="ui-action" @click="downloading?.abort()">{{ t('cancel') }}</button>
+    </div>
+    <p v-if="error" role="alert" class="m-0 text-footnote text-notice" data-testid="host-error">{{ error }}</p>
+    <p v-if="notice" role="status" class="m-0 text-footnote text-muted" data-testid="host-notice">{{ notice }}</p>
+
+    <div
+      class="grid min-w-0 gap-12"
+      :class="showSecond ? (splitDirection === 'side' ? 'grid-cols-2' : 'grid-cols-1') : 'grid-cols-1'"
+      data-testid="host-panes"
+      :data-split="showSecond ? splitDirection : 'single'"
+    >
+      <section
+        v-for="(pane, paneIndex) in panes"
+        v-show="paneIndex === 0 || showSecond"
+        :key="pane.id"
+        class="flex min-w-0 flex-col gap-8 rounded-14 border p-10 transition-colors phone:p-8"
+        :class="
+          showSecond && activePaneId === pane.id
+            ? 'border-accent bg-surface ring-2 ring-accent/25'
+            : 'border-line bg-raised/40'
+        "
+        :data-testid="`host-pane-${paneIndex + 1}`"
+        :data-active="activePaneId === pane.id ? 'true' : 'false'"
+        :aria-label="t('host_pane', { number: paneIndex + 1 })"
+        @pointerdown="setActivePane(pane.id)"
+        @focusin="setActivePane(pane.id)"
       >
-        <div
-          class="max-h-[90dvh] w-full max-w-820 overflow-hidden rounded-14 border border-line bg-paper p-14 text-ink"
-        >
-          <div class="mb-10 flex items-center justify-between gap-10">
-            <strong class="truncate text-body">{{ previewItem.name }}</strong>
-            <div class="flex items-center gap-8">
-              <a
-                :href="fileUrl(previewItem.path)"
-                :download="previewItem.name"
-                class="rounded-full border border-line bg-surface px-12 py-5 text-caption hover:bg-hover"
-                @click.prevent="downloadFromPlayer(previewItem.path)"
+        <header class="flex min-w-0 flex-wrap items-center gap-6">
+          <span v-if="showSecond" class="inline-flex shrink-0 items-center gap-6 text-caption font-semibold text-muted">
+            <span class="phone:hidden">{{ t('host_pane', { number: paneIndex + 1 }) }}</span>
+            <span
+              class="rounded-full px-8 py-2 text-caption2 font-semibold"
+              :class="activePaneId === pane.id ? 'bg-accent/15 text-accent' : 'invisible'"
+              data-testid="host-pane-active"
+              >{{ t('host_active') }}</span
+            >
+          </span>
+          <div role="tablist" :aria-label="t('host_tabs')" class="flex min-w-0 flex-1 flex-wrap items-center gap-4">
+            <template v-for="tab in pane.tabs" :key="tab.id">
+              <div
+                class="flex min-w-0 items-center rounded-full border transition-colors"
+                :class="[
+                  pane.activeTabId === tab.id ? 'border-accent/50 bg-accent/10' : 'border-line bg-surface',
+                  tabDragOverId === tab.id ? 'ring-2 ring-accent' : '',
+                ]"
+                @dragover="onTabDragOver(tab.id, $event)"
+                @dragleave="onTabDragLeave(tab.id, $event)"
+                @drop="onTabDrop(tab.id, $event)"
               >
-                Download
-              </a>
-              <button
-                type="button"
-                class="grid size-28 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
-                @click="previewItem = null"
-              >
-                <UiIcon name="close" class="size-16" />
-              </button>
-            </div>
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="pane.activeTabId === tab.id"
+                  class="max-w-140 truncate rounded-full px-10 py-5 text-caption font-medium text-ink hover:bg-hover"
+                  :title="tabInfo[tab.id]?.folder ?? tab.initialFolder"
+                  @click="selectTab(pane.id, tab.id)"
+                >
+                  {{ tabLabel(tab) }}
+                </button>
+                <button
+                  v-if="pane.tabs.length > 1"
+                  type="button"
+                  class="grid size-28 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
+                  :aria-label="t('host_close_tab')"
+                  :title="t('host_close_tab')"
+                  @click.stop="closeTab(pane.id, tab.id)"
+                >
+                  <UiIcon name="close" class="size-13" />
+                </button>
+              </div>
+            </template>
+            <button
+              type="button"
+              class="grid size-28 shrink-0 place-items-center rounded-full border border-dashed border-line text-secondary hover:bg-hover hover:text-ink"
+              :aria-label="t('host_new_tab')"
+              :title="t('host_new_tab')"
+              data-testid="host-new-tab"
+              @click="addTab(pane.id)"
+            >
+              <span aria-hidden="true" class="text-body leading-none">+</span>
+            </button>
           </div>
-          <img
-            v-if="isImage(previewItem.name)"
-            :src="fileUrl(previewItem.path)"
-            alt=""
-            class="mx-auto max-h-[72vh] rounded-8 object-contain"
-          />
-          <video
-            v-else-if="isVideo(previewItem.name)"
-            :src="fileUrl(previewItem.path)"
-            controls
-            autoplay
-            class="max-h-[72vh] w-full rounded-8 bg-black"
-          />
-          <audio v-else-if="isAudio(previewItem.name)" :src="fileUrl(previewItem.path)" controls class="w-full" />
-          <p v-else class="m-0 py-16 text-center text-footnote text-muted">
-            {{ formatBytes(previewItem.size) }} — no inline preview available.
-          </p>
-        </div>
-      </div>
-    </Teleport>
+        </header>
+        <HostFileTab
+          v-for="tab in pane.tabs"
+          v-show="pane.activeTabId === tab.id"
+          :key="tab.id"
+          :ref="(element) => setTabRef(tab.id, element)"
+          :tab-id="tab.id"
+          :initial-folder="tab.initialFolder"
+          :active="pane.activeTabId === tab.id && (paneIndex === 0 || showSecond)"
+          @update="updateTabInfo(tab.id, $event)"
+          @preview="openPreview"
+          @transfer="handleTabTransfer"
+          @upload="handleTabUpload"
+          @notify="handleTabNotify"
+        />
+      </section>
+    </div>
+
+    <FolderPickerDialog
+      :open="pickerState !== null"
+      :initial-path="pickerState?.sourceFolder ?? '/'"
+      :title="pickerTitle"
+      :confirm-label="pickerConfirm"
+      :is-disabled="pickerDisabled"
+      :host="true"
+      @close="pickerState = null"
+      @select="onPickerSelect"
+    />
+
+    <HostFileNameDialog
+      :open="nameDialog !== null"
+      :title="nameDialogTitle"
+      :label="nameDialogLabel"
+      :initial="nameDialog?.initial ?? ''"
+      :confirm-label="nameDialogConfirm"
+      :parent="nameDialog?.parent ?? activeInfo.folder"
+      :taken-names="nameDialog?.takenNames ?? []"
+      :busy="busy"
+      :server-error="nameError"
+      @confirm="confirmName"
+      @cancel="closeNameDialog"
+      @change="onNameChange"
+    />
+
+    <HostConfirmDialog
+      :open="deleteDialog !== null"
+      :title="t('host_delete_title')"
+      :message="deleteMessage"
+      :detail="deleteDetail"
+      :confirm-label="t('host_delete_permanent')"
+      :busy="busy"
+      @confirm="confirmDelete"
+      @close="closeDeleteDialog"
+    />
+
+    <HostFilePreviewDialog
+      v-if="preview"
+      :key="preview.entry.path"
+      :entry="preview.entry"
+      :legacy="preview.legacy"
+      @close="preview = null"
+    />
   </section>
 </template>
+
+<style scoped>
+/* Keep the list under the pointer between the two clicks of a double click. */
+.host-commands {
+  flex: 1 1 560px;
+  min-width: 0;
+  container-type: inline-size;
+}
+.host-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.host-actions > * {
+  flex-shrink: 0;
+}
+@container (max-width: 710px) {
+  .host-actions > .ui-action {
+    padding-inline: 8px;
+  }
+  .host-actions > span {
+    display: none;
+  }
+}
+@container (max-width: 560px) {
+  .host-actions > .ui-action {
+    width: var(--ui-control);
+    padding-inline: 0;
+  }
+  .host-actions > .ui-action > .hidden {
+    display: block;
+  }
+  .host-actions > .ui-action > span:not(.relative) {
+    display: none;
+  }
+}
+</style>

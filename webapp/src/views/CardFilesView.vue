@@ -82,10 +82,12 @@ async function load(): Promise<void> {
     if (current === request) status.value = 'failed'
   }
 }
+// The cached view must list the folder again after a restore in Trash,
+// even if its folder query is unchanged.
 watch(
-  folder,
+  () => (route.name === 'cardFiles' && !connection.mediaServer ? folder.value : null),
   (path) => {
-    if (connection.mediaServer) return
+    if (path === null) return
     // The apps' folder is not browsed, even from a link: the card's root instead.
     if (inApps(path)) void router.replace(folderTo(''))
     else void load()
@@ -249,17 +251,6 @@ function fileIcon(entry: Row['entry']): 'album' | 'lyrics' | 'playlist' | 'card'
   if (entry.kind === 'other') return 'card'
   return 'music'
 }
-const cardMeta = computed(() => {
-  const uniquePaths = [...new Set(tracks.value.flatMap((track) => (track.path ? [track.path] : [])))]
-  const total = uniquePaths.length
-  if (!total) return t('space_measured', { done: 0, total: 0 })
-  const done = uniquePaths.filter((p) => Boolean(enrichment.files[p])).length
-  return t(enrichment.pending > 0 && done < total ? 'space_measuring' : 'space_measured', {
-    done: Math.min(done, total),
-    total,
-  })
-})
-
 const meta = computed(() => {
   if (status.value !== 'ready') return null
   const parts = [t('folder_entries', { count: rows.value.length })]
@@ -340,14 +331,14 @@ function addHere(): void {
 <template>
   <UiPageHeading
     :title="connection.mediaServer ? t('files_tab') : t('card_section')"
-    :meta="connection.mediaServer ? cardMeta : meta"
+    :meta="connection.mediaServer ? undefined : meta"
   >
     <template #tabs
       ><CardTabs current="files" :trash="connection.trash" :management="!connection.mediaServer"
     /></template>
   </UiPageHeading>
 
-  <HostFileManager v-if="connection.mediaServer" />
+  <HostFileManager v-if="connection.mediaServer" :initial-folder="folder" />
   <template v-else>
     <RescanNote />
     <nav
