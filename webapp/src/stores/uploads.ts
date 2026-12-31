@@ -9,6 +9,7 @@ import { computed, reactive, readonly } from 'vue'
 import { uploadFilesToCard, type UploadItem, type UploadProgress } from './hostState'
 
 export interface UploadJobFile {
+  createOnly?: boolean
   relPath: string
   name: string
   size: number
@@ -227,6 +228,7 @@ export async function startUpload(
 
   const jobFiles: UploadJobFile[] = items.map((it) => ({
     relPath: it.relPath,
+    createOnly: it.createOnly,
     name: it.file.name,
     size: it.file.size,
     done: false,
@@ -337,7 +339,7 @@ export async function autoResumeInterruptedUploads(): Promise<void> {
         ).queryPermission?.({ mode: 'read' })
         if (perm !== undefined && perm !== 'granted') continue
         const file = await handle.getFile()
-        if (file.size === entry.size) items.push({ relPath: entry.relPath, file, handle })
+        if (file.size === entry.size) items.push({ relPath: entry.relPath, createOnly: entry.createOnly, file, handle })
       } catch {
         // File moved, deleted, or permission denied — leave interrupted for manual Resume/Cancel.
       }
@@ -376,7 +378,7 @@ export async function resumeUploadFromHandles(jobId: string): Promise<boolean> {
       }
       if (perm !== undefined && perm !== 'granted') continue
       const file = await handle.getFile()
-      if (file.size === entry.size) items.push({ relPath: entry.relPath, file, handle })
+      if (file.size === entry.size) items.push({ relPath: entry.relPath, createOnly: entry.createOnly, file, handle })
     } catch {
       // Handle invalid or file moved/deleted.
     }
@@ -405,7 +407,7 @@ export async function resumeUpload(jobId: string, pickedFiles: FileList | File[]
       if (candidates.length === 1) match = candidates[0]
     }
     if (!match || match.size !== file.size) continue
-    items.push({ relPath: match.relPath, file })
+    items.push({ relPath: match.relPath, createOnly: match.createOnly, file })
     pending.delete(match.relPath)
   }
   if (!items.length) return

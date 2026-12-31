@@ -11,6 +11,15 @@ import type { TrackRecord } from './library'
 export const SNAPSHOT_SCHEMA_VERSION = 4
 export const SNAPSHOT_KEY = 'cardmode:snapshot:v4'
 
+/** The manifest metadata kept beside the track table for incremental updates. */
+export interface SnapshotEntry {
+  name: string
+  path: string
+  is_dir: number
+  size: number
+  mtime: number
+}
+
 export interface LibrarySnapshot {
   schemaVersion: number
   deviceId: string
@@ -21,6 +30,8 @@ export interface LibrarySnapshot {
   updatedAt: number
   tracks: TrackRecord[]
   paths: string[]
+  /** Every manifest entry when known; absent in older cached snapshots. */
+  entries?: SnapshotEntry[]
 }
 
 export async function loadLibrarySnapshot(): Promise<LibrarySnapshot | null> {

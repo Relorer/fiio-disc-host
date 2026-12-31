@@ -11,13 +11,13 @@
  *  - Playlists synced across browsers via the player card and exported as
  *    standard UTF-8 .m3u8 files under /Playlists/
  */
-import { ensureScan } from '../cardmode/client'
-import { formatFromName, PLAYABLE } from '../cardmode/tags'
+import { refreshCardIndex, whenCardIndexIdle } from '../cardmode/client'
 import { cardTransport } from '../gateway/address'
 import { uploadUSB, usbFallbackReason } from './usb'
 import { computed, reactive, readonly, ref } from 'vue'
 import { encodeCardPath, fileStem } from '../cardmode/scan'
-import { getManifest } from './manifestStore'
+import { getManifest, manifestSnapshot, queueManifestRevalidation } from './manifestStore'
+import { invalidateHostFolders } from './hostFolders'
 import { applySyncedPreferences, collectLocalPreferences, onPreferenceWrite } from '../lib/storage'
 
 export interface HostMediaSettings {
@@ -68,7 +68,19 @@ export interface PodcastSubscription {
 }
 
 export interface ListeningStatsPayload {
-  byPath: Record<string, { path: string; plays: number; totalMs: number; lastPlayedAt: number; title: string; artist: string; album: string; genre: string }>
+  byPath: Record<
+    string,
+    {
+      path: string
+      plays: number
+      totalMs: number
+      lastPlayedAt: number
+      title: string
+      artist: string
+      album: string
+      genre: string
+    }
+  >
   byDay: Record<string, { plays: number; ms: number }>
 }
 
@@ -95,6 +107,7 @@ export interface VideoItem {
 }
 
 export interface UploadItem {
+  createOnly?: boolean
   relPath: string
   file: File
 }
@@ -235,7 +248,11 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
       autoSaveOnlineMedia:
         typeof s.autoSaveOnlineMedia === 'boolean' ? s.autoSaveOnlineMedia : DEFAULT_HOST_SETTINGS.autoSaveOnlineMedia,
       invidiousMirrors: Array.isArray(s.invidiousMirrors)
-        ? [...new Set(s.invidiousMirrors.map((x) => (typeof x === 'string' ? normalizeMirrorUrl(x) : '')).filter(Boolean))]
+        ? [
+            ...new Set(
+              s.invidiousMirrors.map((x) => (typeof x === 'string' ? normalizeMirrorUrl(x) : '')).filter(Boolean),
+            ),
+          ]
         : [],
       invidiousQuality: s.invidiousQuality === 'm4a' ? 'm4a' : 'highest-wav',
     }
@@ -350,9 +367,7 @@ async function syncFromStockDb(): Promise<void> {
         // Never duplicate a playlist that matches a local generated mix by name: keep the generated metadata
         // so refreshes overwrite it in place instead of multiplying entries.
         const localGenByName = new Map(
-          state.playlists
-            .filter((p) => p.generated && p.mixId)
-            .map((p) => [p.name.toLowerCase(), p] as const),
+          state.playlists.filter((p) => p.generated && p.mixId).map((p) => [p.name.toLowerCase(), p] as const),
         )
         const stockPlaylists = data.playlists
           .filter((pl): pl is { id: string; name: string; paths: string[] } =>
@@ -371,10 +386,7 @@ async function syncFromStockDb(): Promise<void> {
         const stockIds = new Set(stockPlaylists.map((p) => p.id))
         const stockNames = new Set(stockPlaylists.map((p) => p.name.toLowerCase()))
         const keptLocal = state.playlists.filter(
-          (p) =>
-            !p.id.startsWith('stock-') &&
-            !stockIds.has(p.id) &&
-            !stockNames.has(p.name.toLowerCase()),
+          (p) => !p.id.startsWith('stock-') && !stockIds.has(p.id) && !stockNames.has(p.name.toLowerCase()),
         )
         state.playlists = [...stockPlaylists, ...keptLocal]
         changed = true
@@ -485,10 +497,7 @@ export async function saveHostState(): Promise<boolean> {
   }
 }
 
-export async function setTrackMetaOverride(
-  path: string,
-  patch: TrackMetaOverride,
-): Promise<void> {
+export async function setTrackMetaOverride(path: string, patch: TrackMetaOverride): Promise<void> {
   if (!path) return
   const next: TrackMetaOverride = { ...state.trackOverrides[path] }
   if (patch.artist !== undefined) next.artist = patch.artist.trim()
@@ -508,8 +517,12 @@ function timestamp(value?: number) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-type PodcastUpdate = Partial<Pick<PodcastSubscription,
-  'description' | 'lastCheckedAt' | 'lastOpenedAt' | 'latestPublishedAt' | 'latestEpisodeId' | 'hasNewEpisodes'>>
+type PodcastUpdate = Partial<
+  Pick<
+    PodcastSubscription,
+    'description' | 'lastCheckedAt' | 'lastOpenedAt' | 'latestPublishedAt' | 'latestEpisodeId' | 'hasNewEpisodes'
+  >
+>
 
 export async function updatePodcastState(feedUrl: string, patch: PodcastUpdate) {
   const sub = state.podcastSubscriptions.find((s) => s.feedUrl === feedUrl)
@@ -652,7 +665,7 @@ export function safePlaylistFilename(name: string): string {
   return `${cleaned || 'playlist'}.m3u8`
 }
 
-async function ensureDir(folder: string, known?: Set<string>): Promise<void> {
+async function ensureDir(folder: string, known?: Set<string>, created?: Set<string>): Promise<void> {
   const clean = normalizeFolder(folder)
   if (clean === '/') return
   const parts = clean.split('/').filter(Boolean)
@@ -662,6 +675,7 @@ async function ensureDir(folder: string, known?: Set<string>): Promise<void> {
     if (known?.has(acc)) continue
     try {
       const response = await fetch('/files' + encodeCardPath(acc) + '/', { method: 'MKCOL' })
+      if (response.ok) created?.add(acc)
       if (response.ok || response.status === 405) known?.add(acc)
     } catch {
       // Directory may already exist.
@@ -862,6 +876,7 @@ function putFileWithProgress(
   file: File,
   onBytes: (loaded: number) => void,
   signal?: AbortSignal,
+  createOnly = false,
 ): Promise<boolean> {
   if (signal?.aborted) return Promise.resolve(false)
   return new Promise((resolve) => {
@@ -874,6 +889,7 @@ function putFileWithProgress(
     }
     xhr.open('PUT', url, true)
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream')
+    if (createOnly) xhr.setRequestHeader('If-None-Match', '*')
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onBytes(event.loaded)
     }
@@ -920,7 +936,8 @@ export async function uploadFilesToCard(
   }
 
   const directories = new Set<string>()
-  const changedAudio = new Set<string>()
+  const changed = new Set<string>()
+  let usbTouched = false
   for (let i = 0; i < items.length; ++i) {
     if (signal?.aborted) {
       cancelled = true
@@ -928,7 +945,12 @@ export async function uploadFilesToCard(
     }
     const item = items[i]
     if (!item) continue
-    const rel = item.relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/\.\//g, '/')
+    const rel = item.relPath
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+      .replace(/\/+/g, '/')
+      .replace(/^\.\//, '')
+      .replace(/\/\.\//g, '/')
     const fullPath = base === '/' ? `/${rel}` : `${base}/${rel}`
     const dir = fullPath.slice(0, fullPath.lastIndexOf('/'))
 
@@ -938,6 +960,24 @@ export async function uploadFilesToCard(
 
     emit(i, 0, item.file.size, item.file.name)
     const report = (loaded: number) => emit(i, loaded, item.file.size, item.file.name)
+    const url = `/files${encodeCardPath(fullPath)}`
+    // The raw USB upload protocol cannot carry a conditional header.
+    // Probe immediately before sending and fail closed on ambiguous replies.
+    if (item.createOnly && !fallback) {
+      const status = await fetch(url, { method: 'HEAD', cache: 'no-store', signal }).then(
+        (r) => r.status,
+        () => 0,
+      )
+      if (signal?.aborted) {
+        cancelled = true
+        break
+      }
+      if (status !== 404) {
+        failed++
+        doneBytes += item.file.size
+        continue
+      }
+    }
     const usbResult = await uploadUSB(fullPath, item.file, report, signal)
     if (signal?.aborted) {
       cancelled = true
@@ -947,16 +987,19 @@ export async function uploadFilesToCard(
     if (usbResult === true) {
       currentTransport = 'usb'
       currentFallback = undefined
+      usbTouched = true
       ok = true
     } else if (usbResult === false) {
       // The final ACK may have been lost after the player committed the file.
       // Never replay this write over another transport.
+      usbTouched = true
+      changed.add(fullPath)
       ok = false
     } else {
       currentTransport = 'wifi'
       currentFallback = usbFallbackReason(fullPath, item.file) ?? currentFallback
-      if (dir) await ensureDir(dir, directories)
-      ok = await putFileWithProgress(`/files${encodeCardPath(fullPath)}`, item.file, report, signal)
+      if (dir) await ensureDir(dir, directories, changed)
+      ok = await putFileWithProgress(url, item.file, report, signal, item.createOnly)
       if (signal?.aborted) {
         cancelled = true
         break
@@ -964,8 +1007,7 @@ export async function uploadFilesToCard(
     }
     if (ok) {
       uploaded++
-      const format = formatFromName(rel)
-      if (format && PLAYABLE.has(format)) changedAudio.add(fullPath)
+      changed.add(fullPath)
       options?.onFileDone?.(item.relPath)
     } else failed++
     doneBytes += item.file.size
@@ -973,7 +1015,9 @@ export async function uploadFilesToCard(
 
   emit(cancelled ? uploaded + failed : items.length, 0, 0, '')
 
-  if (uploaded > 0) await refreshCardAfterChange(changedAudio)
+  if (uploaded > 0 || changed.size > 0) {
+    await refreshCardAfterChange(changed, undefined, usbTouched ? { usb: true } : undefined)
+  }
 
   return { uploaded, failed, cancelled }
 }
@@ -983,12 +1027,142 @@ function isVideoName(name: string): boolean {
   return dot >= 0 && VIDEO_EXTS.has(name.slice(dot).toLowerCase())
 }
 
-/** Delete an audio/video file from the TF card and remove it from likes/playlists. */
-// One walk of the card feeds every mounted view and the background music index.
-export async function refreshCardAfterChange(changedAudio: ReadonlySet<string>) {
-  const manifest = await getManifest(true)
-  if (changedAudio.size) void ensureScan(true, manifest ?? undefined, changedAudio)
-  manifestRevision.value++
+function cardPathKey(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  return normalizeFolder(trimmed)
+}
+
+function parentFolderOf(path: string): string {
+  if (path === '/') return '/'
+  const slash = path.lastIndexOf('/')
+  return slash <= 0 ? '/' : path.slice(0, slash)
+}
+
+function updateHostPaths(moves: ReadonlyMap<string, string>, removed?: ReadonlySet<string>): void {
+  if (!moves.size && !removed?.size) return
+  // Only confirmed operations may rewrite user state. Check path components
+  // so removing /Music/One never touches /Music/One More.
+  function remap(path: string): string | null {
+    for (let part = path; part && part !== '/'; part = parentFolderOf(part)) {
+      if (removed?.has(part)) return null
+      const next = moves.get(part)
+      if (next) return next + path.slice(part.length)
+    }
+    return path
+  }
+  function update(paths: string[]) {
+    const next = new Set<string>()
+    let changed = false
+    for (const path of paths) {
+      const mapped = remap(path)
+      if (mapped !== path) changed = true
+      if (mapped !== null) next.add(mapped)
+    }
+    return changed ? [...next] : paths
+  }
+
+  const likes = update(state.likes)
+  let changed = likes !== state.likes
+  if (changed) state.likes = likes
+  for (const pl of state.playlists) {
+    const paths = update(pl.paths)
+    if (paths === pl.paths) continue
+    pl.paths = paths
+    pl.updatedAt = Date.now()
+    changed = true
+    void exportPlaylistM3u8(pl)
+  }
+  let overridesChanged = false
+  const nextOverrides: Record<string, TrackMetaOverride> = {}
+  for (const [path, value] of Object.entries(state.trackOverrides)) {
+    const next = remap(path)
+    if (next !== path) overridesChanged = true
+    if (next !== null) nextOverrides[next] = value
+  }
+  if (overridesChanged) state.trackOverrides = nextOverrides
+  if (changed || overridesChanged) void saveHostState()
+}
+
+/**
+ * Reconcile the browser library after successful Host file changes. Folder
+ * caches are invalidated synchronously before any index work starts; normal
+ * HTTP writes only re-read affected folders and queue one conditional
+ * manifest revalidation, never a forced card walk. USB writes bypass the
+ * Host HTTP cache, so their manifest revalidation is forced once.
+ */
+export function refreshCardAfterChange(
+  changed: ReadonlySet<string>,
+  moves?: ReadonlyMap<string, string>,
+  options?: { usb?: boolean; removed?: ReadonlySet<string> },
+): Promise<void> {
+  const changedPaths = new Set<string>()
+  for (const raw of changed) {
+    const path = cardPathKey(raw)
+    if (path) changedPaths.add(path)
+  }
+  const moveMap = new Map<string, string>()
+  if (moves) {
+    for (const [rawOld, rawNew] of moves) {
+      const oldPath = cardPathKey(rawOld)
+      const newPath = cardPathKey(rawNew)
+      if (!oldPath || !newPath || oldPath === newPath) continue
+      moveMap.set(oldPath, newPath)
+      changedPaths.add(oldPath)
+      changedPaths.add(newPath)
+    }
+  }
+  if (!changedPaths.size && !moveMap.size) return Promise.resolve()
+
+  const parents = new Set<string>()
+  const subtrees = new Set<string>()
+  for (const path of changedPaths) {
+    parents.add(parentFolderOf(path))
+    subtrees.add(path)
+  }
+  invalidateHostFolders([...parents].sort(), [...subtrees].sort())
+
+  updateHostPaths(moveMap, options?.removed)
+
+  const usb = options?.usb === true
+  const beforeManifest = manifestSnapshot.value
+  // USB writes bypass the Host HTTP cache, so force its single manifest
+  // revalidation now. Normal HTTP mutations only need a conditional recheck
+  // once the coalesced index queue drains; that keeps overlapping batches in
+  // one burst to a single normal manifest request.
+  const manifestTask = usb ? queueManifestRevalidation(true) : null
+  let indexApplied = false
+  if (manifestTask) {
+    void manifestTask.then(
+      () => {
+        if (indexApplied && manifestSnapshot.value !== beforeManifest) manifestRevision.value++
+      },
+      () => undefined,
+    )
+  }
+
+  // Decouple mutations from background library work: the caller returns as
+  // soon as invalidation and queueing are done. Folder panes refresh from
+  // their own synchronous invalidation; the index and manifest run behind it.
+  void refreshCardIndex(changedPaths, moveMap, { usb, manifest: manifestTask ?? undefined }).then(
+    () => {
+      indexApplied = true
+      manifestRevision.value++
+    },
+    () => undefined,
+  )
+  if (!usb && beforeManifest !== null) {
+    void whenCardIndexIdle().then(() => {
+      const pending = queueManifestRevalidation(false)
+      return pending.then(
+        () => {
+          if (indexApplied && manifestSnapshot.value !== beforeManifest) manifestRevision.value++
+        },
+        () => undefined,
+      )
+    })
+  }
+  return Promise.resolve()
 }
 
 export async function deleteCardFile(path: string): Promise<boolean> {
@@ -996,17 +1170,8 @@ export async function deleteCardFile(path: string): Promise<boolean> {
   try {
     const response = await fetch(`/files${encodeCardPath(path)}`, { method: 'DELETE' })
     if (!response.ok) return false
-    state.likes = state.likes.filter((p) => p !== path)
-    for (const pl of state.playlists) {
-      if (pl.paths.includes(path)) {
-        pl.paths = pl.paths.filter((p) => p !== path)
-        pl.updatedAt = Date.now()
-        void exportPlaylistM3u8(pl)
-      }
-    }
-    await saveHostState()
-    const format = formatFromName(path)
-    await refreshCardAfterChange(new Set(format && PLAYABLE.has(format) ? [path] : []))
+    const removed = new Set([path])
+    await refreshCardAfterChange(removed, undefined, { removed })
     return true
   } catch {
     return false

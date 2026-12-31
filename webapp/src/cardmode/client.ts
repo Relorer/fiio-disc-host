@@ -8,7 +8,7 @@
 import { cacheGet } from '../lib/idb'
 import { readUSB } from '../stores/usb'
 import { CARD_HEALTH, CardLibrary } from './library'
-import { loadLibrarySnapshot } from './snapshot'
+import { loadLibrarySnapshot, saveLibrarySnapshot, SNAPSHOT_SCHEMA_VERSION, type LibrarySnapshot } from './snapshot'
 import {
   cardPathFromUrl,
   coverKey,
@@ -18,6 +18,8 @@ import {
   fetchEmbeddedCover,
   fileKey,
   lyricsSidecarPath,
+  normalizeCardPath,
+  reconcileLibraryChanges,
   scanLibrary,
   type Manifest,
   type ScannedFile,
@@ -43,6 +45,9 @@ let lastScanCompletedAt = 0
 /** Avoid re-walking the card on every page transition; explicit rescan overrides this. */
 const RESCAN_COOLDOWN_MS = 120_000
 let scanController: AbortController | null = null
+let currentSnapshot: LibrarySnapshot | null = null
+/** Bumped whenever a full scan or incremental update replaces the live library. */
+let indexVersion = 0
 let scanState: CardScanState = {
   phase: 'idle',
   done: 0,
@@ -102,6 +107,7 @@ async function hydrateFromSnapshot(): Promise<boolean> {
     const snap = await loadLibrarySnapshot()
     if (!library.isReady && snap && snap.tracks.length > 0) {
       library.setTracks(snap.tracks)
+      currentSnapshot = snap
       cardPaths = new Set(snap.paths)
       updateScanState({
         phase: 'cached',
@@ -123,7 +129,7 @@ async function hydrateFromSnapshot(): Promise<boolean> {
  * Ensure a scan has been started. If a cached snapshot is available, it is
  * loaded immediately while revalidation runs in the background.
  */
-export function ensureScan(forceRefresh = false, manifest?: Manifest, changedAudio?: ReadonlySet<string>): Promise<void> {
+function startFullScan(forceRefresh = false, manifest?: Manifest, changedAudio?: ReadonlySet<string>): Promise<void> {
   if (!scanPromise || forceRefresh) {
     if (forceRefresh && scanController) scanController.abort()
     if (changedAudio) for (const path of changedAudio) pendingAudio.add(path)
@@ -155,15 +161,32 @@ export function ensureScan(forceRefresh = false, manifest?: Manifest, changedAud
         if (!controller.signal.aborted) {
           library.setTracks(scanned.tracks)
           cardPaths = scanned.paths
+          currentSnapshot = {
+            schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+            deviceId: scanned.deviceId ?? scanState.deviceId,
+            cardId: scanned.cardId ?? scanState.cardId,
+            revision: scanned.revision ?? scanState.revision,
+            etag: scanned.etag ?? currentSnapshot?.etag ?? null,
+            signature: scanned.signature ?? currentSnapshot?.signature ?? '',
+            updatedAt: Date.now(),
+            tracks: scanned.tracks,
+            paths: [...scanned.paths],
+            ...(scanned.entries
+              ? { entries: scanned.entries }
+              : currentSnapshot?.entries
+                ? { entries: currentSnapshot.entries }
+                : {}),
+          }
+          indexVersion++
           pendingAudio.clear()
           lastScanCompletedAt = Date.now()
           updateScanState({
             phase: 'ready',
             done: scanned.tracks.length,
             total: scanned.tracks.length,
-            deviceId: scanned.deviceId ?? scanState.deviceId,
-            cardId: scanned.cardId ?? scanState.cardId,
-            revision: scanned.revision ?? scanState.revision,
+            deviceId: currentSnapshot.deviceId,
+            cardId: currentSnapshot.cardId,
+            revision: currentSnapshot.revision,
           })
         }
       } catch (error: unknown) {
@@ -181,6 +204,238 @@ export function ensureScan(forceRefresh = false, manifest?: Manifest, changedAud
     })()
   }
   return scanPromise
+}
+
+interface PendingIndexBatch {
+  changed: Set<string>
+  moves: Map<string, string>
+  usb: boolean
+  manifest?: Promise<Manifest | null>
+  waiters: Array<{ resolve: () => void }>
+}
+
+let pendingIndex: PendingIndexBatch | null = null
+let indexWorkerRunning = false
+let indexWorkerScheduled = false
+let indexIdleWaiters: Array<() => void> = []
+
+function hasActiveIndexWork(): boolean {
+  return pendingIndex !== null || indexWorkerRunning || indexWorkerScheduled
+}
+
+/** Resolves once all queued and running incremental index batches settle. */
+export function whenCardIndexIdle(): Promise<void> {
+  if (!hasActiveIndexWork()) return Promise.resolve()
+  return new Promise((resolve) => {
+    indexIdleWaiters.push(resolve)
+  })
+}
+
+function notifyIndexIdle(): void {
+  if (hasActiveIndexWork() || !indexIdleWaiters.length) return
+  const waiters = indexIdleWaiters
+  indexIdleWaiters = []
+  for (const resolve of waiters) resolve()
+}
+
+function remapCoverUrls(moves: ReadonlyMap<string, string>): void {
+  if (!moves.size || !coverUrls.size) return
+  const next = new Map<string, string>()
+  for (const [path, url] of coverUrls) {
+    let mapped = path
+    for (const [oldPath, newPath] of moves) {
+      if (path === oldPath || path.startsWith(`${oldPath}/`)) {
+        mapped = newPath + path.slice(oldPath.length)
+        break
+      }
+    }
+    next.set(mapped, url)
+  }
+  coverUrls.clear()
+  for (const [path, url] of next) coverUrls.set(path, url)
+}
+
+function makePendingBatch(): PendingIndexBatch {
+  return { changed: new Set(), moves: new Map(), usb: false, waiters: [] }
+}
+
+function mergeBatchIntoPending(batch: PendingIndexBatch): void {
+  if (!pendingIndex) pendingIndex = makePendingBatch()
+  const pending = pendingIndex
+  if (!pending.manifest) pending.manifest = batch.manifest
+  for (const path of batch.changed) pending.changed.add(path)
+  // This batch happened before the changes already waiting in pending, so
+  // its move entries stay first; a later move of the same source wins.
+  const mergedMoves = new Map(batch.moves)
+  for (const [oldPath, newPath] of pending.moves) mergedMoves.set(oldPath, newPath)
+  pending.moves = mergedMoves
+  pending.usb ||= batch.usb
+  pending.waiters.unshift(...batch.waiters)
+}
+
+async function processIndexBatch(batch: PendingIndexBatch): Promise<'done' | 'requeued'> {
+  while (scanning && scanPromise) {
+    await scanPromise.catch(() => undefined)
+  }
+  await hydrateFromSnapshot()
+  if (!library.isReady || !currentSnapshot) {
+    // Cold cache: reuse the queued manifest revalidation when one is already
+    // running (USB), otherwise start one normal manifest scan. USB changes
+    // must force it because the Host manifest cache was not invalidated.
+    const manifest = batch.manifest ? await batch.manifest.catch(() => null) : null
+    scanPromise = null
+    await startFullScan(manifest ? false : batch.usb, manifest ?? undefined)
+    remapCoverUrls(batch.moves)
+    return 'done'
+  }
+
+  const version = indexVersion
+  const base = currentSnapshot
+  const result = await reconcileLibraryChanges({
+    changed: batch.changed,
+    moves: batch.moves,
+    tracks: base.tracks,
+    paths: base.paths,
+    entries: base.entries,
+  })
+
+  if (scanning || indexVersion !== version || currentSnapshot !== base) {
+    mergeBatchIntoPending(batch)
+    return 'requeued'
+  }
+
+  if (result.fallback) {
+    const manifest = batch.usb && batch.manifest ? await batch.manifest.catch(() => null) : null
+    scanPromise = null
+    await startFullScan(manifest ? false : batch.usb, manifest ?? undefined)
+    remapCoverUrls(batch.moves)
+    return 'done'
+  }
+
+  if (result.tracks.length !== base.tracks.length || result.tracks.some((track, i) => track !== base.tracks[i])) {
+    library.setTracks(result.tracks)
+  }
+  cardPaths = result.paths
+  // The old manifest revision and ETag no longer describe this snapshot;
+  // clear them so the next scan revalidates against /api/library/status.
+  const nextSnapshot: LibrarySnapshot = {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    deviceId: base.deviceId,
+    cardId: base.cardId,
+    revision: '',
+    etag: null,
+    signature: result.signature,
+    updatedAt: Date.now(),
+    tracks: result.tracks,
+    paths: [...result.paths],
+    ...(result.entries ? { entries: result.entries } : base.entries ? { entries: base.entries } : {}),
+  }
+  currentSnapshot = nextSnapshot
+  indexVersion++
+  updateScanState({
+    phase: 'ready',
+    done: result.tracks.length,
+    total: result.tracks.length,
+    deviceId: nextSnapshot.deviceId,
+    cardId: nextSnapshot.cardId,
+    revision: scanState.revision || base.revision,
+  })
+  await saveLibrarySnapshot(nextSnapshot)
+  remapCoverUrls(batch.moves)
+  return 'done'
+}
+
+async function runIndexWorker(): Promise<void> {
+  if (indexWorkerRunning) return
+  indexWorkerRunning = true
+  try {
+    while (pendingIndex) {
+      const batch = pendingIndex
+      pendingIndex = null
+      let outcome: 'done' | 'requeued' = 'done'
+      try {
+        outcome = await processIndexBatch(batch)
+      } catch (error: unknown) {
+        console.warn('card index refresh failed', error)
+      }
+      if (outcome === 'requeued') continue
+      for (const waiter of batch.waiters) waiter.resolve()
+    }
+  } finally {
+    indexWorkerRunning = false
+    if (pendingIndex) {
+      indexWorkerScheduled = true
+      queueMicrotask(() => {
+        indexWorkerScheduled = false
+        void runIndexWorker()
+      })
+    } else {
+      notifyIndexIdle()
+    }
+  }
+}
+
+/**
+ * Apply changed paths to the warm browser library without a recursive card
+ * walk. Calls made while the worker is busy coalesce into one next batch.
+ * Folder invalidation happens synchronously in hostState before this starts.
+ */
+export function refreshCardIndex(
+  changed: ReadonlySet<string>,
+  moves?: ReadonlyMap<string, string>,
+  options?: { usb?: boolean; manifest?: Promise<Manifest | null> },
+): Promise<void> {
+  const normalizedChanged = new Set<string>()
+  for (const raw of changed) {
+    const path = normalizeCardPath(raw)
+    if (path) normalizedChanged.add(path)
+  }
+  const normalizedMoves = new Map<string, string>()
+  if (moves) {
+    for (const [rawOld, rawNew] of moves) {
+      const oldPath = normalizeCardPath(rawOld)
+      const newPath = normalizeCardPath(rawNew)
+      if (!oldPath || !newPath || oldPath === newPath) continue
+      normalizedMoves.set(oldPath, newPath)
+      normalizedChanged.add(oldPath)
+      normalizedChanged.add(newPath)
+    }
+  }
+  if (!normalizedChanged.size && !normalizedMoves.size) return Promise.resolve()
+
+  if (!pendingIndex) pendingIndex = makePendingBatch()
+  const pending = pendingIndex
+  for (const path of normalizedChanged) pending.changed.add(path)
+  for (const [oldPath, newPath] of normalizedMoves) pending.moves.set(oldPath, newPath)
+  if (options?.usb) pending.usb = true
+  if (options?.manifest && !pending.manifest) pending.manifest = options.manifest
+  const promise = new Promise<void>((resolve) => {
+    pending.waiters.push({ resolve })
+  })
+  if (!indexWorkerRunning && !indexWorkerScheduled) {
+    indexWorkerScheduled = true
+    queueMicrotask(() => {
+      indexWorkerScheduled = false
+      void runIndexWorker()
+    })
+  }
+  return promise
+}
+
+/**
+ * Ensure a scan has been started. If a background index refresh is already
+ * running (for example after an upload), wait for it instead of racing it
+ * with a second full scan. Explicit force scans still start immediately.
+ */
+export function ensureScan(
+  forceRefresh = false,
+  manifest?: Manifest,
+  changedAudio?: ReadonlySet<string>,
+): Promise<void> {
+  if (!forceRefresh && !scanPromise && hasActiveIndexWork()) {
+    return whenCardIndexIdle().then(() => ensureScan(false, manifest, changedAudio))
+  }
+  return startFullScan(forceRefresh, manifest, changedAudio)
 }
 
 /** Re-check /api/library/status and manifest in the background. */
@@ -287,8 +542,7 @@ async function coverResponse(path: string, fetchImpl: typeof fetch): Promise<Res
   if (!library.isReady) await ensureScan()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
-  const canProbeEmbedded =
-    track.hasCover || track.format === 'mp3' || track.format === 'flac' || track.format === 'mp4'
+  const canProbeEmbedded = track.hasCover || track.format === 'mp3' || track.format === 'flac' || track.format === 'mp4'
   if (canProbeEmbedded) {
     // Check IndexedDB first, otherwise extract lazily from the audio file now.
     const blob =

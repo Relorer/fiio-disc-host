@@ -35,10 +35,15 @@ folder latency from library convergence and keeps the stock gateway flow.
       With 5,000 synthetic files in 252 directories the development machine
       averaged 1.029 ms and one directory read for a warm edit versus 17.814 ms
       and 252 reads for a full walk. These figures exclude network and UI time.
-- [ ] **Browser index.** Decouple mutations from background library work.
+- [x] **Browser index.** Decouple mutations from background library work.
       Coalesce changes across overlapping batches, reuse metadata for unchanged
       tracks and moves, and handle USB writes. Keep sidecars, playlists and
       open media views in sync. No forced walk on ordinary HTTP changes.
+      The 12 hostIndex tests include a stalled directory request, concurrent
+      edits, a nested copy, a same-size audio replacement, confirmed removals
+      and USB conflict handling. Moving an album read its two parents and
+      zero audio headers. Metadata reads and directory reads run in bounded
+      batches. Text-only edits reuse the track table.
 - [ ] **Acceptance.** Use temporary shares and fictional data. Compare a warm
       single-file update with a full walk on a large tree. Count folder and
       manifest requests, bytes and audio header reads. Verify a stalled index
