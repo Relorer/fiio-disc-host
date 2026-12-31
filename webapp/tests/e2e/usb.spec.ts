@@ -215,6 +215,7 @@ test('unindexed photo opens ahead of pending thumbnails and retries a failed ima
 test('My Wave starts and skips with only the worker audio stream available', async ({ page, context }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock Host only')
   await page.addInitScript(() => {
+    localStorage.setItem('disc-player.language', 'en')
     window.Audio = class extends Audio {
       constructor(src?: string) {
         super(src)

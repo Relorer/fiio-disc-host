@@ -10,6 +10,8 @@ export const TRACK_ROW = 'relative grid ui-media-row text-footnote'
 
 /** What leads a row: the cover (play on hover) or the track number (album pages). */
 export type TrackLead = 'cover' | 'number'
+/** The Wave uses the heart column for both positive and negative feedback. */
+export type TrackHeart = boolean | 'feedback'
 
 // Lead, title, [album], [heart], [duration], [actions]. Phones drop album. The
 // favorite heart is a column of its own right before the duration (owner,
@@ -31,7 +33,7 @@ export function trackColumns(
   album: boolean,
   duration: boolean,
   actions = false,
-  heart = false,
+  heart: TrackHeart = false,
 ): Record<'--track-columns' | '--track-columns-phone', string> {
   const [wide, phone] = LEAD[lead]
   const columns = (parts: (string | false)[]) => parts.filter((part) => part !== false).join(' ')
@@ -40,11 +42,17 @@ export function trackColumns(
       wide,
       'minmax(100px,1fr)',
       album && 'minmax(70px,.55fr)',
-      heart && '28px',
+      heart === 'feedback' ? '56px' : heart && '28px',
       duration && '46px',
       actions && '28px',
     ]),
-    '--track-columns-phone': columns([phone, 'minmax(0,1fr)', heart && '22px', duration && '30px', actions && '25px']),
+    '--track-columns-phone': columns([
+      phone,
+      'minmax(0,1fr)',
+      heart === 'feedback' ? '56px' : heart && '22px',
+      duration && '30px',
+      actions && '25px',
+    ]),
   }
 }
 

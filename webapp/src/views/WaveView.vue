@@ -1,193 +1,155 @@
 <script setup lang="ts">
-/**
- * My Wave — infinite dynamic radio stream over the music library
- * (podcasts and disliked tracks are automatically excluded).
- *
- * Scoring algorithm for the next track:
- *  - Strongly penalises recently played tracks
- *  - Penalises repeating the same artist or album back-to-back
- *  - Boosts liked tracks
- *  - Boosts tracks matching the current track's genre (smooth mood flow)
- *  - Picks with weighted randomness among the top candidates
- *
- * Registers an infinite wave provider with stores/browser.ts so the queue
- * keeps topping itself up forever as playback approaches the end.
- */
 import { computed } from 'vue'
 import Artwork from '../components/artwork/Artwork.vue'
-import WaveMotion from '../components/home/WaveMotion.vue'
-import ViewHeading from '../components/common/ViewHeading.vue'
-import { formatDuration } from '../domain/track'
+import TrackList from '../components/track/TrackList.vue'
+import TrackListSkeleton from '../components/track/TrackListSkeleton.vue'
+import { creditLabel } from '../domain/artist'
+import { trackCredits } from '../domain/track'
+import { t } from '../i18n'
 import { activeProfileLabel, clapStats } from '../stores/clap'
 import { coverFor } from '../stores/enrichment'
 import { isLiked, toggleLike } from '../stores/hostState'
-import { openTrackMenu } from '../stores/ui'
-import {
-  current,
-  dislikeTrack,
-  playableMusic,
-  playTrack,
-  prepareWave,
-  skipNext,
-  startWave,
-  upcomingTracks,
-} from '../stores/wavePlayback'
-import UiIconButton from '../ui/UiIconButton.vue'
-import { t } from '../i18n'
+import { openTrackMenu, openTrackPanel } from '../stores/ui'
+import { dislikeTrack, playableMusic, playTrack, skipNext, startWave, upcomingTracks } from '../stores/wavePlayback'
 import UiIcon from '../ui/UiIcon.vue'
+import UiIconButton from '../ui/UiIconButton.vue'
+import UiPageHeading from '../ui/UiPageHeading.vue'
+import UiPillButton from '../ui/UiPillButton.vue'
+import UiSkeleton from '../ui/UiSkeleton.vue'
+import CollectionGate from './CollectionGate.vue'
+import { artistRoute, trackAlbumRoute } from './captions'
+import { trackColumnLabels } from './trackRows'
+import { useWaveControls } from './useWaveControls'
 
-prepareWave()
-const currentCover = computed(() => (current.value ? coverFor(current.value) : null))
+const { waveActive, wavePlaying, waveTrack, waveCover, toggleWave } = useWaveControls()
+// Before playback the first preview already has the featured slot.
+const queue = computed(() => (waveActive.value ? upcomingTracks.value : upcomingTracks.value.slice(1)))
+const header = computed(() => ({ ...trackColumnLabels.value, title: t('queue') }))
+const credits = computed(() => {
+  const track = waveTrack.value
+  return track && trackCredits({ artist: track.artist && creditLabel(track.artist), album: track.album })
+})
+
+function next() {
+  if (waveActive.value) skipNext()
+  else if (queue.value[0]) playTrack(queue.value[0])
+}
 </script>
 
 <template>
-  <ViewHeading eyebrow="INFINITE STREAM" :title="t('my_wave')" :meta="`${playableMusic.length} tracks`" />
-
-  <section class="ui-hero">
-    <WaveMotion />
-    <Artwork
-      v-if="currentCover"
-      aria-hidden="true"
-      :title="current?.title ?? ''"
-      :cover="currentCover"
-      class="ui-hero-art opacity-70"
-    />
-    <div class="flex w-full flex-wrap items-center gap-20">
+  <CollectionGate :count="playableMusic.length" :empty-text="t('wave_empty')">
+    <template #heading="{ loading }">
+      <UiPageHeading :title="t('my_wave')" :meta="loading ? null : t('track_count', { count: playableMusic.length })" />
+    </template>
+    <template #skeleton>
+      <UiSkeleton class="mb-24 h-118 w-118 rounded-12 phone:size-76" />
+      <TrackListSkeleton :rows="7" :header="header" heart="feedback" duration actions />
+    </template>
+    <section v-if="waveTrack" class="wave-feature" :aria-label="t('my_wave')">
       <div
-        class="relative size-118 shrink-0 overflow-hidden rounded-18 border border-white/15 bg-white/10 phone:size-84"
+        class="row-span-2 size-118 overflow-hidden rounded-12 bg-soft phone:row-span-1 phone:size-76"
+        data-testid="wave-cover"
       >
-        <Artwork v-if="current" :title="current.title" :cover="currentCover" class="size-full" />
-        <div v-else class="grid size-full place-items-center bg-white/10">
-          <UiIcon name="visualizer" class="size-44 text-white" />
-        </div>
+        <Artwork :title="waveTrack.title" :cover="waveCover" />
       </div>
-
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-8">
-          <RouterLink
-            to="/clap"
-            class="inline-flex items-center gap-6 rounded-full border border-white/18 bg-white/10 px-10 py-3 text-[11px] font-semibold tracking-wider text-white/85 uppercase hover:bg-white/20"
-            :title="
-              clapStats.waveReady
-                ? `Powered by local CLAP audio embeddings (${activeProfileLabel})`
-                : 'Click to open CLAP indexing'
-            "
+      <div class="flex min-w-0 items-center gap-8">
+        <div class="min-w-0">
+          <h2
+            class="line-clamp-2 text-title2 font-bold tracking-heading wrap-anywhere phone:text-title3"
+            :title="waveTrack.title"
           >
-            <UiIcon name="clap" class="size-12" />
-            <span>{{ clapStats.waveReady ? `CLAP · ${clapStats.indexed}` : 'Classic mode' }}</span>
-          </RouterLink>
+            {{ waveTrack.title }}
+          </h2>
+          <p v-if="credits" class="mt-5 truncate text-body text-muted" :title="credits">{{ credits }}</p>
         </div>
-        <p
-          class="mt-10 mb-0 truncate pb-[0.15em] text-[clamp(26px,3.2vw,38px)] leading-[1.12] font-bold tracking-heading"
-        >
-          {{ current ? current.title : 'Catch your vibe' }}
-        </p>
-        <p class="mt-0 mb-0 truncate text-body text-white/72">
-          {{
-            current
-              ? [current.artist, current.album].filter(Boolean).join(' · ') || 'Unknown artist'
-              : 'Endless smart radio that avoids repeats, boosts your likes, and flows smoothly by genre.'
-          }}
-        </p>
-
-        <div class="mt-20 flex flex-wrap items-center gap-10">
-          <button
-            type="button"
-            :disabled="!playableMusic.length"
-            class="ui-pill bg-(--ui-hero-text) text-[#30362a] hover:enabled:bg-white disabled:opacity-40"
-            @click="startWave"
-          >
-            <UiIcon name="play" filled class="size-16" />
-            <span>{{ current ? 'Restart wave' : 'Start My Wave' }}</span>
-          </button>
-          <button
-            type="button"
-            :disabled="!playableMusic.length"
-            class="ui-pill border border-white/20 bg-white/10 text-white hover:bg-white/20 disabled:opacity-40"
-            @click="skipNext"
-          >
-            <UiIcon name="next" class="size-16" />
-            <span>Next</span>
-          </button>
-          <button
-            v-if="current?.path"
-            type="button"
-            class="ui-pill border border-white/20 bg-white/10 hover:bg-white/20"
-            :class="isLiked(current.path) ? 'text-[#ff758f]' : 'text-white'"
-            @click="toggleLike(current.path)"
-          >
-            <UiIcon name="heart" :filled="isLiked(current.path)" class="size-16" />
-            <span>{{ isLiked(current.path) ? 'Liked' : 'Like' }}</span>
-          </button>
-          <button
-            v-if="current?.path"
-            type="button"
-            class="ui-pill border border-white/20 bg-white/10 text-white/85 hover:bg-white/20"
-            @click="dislikeTrack(current.path, true)"
-          >
-            <UiIcon name="ban" class="size-16" />
-            <span>Dislike</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Immediate preview of the first tracks in the wave -->
-  <section v-if="upcomingTracks.length" class="mt-24">
-    <div class="mb-12 flex flex-wrap items-baseline justify-between gap-6">
-      <h2 class="m-0 text-title3 font-bold tracking-heading">Up next in your wave</h2>
-      <span class="text-footnote text-muted">Endless auto-queue</span>
-    </div>
-    <ol class="@container m-0 min-w-0 list-none p-0">
-      <li
-        v-for="(item, idx) in upcomingTracks"
-        :key="`${item.path ?? idx}-${idx}`"
-        class="ui-media-row flex min-w-0 items-center rounded-12 px-10 py-8 @max-[400px]:gap-4 @max-[400px]:px-4"
-      >
-        <button
-          type="button"
-          class="group flex min-w-0 flex-1 items-center gap-12 text-left @max-[400px]:gap-8"
-          :aria-label="`${t('play')} ${item.title}`"
-          @click="playTrack(item)"
-        >
-          <span class="relative size-44 shrink-0 overflow-hidden rounded-8 bg-soft">
-            <Artwork :title="item.title" :cover="coverFor(item)" />
-            <span
-              class="absolute inset-0 grid place-items-center bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100"
-            >
-              <UiIcon name="play" filled class="size-16" />
-            </span>
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-body font-medium" :title="item.title">{{ item.title }}</span>
-            <span class="mt-3 flex items-baseline gap-6 text-caption text-muted">
-              <span class="truncate">{{
-                [item.artist, item.album].filter(Boolean).join(' · ') || 'Unknown artist'
-              }}</span>
-              <span class="shrink-0 tabular-nums @min-[401px]:hidden">{{ formatDuration(item.durationMs) }}</span>
-            </span>
-          </span>
-        </button>
-        <span class="shrink-0 text-right text-footnote text-muted tabular-nums @max-[401px]:hidden">{{
-          formatDuration(item.durationMs) ?? '--:--'
-        }}</span>
-        <div v-if="item.path" class="flex shrink-0 items-center">
+        <div v-if="waveTrack.path" class="ml-auto flex shrink-0">
           <UiIconButton
             icon="heart"
-            :label="isLiked(item.path) ? 'Unlike' : 'Like'"
-            :pressed="isLiked(item.path)"
+            :label="t(isLiked(waveTrack.path) ? 'remove_from_favorites' : 'add_to_favorites')"
+            :pressed="isLiked(waveTrack.path)"
             fill
-            @click="toggleLike(item.path)"
+            @click="toggleLike(waveTrack.path)"
           />
-          <UiIconButton icon="ban" :label="t('dislike')" @click="dislikeTrack(item.path, false)" />
+          <UiIconButton icon="ban" :label="t('dislike')" @click="dislikeTrack(waveTrack.path, waveActive)" />
           <UiIconButton
             icon="more"
             :label="t('track_actions')"
-            @click="(e: MouseEvent) => openTrackMenu(item, null, e.currentTarget as HTMLElement)"
+            @click="(e: MouseEvent) => waveTrack && openTrackMenu(waveTrack, null, e.currentTarget as HTMLElement)"
           />
         </div>
-      </li>
-    </ol>
-  </section>
+      </div>
+      <div class="ui-toolbar @container phone:col-span-2">
+        <UiPillButton
+          :icon="wavePlaying ? 'pause' : 'play'"
+          :aria-label="t(wavePlaying ? 'pause' : waveActive ? 'play' : 'wave_start')"
+          @click="toggleWave"
+        >
+          {{ t(wavePlaying ? 'pause' : 'listen') }}
+        </UiPillButton>
+        <button
+          type="button"
+          class="ui-action disabled:opacity-50 @max-[378px]:size-(--ui-control) @max-[378px]:p-0"
+          :title="t('wave_next')"
+          :disabled="!waveActive && !queue.length"
+          @click="next"
+        >
+          <UiIcon name="next" class="size-15" /><span class="@max-[378px]:sr-only">{{ t('wave_next') }}</span>
+        </button>
+        <RouterLink
+          to="/clap"
+          class="ui-chip @max-[330px]:size-(--ui-control) @max-[330px]:p-0"
+          :title="t('wave_mode')"
+        >
+          <UiIcon name="clap" class="size-15" />
+          <span class="@max-[330px]:sr-only">{{
+            clapStats.waveReady ? `CLAP · ${clapStats.indexed}` : t('wave_classic')
+          }}</span>
+          <span v-if="clapStats.waveReady" class="sr-only">{{ activeProfileLabel }}</span>
+        </RouterLink>
+        <UiIconButton v-if="waveActive" icon="refresh" :label="t('wave_restart')" @click="startWave" />
+      </div>
+    </section>
+    <TrackList
+      v-if="queue.length"
+      :tracks="queue"
+      :header="header"
+      :play-label="t('play_label')"
+      :open-label="t('open_track')"
+      :menu-label="t('track_actions')"
+      :cover-of="coverFor"
+      :album-to="trackAlbumRoute"
+      :artist-to="artistRoute"
+      @play="(index) => queue[index] && playTrack(queue[index])"
+      @open="(index, anchor) => queue[index] && openTrackPanel(queue[index], null, anchor)"
+      @menu="(index, anchor) => queue[index] && openTrackMenu(queue[index], null, anchor)"
+    >
+      <template #feedback="{ track }">
+        <UiIconButton
+          icon="heart"
+          small
+          :label="t(isLiked(track.path) ? 'remove_from_favorites' : 'add_to_favorites')"
+          :pressed="isLiked(track.path)"
+          fill
+          @click="toggleLike(track.path)"
+        />
+        <UiIconButton icon="ban" small :label="t('dislike')" @click="dislikeTrack(track.path, false)" />
+      </template>
+    </TrackList>
+  </CollectionGate>
 </template>
+
+<style scoped>
+.wave-feature {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px 20px;
+  margin-bottom: 26px;
+}
+@media (max-width: 540px) {
+  .wave-feature {
+    gap: 16px 12px;
+    margin-bottom: 20px;
+  }
+}
+</style>

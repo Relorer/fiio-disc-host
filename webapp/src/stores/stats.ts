@@ -9,6 +9,7 @@
  * background jumps > 2.5s are ignored). Daily buckets power the activity chart.
  */
 import { computed, reactive, readonly, watch } from 'vue'
+import { t } from '../i18n'
 import { browserPlayback, browserTrack } from './browser'
 import { onHostStatsSynced, pushHostStats, type ListeningStatsPayload } from './hostState'
 import { trackByPath } from './library'
@@ -231,10 +232,11 @@ export const activeDaysCount = computed(() => Object.values(state.byDay).filter(
 
 export function formatListenTime(ms: number): string {
   const totalSec = Math.floor(ms / 1000)
-  if (totalSec < 60) return `${totalSec}s`
+  if (totalSec < 60) return t('stats_seconds', { count: totalSec })
   const totalMin = Math.floor(totalSec / 60)
-  if (totalMin < 60) return `${totalMin}m`
+  if (totalMin < 60) return t('stats_minutes', { count: totalMin })
   const hrs = Math.floor(totalMin / 60)
   const mins = totalMin % 60
-  return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`
+  const hours = t('stats_hours', { count: hrs })
+  return mins > 0 ? `${hours} ${t('stats_minutes', { count: mins })}` : hours
 }

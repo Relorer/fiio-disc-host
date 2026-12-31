@@ -6,7 +6,14 @@
  * grid, so it lines up with rows and their skeletons.
  */
 import UiIcon from '../../ui/UiIcon.vue'
-import { TRACK_COLUMNS, TRACK_HEADER, trackColumns, type TrackColumnLabels, type TrackLead } from './trackGrid'
+import {
+  TRACK_COLUMNS,
+  TRACK_HEADER,
+  trackColumns,
+  type TrackColumnLabels,
+  type TrackHeart,
+  type TrackLead,
+} from './trackGrid'
 
 defineProps<{
   labels: TrackColumnLabels
@@ -15,7 +22,7 @@ defineProps<{
   duration: boolean
   actions: boolean
   /** Rows show the favorite heart column: the header keeps its place. */
-  heart?: boolean
+  heart?: TrackHeart
 }>()
 </script>
 

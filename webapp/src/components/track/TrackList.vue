@@ -154,8 +154,10 @@ function activate(track: Track, index: number): void {
 }
 const album = computed(() => props.showAlbum && props.tracks.some((track) => track.album))
 const duration = computed(() => props.tracks.some((track) => formatDuration(track.durationMs)))
+const slots = defineSlots<{ feedback?: (props: { track: Track }) => unknown }>()
+const heart = computed(() => (slots.feedback ? 'feedback' : props.favoriteLabels !== null))
 const columns = computed(() =>
-  trackColumns(props.lead, album.value, duration.value, props.menuLabel !== null, props.favoriteLabels !== null),
+  trackColumns(props.lead, album.value, duration.value, props.menuLabel !== null, heart.value),
 )
 /**
  * Album rows leave out the artist the heading already names (owner's reference, and 2026-09-28:
@@ -250,7 +252,7 @@ function contextMenu(event: MouseEvent, index: number): void {
       :album="album"
       :duration="duration"
       :actions="menuLabel !== null"
-      :heart="favoriteLabels !== null"
+      :heart="heart"
     />
     <template v-for="(track, index) in rows" :key="`${track.path ?? ''}#${index}`">
       <div v-if="discHeadings.has(index)" role="row" class="pt-18 pb-6">
@@ -389,7 +391,10 @@ function contextMenu(event: MouseEvent, index: number): void {
           >
           <template v-else>{{ track.album || '—' }}</template>
         </span>
-        <span v-if="favoriteLabels !== null" role="cell" class="flex justify-center">
+        <span v-if="$slots.feedback" role="cell" class="flex justify-center">
+          <slot name="feedback" :track="track" />
+        </span>
+        <span v-else-if="favoriteLabels !== null" role="cell" class="flex justify-center">
           <template v-if="favoriteOf(track) !== null">
             <button
               v-if="isCurrent(track) && !favoriteDisabled"

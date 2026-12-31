@@ -26,7 +26,7 @@ test('Home keeps a square sleeve separate from the controls in either theme', as
     route.fulfill({ contentType: 'image/png', body: Buffer.from(scan) }),
   )
   await page.goto('/#/')
-  const wave = page.getByRole('region', { name: 'My Wave', exact: true })
+  const wave = page.getByRole('region', { name: /^(My Wave|Моя волна)$/ })
   const sleeve = wave.locator('canvas')
   await expect(sleeve).toHaveAttribute('data-cover', 'album')
   await expect(wave.locator('.home-backdrop')).toHaveCSS('--cover-a', '#2255aa')

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import CoverCard from '../components/collection/CoverCard.vue'
 import CoverGrid from '../components/collection/CoverGrid.vue'
@@ -15,12 +15,12 @@ import { creditLabel } from '../domain/artist'
 import { recentlyPlayedAlbums } from '../domain/history'
 import { t } from '../i18n'
 import { connection } from '../stores/connection'
-import { browserIsWave, browserPlayback, browserTrack, toggleBrowser } from '../stores/browser'
-import { playableMusic, prepareWave, startWave, upcomingTracks } from '../stores/wavePlayback'
+import { useWaveControls } from './useWaveControls'
+import { playableMusic } from '../stores/wavePlayback'
 import { autoPlaylists } from '../stores/autoPlaylists'
 import ForYouSection from './ForYouSection.vue'
 import GeneratedMixesSection from './GeneratedMixesSection.vue'
-import { albumCover, coverFor } from '../stores/enrichment'
+import { albumCover } from '../stores/enrichment'
 import { history, loadHistory, recentSourcesShown } from '../stores/history'
 import { albums, tracks } from '../stores/library'
 import { isPinnedAlbum, pins } from '../stores/pins'
@@ -32,23 +32,7 @@ import { playFrom, playAlbumCard } from './playAlbum'
 
 const router = useRouter()
 const recent = computed(() => recentAlbums(albums.value, 5))
-const waveActive = computed(() => !!browserTrack.value && browserIsWave())
-const wavePlaying = computed(() => waveActive.value && browserPlayback.playing)
-const homeActive = ref(true)
-const waveTrack = computed(() => (waveActive.value ? browserTrack.value : upcomingTracks.value[0]))
-const waveCover = computed(() => (waveTrack.value ? coverFor(waveTrack.value) : null))
-// Starting the Wave consumes its preview. Rebuild it when another mix takes over on Home.
-watch(
-  [homeActive, waveActive],
-  ([visible, active]) => {
-    if (visible && !active) prepareWave()
-  },
-  { immediate: true },
-)
-function toggleWave() {
-  if (waveActive.value) toggleBrowser()
-  else startWave()
-}
+const { visible: homeActive, waveActive, wavePlaying, waveTrack, waveCover, toggleWave } = useWaveControls()
 /** Pinned albums (newest pin first) and artists, from the service's store (combined-008). */
 const pinnedAlbums = computed(() =>
   [...pins.albums]
@@ -69,11 +53,7 @@ const tiles = computed(() =>
   }),
 )
 onMounted(() => void loadHistory())
-onDeactivated(() => {
-  homeActive.value = false
-})
 onActivated(() => {
-  homeActive.value = true
   // Stale-while-revalidate: reveal cached Home instantly, then refresh history in background.
   setTimeout(() => void loadHistory(), 60)
 })

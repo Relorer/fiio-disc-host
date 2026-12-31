@@ -30,7 +30,7 @@ export function setSwitching(switching: boolean): void {
 export const inBrowser = computed(() => state.side === 'browser')
 
 /** The browser's current row as the page shows a track. */
-const browserNow = computed<Track | null>(() => {
+export const browserNow = computed<Track | null>(() => {
   const current = browserTrack.value
   if (!current?.path) return null
   return {

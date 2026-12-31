@@ -1,45 +1,103 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
-test('Stats keeps long durations inside every panel', async ({ page }) => {
-  test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
-  await page.addInitScript(() => {
-    const name = 'Very long name '.repeat(15)
+async function seedStats(page: Page, long = false) {
+  await page.route('**/api/host/state', (route) => route.fulfill({ json: { version: 1 } }))
+  await page.addInitScript((long) => {
+    localStorage.setItem('disc-player.language', 'ru')
+    const name = long ? 'Very long name '.repeat(15) : 'Orbit'
     const track = {
       path: '/a.mp3',
       title: name,
-      artist: name,
-      album: name,
-      genre: name,
-      plays: 123456,
-      totalMs: 44445600000,
+      artist: long ? name : 'Forma',
+      album: long ? name : 'Inner Space',
+      genre: long ? name : 'Jazz',
+      plays: long ? 123456 : 23,
+      totalMs: long ? 44445600000 : 8100000,
       lastPlayedAt: Date.now(),
     }
+    const byDay = { [new Date().toLocaleDateString('sv-SE')]: { plays: track.plays, ms: track.totalMs } }
     localStorage.setItem(
       'fiio-disc-host.stats.v1',
-      JSON.stringify({ version: 1, byPath: { [track.path]: track }, byDay: {} }),
+      JSON.stringify({ version: 1, byPath: { [track.path]: track }, byDay }),
     )
-  })
-  await page.goto('/#/stats')
-  await expect(page.locator('.stat-line')).toHaveCount(4)
-  for (const width of [320, 390, 768, 1024, 1440]) {
-    await page.setViewportSize({ width, height: 920 })
-    expect(
-      await page
-        .locator('main .ui-panel')
-        .evaluateAll((panels) =>
-          panels.filter((p) => p.scrollWidth > p.clientWidth + 1).map((p) => p.firstElementChild?.textContent),
-        ),
-      String(width),
-    ).toEqual([])
+  }, long)
+}
+
+test('Stats keeps long durations inside the overview and every ranking', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
+  await seedStats(page, true)
+  for (const part of ['', 'tracks', 'artists', 'albums', 'genres']) {
+    await page.goto('/#/stats' + (part ? `?part=${part}` : ''))
+    if (part) await expect(page.locator('main .stat-line')).toHaveCount(1)
+    else await expect(page.getByRole('heading', { name: 'Недавно слушали' })).toBeVisible()
+    for (const width of [320, 390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 920 })
+      expect(
+        await page
+          .locator('main, main .ui-panel, main .stat-line, main li')
+          .evaluateAll((rows) =>
+            rows.filter((r) => r.scrollWidth > r.clientWidth + 1).map((r) => r.getAttribute('class') || r.tagName),
+          ),
+        `${part || 'overview'} at ${width}px`,
+      ).toEqual([])
+    }
   }
+})
+
+test('Stats shows a localized empty state without a reset action', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
+  await page.addInitScript(() => localStorage.setItem('disc-player.language', 'ru'))
+  await page.goto('/#/stats')
+  await expect(page.locator('main .ui-title h1')).toHaveText('Статистика')
+  await expect(page.locator('main [role=status] h2')).toHaveText('Пока нет прослушиваний')
+  await expect(page.getByRole('button', { name: 'Сбросить статистику' })).toHaveCount(0)
+})
+
+test('Stats links to rankings, returns to the overview and confirms reset', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
+  await seedStats(page)
+  await page.goto('/#/stats')
+  const main = page.getByRole('main')
+  const tabs = main.locator('nav.ui-tabs')
+  await expect(main.locator('.ui-title h1')).toHaveText('Статистика')
+  await expect(tabs.getByRole('link')).toHaveText(['Обзор', 'Треки', 'Исполнители', 'Альбомы', 'Жанры'])
+  const days = main.getByTestId('stats-activity').getByRole('button')
+  await expect(days).toHaveCount(14)
+  await expect(days.last()).toHaveAttribute('aria-pressed', 'true')
+  await days.first().click()
+  await expect(days.first()).toHaveAttribute('aria-pressed', 'true')
+  await expect(main).toContainText('0 с · 0 прослушиваний')
+  await days.last().focus()
+  await expect(main).toContainText('2 ч 15 мин · 23 прослушивания')
+  await expect(main.locator('dl')).toContainText('2 ч 15 мин')
+  const recent = main.getByRole('heading', { name: 'Недавно слушали', level: 2 })
+  await expect(recent).toBeVisible()
+  await tabs.getByRole('link', { name: 'Исполнители' }).click()
+  await expect(page).toHaveURL(/#\/stats\?part=artists$/)
+  await expect(main.locator('.stat-line')).toContainText('Forma')
+  await page.goBack()
+  await expect(tabs.locator('[aria-current=page]')).toHaveText('Обзор')
+  const reset = main.getByRole('button', { name: 'Сбросить статистику' })
+  page.once('dialog', (dialog) => void dialog.dismiss())
+  await reset.click()
+  await expect(recent).toBeVisible()
+  page.once('dialog', (dialog) => void dialog.accept())
+  await reset.click()
+  await expect(main.getByRole('status').getByRole('heading')).toHaveText('Пока нет прослушиваний')
+  await expect(reset).toHaveCount(0)
 })
 
 test('Wave queue keeps artwork and actions within each row', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
   await page.goto('/#/wave')
-  const row = page.locator('main ol li').first()
+  const row = page
+    .locator('main [role=row]')
+    .filter({ has: page.getByRole('cell') })
+    .first()
   await expect(row).toBeVisible()
-  await expect(row.locator('button')).toHaveCount(4)
+  await expect(row.locator('button')).toHaveCount(5)
+  await expect(row.locator('[data-track-open]')).toBeVisible()
+  await expect(row.locator('[data-track-menu]')).toBeVisible()
   for (const width of [320, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 920 })
     expect(
@@ -53,6 +111,26 @@ test('Wave queue keeps artwork and actions within each row', async ({ page }) =>
       String(width),
     ).toBe(true)
   }
+})
+
+test('My Wave fills the queue after playing the last suggestion or skipping', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock only')
+  await page.addInitScript(() => localStorage.setItem('disc-player.language', 'ru'))
+  await page.goto('/#/wave')
+  const main = page.getByRole('main')
+  await main.getByRole('button', { name: 'Запустить Мою волну' }).click()
+  const rows = main.getByRole('row').filter({ has: page.getByRole('cell') })
+  await expect(rows).toHaveCount(8)
+  const last = await rows.last().locator('[data-track-open]').innerText()
+  await rows
+    .last()
+    .getByRole('button', { name: 'Включить ' + last, exact: true })
+    .click()
+  await expect(main.locator('h2')).toHaveText(last)
+  await expect(rows).toHaveCount(8)
+  await main.getByRole('button', { name: 'Далее', exact: true }).click()
+  await expect(main.locator('h2')).not.toHaveText(last)
+  await expect(rows).toHaveCount(8)
 })
 
 test('Album cards keep credits close and omit one-track releases only in the grid', async ({ page }) => {

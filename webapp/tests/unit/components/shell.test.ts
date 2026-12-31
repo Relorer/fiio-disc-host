@@ -278,6 +278,21 @@ describe('VolumeControl', () => {
 })
 
 describe('TrackList links and header', () => {
+  it('aligns custom Wave feedback with the header and loading rows', () => {
+    const header = { title: 'Queue', album: 'Album', duration: 'Duration' }
+    const list = mount(TrackList, {
+      props: { tracks: [track('Orbit', 'Inner Space', 185_000)], header, menuLabel: 'Actions' },
+      slots: { feedback: '<template #feedback="{ track }"><button>{{ track.title }}</button></template>' },
+    })
+    const loading = mount(TrackListSkeleton, {
+      props: { rows: 1, duration: true, actions: true, heart: 'feedback', header },
+    })
+    const [head, row] = list.findAll('[role=row]')
+    expect(list.get('[role=cell] button').text()).toBe('Orbit')
+    expect(row?.attributes('style')).toEqual(head?.attributes('style'))
+    expect(row?.attributes('style')).toEqual(loading.get('[role=row]').attributes('style'))
+  })
+
   it('links artist and album when routes are given and aligns the title header with the cover', () => {
     const list = mount(TrackList, {
       props: {

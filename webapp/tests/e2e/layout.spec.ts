@@ -36,7 +36,7 @@ test('Home shows one recently played shelf and opens My Wave', async ({ page }) 
   await page.goto('/#/')
   await expect(page.getByRole('region', { name: /^(Recently played|Недавно слушали)$/ })).toHaveCount(1)
   await expect(page.locator('main h2').last()).toHaveText(/^(Recently added|Недавно добавленное)$/)
-  const wave = page.getByRole('region', { name: 'My Wave', exact: true })
+  const wave = page.getByRole('region', { name: /^(My Wave|Моя волна)$/ })
   await expect(page.locator('.home-title, .home-nav, .wave-art')).toHaveCount(0)
   await expect(wave.getByRole('heading', { level: 1 })).toBeVisible()
   await expect(page.locator('.home-backdrop canvas')).toBeVisible()
@@ -46,20 +46,55 @@ test('Home shows one recently played shelf and opens My Wave', async ({ page }) 
   await expect(page).toHaveURL(/#\/wave$/)
 })
 
-test('My Wave shows its original cover slot without the Refresh button', async ({ page }) => {
+test('My Wave keeps its featured cover and track when playback starts', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
+  await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
   await page.goto('/#/wave')
-  const cover = page.locator('.ui-hero .size-118')
-  await expect(cover).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Start My Wave' }).click()
+  const cover = page.getByTestId('wave-cover')
+  const feature = page.getByRole('region', { name: 'My Wave', exact: true })
+  const title = feature.getByRole('heading', { level: 2 })
   await expect(cover.locator('canvas, [data-testid="sleeve"]')).toBeVisible()
+  const preview = await title.innerText()
+  await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0)
+  await feature.getByRole('button', { name: 'Start My Wave' }).click()
+  await expect(feature.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  await expect(title).toHaveText(preview)
+  await expect(cover.locator('canvas, [data-testid="sleeve"]')).toBeVisible()
+  await feature.getByRole('button', { name: 'Pause', exact: true }).click()
+  await expect(feature.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
+})
+
+test('My Wave and Stats share the library heading position in Russian', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
+  await page.addInitScript(() => localStorage.setItem('disc-player.language', 'ru'))
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    let position: number[] | undefined
+    for (const [path, name] of [
+      ['tracks', 'Треки'],
+      ['stats', 'Статистика'],
+      ['wave', 'Моя волна'],
+    ] as const) {
+      await page.goto('/#/' + path)
+      const heading = page.locator('main .ui-title h1')
+      await expect(heading).toHaveText(name)
+      const box = await heading.evaluate((el) => {
+        const { x, y, height } = el.getBoundingClientRect()
+        return [x, y, height]
+      })
+      position ??= box
+      expect(box, path).toEqual(position)
+    }
+    await expect(page.locator('main .ui-title p')).toHaveText(/\d+ трек/)
+    await expect(page.getByRole('button', { name: 'Запустить Мою волну' })).toBeEnabled()
+    await expect(page.locator('main a[href="#/clap"]')).toBeVisible()
+  }
 })
 
 test('starts and pauses My Wave without leaving Home', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
   await page.goto('/#/')
-  const wave = page.getByRole('region', { name: 'My Wave', exact: true })
+  const wave = page.getByRole('region', { name: /^(My Wave|Моя волна)$/ })
   const play = wave.getByRole('button', { name: /^(Play My Wave|Слушать Мою волну)$/ })
   const pause = wave.getByRole('button', { name: /^(Pause|Пауза)$/ })
   await play.click()

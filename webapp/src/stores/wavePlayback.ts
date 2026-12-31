@@ -10,6 +10,7 @@ import {
   rebuildWaveAhead,
   setBrowserWaveFeedback,
   setBrowserWaveProvider,
+  type BrowserTrack,
   type WaveFeedback,
 } from './browser'
 import { clapStats, createWaveScorer, hydrateClapIndex } from './clap'
@@ -207,14 +208,18 @@ function recordWaveSignal(feedback: WaveFeedback): void {
   }
 }
 
+// The queue watcher also installs the provider after a track starts. Keep its identity
+// stable so the browser's pending refill still belongs to the same Wave.
+function nextInWave(tail: BrowserTrack | null, existingPaths: ReadonlySet<string>) {
+  const seed = playableMusic.value.find((t) => t.path === tail?.path) ?? lastTrack.value
+  const next = pickNext(seed, existingPaths)
+  if (next?.path) recentPaths.value = [next.path, ...recentPaths.value.filter((p) => p !== next.path)].slice(0, 50)
+  return next
+}
+
 function installInfiniteProvider(): void {
   setBrowserWaveFeedback(recordWaveSignal)
-  setBrowserWaveProvider((tail, existingPaths) => {
-    const seed = playableMusic.value.find((t) => t.path === tail?.path) ?? lastTrack.value
-    const next = pickNext(seed, existingPaths)
-    if (next?.path) recentPaths.value = [next.path, ...recentPaths.value.filter((p) => p !== next.path)].slice(0, 50)
-    return next
-  })
+  setBrowserWaveProvider(nextInWave)
 }
 
 export function startWave(): void {

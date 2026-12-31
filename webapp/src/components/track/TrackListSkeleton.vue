@@ -8,6 +8,7 @@ import {
   TRACK_ROW,
   trackColumns,
   type TrackColumnLabels,
+  type TrackHeart,
   type TrackLead,
 } from './trackGrid'
 
@@ -20,8 +21,7 @@ withDefaults(
     album?: boolean
     duration?: boolean
     actions?: boolean
-    /** The favorite heart column, which every list of the views shows. */
-    heart?: boolean
+    heart?: TrackHeart
     header?: TrackColumnLabels | null
   }>(),
   { lead: 'cover', lines: 2, album: true, duration: false, actions: false, heart: true, header: null },
