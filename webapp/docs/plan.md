@@ -41,10 +41,16 @@ folder latency from library convergence and keeps the stock gateway flow.
       without scanning unrelated directories. Preserve immutable snapshots,
       revision and ETag semantics. Fall back to a walk on a cold cache, a
       card change, an unknown change, overflow or an explicit full refresh.
-      run_manifest_cache_tests.sh passed 374 checks and a 64 KiB stack test.
-      With 5,000 synthetic files in 252 directories the development machine
-      averaged 1.029 ms and one directory read for a warm edit versus 17.814 ms
-      and 252 reads for a full walk. These figures exclude network and UI time.
+      run_manifest_cache_tests.sh passed 374 checks on each of macOS and
+      Linux ARM64. The deep tree test used a 64 KiB stack on macOS and the
+      128 KiB pthread minimum on Linux ARM64. Warm and forced entries matched.
+
+      With 5,000 synthetic files in 252 directories, 30 warm single-file
+      edits read one directory each. Five forced walks read 252 each.
+      Mean times were 0.759 ms versus 9.960 ms on Linux (13.1×) and
+      1.923 ms versus 37.415 ms on macOS (19.5×). A flat folder of 19,951
+      entries still took 54.879 ms on Linux to refresh. These are development
+      machine results excluding network and UI time.
 - [x] **Browser index.** Decouple mutations from background library work.
       Coalesce changes across overlapping batches, reuse metadata for unchanged
       tracks and moves, and handle USB writes. Keep sidecars, playlists and

@@ -1,7 +1,7 @@
 /* Small-stack regression test for deep manifest walks and rendering.
  *
- * Runs cold, incremental, batch and forced walks on a 64 KiB pthread stack,
- * well below the Host's 192 KiB Linux worker stack. Synthetic temp tree only.
+ * Runs on 64 KiB where supported. Some AArch64 runtimes require 128 KiB,
+ * still below the Host's 192 KiB Linux worker stack. Synthetic temp tree only.
  */
 #include "manifest_cache.h"
 
@@ -248,19 +248,25 @@ int main(void)
 
     pthread_attr_t attr;
     pthread_t thread;
-    int result = 1;
-    if (pthread_attr_init(&attr) == 0 &&
-        pthread_attr_setstacksize(&attr, STACK_BYTES) == 0 &&
-        pthread_create(&thread, &attr, worker, &args) == 0) {
-        pthread_join(thread, NULL);
-        result = args.ok ? 0 : 1;
+    size_t stack_bytes = STACK_BYTES;
+    long minimum = sysconf(_SC_THREAD_STACK_MIN);
+    if (minimum > STACK_BYTES)
+        stack_bytes = (size_t)minimum;
+    int rc = pthread_attr_init(&attr);
+    if (rc == 0) {
+        rc = pthread_attr_setstacksize(&attr, stack_bytes);
+        if (rc == 0)
+            rc = pthread_create(&thread, &attr, worker, &args);
+        pthread_attr_destroy(&attr);
+        if (rc == 0)
+            rc = pthread_join(thread, NULL);
     }
-    pthread_attr_destroy(&attr);
+    int result = rc == 0 && args.ok ? 0 : 1;
     if (result == 0) {
-        printf("  ok   deep tree on %d KiB stack\n", STACK_BYTES / 1024);
+        printf("  ok   deep tree on %zu KiB stack\n", stack_bytes / 1024);
     } else {
-        printf("  FAIL deep tree on %d KiB stack: %s\n", STACK_BYTES / 1024,
-               args.error[0] ? args.error : "pthread setup");
+        printf("  FAIL deep tree on %zu KiB stack: %s\n", stack_bytes / 1024,
+               rc ? strerror(rc) : args.error);
     }
 
     free(existing);
