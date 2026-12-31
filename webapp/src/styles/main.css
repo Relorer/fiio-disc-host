@@ -540,6 +540,7 @@
 }
 :root.sidebar-transition {
   --sidebar-open-width: 224px;
+  --sidebar-slide-duration: 160ms;
   --sidebar-slide-easing: cubic-bezier(0.55, 0.06, 0.7, 0.98);
 }
 
@@ -553,7 +554,7 @@
   view-transition-name: sidebar;
 }
 
-.sidebar-transition #workspace {
+.sidebar-transition:not(.sidebar-live-workspace) #workspace {
   view-transition-name: sidebar-workspace;
 }
 
@@ -562,19 +563,19 @@
   view-transition-class: sidebar-content;
 }
 
-.sidebar-transition .app-topbar {
+.sidebar-transition:not(.sidebar-live-workspace) .app-topbar {
   view-transition-name: sidebar-topbar;
 }
 
-.sidebar-transition .app-topbar-search {
+.sidebar-transition:not(.sidebar-live-workspace) .app-topbar-search {
   view-transition-name: sidebar-search;
 }
 
-.sidebar-transition .app-topbar-actions {
+.sidebar-transition:not(.sidebar-live-workspace) .app-topbar-actions {
   view-transition-name: sidebar-actions;
 }
 
-.sidebar-transition .app-breadcrumbs {
+.sidebar-transition:not(.sidebar-live-workspace) .app-breadcrumbs {
   view-transition-name: sidebar-breadcrumbs;
 }
 
@@ -589,8 +590,26 @@
 :root.sidebar-transition::view-transition-group(*),
 :root.sidebar-transition::view-transition-old(*),
 :root.sidebar-transition::view-transition-new(*) {
-  animation-duration: 160ms;
+  animation-duration: var(--sidebar-slide-duration);
   animation-timing-function: var(--sidebar-slide-easing);
+}
+
+/* My Wave's flex and grid contents reflow at every width in the live page. */
+.sidebar-live-workspace #workspace {
+  transition: margin-left var(--sidebar-slide-duration) var(--sidebar-slide-easing);
+}
+
+:root.sidebar-live-workspace::view-transition-group(root),
+:root.sidebar-live-workspace::view-transition-new(root) {
+  animation-name: none;
+}
+
+:root.sidebar-live-workspace::view-transition-new(root) {
+  mix-blend-mode: normal;
+}
+
+:root.sidebar-live-workspace::view-transition-old(root) {
+  display: none;
 }
 
 :root.sidebar-transition::view-transition-group(sidebar) {

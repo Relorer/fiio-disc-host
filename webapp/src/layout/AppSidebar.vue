@@ -56,7 +56,7 @@ const importActive = computed(() => imports.transferring || imports.scan.phase =
     <BrandLogo
       :label="t(narrowWindow ? 'disc_home' : sidebarRail ? 'sidebar_expand' : 'sidebar_collapse')"
       :expanded="narrowWindow ? undefined : !sidebarRail"
-      @toggle="toggleSidebar"
+      @toggle="toggleSidebar(route.name === 'wave')"
     />
     <span
       class="px-12 pt-10 pb-18 text-[8px] font-bold tracking-[1.7px] whitespace-nowrap text-muted compact:text-[7px] compact:tracking-[1px] rail:hidden slim:invisible short:pb-22"

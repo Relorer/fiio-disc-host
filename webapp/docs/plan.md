@@ -14,6 +14,8 @@
 
 - [x] Collapse and expand the desktop sidebar from the Disc logo while keeping navigation icons in place. Dividers replace section headings in the rail. The sidebar shares the page background, and the workspace slides and resizes over 160 ms while visible content blocks animate to their new positions, with reduced-motion support. The top bar controls move with the layout and the action icons stay fully opaque in both directions. See tests/e2e/player.spec.ts.
 
+- [x] Reflow the featured controls and track queue on My Wave while the desktop sidebar moves. Verify intermediate positions during collapse and expansion in tests/e2e/layout.spec.ts.
+
 - [x] Remove the DISC status card from the sidebar and use the top bar device button to open the connection dialog at every width. See tests/e2e/player.spec.ts.
 
 - [x] Share choice groups, icon buttons, transfer headers and progress indicators. Run the same frontend against Host with `npm run dev:host`. See [debugging](debug.md), `tests/unit/uiLibrary.test.ts` and `scripts/test-debug.mjs`.
