@@ -1,5 +1,47 @@
 # Plan
 
+## Host card file manager (2026-12-31)
+
+The Host view currently clones the recursive manifest and filters the whole
+card on navigation. A write triggers a forced card walk before the UI can
+settle. Measure folder latency and library convergence separately. Keep the
+stock gateway flow in CardFilesView intact.
+
+- [x] **Directory store.** Use the [Host file contract](../../docs/host-files.md)
+      to read one level. Share up to 24 listings across tabs and panes,
+      deduplicate simultaneous reads, and discard stale replies after writes.
+      See tests/unit/hostFolders.test.ts for conditional requests, navigation
+      races, scoped invalidation and legacy fallback.
+- [ ] **Directory integration.** Keep the last listing visible during refresh. Load the destination
+      picker the same way. Refresh only affected folders after a batch.
+- [ ] **File operations.** Extend the existing Host HTTP implementation with
+      guarded rename, server-side copy and explicit recursive deletion. Add
+      conditional create and edit. Test conflicts, reserved paths, partial
+      failures and names containing non-ASCII text and URL delimiters.
+- [ ] **Workspace.** Give each tab its own folder, history, selection,
+      scroll position, filter and sort. Support one pane or two side by side
+      or stacked. Allow drop onto a pane, folder or tab and provide equivalent
+      buttons and keyboard actions. Limit rendered rows in large directories.
+- [ ] **Content.** Keep background uploads of files and directory trees,
+      progress and downloads. Preview images, audio, video and small UTF-8
+      documents. Save plain text only with a matching version. Confirm
+      permanent removal including nested contents and keep failed items selected.
+- [ ] **Native index.** Coalesce changed paths and update a warm manifest
+      without scanning unrelated directories. Preserve immutable snapshots,
+      revision and ETag semantics. Fall back to a walk on a cold cache, a
+      card change, an unknown change, overflow or an explicit full refresh.
+- [ ] **Browser index.** Decouple mutations from background library work.
+      Coalesce changes across overlapping batches, reuse metadata for unchanged
+      tracks and moves, and handle USB writes. Keep sidecars, playlists and
+      open media views in sync. No forced walk on ordinary HTTP changes.
+- [ ] **Acceptance.** Use temporary shares and fictional data. Compare a warm
+      single-file update with a full walk on a large tree. Count folder and
+      manifest requests, bytes and audio header reads. Verify a stalled index
+      never blocks browsing. Exercise both split directions, tab state, drag
+      and drop, conflict handling and keyboard/touch controls in Playwright.
+      Check desktop and phone, light and dark, English and Russian. Run native
+      tests, npm run check and npm run e2e. Record results here.
+
 - [x] Keep captured page blocks fully visible while the desktop sidebar moves: hide old snapshot layers and show the live layers without crossfade so Home, media libraries, Podcasts, Photos, Transfers, Stats, Whiteboard, Settings and Card do not blink. The sidebar keeps its label/icon crossfade. See tests/e2e/layout.spec.ts: 14 routes at 950 and 1280 px in all four theme/direction passes, populated Series/Photos/Podcasts fixtures, the 1100 px open-width breakpoint, reduced motion and the no-View-Transitions fallback. The 2026-12-31 audit also compared frames with HEAD 0260955 across 184 synthetic-gateway cases with no hidden-layer or opacity failures.
 
 - [x] Keep list dividers straight and inset from rounded row highlights. Align media headers with the artwork and leave space around the action buttons on phones and desktops. See tests/e2e/media-layout.spec.ts.
