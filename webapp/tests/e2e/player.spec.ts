@@ -1872,6 +1872,8 @@ test('slides the top bar actions at full opacity in both sidebar directions', as
   for (const [action, theme] of [
     ['Collapse', 'light'],
     ['Expand', 'dark'],
+    ['Collapse', 'dark'],
+    ['Expand', 'light'],
   ] as const) {
     await page.emulateMedia({ colorScheme: theme })
     await expect(root).toHaveAttribute('data-theme', theme)

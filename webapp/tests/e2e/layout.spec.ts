@@ -1,4 +1,109 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+/** Synthetic Host media for the sidebar motion matrix: populated Series, Photos and Podcasts. */
+async function mockHostMedia(page: Page, baseURL: string | undefined): Promise<void> {
+  if (!baseURL) throw new Error('Missing base URL')
+  await page.route(new URL('/', baseURL).href, async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-fio-disc-host': '1' } })
+  })
+  const entries = [
+    ...['Northline', 'Mira Sol'].flatMap((folder, folderIndex) =>
+      ['Pilot', 'Second Light', 'Night Train', 'Quiet Hours'].map((name, index) => ({
+        name: `${name}.mp4`,
+        path: `/Series/${folder}/${name}.mp4`,
+        size: 50_000_000 + folderIndex * 1000 + index * 1000,
+        mtime: 1700000000 + index * 86_400,
+        is_dir: false,
+      })),
+    ),
+    ...Array.from({ length: 18 }, (_, index) => ({
+      name: `IMG_${20240601 + index}.jpg`,
+      path: `/Photos/${index < 12 ? 'Trip' : 'Studio'}/IMG_${20240601 + index}.jpg`,
+      size: 2_400_000 + index * 1000,
+      mtime: 1717200000 + index * 9 * 86_400,
+      is_dir: false,
+    })),
+    ...['Sunset', 'Moonrise', 'Dawn'].map((name, index) => ({
+      name: `${name}.wav`,
+      path: `/Podcasts/Sky/${name}.wav`,
+      size: 8000 * 30,
+      mtime: 1700000000 + index * 3600,
+      is_dir: false,
+    })),
+  ]
+  await page.route('**/api/manifest*', (route) => route.fulfill({ json: { root: '/', truncated: false, entries } }))
+  await page.route('**/files/**', (route) => {
+    const url = new URL(route.request().url())
+    if (/\.(jpe?g|png)$/i.test(url.pathname))
+      return route.fulfill({ contentType: 'image/png', path: 'tests/e2e/fixtures/cover.png' })
+    return route.fulfill({ status: 404, body: '' })
+  })
+  await page.route('**/api/podcasts/proxy?*', (route) =>
+    route.fulfill({
+      contentType: 'application/xml',
+      body:
+        '<rss><channel><title>Sky</title><description>Daily episodes from the north</description>' +
+        ['Sunset', 'Moonrise', 'Dawn']
+          .map((title) => `<item><title>${title}</title><enclosure url="https://example.test/${title}.mp3"/></item>`)
+          .join('') +
+        '</channel></rss>',
+    }),
+  )
+  await page.route('**/api/podcasts/downloads', (route) => route.fulfill({ json: { jobs: [] } }))
+  await page.route('**/api/podcasts/download', (route) => route.fulfill({ json: { ok: true } }))
+  await page.route('**/api/usb', (route) => route.fulfill({ json: { enabled: false } }))
+  await page.route('**/api/host/state', (route) => {
+    if (route.request().method() === 'PUT') return route.fulfill({ json: {} })
+    return route.fulfill({
+      json: {
+        version: 1,
+        settings: {
+          seriesFolders: ['/Series'],
+          photoFolders: ['/Photos'],
+          podcastFolders: ['/Podcasts'],
+        },
+        podcastSubscriptions: [
+          {
+            feedUrl: 'https://example.test/sky.xml',
+            title: 'Sky',
+            author: 'Studio',
+            imageUrl: '',
+            description: 'Daily episodes from the north',
+            addedAt: 1700000000000,
+            lastCheckedAt: 1700000000000,
+          },
+        ],
+      },
+    })
+  })
+}
+
+async function expectPopulatedMedia(page: Page, path: string): Promise<void> {
+  const main = page.locator('#main')
+  if (path === 'series') {
+    await expect(main.getByRole('heading', { name: 'Series', level: 1 })).toBeVisible()
+    await expect(main.getByText('8 videos', { exact: true })).toBeVisible()
+    await expect(main.getByRole('heading', { name: 'Northline', level: 2 })).toBeVisible()
+    await expect(main.getByText('Pilot', { exact: true }).first()).toBeVisible()
+    await expect(main.getByRole('navigation', { name: 'Media' }).getByRole('link', { name: 'Photos' })).toBeVisible()
+  } else if (path === 'photos') {
+    await expect(main.getByRole('heading', { name: 'Photos', level: 1 })).toBeVisible()
+    await expect(main.getByText('18 items', { exact: true })).toBeVisible()
+    await expect(main.getByRole('button', { name: 'Albums', exact: true })).toBeVisible()
+    await expect(main.getByRole('button', { name: 'Favorites', exact: true })).toBeVisible()
+    await expect(main.locator('img').first()).toBeVisible()
+  } else if (path === 'podcasts') {
+    await expect(main.getByRole('heading', { name: 'Podcasts', level: 1 })).toBeVisible()
+    await expect(main.getByRole('button', { name: 'Search', exact: true })).toBeVisible()
+    await expect(main.getByRole('button', { name: 'Add', exact: true })).toBeVisible()
+    await expect(main.getByRole('heading', { name: 'My podcasts', level: 2 })).toBeVisible()
+    await expect(main.getByRole('button', { name: /Sky/ }).first()).toBeVisible()
+    await expect(main.getByRole('navigation', { name: 'Media' }).getByRole('link', { name: 'Series' })).toBeVisible()
+  } else {
+    await expect(main.locator('> *').first()).toBeVisible()
+  }
+}
 
 for (const theme of ['light', 'dark']) {
   test(`snowfall covers the full viewport in the ${theme} theme`, async ({ page }) => {
@@ -96,6 +201,8 @@ test('snowfall stays visible while the sidebar collapses and expands', async ({ 
   for (const [theme, action] of [
     ['light', 'Collapse sidebar'],
     ['dark', 'Expand sidebar'],
+    ['dark', 'Collapse sidebar'],
+    ['light', 'Expand sidebar'],
   ] as const) {
     await page.emulateMedia({ colorScheme: theme })
     const layers = await page.getByRole('button', { name: action }).evaluate(async (button) => {
@@ -205,6 +312,8 @@ for (const { path, name, selectors } of [
     for (const [theme, action] of [
       ['light', 'Collapse sidebar'],
       ['dark', 'Expand sidebar'],
+      ['dark', 'Collapse sidebar'],
+      ['light', 'Expand sidebar'],
     ] as const) {
       await page.emulateMedia({ colorScheme: theme })
       const result = await page.getByRole('button', { name: action }).evaluate(
@@ -299,6 +408,8 @@ for (const { path, name } of [
     for (const [theme, action] of [
       ['light', 'Collapse sidebar'],
       ['dark', 'Expand sidebar'],
+      ['dark', 'Collapse sidebar'],
+      ['light', 'Expand sidebar'],
     ] as const) {
       await page.emulateMedia({ colorScheme: theme })
       const result = await page.getByRole('button', { name: action }).evaluate(async (button) => {
@@ -392,6 +503,283 @@ for (const { path, name } of [
     }
   })
 }
+
+const hostMediaRoutes = new Set(['series', 'podcasts', 'photos'])
+const sidebarContentRoutes = [
+  { path: '', name: 'Home' },
+  { path: 'series', name: 'Series' },
+  { path: 'podcasts', name: 'Podcasts' },
+  { path: 'photos', name: 'Photos' },
+  { path: 'torrents', name: 'Transfers' },
+  { path: 'podcast-downloads', name: 'Podcast downloads' },
+  { path: 'uploads', name: 'Uploads' },
+  { path: 'stats', name: 'Stats' },
+  { path: 'board', name: 'Board' },
+  { path: 'settings', name: 'Settings' },
+  { path: 'card', name: 'Card' },
+  { path: 'card/files', name: 'Card files' },
+  { path: 'card/trash', name: 'Card trash' },
+  { path: 'card/state', name: 'Card state' },
+] as const
+
+for (const { path, name } of sidebarContentRoutes) {
+  for (const width of [950, 1280] as const) {
+    test(`${name} keeps captured content visible at ${width}px during the sidebar transition`, async ({
+      page,
+      baseURL,
+    }, info) => {
+      test.skip(info.project.use.isMobile === true || !!process.env.E2E_BASE_URL, 'Desktop mock gateway')
+      await page.setViewportSize({ width, height: 900 })
+      await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
+      if (hostMediaRoutes.has(path)) await mockHostMedia(page, baseURL)
+      await page.goto('/#/' + path)
+      await expectPopulatedMedia(page, path)
+
+      for (const [theme, action] of [
+        ['light', 'Collapse sidebar'],
+        ['dark', 'Expand sidebar'],
+        ['dark', 'Collapse sidebar'],
+        ['light', 'Expand sidebar'],
+      ] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        const result = await page.getByRole('button', { name: action }).evaluate(async (button) => {
+          if (!(button instanceof HTMLButtonElement)) throw new Error('Missing sidebar toggle')
+          const root = document.documentElement
+          const sidebar = document.querySelector<HTMLElement>('.app-navigation')
+          if (!sidebar) throw new Error('Missing sidebar')
+          const beforeSidebarWidth = sidebar.getBoundingClientRect().width
+          const start = document.startViewTransition.bind(document)
+          let transition: ViewTransition | undefined
+          document.startViewTransition = (update) => (transition = start(update))
+          try {
+            button.click()
+            if (!transition) throw new Error('Missing sidebar transition')
+            await transition.ready
+            const animations = document.getAnimations().filter((animation) => {
+              const effect = animation.effect as KeyframeEffect | null
+              const pseudo = effect?.pseudoElement ?? ''
+              return (
+                pseudo.startsWith('::view-transition') ||
+                (effect?.target instanceof Element && effect.target.id === 'workspace')
+              )
+            })
+            for (const animation of animations) {
+              try {
+                animation.pause()
+                animation.currentTime = 0
+              } catch {
+                // A finished transition animation may already be gone.
+              }
+            }
+            const blockNames = [
+              ...new Set(
+                [...document.querySelectorAll('.sidebar-transition-block')]
+                  .map((block) => getComputedStyle(block).viewTransitionName)
+                  .filter((value) => value && value !== 'none'),
+              ),
+            ]
+            const names = [
+              'sidebar-workspace',
+              'sidebar-topbar',
+              'sidebar-search',
+              'sidebar-actions',
+              'sidebar-breadcrumbs',
+              ...blockNames,
+            ]
+            const samples = [0, 40, 80, 120, 160].map((time) => {
+              for (const animation of animations) {
+                try {
+                  animation.currentTime = time
+                } catch {
+                  // Finished transitions are measured at their final layout.
+                }
+              }
+              const layers = names.map((layerName) => {
+                const old = getComputedStyle(root, `::view-transition-old(${layerName})`)
+                const live = getComputedStyle(root, `::view-transition-new(${layerName})`)
+                return {
+                  name: layerName,
+                  oldHidden: old.display === 'none',
+                  liveDisplay: live.display,
+                  liveOpacity: live.opacity,
+                  liveAnimation: live.animationName,
+                  liveMix: live.mixBlendMode,
+                }
+              })
+              const oldSidebar = getComputedStyle(root, '::view-transition-old(sidebar)')
+              const liveSidebar = getComputedStyle(root, '::view-transition-new(sidebar)')
+              return {
+                time,
+                layers,
+                sidebar: {
+                  oldDisplay: oldSidebar.display,
+                  oldOpacity: Number(oldSidebar.opacity),
+                  oldWidth: parseFloat(oldSidebar.width),
+                  oldAnimation: oldSidebar.animationName,
+                  liveDisplay: liveSidebar.display,
+                  liveOpacity: Number(liveSidebar.opacity),
+                  liveWidth: parseFloat(liveSidebar.width),
+                  liveAnimation: liveSidebar.animationName,
+                },
+              }
+            })
+            const openWidth = parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-open-width'))
+            for (const animation of animations) {
+              try {
+                animation.finish()
+              } catch {
+                // Already finished.
+              }
+            }
+            await transition.finished
+            await Promise.resolve()
+            return {
+              blockCount: blockNames.length,
+              openWidth,
+              beforeSidebarWidth,
+              samples,
+              rootClean: !root.classList.contains('sidebar-transition'),
+              leftoverBlocks: document.querySelectorAll('.sidebar-transition-block').length,
+              sidebarWidth: sidebar.getBoundingClientRect().width,
+            }
+          } finally {
+            document.startViewTransition = start
+          }
+        }, action === 'Collapse sidebar')
+        expect(result.blockCount).toBeGreaterThan(0)
+        expect(result.rootClean).toBe(true)
+        expect(result.leftoverBlocks).toBe(0)
+        const expectedWidth = action === 'Collapse sidebar' ? 74 : result.openWidth
+        expect(result.beforeSidebarWidth).toBeCloseTo(action === 'Collapse sidebar' ? result.openWidth : 74, 1)
+        expect(result.sidebarWidth).toBeCloseTo(expectedWidth, 1)
+        for (const sample of result.samples) {
+          for (const layer of sample.layers) {
+            expect(layer.oldHidden, `${layer.name} old at ${sample.time}ms`).toBe(true)
+            expect(layer.liveDisplay, `${layer.name} display at ${sample.time}ms`).toBe('block')
+            expect(layer.liveOpacity, `${layer.name} opacity at ${sample.time}ms`).toBe('1')
+            expect(layer.liveAnimation, `${layer.name} animation at ${sample.time}ms`).toBe('none')
+            expect(layer.liveMix, `${layer.name} mix-blend-mode at ${sample.time}ms`).toBe('normal')
+          }
+          const sidebar = sample.sidebar
+          expect(sidebar.oldDisplay, `sidebar old display at ${sample.time}ms`).toBe('block')
+          expect(sidebar.liveDisplay, `sidebar live display at ${sample.time}ms`).toBe('block')
+          expect(sidebar.oldWidth, `sidebar old width at ${sample.time}ms`).toBeCloseTo(
+            action === 'Collapse sidebar' ? result.openWidth : 74,
+            1,
+          )
+          expect(sidebar.liveWidth, `sidebar live width at ${sample.time}ms`).toBeCloseTo(
+            action === 'Collapse sidebar' ? 74 : result.openWidth,
+            1,
+          )
+          expect(sidebar.oldOpacity + sidebar.liveOpacity, `sidebar fade at ${sample.time}ms`).toBeCloseTo(1, 2)
+          if (sample.time === 0) {
+            expect(sidebar.oldAnimation).toBe('sidebar-fade-out')
+            expect(sidebar.liveAnimation).toBe('sidebar-fade-in')
+            expect(sidebar.oldOpacity).toBeCloseTo(1, 2)
+            expect(sidebar.liveOpacity).toBeCloseTo(0, 2)
+          } else if (sample.time === 160) {
+            expect(sidebar.oldOpacity).toBeCloseTo(0, 2)
+            expect(sidebar.liveOpacity).toBeCloseTo(1, 2)
+          } else {
+            expect(sidebar.oldOpacity).toBeGreaterThan(0)
+            expect(sidebar.oldOpacity).toBeLessThan(1)
+            expect(sidebar.liveOpacity).toBeGreaterThan(0)
+            expect(sidebar.liveOpacity).toBeLessThan(1)
+          }
+        }
+      }
+    })
+  }
+}
+
+for (const { path, name } of [
+  { path: '', name: 'Home' },
+  { path: 'series', name: 'Series' },
+  { path: 'photos', name: 'Photos' },
+  { path: 'podcasts', name: 'Podcasts' },
+]) {
+  test(`${name} keeps captured content visible on both sides of the 1100px breakpoint`, async ({
+    page,
+    baseURL,
+  }, info) => {
+    test.skip(info.project.use.isMobile === true || !!process.env.E2E_BASE_URL, 'Desktop mock gateway')
+    await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
+    if (hostMediaRoutes.has(path)) await mockHostMedia(page, baseURL)
+    for (const width of [1100, 1101] as const) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto('/#/' + path)
+      await expectPopulatedMedia(page, path)
+      const openWidth = width <= 1100 ? 190 : 224
+      for (const [theme, action] of [
+        ['light', 'Collapse sidebar'],
+        ['dark', 'Expand sidebar'],
+        ['dark', 'Collapse sidebar'],
+        ['light', 'Expand sidebar'],
+      ] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        const result = await page.getByRole('button', { name: action }).evaluate(async (button) => {
+          if (!(button instanceof HTMLButtonElement)) throw new Error('Missing sidebar toggle')
+          const root = document.documentElement
+          const start = document.startViewTransition.bind(document)
+          let transition: ViewTransition | undefined
+          document.startViewTransition = (update) => (transition = start(update))
+          try {
+            button.click()
+            if (!transition) throw new Error('Missing sidebar transition')
+            await transition.ready
+            const oldSidebar = getComputedStyle(root, '::view-transition-old(sidebar)')
+            const liveSidebar = getComputedStyle(root, '::view-transition-new(sidebar)')
+            const old = getComputedStyle(root, '::view-transition-old(sidebar-workspace)')
+            const live = getComputedStyle(root, '::view-transition-new(sidebar-workspace)')
+            const layer = {
+              oldWidth: parseFloat(oldSidebar.width),
+              liveWidth: parseFloat(liveSidebar.width),
+              regressed:
+                old.display === 'none' &&
+                live.display === 'block' &&
+                live.opacity === '1' &&
+                live.animationName === 'none',
+            }
+            await transition.finished
+            return layer
+          } finally {
+            document.startViewTransition = start
+          }
+        })
+        expect(result.regressed).toBe(true)
+        expect(result.oldWidth).toBeCloseTo(action === 'Collapse sidebar' ? openWidth : 74, 1)
+        expect(result.liveWidth).toBeCloseTo(action === 'Collapse sidebar' ? 74 : openWidth, 1)
+      }
+    }
+  })
+}
+
+test('sidebar toggling works without View Transitions and with reduced motion', async ({ page }, info) => {
+  test.skip(info.project.use.isMobile === true || !!process.env.E2E_BASE_URL, 'Desktop mock gateway')
+  await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/#/')
+  const sidebar = page.getByRole('complementary', { name: 'Main navigation' })
+  const width = () => sidebar.evaluate((element) => element.getBoundingClientRect().width)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'startViewTransition', { configurable: true, value: undefined })
+  })
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click()
+  await expect.poll(width).toBeCloseTo(74, 1)
+  await expect(page.locator('html')).not.toHaveClass(/sidebar-transition/)
+  await page.getByRole('button', { name: 'Expand sidebar' }).click()
+  await expect.poll(width).toBeCloseTo(224, 1)
+  await expect(page.locator('html')).not.toHaveClass(/sidebar-transition/)
+
+  await page.reload()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click()
+  await expect.poll(width).toBeCloseTo(74, 1)
+  await expect(page.locator('html')).not.toHaveClass(/sidebar-transition/)
+  await page.getByRole('button', { name: 'Expand sidebar' }).click()
+  await expect.poll(width).toBeCloseTo(224, 1)
+  await expect(page.locator('html')).not.toHaveClass(/sidebar-transition/)
+})
 
 test('My Wave and Stats share the library heading position in Russian', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')

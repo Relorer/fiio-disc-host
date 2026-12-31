@@ -584,6 +584,17 @@
   animation-timing-function: var(--sidebar-slide-easing);
 }
 
+/* Keep captured layers fully visible while they move; crossfading identical
+ * snapshots makes text, cards and controls blink during the sidebar slide. */
+:root.sidebar-transition::view-transition-old(*) {
+  display: none;
+}
+
+:root.sidebar-transition::view-transition-new(*) {
+  animation-name: none;
+  mix-blend-mode: normal;
+}
+
 /* Reflow the live flex and grid layout as the workspace resizes. */
 .sidebar-live-workspace #workspace {
   transition: margin-left var(--sidebar-slide-duration) var(--sidebar-slide-easing);
@@ -592,14 +603,6 @@
 :root.sidebar-live-workspace::view-transition-group(root),
 :root.sidebar-live-workspace::view-transition-new(root) {
   animation-name: none;
-}
-
-:root.sidebar-live-workspace::view-transition-new(root) {
-  mix-blend-mode: normal;
-}
-
-:root.sidebar-live-workspace::view-transition-old(root) {
-  display: none;
 }
 
 :root.sidebar-transition::view-transition-group(sidebar) {
@@ -630,39 +633,48 @@
   z-index: 5;
 }
 
-/* Keep the controls at full opacity as the group moves. */
-:root.sidebar-transition::view-transition-old(sidebar-actions) {
-  display: none;
-}
-
-:root.sidebar-transition::view-transition-new(sidebar-actions) {
-  animation-name: none;
-  mix-blend-mode: normal;
-}
-
 /* Keep the live canvas above the moving panels without a cross-fade. */
 :root.sidebar-transition::view-transition-group(sidebar-snow) {
   z-index: 60;
   animation-name: none;
 }
 
-:root.sidebar-transition::view-transition-old(sidebar-snow) {
-  display: none;
+/* The sidebar keeps its old snapshot to cross-fade labels and icons. */
+:root.sidebar-transition::view-transition-old(sidebar) {
+  display: block;
+  width: 74px;
+  animation-name: sidebar-fade-out;
 }
 
-:root.sidebar-transition::view-transition-new(sidebar-snow) {
-  animation-name: none;
-  mix-blend-mode: normal;
+:root.sidebar-transition::view-transition-new(sidebar) {
+  width: var(--sidebar-open-width);
+  animation-name: sidebar-fade-in;
 }
 
-:root.sidebar-transition::view-transition-old(sidebar),
+:root.sidebar-transition[data-sidebar='rail']::view-transition-old(sidebar) {
+  width: var(--sidebar-open-width);
+}
+
 :root.sidebar-transition[data-sidebar='rail']::view-transition-new(sidebar) {
   width: 74px;
 }
 
-:root.sidebar-transition::view-transition-new(sidebar),
-:root.sidebar-transition[data-sidebar='rail']::view-transition-old(sidebar) {
-  width: var(--sidebar-open-width);
+@keyframes sidebar-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes sidebar-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* A collapsed sidebar takes the rail's width; phones keep the bottom navigation. */

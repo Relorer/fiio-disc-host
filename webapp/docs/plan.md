@@ -1,5 +1,7 @@
 # Plan
 
+- [x] Keep captured page blocks fully visible while the desktop sidebar moves: hide old snapshot layers and show the live layers without crossfade so Home, media libraries, Podcasts, Photos, Transfers, Stats, Whiteboard, Settings and Card do not blink. The sidebar keeps its label/icon crossfade. See tests/e2e/layout.spec.ts: 14 routes at 950 and 1280 px in all four theme/direction passes, populated Series/Photos/Podcasts fixtures, the 1100 px open-width breakpoint, reduced motion and the no-View-Transitions fallback. The 2026-12-31 audit also compared frames with HEAD 0260955 across 184 synthetic-gateway cases with no hidden-layer or opacity failures.
+
 - [x] Keep list dividers straight and inset from rounded row highlights. Align media headers with the artwork and leave space around the action buttons on phones and desktops. See tests/e2e/media-layout.spec.ts.
 
 - [x] Align Stats and My Wave with library headings and controls in both languages and themes. Split listening rankings into tabs, make daily totals accessible on touch and keyboard, and use the shared track list on My Wave. Keep the queue populated after playing the last suggestion or skipping. See tests/e2e/layout.spec.ts, tests/e2e/media-layout.spec.ts, tests/e2e/usb.spec.ts and tests/unit/components/shell.test.ts.
