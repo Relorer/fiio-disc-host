@@ -93,7 +93,7 @@ async function onUsbClick(): Promise<void> {
 </script>
 
 <template>
-  <header class="ui-glass-top h-(--ui-topbar)" :class="{ 'sticky top-0 z-10': !crumbs.length }">
+  <header class="app-topbar ui-glass-top h-(--ui-topbar)" :class="{ 'sticky top-0 z-10': !crumbs.length }">
     <!-- The page's own column and gutters, so the crumbs and the buttons line up with the content (owner, 2026-09-30). -->
     <div
       class="mx-auto flex h-full max-w-1680 items-center gap-8 px-44 wide:px-60 compact:px-26 phone:gap-4 phone:px-18 listening:px-30"
@@ -109,7 +109,7 @@ async function onUsbClick(): Promise<void> {
         data-testid="search-open"
         :aria-label="t('search')"
         :aria-keyshortcuts="'/ Meta+K Control+K'"
-        class="mr-auto flex min-h-(--ui-control) max-w-440 min-w-0 flex-1 items-center gap-10 rounded-full bg-soft px-14 py-9 text-body text-muted transition-colors duration-150 hover:bg-hover hover:text-ink phone:hidden"
+        class="app-topbar-search mr-auto flex min-h-(--ui-control) max-w-440 min-w-0 flex-1 items-center gap-10 rounded-full bg-soft px-14 py-9 text-body text-muted transition-colors duration-150 hover:bg-hover hover:text-ink phone:hidden"
         @click="openPalette"
       >
         <UiIcon name="search" class="size-16 shrink-0" />
@@ -126,68 +126,70 @@ async function onUsbClick(): Promise<void> {
           <UiIcon name="search" class="size-16" /><span class="truncate">{{ t('search') }}</span>
         </button>
       </span>
-      <button
-        type="button"
-        data-testid="clap-status"
-        :aria-label="clapTitle"
-        :title="clapTitle"
-        class="relative flex size-36 shrink-0 items-center justify-center rounded-full transition-colors duration-150 hover:bg-hover phone:size-28"
-        :class="
-          isClapBusy
-            ? 'text-accent'
-            : clapStats.waveReady
-              ? 'text-accent/85 hover:text-accent'
-              : clapState.status === 'error'
+      <div class="app-topbar-actions flex shrink-0 items-center gap-8 phone:gap-4">
+        <button
+          type="button"
+          data-testid="clap-status"
+          :aria-label="clapTitle"
+          :title="clapTitle"
+          class="relative flex size-36 shrink-0 items-center justify-center rounded-full transition-colors duration-150 hover:bg-hover phone:size-28"
+          :class="
+            isClapBusy
+              ? 'text-accent'
+              : clapStats.waveReady
+                ? 'text-accent/85 hover:text-accent'
+                : clapState.status === 'error'
+                  ? 'text-danger'
+                  : 'text-muted hover:text-ink'
+          "
+          @click="router.push('/clap')"
+        >
+          <UiIcon name="clap" class="size-18 shrink-0" :class="{ 'animate-pulse': isClapBusy }" />
+        </button>
+        <button
+          v-if="usbVisible"
+          type="button"
+          data-testid="usb-status"
+          :aria-label="usbLabel"
+          :title="usbTitle"
+          class="relative flex size-36 shrink-0 items-center justify-center rounded-full transition-colors duration-150 hover:bg-hover phone:size-28"
+          :class="
+            usbWebReady
+              ? 'text-accent'
+              : usbState === 'error' || usbWebError
                 ? 'text-danger'
                 : 'text-muted hover:text-ink'
-        "
-        @click="router.push('/clap')"
-      >
-        <UiIcon name="clap" class="size-18 shrink-0" :class="{ 'animate-pulse': isClapBusy }" />
-      </button>
-      <button
-        v-if="usbVisible"
-        type="button"
-        data-testid="usb-status"
-        :aria-label="usbLabel"
-        :title="usbTitle"
-        class="relative flex size-36 shrink-0 items-center justify-center rounded-full transition-colors duration-150 hover:bg-hover phone:size-28"
-        :class="
-          usbWebReady
-            ? 'text-accent'
-            : usbState === 'error' || usbWebError
-              ? 'text-danger'
-              : 'text-muted hover:text-ink'
-        "
-        @click="onUsbClick"
-      >
-        <svg
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-          focusable="false"
-          class="size-18 shrink-0"
-          :class="{ 'animate-pulse': usbState === 'pairing' || usbState === 'sending' }"
+          "
+          @click="onUsbClick"
         >
-          <rect x="7" y="4" width="10" height="7.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="2" />
-          <rect x="9.2" y="6.6" width="2" height="2.2" rx="0.3" fill="currentColor" />
-          <rect x="12.8" y="6.6" width="2" height="2.2" rx="0.3" fill="currentColor" />
-          <rect x="5.5" y="10.5" width="13" height="9.5" rx="2" fill="currentColor" />
-        </svg>
-      </button>
-      <UiIconButton
-        :icon="darkActive ? 'sun' : 'moon'"
-        :label="t(darkActive ? 'cmd_light_theme' : 'cmd_dark_theme')"
-        class="phone:w-28"
-        @click="chooseAppearance(darkActive ? 'light' : 'dark')"
-      />
-      <UiIconButton icon="settings" :label="t('settings')" class="phone:w-28" @click="$router.push('/settings')" />
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            focusable="false"
+            class="size-18 shrink-0"
+            :class="{ 'animate-pulse': usbState === 'pairing' || usbState === 'sending' }"
+          >
+            <rect x="7" y="4" width="10" height="7.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="2" />
+            <rect x="9.2" y="6.6" width="2" height="2.2" rx="0.3" fill="currentColor" />
+            <rect x="12.8" y="6.6" width="2" height="2.2" rx="0.3" fill="currentColor" />
+            <rect x="5.5" y="10.5" width="13" height="9.5" rx="2" fill="currentColor" />
+          </svg>
+        </button>
+        <UiIconButton
+          :icon="darkActive ? 'sun' : 'moon'"
+          :label="t(darkActive ? 'cmd_light_theme' : 'cmd_dark_theme')"
+          class="phone:w-28"
+          @click="chooseAppearance(darkActive ? 'light' : 'dark')"
+        />
+        <UiIconButton icon="settings" :label="t('settings')" class="phone:w-28" @click="$router.push('/settings')" />
+      </div>
     </div>
     <!-- A section's own page has no trail: its heading names it. -->
   </header>
   <nav
     v-if="crumbs.length > 1"
     :aria-label="t('breadcrumbs')"
-    class="mx-auto max-w-1680 px-44 pt-16 wide:px-60 compact:px-26 phone:px-18 listening:px-30"
+    class="app-breadcrumbs mx-auto max-w-1680 px-44 pt-16 wide:px-60 compact:px-26 phone:px-18 listening:px-30"
     data-testid="crumbs"
   >
     <ol class="flex min-w-0 items-center gap-6 text-body phone:hidden">

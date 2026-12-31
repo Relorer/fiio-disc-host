@@ -12,7 +12,7 @@
 
 - [x] Open Whiteboard in the player with shared appearance, navigation and playback, plus a control to expand the board within the browser tab. Existing board and invitation links open the integrated view. See tests/e2e/board.spec.ts and tests/e2e/media-layout.spec.ts.
 
-- [x] Collapse and expand the desktop sidebar from the Disc logo while keeping navigation icons in place. Dividers replace section headings in the rail. The sidebar shares the page background, and the workspace slides and resizes over 160 ms while visible content blocks animate to their new positions, with reduced-motion support. See tests/e2e/player.spec.ts.
+- [x] Collapse and expand the desktop sidebar from the Disc logo while keeping navigation icons in place. Dividers replace section headings in the rail. The sidebar shares the page background, and the workspace slides and resizes over 160 ms while visible content blocks animate to their new positions, with reduced-motion support. The top bar controls move with the layout and the action icons stay fully opaque in both directions. See tests/e2e/player.spec.ts.
 
 - [x] Remove the DISC status card from the sidebar and use the top bar device button to open the connection dialog at every width. See tests/e2e/player.spec.ts.
 

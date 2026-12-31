@@ -562,6 +562,22 @@
   view-transition-class: sidebar-content;
 }
 
+.sidebar-transition .app-topbar {
+  view-transition-name: sidebar-topbar;
+}
+
+.sidebar-transition .app-topbar-search {
+  view-transition-name: sidebar-search;
+}
+
+.sidebar-transition .app-topbar-actions {
+  view-transition-name: sidebar-actions;
+}
+
+.sidebar-transition .app-breadcrumbs {
+  view-transition-name: sidebar-breadcrumbs;
+}
+
 .sidebar-transition .app-player-bar {
   view-transition-name: sidebar-player;
 }
@@ -587,12 +603,32 @@
   background: var(--paper);
 }
 
-:root.sidebar-transition::view-transition-group(*.sidebar-content) {
+:root.sidebar-transition::view-transition-group(*.sidebar-content),
+:root.sidebar-transition::view-transition-group(sidebar-breadcrumbs) {
   z-index: 2;
 }
 
-:root.sidebar-transition::view-transition-group(sidebar-player) {
+:root.sidebar-transition::view-transition-group(sidebar-topbar) {
   z-index: 3;
+}
+
+:root.sidebar-transition::view-transition-group(sidebar-search),
+:root.sidebar-transition::view-transition-group(sidebar-actions) {
+  z-index: 4;
+}
+
+:root.sidebar-transition::view-transition-group(sidebar-player) {
+  z-index: 5;
+}
+
+/* Keep the controls at full opacity as the group moves. */
+:root.sidebar-transition::view-transition-old(sidebar-actions) {
+  display: none;
+}
+
+:root.sidebar-transition::view-transition-new(sidebar-actions) {
+  animation-name: none;
+  mix-blend-mode: normal;
 }
 
 /* Keep the live canvas above the moving panels without a cross-fade. */

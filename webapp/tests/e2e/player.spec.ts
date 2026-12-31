@@ -1859,6 +1859,65 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeHidden()
 })
 
+test('slides the top bar actions at full opacity in both sidebar directions', async ({ page }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Phones use the bottom navigation')
+  // The maximum content width makes the right-aligned buttons move on wide screens.
+  await page.setViewportSize({ width: 1920, height: 900 })
+  await english(page)
+  const settings = page.getByRole('button', { name: 'Settings', exact: true })
+  const actions = page.locator('.app-topbar-actions').filter({ has: settings })
+  const actionLeft = () => actions.evaluate((row) => row.getBoundingClientRect().left)
+  const root = page.locator('html')
+
+  for (const [action, theme] of [
+    ['Collapse', 'light'],
+    ['Expand', 'dark'],
+  ] as const) {
+    await page.emulateMedia({ colorScheme: theme })
+    await expect(root).toHaveAttribute('data-theme', theme)
+    const before = await actionLeft()
+    const frames = await page.getByRole('button', { name: `${action} sidebar` }).evaluate(async (button) => {
+      if (!(button instanceof HTMLButtonElement)) throw new Error('Sidebar toggle must be a button')
+      const start = document.startViewTransition.bind(document)
+      const captured: { transition?: ViewTransition } = {}
+      document.startViewTransition = (update) => (captured.transition = start(update))
+      try {
+        button.click()
+        if (!captured.transition) throw new Error('Missing sidebar transition')
+        await captured.transition.ready
+        const group = '::view-transition-group(sidebar-actions)'
+        const movement = document
+          .getAnimations()
+          .find((animation) => (animation.effect as KeyframeEffect | null)?.pseudoElement === group)
+        if (!movement) throw new Error('Missing top bar actions animation')
+        const style = (pseudo: string) => getComputedStyle(document.documentElement, pseudo)
+        const frameAt = (time: number) => {
+          movement.currentTime = time
+          return {
+            left: new DOMMatrix(style(group).transform).m41,
+            oldHidden: style('::view-transition-old(sidebar-actions)').display === 'none',
+            opacity: style('::view-transition-new(sidebar-actions)').opacity,
+          }
+        }
+        return [frameAt(0), frameAt(80), frameAt(160)] as const
+      } finally {
+        document.startViewTransition = start
+      }
+    })
+    await expect(root).not.toHaveClass(/sidebar-transition/)
+    const after = await actionLeft()
+    const [first, middle, last] = frames
+    expect(first.left).toBeCloseTo(before, 1)
+    expect(middle.left).toBeGreaterThan(Math.min(before, after))
+    expect(middle.left).toBeLessThan(Math.max(before, after))
+    expect(last.left).toBeCloseTo(after, 1)
+    for (const frame of frames) {
+      expect(frame.oldHidden).toBe(true)
+      expect(frame.opacity).toBe('1')
+    }
+  }
+})
+
 test("keeps the page's context in a compact bar once its header scrolls away", async ({ page }) => {
   test.skip(external, 'Needs the mock collection')
   await english(page)
