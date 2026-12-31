@@ -28,7 +28,7 @@ import { onCardScanState, type CardScanState } from './cardmode/client'
 import { lookupTrackMedia } from './cardmode/mediaSync'
 import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/podcasts'
 import { browserTrack, restoreBrowserSession } from './stores/browser'
-import { connection, probeGateway, resumeAfterReload } from './stores/connection'
+import { connection, playerPairingAvailable, probeGateway, resumeAfterReload } from './stores/connection'
 import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
 import { checkSubscriptions } from './stores/podcastDownloads'
 import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
@@ -216,7 +216,7 @@ watchEffect(() => {
   <AppPlayerBar v-if="barVisible" class="app-player-bar" />
   <ListeningPanel />
   <SearchPalette />
-  <ConnectionDialog v-if="!connection.mediaServer" />
+  <ConnectionDialog v-if="playerPairingAvailable" />
   <TrackMenuDialog />
   <SoundDialog />
   <ImportDialog />

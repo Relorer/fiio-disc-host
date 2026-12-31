@@ -3302,6 +3302,13 @@ reaches) and against a compromised dependency reaching an unknown host.
       test "applies every input at once, not on release"; e2e "volume, modes
       and favorite are sent once and verified".
 
+## Host network access
+
+- [x] Open the Host library and play music directly. Show a retry action when
+      the device is unreachable. The connection dialog is available only on
+      gateways that advertise serial-number pairing. Verified on desktop and
+      phone in `tests/e2e/host-connection.spec.ts`.
+
 ## Later
 
 - Writing tags from the page (owner, 2026-10-22): a route of the server

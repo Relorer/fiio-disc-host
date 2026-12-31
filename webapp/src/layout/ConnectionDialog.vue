@@ -4,10 +4,8 @@
  * so there is no address form. Connect/Disconnect, identity, the one-owner
  * note, pairing with the player's serial number, and the service's
  * diagnostics (combined-008) behind a disclosure, and reading the collection
- * again (from the top bar, 2026-09-30). Opening never connects. On a pure
- * media server (health `mediaServer`, this fork's Host app) pairing, the
- * one-owner note and the Connect/Disconnect controls stay hidden: nothing
- * controls the player and any number of pages may listen.
+ * again (from the top bar, 2026-09-30). This dialog is for gateways that
+ * advertise serial-number pairing. Opening never connects.
  */
 import { computed, watch, type DeepReadonly } from 'vue'
 import ConnectionStatus from '../components/connection/ConnectionStatus.vue'
@@ -16,7 +14,7 @@ import { cardSpace, formatBytes } from '../domain/device'
 import { locale, t, type MessageKey } from '../i18n'
 import { about, loadAbout } from '../stores/about'
 import type { About } from '../domain/about'
-import { connect, connection, disconnect } from '../stores/connection'
+import { connect, connection, disconnect, playerPairingAvailable } from '../stores/connection'
 import { device, refreshDevice } from '../stores/device'
 import { albums, library, loadCollection, refreshPlayerFacts, refreshSummary, tracks } from '../stores/library'
 import { playerOptions } from '../stores/playerOptions'
@@ -109,7 +107,6 @@ const PAGE_SOURCE = { card: 'about_page_card', image: 'about_page_image', embedd
 
 const status = computed(() => {
   if (connection.gateway === false) return t('server_unavailable')
-  if (connection.mediaServer) return t('media_server_status')
   const base = t(connection.connection)
   const identity = connection.identity
   return identity ? `${base} · ${t('firmware')} ${identity.firmware ?? '—'} · ${identity.handshake}` : base
@@ -118,7 +115,8 @@ const status = computed(() => {
 
 <template>
   <UiDialog
-    :open="ui.dialog === 'connection' && !connection.mediaServer"
+    v-if="playerPairingAvailable"
+    :open="ui.dialog === 'connection'"
     :eyebrow="t('your_player')"
     :close-label="t('close')"
     wide
@@ -133,14 +131,14 @@ const status = computed(() => {
       />
       <div>
         <h2 class="mt-0 mb-8 text-title2 font-bold tracking-heading">
-          {{ t(connection.mediaServer ? 'media_server_title' : 'connection_title') }}
+          {{ t('connection_title') }}
         </h2>
         <p class="m-0 text-footnote leading-[1.55] text-muted">
-          {{ t(connection.mediaServer ? 'media_server_intro' : 'connection_intro') }}
+          {{ t('connection_intro') }}
         </p>
       </div>
     </div>
-    <ConnectionStatus :text="status" :connected="connection.mediaServer || connection.connection === 'connected'" />
+    <ConnectionStatus :text="status" :connected="connection.connection === 'connected'" />
     <dl v-if="facts.length || card" class="-mt-4 mb-18 grid grid-cols-3 gap-10" data-testid="player-facts">
       <div v-for="fact in facts" :key="fact.key" class="rounded-10 bg-soft px-14 py-10">
         <dt class="text-caption2 tracking-caps text-muted uppercase">{{ fact.label }}</dt>
@@ -173,21 +171,13 @@ const status = computed(() => {
         </dd>
       </div>
     </dl>
-    <p
-      v-if="connection.notice && !connection.mediaServer"
-      role="status"
-      class="-mt-8 mb-16 text-footnote text-notice"
-      data-testid="notice"
-    >
+    <p v-if="connection.notice" role="status" class="-mt-8 mb-16 text-footnote text-notice" data-testid="notice">
       {{ t(connection.notice) }}
     </p>
     <div class="flex items-center gap-14">
-      <UiTextButton
-        v-if="connection.connection === 'connected' && !connection.mediaServer"
-        class="text-footnote"
-        @click="disconnect"
-        >{{ t('disconnect') }}</UiTextButton
-      >
+      <UiTextButton v-if="connection.connection === 'connected'" class="text-footnote" @click="disconnect">{{
+        t('disconnect')
+      }}</UiTextButton>
       <div class="ml-auto flex items-center gap-14">
         <UiTextButton
           v-if="connection.gateway"
@@ -200,7 +190,7 @@ const status = computed(() => {
           >{{ t('refresh_collection') }}</UiTextButton
         >
         <UiPillButton
-          v-if="connection.connection !== 'connected' && !connection.mediaServer"
+          v-if="connection.connection !== 'connected'"
           class="px-22 py-12 text-body"
           :disabled="connection.connection === 'connecting' || connection.gateway === false"
           @click="connect"
@@ -209,16 +199,11 @@ const status = computed(() => {
         </UiPillButton>
       </div>
     </div>
-    <PairingForm v-if="!connection.mediaServer" :stored="pairing.stored" @save="saveToken" @forget="forgetToken" />
-    <p v-if="!connection.mediaServer" class="mt-23 text-footnote leading-[1.55] text-muted">
+    <PairingForm :stored="pairing.stored" @save="saveToken" @forget="forgetToken" />
+    <p class="mt-23 text-footnote leading-[1.55] text-muted">
       {{ t('one_control_connection') }}
     </p>
-    <details
-      v-if="!connection.mediaServer"
-      class="mt-16 border-t border-line pt-14 text-footnote"
-      data-testid="diagnostics"
-      @toggle="onDiagnostics"
-    >
+    <details class="mt-16 border-t border-line pt-14 text-footnote" data-testid="diagnostics" @toggle="onDiagnostics">
       <summary class="cursor-pointer text-body font-medium">{{ t('about_title') }}</summary>
       <p v-if="!about.about" class="mt-10 text-muted">{{ about.loading ? '…' : t('about_unavailable') }}</p>
       <dl v-else class="mt-10 grid grid-cols-[auto_1fr] gap-x-14 gap-y-6">

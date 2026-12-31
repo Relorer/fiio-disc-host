@@ -16,12 +16,13 @@ function stubHealth(body: Record<string, unknown>): void {
 
 describe('palette commands', () => {
   it('offers Add music for a real player', async () => {
-    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true })
+    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, snPairing: true })
     await probeGateway()
     const ids = commands.value.map((command) => command.id)
     expect(ids).toContain('import')
     expect(ids).toContain('side')
     expect(ids).toContain('sound')
+    expect(ids).toContain('connection')
     expect(ids).toContain('go:favorites')
     expect(ids).toContain('go:playlists')
   })

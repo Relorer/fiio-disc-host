@@ -6,7 +6,7 @@ import BrandLogo from '../components/brand/BrandLogo.vue'
 import { t } from '../i18n'
 import { clapState, clapStats, hydrateClapIndex, isClapBusy } from '../stores/clap'
 import { chooseAppearance, darkActive } from '../stores/appearance'
-import { connection } from '../stores/connection'
+import { playerPairingAvailable } from '../stores/connection'
 import { openDialog, openPalette, pageCrumbs, toast, type Crumb } from '../stores/ui'
 import { connectUSB, connectUsbWeb, fetchUSB, usbLastError, usbState, usbWebError, usbWebReady } from '../stores/usb'
 import UiIcon from '../ui/UiIcon.vue'
@@ -128,7 +128,7 @@ async function onUsbClick(): Promise<void> {
         </button>
       </span>
       <UiIconButton
-        v-if="!connection.mediaServer"
+        v-if="playerPairingAvailable"
         icon="device"
         :label="t('disc_connection')"
         class="phone:w-28"

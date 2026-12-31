@@ -7,7 +7,7 @@ import ConnectionDialog from '../../../src/layout/ConnectionDialog.vue'
 import ImportDialog from '../../../src/layout/ImportDialog.vue'
 import { chooseLocale } from '../../../src/i18n'
 import { connection, probeGateway } from '../../../src/stores/connection'
-import { closeDialog, openDialog } from '../../../src/stores/ui'
+import { closeDialog, openDialog, ui } from '../../../src/stores/ui'
 
 describe('PairingForm', () => {
   it('asks for the serial number and checks its shape before emitting it', async () => {
@@ -53,7 +53,7 @@ describe('media-server mode (health mediaServer)', () => {
 
   it('keeps pairing and the one-owner note for a real player', async () => {
     chooseLocale('en')
-    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true })
+    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, snPairing: true })
     expect(await probeGateway()).toBe(true)
     expect(connection.mediaServer).toBe(false)
     openDialog('connection')
@@ -62,17 +62,22 @@ describe('media-server mode (health mediaServer)', () => {
     expect(dialog.text()).toContain('DISC accepts one control connection')
   })
 
-  it('hides pairing and the one-owner note when health says media server', async () => {
+  it('omits the connection dialog when health says media server', async () => {
     chooseLocale('en')
     stubHealth({ api: 1, controlActive: false, readOnly: false, media: true, mediaServer: true })
     expect(await probeGateway()).toBe(true)
     expect(connection.mediaServer).toBe(true)
     openDialog('connection')
-    const dialog = mount(ConnectionDialog)
-    expect(dialog.text()).not.toContain('Serial number')
-    expect(dialog.text()).not.toContain('DISC accepts one control connection')
-    expect(dialog.text()).toContain('Host media server')
-    expect(dialog.findAll('button').some((button) => button.text().trim() === 'Connect')).toBe(false)
+    expect(ui.dialog).toBeNull()
+    expect(mount(ConnectionDialog).find('dialog').exists()).toBe(false)
+  })
+
+  it('omits the connection dialog when health does not offer pairing', async () => {
+    stubHealth({ api: 1, controlActive: false, readOnly: false, media: true })
+    expect(await probeGateway()).toBe(true)
+    openDialog('connection')
+    expect(ui.dialog).toBeNull()
+    expect(mount(ConnectionDialog).find('dialog').exists()).toBe(false)
   })
 
   it('shows the import connect/pairing line for a real player', async () => {

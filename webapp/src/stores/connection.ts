@@ -3,7 +3,7 @@
  * before connecting. Other stores reach the session only through
  * `activeSession()`; nothing connects without an explicit user action.
  */
-import { reactive, readonly, shallowRef } from 'vue'
+import { computed, reactive, readonly, shallowRef } from 'vue'
 import type { ConnectionState, PlayerIdentity } from '../domain/player'
 import { gatewayFetch, gatewaySocketUrl } from '../gateway/address'
 import { GatewayHttp } from '../gateway/http'
@@ -95,6 +95,9 @@ const state = reactive<ConnectionModel>({
 })
 
 export const connection = readonly(state)
+
+/** Only gateways that advertise serial-number pairing need the connection dialog. */
+export const playerPairingAvailable = computed(() => connection.snPairing && !connection.mediaServer)
 
 export function activeSession(): GatewaySession | null {
   return session?.open ? session : null

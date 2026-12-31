@@ -684,9 +684,6 @@ export const ru: Messages = {
   track_actions: 'Действия с треком',
   your_music_your_space: 'ВАША МУЗЫКА. ВАШЕ ПРОСТРАНСТВО.',
   welcome_back: 'Рады видеть вас.',
-  it_starts_with_your_disc: 'Всё начинается с вашего DISC',
-  connect_your_player_to_explore: 'Подключите плеер, чтобы открыть свою коллекцию, выбрать альбом и управлять музыкой.',
-  connect_your_player: 'Подключить плеер',
   gathering_your_collection: 'Собираем вашу коллекцию…',
   collection_unavailable: 'Коллекция пока недоступна',
   refresh: 'Обновить',
@@ -990,11 +987,6 @@ export const ru: Messages = {
   firmware: 'Прошивка',
   one_control_connection:
     'DISC принимает одно управляющее подключение. Сначала отключите FiiO Control или другую страницу.',
-  media_server_eyebrow: 'МЕДИАСЕРВЕР HOST',
-  media_server_title: 'Host на вашем DISC',
-  media_server_status: 'Медиасервер Host · без сопряжения',
-  media_server_intro:
-    'Эту страницу отдаёт Host на плеере. Диск раздаёт музыку и эту вебморду; слушать могут сколько угодно браузеров без сопряжения.',
   control_busy: 'Плеером управляет другой клиент. Сначала отключите его.',
   incompatible: 'Этот релиз собран для другой прошивки. Управление отключено.',
   closed_credential:

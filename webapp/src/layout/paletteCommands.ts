@@ -9,7 +9,7 @@ import { indexOf } from '../domain/globalSearch'
 import { t } from '../i18n'
 import { visibleSections } from '../router'
 import { chooseAppearance, darkActive } from '../stores/appearance'
-import { connection } from '../stores/connection'
+import { connection, playerPairingAvailable } from '../stores/connection'
 import { switchSide } from '../stores/handoff'
 import { setImportDestination } from '../stores/imports'
 import { library, loadCollection } from '../stores/library'
@@ -95,16 +95,16 @@ export const commands = computed<Command[]>(() => [
     enabled: library.status !== 'loading',
     run: () => void loadCollection(true),
   },
-  ...(connection.mediaServer
-    ? []
-    : [
+  ...(playerPairingAvailable.value
+    ? [
         {
           id: 'connection',
           label: t('disc_connection'),
           icon: 'device' as const,
           run: () => openDialog('connection'),
         },
-      ]),
+      ]
+    : []),
 ])
 
 export const commandIndex = computed(() => indexOf(commands.value, (command) => [command.label, command.words]))

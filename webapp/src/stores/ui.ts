@@ -4,6 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import type { SelectionTarget } from '../gateway/selection'
 import { sameTrack, type Track } from '../domain/track'
 import type { MessageKey } from '../i18n'
+import { playerPairingAvailable } from './connection'
 
 export type DialogName = 'connection' | 'sound' | 'import'
 /**
@@ -118,6 +119,7 @@ export function closePalette(): void {
 }
 
 export function openDialog(name: DialogName, returnTo: DialogName | null = null): void {
+  if (name === 'connection' && !playerPairingAvailable.value) return
   state.dialog = name
   state.dialogReturn = returnTo
 }
