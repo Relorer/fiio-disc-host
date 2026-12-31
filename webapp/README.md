@@ -150,8 +150,8 @@ bar).
 
 Start with [AGENTS.md](AGENTS.md), the [architecture](docs/architecture.md),
 the [development guide](docs/development.md) and the
-[release guide](docs/release.md); the [plan](docs/plan.md) records what was
-done and why.
+[release guide](docs/release.md). See [Debugging sidebar motion](docs/sidebar-motion.md)
+for layout transitions. The [plan](docs/plan.md) records what was done and why.
 
 ## License & scope
 
