@@ -134,6 +134,7 @@ test('plays a recently added album from Home with a verified result', async ({ p
     test.skip(!available, 'No recent albums')
   }
   await album.click()
+  await expect(page).toHaveURL(/#\/album\//)
   await connectAndPair(page)
   await page.getByRole('button', { name: 'Play album' }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Done. Verified on DISC.' })).toBeVisible({ timeout: 15_000 })
@@ -374,7 +375,12 @@ test('loads covers and missing durations from the card media', async ({ page }) 
   await page.goto(
     '/#/album/%D0%A2%D0%B8%D1%85%D0%B8%D0%B9%20%D0%BE%D0%BA%D0%B5%D0%B0%D0%BD/%D0%91%D0%B5%D1%80%D0%B5%D0%B3',
   )
-  await expect(page.getByRole('row').first()).toContainText(/\d:\d\d/, { timeout: 15_000 })
+  await expect(
+    page
+      .getByRole('row')
+      .filter({ has: page.getByRole('cell') })
+      .first(),
+  ).toContainText(/\d:\d\d/, { timeout: 15_000 })
 })
 
 test('lists same-titled albums apart, separates discs, shows years and joint credits', async ({ page }, info) => {
@@ -602,7 +608,7 @@ test.describe('player controls on the mock', () => {
     await expect(icon).toHaveAttribute('href', /favicon\.svg$/)
   })
 
-  test('keeps at most four album columns with the listening panel open on a large screen', async ({ page }, info) => {
+  test('reduces album columns with the listening panel open on a large screen', async ({ page }, info) => {
     test.skip(info.project.name === 'phone', 'The listening panel reserves space from 1200px')
     await page.setViewportSize({ width: 1920, height: 1080 })
     await english(page)
@@ -611,13 +617,14 @@ test.describe('player controls on the mock', () => {
     const grid = page.getByRole('article').first().locator('..')
     const columns = () => grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length)
     // The grid settles once its width is known: asked until it does, as below.
-    await expect.poll(columns).toBe(4)
+    await expect.poll(columns).toBeGreaterThanOrEqual(4)
+    const openColumns = await columns()
     await openPanel(page, 'Open queue')
     await expect(page.locator('.listening-open')).toHaveCount(1)
-    await expect.poll(columns).toBe(4)
+    await expect.poll(columns).toBeLessThan(openColumns)
     // A narrower window with the panel fits fewer, never tiny, cards.
     await page.setViewportSize({ width: 1280, height: 900 })
-    await expect.poll(columns).toBeLessThanOrEqual(4)
+    await expect.poll(columns).toBeLessThanOrEqual(openColumns)
     const width = await page
       .getByRole('article')
       .first()
@@ -814,7 +821,7 @@ test.describe('player controls on the mock', () => {
     await expect(dialog).toBeHidden({ timeout: 20_000 })
 
     await page.goto('/#/playlists')
-    await page.getByRole('heading', { name, exact: true }).getByRole('link').click()
+    await page.getByRole('link', { name: `Open ${name}`, exact: true }).click()
     await expect(page.getByRole('row')).toHaveCount(4)
     await page.getByRole('button', { name: 'Track actions: Orbit' }).click()
     await page.getByRole('menuitem', { name: 'Remove from playlist' }).click()
@@ -1770,7 +1777,7 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   await expect(collapse).toHaveAttribute('aria-expanded', 'true')
   const dividers = sidebar.getByTestId('sidebar-section-divider')
   await expect(dividers.first()).toBeHidden()
-  // A width-dependent block forces the next block to change rows vertically.
+  // A width-dependent block forces the next block to change rows vertically while the workspace resizes.
   await page.locator('#main').evaluate((main) => {
     const spacer = document.createElement('div')
     spacer.style.aspectRatio = '8'
@@ -1780,55 +1787,79 @@ test('collapses the sidebar to its icon rail and remembers it', async ({ page },
   })
   const transitionStyle = await collapse.evaluate(async (button) => {
     if (!(button instanceof HTMLButtonElement)) throw new Error('Sidebar toggle must be a button')
+    const workspace = document.querySelector('#workspace')
+    const block = [...document.querySelectorAll('#main div')].find(
+      (element) => element.textContent === 'Content below a responsive block',
+    )
+    const spacer = block?.previousElementSibling
+    if (!(workspace instanceof HTMLElement) || !(block instanceof HTMLElement) || !spacer) {
+      throw new Error('Missing live layout elements')
+    }
+    const measure = () => {
+      const workspaceRect = workspace.getBoundingClientRect()
+      return {
+        x: workspaceRect.left,
+        width: workspaceRect.width,
+        blockY: block.getBoundingClientRect().top + window.scrollY,
+        spacerHeight: spacer.getBoundingClientRect().height,
+      }
+    }
     const start = document.startViewTransition.bind(document)
     const captured: { transition?: ViewTransition } = {}
     document.startViewTransition = (update) => (captured.transition = start(update))
     try {
+      const before = measure()
       button.click()
-      if (!captured.transition) return null
+      if (!captured.transition) throw new Error('Missing sidebar transition')
       await captured.transition.ready
-      const geometryAt = (animation: Animation, pseudo: string, time: number) => {
-        animation.currentTime = time
-        const { transform, width } = getComputedStyle(document.documentElement, pseudo)
-        const matrix = new DOMMatrix(transform)
-        return { x: matrix.m41, y: matrix.m42, width: parseFloat(width) }
+      const animations = document.getAnimations().filter((animation) => {
+        const effect = animation.effect as KeyframeEffect | null
+        const pseudo = effect?.pseudoElement ?? ''
+        const target = effect?.target
+        return pseudo.startsWith('::view-transition') || (target instanceof Element && target.id === 'workspace')
+      })
+      for (const animation of animations) animation.pause()
+      const at = (time: number) => {
+        for (const animation of animations) animation.currentTime = time
+        return measure()
       }
-      const workspace = '::view-transition-group(sidebar-workspace)'
-      const groups = document.getAnimations().flatMap((animation) => {
-        const pseudo = (animation.effect as KeyframeEffect | null)?.pseudoElement
-        return pseudo?.startsWith('::view-transition-group(') ? [{ animation, pseudo }] : []
-      })
-      const movement = groups.map(({ animation, pseudo }) => {
-        animation.pause()
-        const initial = geometryAt(animation, pseudo, 0)
-        const middle = geometryAt(animation, pseudo, 80)
-        const final = geometryAt(animation, pseudo, 160)
-        animation.currentTime = 0
-        animation.play()
-        return { pseudo, initial, middle, final }
-      })
+      const initial = at(0)
+      const middle = at(80)
+      const final = at(160)
+      for (const animation of animations) animation.finish()
+      await captured.transition.finished
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const after = measure()
       return {
-        workspace: movement.find(({ pseudo }) => pseudo === workspace),
-        hasVerticalSlide: movement.some(
-          ({ pseudo, initial, middle, final }) =>
-            pseudo.startsWith('::view-transition-group(sidebar-content-') &&
-            middle.y > Math.min(initial.y, final.y) &&
-            middle.y < Math.max(initial.y, final.y),
+        before,
+        initial,
+        middle,
+        final,
+        after,
+        liveMargin: animations.some(
+          (animation) => animation instanceof CSSTransition && animation.transitionProperty === 'margin-left',
         ),
+        blocks: document.querySelectorAll('.sidebar-transition-block').length,
       }
     } finally {
       document.startViewTransition = start
     }
   })
-  expect(transitionStyle?.hasVerticalSlide).toBe(true)
-  const movement = transitionStyle?.workspace
-  if (!movement) throw new Error('Missing workspace animation')
-  expect(movement.initial.x).toBe(full)
-  expect(movement.middle.x).toBeLessThan(movement.initial.x)
-  expect(movement.middle.x).toBeGreaterThan(movement.final.x)
-  expect(movement.final.x).toBe(74)
-  expect(movement.middle.width).toBeGreaterThan(movement.initial.width)
-  expect(movement.middle.width).toBeLessThan(movement.final.width)
+  expect(transitionStyle.liveMargin).toBe(true)
+  expect(transitionStyle.blocks).toBe(0)
+  const { before, initial, middle, final, after } = transitionStyle
+  expect(initial.x).toBeCloseTo(before.x, 1)
+  expect(middle.x).toBeLessThan(initial.x)
+  expect(middle.x).toBeGreaterThan(final.x)
+  expect(final.x).toBeCloseTo(74, 1)
+  expect(middle.width).toBeGreaterThan(initial.width)
+  expect(middle.width).toBeLessThan(final.width)
+  expect(initial.width).toBeCloseTo(before.width, 1)
+  expect(final.width).toBeCloseTo(after.width, 1)
+  expect(middle.blockY).toBeGreaterThan(Math.min(initial.blockY, final.blockY))
+  expect(middle.blockY).toBeLessThan(Math.max(initial.blockY, final.blockY))
+  expect(initial.blockY).toBeCloseTo(before.blockY, 1)
+  expect(final.blockY).toBeCloseTo(after.blockY, 1)
   await expect(dividers.first()).toBeVisible()
   await expect(dividers.last()).toBeVisible()
   await expect.poll(width).toBe(74)
@@ -1864,9 +1895,6 @@ test('slides the top bar actions at full opacity in both sidebar directions', as
   // The maximum content width makes the right-aligned buttons move on wide screens.
   await page.setViewportSize({ width: 1920, height: 900 })
   await english(page)
-  const settings = page.getByRole('button', { name: 'Settings', exact: true })
-  const actions = page.locator('.app-topbar-actions').filter({ has: settings })
-  const actionLeft = () => actions.evaluate((row) => row.getBoundingClientRect().left)
   const root = page.locator('html')
 
   for (const [action, theme] of [
@@ -1877,9 +1905,22 @@ test('slides the top bar actions at full opacity in both sidebar directions', as
   ] as const) {
     await page.emulateMedia({ colorScheme: theme })
     await expect(root).toHaveAttribute('data-theme', theme)
-    const before = await actionLeft()
-    const frames = await page.getByRole('button', { name: `${action} sidebar` }).evaluate(async (button) => {
+    const result = await page.getByRole('button', { name: `${action} sidebar` }).evaluate(async (button) => {
       if (!(button instanceof HTMLButtonElement)) throw new Error('Sidebar toggle must be a button')
+      const actions = document.querySelector('.app-topbar-actions')
+      if (!(actions instanceof HTMLElement)) throw new Error('Missing top bar actions')
+      const measure = () => {
+        const rect = actions.getBoundingClientRect()
+        return {
+          left: rect.left,
+          right: rect.right,
+          opacity: Number(getComputedStyle(actions).opacity),
+          childOpacity: [...actions.querySelectorAll('button, svg')].map((node) =>
+            Number(getComputedStyle(node).opacity),
+          ),
+        }
+      }
+      const before = measure()
       const start = document.startViewTransition.bind(document)
       const captured: { transition?: ViewTransition } = {}
       document.startViewTransition = (update) => (captured.transition = start(update))
@@ -1887,35 +1928,49 @@ test('slides the top bar actions at full opacity in both sidebar directions', as
         button.click()
         if (!captured.transition) throw new Error('Missing sidebar transition')
         await captured.transition.ready
-        const group = '::view-transition-group(sidebar-actions)'
-        const movement = document
-          .getAnimations()
-          .find((animation) => (animation.effect as KeyframeEffect | null)?.pseudoElement === group)
-        if (!movement) throw new Error('Missing top bar actions animation')
-        const style = (pseudo: string) => getComputedStyle(document.documentElement, pseudo)
-        const frameAt = (time: number) => {
-          movement.currentTime = time
-          return {
-            left: new DOMMatrix(style(group).transform).m41,
-            oldHidden: style('::view-transition-old(sidebar-actions)').display === 'none',
-            opacity: style('::view-transition-new(sidebar-actions)').opacity,
-          }
+        const animations = document.getAnimations().filter((animation) => {
+          const effect = animation.effect as KeyframeEffect | null
+          const pseudo = effect?.pseudoElement ?? ''
+          const target = effect?.target
+          return pseudo.startsWith('::view-transition') || (target instanceof Element && target.id === 'workspace')
+        })
+        for (const animation of animations) animation.pause()
+        const frames = [0, 40, 80, 120, 160].map((time) => {
+          for (const animation of animations) animation.currentTime = time
+          return { time, ...measure() }
+        })
+        for (const animation of animations) animation.finish()
+        await captured.transition.finished
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        return {
+          before,
+          frames,
+          after: measure(),
+          rootClean: !document.documentElement.classList.contains('sidebar-transition'),
+          blocks: document.querySelectorAll('.sidebar-transition-block').length,
         }
-        return [frameAt(0), frameAt(80), frameAt(160)] as const
       } finally {
         document.startViewTransition = start
       }
     })
-    await expect(root).not.toHaveClass(/sidebar-transition/)
-    const after = await actionLeft()
-    const [first, middle, last] = frames
-    expect(first.left).toBeCloseTo(before, 1)
-    expect(middle.left).toBeGreaterThan(Math.min(before, after))
-    expect(middle.left).toBeLessThan(Math.max(before, after))
-    expect(last.left).toBeCloseTo(after, 1)
-    for (const frame of frames) {
-      expect(frame.oldHidden).toBe(true)
-      expect(frame.opacity).toBe('1')
+    expect(result.rootClean).toBe(true)
+    expect(result.blocks).toBe(0)
+    const before = result.before.left
+    const after = result.after.left
+    expect(Math.abs(after - before)).toBeGreaterThan(1)
+    expect(result.frames[0]?.left).toBeCloseTo(before, 1)
+    expect(result.frames.at(-1)?.left).toBeCloseTo(after, 1)
+    for (const [index, frame] of result.frames.entries()) {
+      expect(frame.left).toBeGreaterThanOrEqual(Math.min(before, after) - 1)
+      expect(frame.left).toBeLessThanOrEqual(Math.max(before, after) + 1)
+      if (index > 0) {
+        const previous = result.frames[index - 1]?.left ?? frame.left
+        if (after > before) expect(frame.left).toBeGreaterThanOrEqual(previous - 1)
+        else expect(frame.left).toBeLessThanOrEqual(previous + 1)
+      }
+      expect(frame.opacity).toBe(1)
+      expect(frame.right).toBeGreaterThan(0)
+      expect(frame.childOpacity.every((opacity) => opacity === 1)).toBe(true)
     }
   }
 })

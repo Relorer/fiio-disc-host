@@ -22,10 +22,33 @@ const scanPercent = computed(() =>
 const navItem =
   'group relative my-3 flex w-full items-center gap-12 rounded-12 px-11 py-11 compact:px-15 text-left font-medium min-[541px]:whitespace-nowrap text-ink hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-ink rail:text-[0px] rail:mb-10 rail:justify-center rail:gap-0 rail:p-14 phone:m-0 phone:w-auto phone:min-w-0 phone:flex-1 phone:flex-col phone:gap-4 phone:rounded-none phone:px-1 phone:py-8 phone:text-[clamp(9px,2.6vw,10px)] phone:font-medium phone:text-muted phone:aria-[current=page]:bg-transparent phone:aria-[current=page]:text-secondary short:py-9 short:rail:mb-6 short:rail:py-9'
 const route = useRoute()
-// Live workspace reflows content during the sidebar slide. This avoids crossfade
-// snapshots on pages whose layouts were verified to resize continuously.
+// Live workspace reflows content during the sidebar slide. Routes whose pinned
+// DetailHeading anchors to --sidebar keep the snapshot transition.
 const liveSidebarLayout = computed(() =>
-  ['wave', 'tracks', 'playlists', 'albums', 'artists', 'genres', 'search'].includes(String(route.name ?? '')),
+  [
+    'home',
+    'wave',
+    'tracks',
+    'playlists',
+    'albums',
+    'artists',
+    'genres',
+    'search',
+    'movies',
+    'series',
+    'photos',
+    'podcasts',
+    'torrents',
+    'podcastDownloads',
+    'uploads',
+    'stats',
+    'board',
+    'settings',
+    'card',
+    'cardFiles',
+    'cardTrash',
+    'cardState',
+  ].includes(String(route.name ?? '')),
 )
 const boardPath = ref('/board')
 watch(

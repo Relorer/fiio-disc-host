@@ -33,7 +33,7 @@ const cards = computed(() =>
 <template>
   <section v-if="cards.length" :aria-label="t('for_you')" data-testid="for-you" class="@container">
     <SectionHeading :title="t('home_mixes')" />
-    <div class="grid grid-cols-4 gap-16 @max-[605px]:grid-cols-2 @max-[605px]:gap-10">
+    <div class="grid grid-cols-4 gap-16 max-[850px]:grid-cols-2 max-[850px]:gap-10">
       <MixCard
         v-for="(card, index) in cards"
         :key="card.kind"

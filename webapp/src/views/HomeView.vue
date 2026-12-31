@@ -213,7 +213,7 @@ onActivated(() => {
   grid-area: 1 / 1;
   align-self: center;
   width: 48%;
-  padding: 32px 0 32px 5.5cqw;
+  padding: 32px 0 32px clamp(24px, 5cqw, 64px);
 }
 .wave-copy h1 {
   font-size: calc(clamp(38px, 6.4cqw, 88px) + var(--heading-step));
@@ -280,10 +280,10 @@ onActivated(() => {
 .wave-start,
 .wave-open {
   justify-content: center;
-  min-height: 46px;
+  min-height: clamp(44px, 6.4cqw, 46px);
   border-radius: 30px;
-  padding-inline: clamp(14px, 2.2cqw, 32px);
-  font-size: var(--text-callout);
+  padding-inline: clamp(10px, 2.2cqw, 32px);
+  font-size: clamp(13px, 2.1cqw, var(--text-callout));
   font-weight: 600;
 }
 .wave-start {
@@ -303,20 +303,10 @@ onActivated(() => {
 .wave-open:hover {
   background: var(--paper);
 }
-@container (max-width: 720px) {
-  .wave-copy {
-    width: 50%;
-    padding-left: 4cqw;
-  }
-  .wave-start,
-  .wave-open {
-    gap: 6px;
-    padding-inline: 10px;
-    min-height: 44px;
-    font-size: var(--text-body);
-  }
+.wave-actions {
+  gap: clamp(6px, 1.4cqw, 10px);
 }
-@container (max-width: 590px) {
+@media (max-width: 850px) {
   .wave-copy {
     grid-area: 2 / 1;
     width: 100%;

@@ -120,7 +120,7 @@ defineEmits<{ play: [] }>()
 .poster:is(:hover, :focus-visible) svg {
   transform: scale(1.08);
 }
-@container (max-width: 190px) {
+@media (max-width: 1119px) {
   .poster {
     aspect-ratio: 1.38;
     border-radius: 12px;
