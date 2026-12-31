@@ -282,6 +282,117 @@ for (const { path, name, selectors } of [
   })
 }
 
+for (const { path, name } of [
+  { path: 'albums', name: 'Albums' },
+  { path: 'artists', name: 'Artists' },
+]) {
+  test(`${name} keeps gallery cards on a live layout during the sidebar transition`, async ({ page }, info) => {
+    test.skip(info.project.use.isMobile === true || !!process.env.E2E_BASE_URL, 'Desktop mock gateway')
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.addInitScript(() => localStorage.setItem('disc-player.language', 'en'))
+    await page.goto('/#/' + path)
+    await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible()
+    const grid = page.locator('.library-tiles')
+    const cards = grid.locator('article')
+    await expect(cards.first()).toBeVisible()
+
+    for (const [theme, action] of [
+      ['light', 'Collapse sidebar'],
+      ['dark', 'Expand sidebar'],
+    ] as const) {
+      await page.emulateMedia({ colorScheme: theme })
+      const result = await page.getByRole('button', { name: action }).evaluate(async (button) => {
+        if (!(button instanceof HTMLButtonElement)) throw new Error('Missing sidebar toggle')
+        const workspace = document.querySelector('#workspace')
+        const grid = workspace?.querySelector('.library-tiles')
+        const cards = grid ? [...grid.children].filter((el): el is HTMLElement => el instanceof HTMLElement) : []
+        if (!(workspace instanceof HTMLElement) || !(grid instanceof HTMLElement) || !cards[0]) {
+          throw new Error('Missing gallery elements')
+        }
+        const first = cards[0]
+        const measure = () => {
+          const rect = (el: Element) => {
+            const { left, width } = el.getBoundingClientRect()
+            return { left, width }
+          }
+          return {
+            columns: getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length,
+            grid: rect(grid),
+            first: rect(first),
+            sixth: cards[5] ? rect(cards[5]) : null,
+          }
+        }
+        const before = measure()
+        const start = document.startViewTransition.bind(document)
+        let transition: ViewTransition | undefined
+        document.startViewTransition = (update) => (transition = start(update))
+        try {
+          button.click()
+          if (!transition) throw new Error('Missing sidebar transition')
+          await transition.ready
+          const root = document.documentElement
+          const old = getComputedStyle(root, '::view-transition-old(root)')
+          const live = getComputedStyle(root, '::view-transition-new(root)')
+          const showsLivePage = old.display === 'none' && live.animationName === 'none' && live.opacity === '1'
+          const blockSnapshots = [...document.querySelectorAll('.sidebar-transition-block')].length
+          const movement = workspace.getAnimations().find((animation) => {
+            return animation instanceof CSSTransition && animation.transitionProperty === 'margin-left'
+          })
+          if (!movement) throw new Error('Missing workspace margin transition')
+          const samples = []
+          for (const time of [40, 80, 120]) {
+            movement.currentTime = time
+            samples.push(measure())
+          }
+          movement.finish()
+          await transition.finished
+          return { showsLivePage, blockSnapshots, before, samples, after: measure() }
+        } finally {
+          document.startViewTransition = start
+        }
+      })
+      expect(result.showsLivePage).toBe(true)
+      expect(result.blockSnapshots).toBe(0)
+      expect(result.before.columns).toBe(result.after.columns)
+      expect(result.samples).toHaveLength(3)
+      for (const [index, sample] of result.samples.entries()) {
+        expect(sample.columns).toBe(result.before.columns)
+        for (const key of ['grid', 'first'] as const) {
+          for (const prop of ['left', 'width'] as const) {
+            const before = result.before[key][prop]
+            const after = result.after[key][prop]
+            const value = sample[key][prop]
+            expect(value).toBeGreaterThan(Math.min(before, after))
+            expect(value).toBeLessThan(Math.max(before, after))
+            if (index === 0) continue
+            const previous = result.samples[index - 1][key][prop]
+            if (after > before) expect(value).toBeGreaterThan(previous)
+            else expect(value).toBeLessThan(previous)
+          }
+        }
+      }
+      if (result.before.sixth && result.after.sixth) {
+        for (const [index, sample] of result.samples.entries()) {
+          const sixth = sample.sixth
+          if (!sixth) throw new Error('Missing sixth card sample')
+          for (const prop of ['left', 'width'] as const) {
+            const before = result.before.sixth[prop]
+            const after = result.after.sixth[prop]
+            const value = sixth[prop]
+            expect(value).toBeGreaterThan(Math.min(before, after))
+            expect(value).toBeLessThan(Math.max(before, after))
+            if (index === 0) continue
+            const previous = result.samples[index - 1].sixth
+            if (!previous) throw new Error('Missing previous sixth card sample')
+            if (after > before) expect(value).toBeGreaterThan(previous[prop])
+            else expect(value).toBeLessThan(previous[prop])
+          }
+        }
+      }
+    }
+  })
+}
+
 test('My Wave and Stats share the library heading position in Russian', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock gateway')
   await page.addInitScript(() => localStorage.setItem('disc-player.language', 'ru'))

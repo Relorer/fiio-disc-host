@@ -65,8 +65,7 @@ function play(card: (typeof cards.value)[number]) {
       </CollectionHeading>
     </template>
     <template v-if="!connection.mediaServer" #skeleton
-      ><LibraryGrid class="playlist-grid"
-        ><CoverCardSkeleton v-for="n in skeletonCards" :key="n" :lines="1" /></LibraryGrid
+      ><LibraryGrid><CoverCardSkeleton v-for="n in skeletonCards" :key="n" :lines="1" /></LibraryGrid
     ></template>
     <CollectionHeading v-if="connection.mediaServer" :title="t('playlists')" :meta="countLine(false, cards.length)">
       <UiPillButton icon="playlist" @click="openPlaylistDialog({ mode: 'create' })">{{
@@ -74,7 +73,7 @@ function play(card: (typeof cards.value)[number]) {
       }}</UiPillButton>
     </CollectionHeading>
     <p v-if="!cards.length" class="ui-empty">{{ t('playlist_empty') }}</p>
-    <LibraryGrid class="playlist-grid">
+    <LibraryGrid>
       <article v-for="card in cards" :key="card.id" class="group relative min-w-0">
         <RouterLink :to="card.to" :aria-label="t('open_item', { name: card.name })" class="block rounded-12">
           <div class="aspect-square overflow-hidden rounded-12 bg-soft">
@@ -106,34 +105,3 @@ function play(card: (typeof cards.value)[number]) {
   </component>
   <AutoPlaylistsSection v-if="autoPlaylists.available" />
 </template>
-
-<style scoped>
-@media (width > 800px) {
-  .playlist-grid {
-    --expanded-content-width: calc(
-      min(var(--workspace-max-width), 100vw - var(--sidebar-open-width) - var(--workspace-panel)) - 2 *
-        var(--workspace-gutter)
-    );
-    max-inline-size: var(--expanded-content-width);
-  }
-
-  @supports (grid-template-columns: repeat(round(down, calc(350px / 175px), 1), minmax(0, 1fr))) {
-    .playlist-grid {
-      /* Keep the same columns in both sidebar states so the covers resize continuously. */
-      --playlist-columns: max(
-        1,
-        round(
-          down,
-          calc(
-            (var(--expanded-content-width) + var(--library-tile-gap)) /
-              (var(--library-tile-min) + var(--library-tile-gap))
-          ),
-          1
-        )
-      );
-      grid-template-columns: repeat(var(--playlist-columns), minmax(0, 1fr));
-      max-inline-size: none;
-    }
-  }
-}
-</style>

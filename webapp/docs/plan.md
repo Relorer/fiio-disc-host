@@ -18,6 +18,8 @@
 
 - [x] Keep the controls, track rows, and playlist cards visible while the desktop sidebar resizes the Tracks and Playlists tabs. Preserve the playlist column count through the toggle so the square covers resize continuously. See tests/e2e/layout.spec.ts.
 
+- [x] Keep album and artist gallery grids on a stable column count and reflow them live during desktop sidebar motion, so covers resize continuously without snapshot crossfades. See tests/e2e/layout.spec.ts.
+
 - [x] Remove the DISC status card from the sidebar and use the top bar device button to open the connection dialog at every width. See tests/e2e/player.spec.ts.
 
 - [x] Share choice groups, icon buttons, transfer headers and progress indicators. Run the same frontend against Host with `npm run dev:host`. See [debugging](debug.md), `tests/unit/uiLibrary.test.ts` and `scripts/test-debug.mjs`.
