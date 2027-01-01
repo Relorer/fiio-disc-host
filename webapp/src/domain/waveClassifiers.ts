@@ -13,8 +13,18 @@ export const WAVE_MODEL_PACKAGE_VERSION = 1
 /** Same-origin versioned package, placed by `scripts/prepare-wave-models.mjs`. */
 export const WAVE_MODEL_PACKAGE_DIR = 'models/wave-classifiers/v1/'
 
-export type WaveClassifierAdapterId = 'ast-audioset' | 'mms-lid'
-export type WaveModelDtype = 'q8'
+export type WaveClassifierAdapterId = 'ast-audioset' | WaveLidAdapterId
+export type WaveLidAdapterId = 'mms-lid' | 'voxlingua-lid'
+export type WaveRuntimeKind = 'transformers' | 'onnx'
+export type WaveModelDtype = 'q8' | 'fp32'
+
+export const WAVE_LID_ADAPTERS: readonly WaveLidAdapterId[] = ['mms-lid', 'voxlingua-lid']
+/** MMS-LID-126 is the default adapter (owner decision 2027-01-02); lite packages use voxlingua. */
+export const DEFAULT_WAVE_LID_ADAPTER: WaveLidAdapterId = 'mms-lid'
+
+export function isWaveLidAdapter(id: unknown): id is WaveLidAdapterId {
+  return id === 'mms-lid' || id === 'voxlingua-lid'
+}
 
 export interface WaveProcessorInfo {
   samplingRate: number
@@ -27,6 +37,7 @@ export interface WaveProcessorInfo {
 
 export interface WaveAdapterDescriptor {
   id: WaveClassifierAdapterId
+  runtime: WaveRuntimeKind
   adapterRevision: number
   modelRepository: string
   modelRevision: string
@@ -37,8 +48,12 @@ export interface WaveAdapterDescriptor {
   weightsFile: string
   weightsBytes: number
   weightsSha256: string
-  configSha256: string
-  preprocessorSha256: string
+  configSha256?: string
+  preprocessorSha256?: string
+  /** Plain ONNX exports ship their label list separately (e.g. labels.json). */
+  labelsFile?: string
+  labelsBytes?: number
+  labelsSha256?: string
   processor: WaveProcessorInfo
   labelCount: number
   input: 'audio-window'
@@ -49,22 +64,26 @@ export interface WaveAdapterDescriptor {
     baseModel: string
     baseRevision: string
     sourceUrl: string
+    nonCommercial?: boolean
+    notice?: string
   }
 }
 
 /**
  * Pinned revisions and real files from the Hugging Face repositories, checked
- * on 2027-01-01 with transformers.js 3.5.2:
+ * on 2027-01-01/02:
  *  - AST q8 (`model_quantized.onnx`) is 90,807,386 bytes; processor 16 kHz,
  *    ASTFeatureExtractor 1024 mel frames (10.24 s), 527 AudioSet labels.
  *  - MMS-LID-126 q8 (`model_quantized.onnx`) is 973,919,443 bytes; processor
  *    16 kHz, Wav2Vec2FeatureExtractor with attention mask, 126 labels.
- * Neither repository ships a smaller q8 file under another name; the tests
- * and the package manifest keep the exact hashes and licenses.
+ *  - VoxLingua107 ECAPA ONNX (`model.onnx`, fp32) is 85,408,466 bytes with
+ *    107 labels in labels.json; SpeechBrain 60-bin log-mel frames at 16 kHz.
+ * The tests and the package manifest keep the exact hashes and licenses.
  */
 export const WAVE_ADAPTERS: readonly WaveAdapterDescriptor[] = [
   {
     id: 'ast-audioset',
+    runtime: 'transformers',
     adapterRevision: 1,
     modelRepository: 'Xenova/ast-finetuned-audioset-10-10-0.4593',
     modelRevision: '249a1fbf0286b40e7f1ed687a8ae396997bf7dc6',
@@ -96,6 +115,7 @@ export const WAVE_ADAPTERS: readonly WaveAdapterDescriptor[] = [
   },
   {
     id: 'mms-lid',
+    runtime: 'transformers',
     adapterRevision: 1,
     modelRepository: 'Xenova/mms-lid-126',
     modelRevision: '0a867d6b271b76c068b2ce43f7ecebb76c58205d',
@@ -121,8 +141,43 @@ export const WAVE_ADAPTERS: readonly WaveAdapterDescriptor[] = [
     license: {
       id: 'CC-BY-NC-4.0',
       baseModel: 'facebook/mms-lid-126',
-      baseRevision: '53da6e311f3ce48f324fe335924216187e3109a2',
+      baseRevision: '53da6e311f3ce48f324fe335924216187e3109a4',
       sourceUrl: 'https://huggingface.co/facebook/mms-lid-126',
+      nonCommercial: true,
+      notice: 'CC-BY-NC-4.0: non-commercial use only',
+    },
+  },
+  {
+    id: 'voxlingua-lid',
+    runtime: 'onnx',
+    adapterRevision: 1,
+    modelRepository: 'beginning-ai/speechbrain-lang-id-voxlingua107-ecapa-onnx',
+    modelRevision: '746b6a8f7ec7687f637470086a401e77414bf02e',
+    processorRepository: 'beginning-ai/speechbrain-lang-id-voxlingua107-ecapa-onnx',
+    processorRevision: '746b6a8f7ec7687f637470086a401e77414bf02e',
+    dtype: 'fp32',
+    weightsFile: 'model.onnx',
+    weightsBytes: 85_408_466,
+    weightsSha256: 'f7d7a3856eec4087dc39fbf5df06ce75a978b45db6121f8afb6fad4796d1d2ed',
+    labelsFile: 'labels.json',
+    labelsBytes: 6_241,
+    labelsSha256: 'eb1be935da64b34ad70d57077b5458019593fad0ba195fb8ec8e838f2e765f41',
+    processor: {
+      samplingRate: 16_000,
+      featureSize: 60,
+      maxSeconds: 10,
+      doNormalize: true,
+      paddingValue: 0,
+      returnAttentionMask: false,
+    },
+    labelCount: 107,
+    input: 'audio-window',
+    runCondition: 'vocal-window-without-usable-lyrics',
+    license: {
+      id: 'Apache-2.0',
+      baseModel: 'speechbrain/lang-id-voxlingua107-ecapa',
+      baseRevision: '0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9',
+      sourceUrl: 'https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa',
     },
   },
 ]
@@ -136,6 +191,7 @@ export function waveAdapter(id: WaveClassifierAdapterId): WaveAdapterDescriptor 
 export const WAVE_COMPACT_LABELS: Readonly<Record<WaveClassifierAdapterId, number>> = {
   'ast-audioset': 12,
   'mms-lid': 8,
+  'voxlingua-lid': 8,
 }
 
 export type WaveCompactLabel = readonly [id: number, score: number]
@@ -167,7 +223,8 @@ export function validateWaveCompactResult(
 ): WaveCompactValidation {
   if (!isRecord(value)) return { ok: false, error: 'result is not an object' }
   const id = value.adapter
-  if (id !== 'ast-audioset' && id !== 'mms-lid') return { ok: false, error: 'unknown adapter' }
+  if (id !== 'ast-audioset' && id !== 'mms-lid' && id !== 'voxlingua-lid')
+    return { ok: false, error: 'unknown adapter' }
   if (expected.adapter && id !== expected.adapter) return { ok: false, error: 'adapter mismatch' }
   const descriptor = waveAdapter(id)
   if (value.modelRevision !== descriptor.modelRevision) return { ok: false, error: 'model revision mismatch' }
@@ -252,6 +309,18 @@ export function compactMmsResult(logits: ArrayLike<number>, window = 0): WaveCom
   if (values.length !== waveAdapter('mms-lid').labelCount)
     throw Error(`MMS expects ${waveAdapter('mms-lid').labelCount} logits, got ${values.length}`)
   return compactFromScores('mms-lid', window, values)
+}
+
+/** VoxLingua107 ONNX already returns softmax probabilities over the 107 languages. */
+export function compactVoxlinguaResult(probabilities: ArrayLike<number>, window = 0): WaveCompactResult {
+  const count = waveAdapter('voxlingua-lid').labelCount
+  if (probabilities.length !== count)
+    throw Error(`VoxLingua expects ${count} probabilities, got ${probabilities.length}`)
+  const values = Array.from(probabilities, (value) => {
+    if (!Number.isFinite(value)) throw Error('VoxLingua returned a non-finite probability')
+    return Math.min(1, Math.max(0, value))
+  })
+  return compactFromScores('voxlingua-lid', window, values)
 }
 
 /** Relevant real AudioSet label ids (from Xenova/ast-finetuned-audioset-10-10-0.4593 config.json). */
@@ -490,6 +559,117 @@ export const MMS_LANGUAGE_CODES: readonly string[] = [
   'ina',
 ]
 
+/** VoxLingua107 language codes in labels.json order (107 entries; old codes ru/en/iw/jw). */
+export const VOXLINGUA_LANGUAGE_CODES: readonly string[] = [
+  'ab',
+  'af',
+  'am',
+  'ar',
+  'as',
+  'az',
+  'ba',
+  'be',
+  'bg',
+  'bn',
+  'bo',
+  'br',
+  'bs',
+  'ca',
+  'ceb',
+  'cs',
+  'cy',
+  'da',
+  'de',
+  'el',
+  'en',
+  'eo',
+  'es',
+  'et',
+  'eu',
+  'fa',
+  'fi',
+  'fo',
+  'fr',
+  'gl',
+  'gn',
+  'gu',
+  'gv',
+  'ha',
+  'haw',
+  'hi',
+  'hr',
+  'ht',
+  'hu',
+  'hy',
+  'ia',
+  'id',
+  'is',
+  'it',
+  'iw',
+  'ja',
+  'jw',
+  'ka',
+  'kk',
+  'km',
+  'kn',
+  'ko',
+  'la',
+  'lb',
+  'ln',
+  'lo',
+  'lt',
+  'lv',
+  'mg',
+  'mi',
+  'mk',
+  'ml',
+  'mn',
+  'mr',
+  'ms',
+  'mt',
+  'my',
+  'ne',
+  'nl',
+  'nn',
+  'no',
+  'oc',
+  'pa',
+  'pl',
+  'ps',
+  'pt',
+  'ro',
+  'ru',
+  'sa',
+  'sco',
+  'sd',
+  'si',
+  'sk',
+  'sl',
+  'sn',
+  'so',
+  'sq',
+  'sr',
+  'su',
+  'sv',
+  'sw',
+  'ta',
+  'te',
+  'tg',
+  'th',
+  'tk',
+  'tl',
+  'tr',
+  'tt',
+  'uk',
+  'ur',
+  'uz',
+  'vi',
+  'war',
+  'yi',
+  'yo',
+  'zh',
+]
+
 /** Thresholds fixed on the real model outputs recorded in docs/wave-classifiers.md. */
 export const WAVE_CLASSIFIER_THRESHOLDS = {
   astSilence: 0.5,
@@ -502,6 +682,9 @@ export const WAVE_CLASSIFIER_THRESHOLDS = {
   mmsScore: 0.6,
   mmsMargin: 0.25,
   mmsAgreeingWindows: 2,
+  voxlinguaScore: 0.6,
+  voxlinguaMargin: 0.25,
+  voxlinguaAgreeingWindows: 2,
   lyricLetters: 20,
   lyricMargin: 0.08,
   francCyrillicMargin: 0.08,
@@ -559,6 +742,7 @@ export interface WaveClassifierLanguage {
   confidence: WaveConfidence
   source: 'text' | 'audio' | 'instrumental' | 'none'
   code?: string
+  adapter?: WaveLidAdapterId
 }
 
 export interface WaveClassifierStyle {
@@ -576,7 +760,7 @@ export interface WaveClassifierSignals {
   silence: boolean
   uncertain: boolean
   styles: WaveClassifierStyle[]
-  windows: { ast: number; mms: number }
+  windows: { ast: number; lid: number }
 }
 
 const emptySignal = (): WaveClassifierSignal => ({ strength: 0, confidence: 'unknown', evidence: [] })
@@ -738,7 +922,8 @@ export function detectLyricLanguage(lyrics: string | null | undefined): LyricTex
 
 export interface WaveClassifierSignalsInput {
   ast: readonly WaveCompactResult[]
-  mms?: readonly WaveCompactResult[]
+  /** Compact results from one LID adapter (mms-lid or voxlingua-lid); mixing adapters is rejected. */
+  lid?: readonly WaveCompactResult[]
   lyrics?: string | null
 }
 
@@ -762,8 +947,8 @@ function windowMusicScore(result: WaveCompactResult): number {
   return maxScore(result, AST_MUSIC_LABEL_IDS)
 }
 
-/** Windows needing MMS: only vocal AST windows when the lyric text is absent (not ambiguous). */
-export function selectMmsWindowIndexes(ast: readonly WaveCompactResult[], lyrics: string | null | undefined): number[] {
+/** Windows needing audio LID: only vocal AST windows when the lyric text is absent (not ambiguous). */
+export function selectLidWindowIndexes(ast: readonly WaveCompactResult[], lyrics: string | null | undefined): number[] {
   if (detectLyricLanguage(lyrics).kind !== 'absent') return []
   const results = assertResults(ast, 'ast-audioset')
   return results
@@ -775,29 +960,68 @@ export function selectMmsWindowIndexes(ast: readonly WaveCompactResult[], lyrics
     .map((result) => result.window)
 }
 
-function aggregateMmsLanguage(mms: readonly WaveCompactResult[]): { value: 'ru' | 'foreign'; code: string } | null {
+export interface WaveLidRule {
+  codes: readonly string[]
+  russianCode: string
+  score: number
+  margin: number
+  agreeingWindows: number
+}
+
+export const WAVE_LID_RULES: Readonly<Record<WaveLidAdapterId, WaveLidRule>> = {
+  'mms-lid': {
+    codes: MMS_LANGUAGE_CODES,
+    russianCode: 'rus',
+    score: WAVE_CLASSIFIER_THRESHOLDS.mmsScore,
+    margin: WAVE_CLASSIFIER_THRESHOLDS.mmsMargin,
+    agreeingWindows: WAVE_CLASSIFIER_THRESHOLDS.mmsAgreeingWindows,
+  },
+  'voxlingua-lid': {
+    codes: VOXLINGUA_LANGUAGE_CODES,
+    russianCode: 'ru',
+    score: WAVE_CLASSIFIER_THRESHOLDS.voxlinguaScore,
+    margin: WAVE_CLASSIFIER_THRESHOLDS.voxlinguaMargin,
+    agreeingWindows: WAVE_CLASSIFIER_THRESHOLDS.voxlinguaAgreeingWindows,
+  },
+}
+
+function aggregateLidLanguage(
+  adapter: WaveLidAdapterId,
+  results: readonly WaveCompactResult[],
+): { value: 'ru' | 'foreign'; code: string } | null {
+  const rule = WAVE_LID_RULES[adapter]
   const votes: { value: 'ru' | 'foreign'; code: string; window: number }[] = []
-  for (const result of mms) {
+  for (const result of results) {
+    if (result.adapter !== adapter) throw Error(`Cannot mix LID adapters: expected ${adapter}, got ${result.adapter}`)
     const top = result.labels[0]
     const second = result.labels[1]
     if (!top) continue
     const score = top[1]
     const margin = score - (second?.[1] ?? 0)
-    if (score < WAVE_CLASSIFIER_THRESHOLDS.mmsScore || margin < WAVE_CLASSIFIER_THRESHOLDS.mmsMargin) continue
-    const code = MMS_LANGUAGE_CODES[top[0]] ?? String(top[0])
-    votes.push({ value: top[0] === MMS_RUS_LABEL_ID ? 'ru' : 'foreign', code, window: result.window })
+    if (score < rule.score || margin < rule.margin) continue
+    const code = rule.codes[top[0]] ?? String(top[0])
+    votes.push({ value: code === rule.russianCode ? 'ru' : 'foreign', code, window: result.window })
   }
-  if (votes.length < WAVE_CLASSIFIER_THRESHOLDS.mmsAgreeingWindows) return null
+  if (votes.length < rule.agreeingWindows) return null
   const first = votes[0]
   if (!first) return null
   if (votes.some((vote) => vote.value !== first.value)) return null
   return { value: first.value, code: first.code }
 }
 
-/** Pure signal builder: AST compact windows + optional MMS compact windows + lyric text. */
+/** Pure signal builder: AST compact windows + optional single-adapter LID compact windows + lyric text. */
 export function buildWaveClassifierSignals(input: WaveClassifierSignalsInput): WaveClassifierSignals {
   const ast = assertResults(input.ast, 'ast-audioset')
-  const mms = assertResults(input.mms ?? [], 'mms-lid')
+  let lidAdapter: WaveLidAdapterId | undefined
+  const lid = (input.lid ?? []).map((result) => {
+    if (!isWaveLidAdapter(result.adapter)) throw Error('Expected a LID adapter compact result')
+    if (lidAdapter && lidAdapter !== result.adapter)
+      throw Error(`Cannot mix LID adapters: ${lidAdapter} and ${result.adapter}`)
+    lidAdapter = result.adapter
+    const checked = validateWaveCompactResult(result, { adapter: result.adapter })
+    if (!checked.ok) throw Error(`Invalid ${result.adapter} compact result: ${checked.error}`)
+    return checked.value
+  })
   const lyricState = detectLyricLanguage(input.lyrics)
   const T = WAVE_CLASSIFIER_THRESHOLDS
   const silenceScores = ast.map(windowSilenceScore)
@@ -885,7 +1109,7 @@ export function buildWaveClassifierSignals(input: WaveClassifierSignalsInput): W
         .map(([id, score]) => ({ id, label: AST_CLASS_LABELS[id] ?? String(id), score: roundScore(score) }))
 
   let language: WaveClassifierLanguage
-  let mmsUsedCount = 0
+  let lidUsedCount = 0
   if (lyricState.kind === 'confident') {
     language = { value: lyricState.language, confidence: 'high', source: 'text', code: lyricState.code }
   } else if (lyricState.kind === 'ambiguous') {
@@ -896,12 +1120,19 @@ export function buildWaveClassifierSignals(input: WaveClassifierSignalsInput): W
     const vocalWindowIds = new Set(
       vocalScores.filter((entry) => !entry.silent && entry.score >= T.astVocalHigh).map((entry) => entry.window),
     )
-    const relevantMms = mms.filter((result) => vocalWindowIds.has(result.window))
-    mmsUsedCount = relevantMms.length
-    const audioLanguage = aggregateMmsLanguage(relevantMms)
-    language = audioLanguage
-      ? { value: audioLanguage.value, confidence: 'high', source: 'audio', code: audioLanguage.code }
-      : { value: 'unknown', confidence: 'unknown', source: 'none' }
+    const relevantLid = lid.filter((result) => vocalWindowIds.has(result.window))
+    lidUsedCount = relevantLid.length
+    const audioLanguage = lidAdapter ? aggregateLidLanguage(lidAdapter, relevantLid) : null
+    language =
+      audioLanguage && lidAdapter
+        ? {
+            value: audioLanguage.value,
+            confidence: 'high',
+            source: 'audio',
+            code: audioLanguage.code,
+            adapter: lidAdapter,
+          }
+        : { value: 'unknown', confidence: 'unknown', source: 'none' }
   } else {
     language = { value: 'unknown', confidence: 'unknown', source: 'none' }
   }
@@ -916,6 +1147,6 @@ export function buildWaveClassifierSignals(input: WaveClassifierSignalsInput): W
     silence,
     uncertain,
     styles,
-    windows: { ast: ast.length, mms: mmsUsedCount },
+    windows: { ast: ast.length, lid: lidUsedCount },
   }
 }

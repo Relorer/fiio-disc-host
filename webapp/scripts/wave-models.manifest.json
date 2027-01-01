@@ -1,12 +1,27 @@
 {
   "format": "wave-model-package",
   "version": 1,
-  "allowedLicenses": ["BSD-3-Clause", "MIT", "Apache-2.0"],
+  "allowedLicenses": ["BSD-3-Clause", "MIT", "Apache-2.0", "CC-BY-NC-4.0"],
+  "profiles": {
+    "full": {
+      "models": ["ast-audioset", "mms-lid", "voxlingua-lid"],
+      "defaultLidAdapter": "mms-lid"
+    },
+    "lite": {
+      "models": ["ast-audioset", "voxlingua-lid"],
+      "defaultLidAdapter": "voxlingua-lid"
+    }
+  },
   "runtime": {
     "name": "transformers",
     "version": "3.5.2",
     "package": "@huggingface/transformers",
     "license": "Apache-2.0",
+    "onnx": {
+      "package": "onnxruntime-web",
+      "version": "1.22.0-dev.20250409-89f8206ba4",
+      "license": "MIT"
+    },
     "files": [
       {
         "source": "node_modules/@huggingface/transformers/dist/transformers.min.js",
@@ -25,6 +40,12 @@
         "path": "runtime/ort-wasm-simd-threaded.jsep.wasm",
         "bytes": 21596019,
         "sha256": "c46655e8a94afc45338d4cb2b840475f88e5012d524509916e505079c00bfa39"
+      },
+      {
+        "source": "node_modules/onnxruntime-web/dist/ort.min.mjs",
+        "path": "runtime/ort.min.mjs",
+        "bytes": 355057,
+        "sha256": "70869c209b39097fe577ac4c1ae60cbfdf1574747b2d644423c16ffd9af7f2b5"
       }
     ],
     "licenses": [
@@ -33,12 +54,19 @@
         "path": "licenses/Transformers.js-Apache-2.0.txt",
         "bytes": 11358,
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      {
+        "source": "scripts/licenses/OnnxRuntime-MIT.txt",
+        "path": "licenses/OnnxRuntime-MIT.txt",
+        "bytes": 1073,
+        "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
       }
     ]
   },
   "models": [
     {
       "id": "ast-audioset",
+      "runtime": "transformers",
       "repository": "Xenova/ast-finetuned-audioset-10-10-0.4593",
       "revision": "249a1fbf0286b40e7f1ed687a8ae396997bf7dc6",
       "processorRepository": "Xenova/ast-finetuned-audioset-10-10-0.4593",
@@ -75,6 +103,7 @@
     },
     {
       "id": "mms-lid",
+      "runtime": "transformers",
       "repository": "Xenova/mms-lid-126",
       "revision": "0a867d6b271b76c068b2ce43f7ecebb76c58205d",
       "processorRepository": "Xenova/mms-lid-126",
@@ -82,11 +111,13 @@
       "dtype": "q8",
       "license": {
         "id": "CC-BY-NC-4.0",
-        "name": "Creative Commons Attribution-NonCommercial 4.0",
+        "name": "Creative Commons Attribution-NonCommercial 4.0 International",
         "baseModel": "facebook/mms-lid-126",
-        "baseRevision": "53da6e311f3ce48f324fe335924216187e3109a2",
+        "baseRevision": "53da6e311f3ce48f324fe335924216187e3109a4",
         "baseLicense": "cc-by-nc-4.0",
-        "sourceUrl": "https://huggingface.co/facebook/mms-lid-126"
+        "sourceUrl": "https://huggingface.co/facebook/mms-lid-126",
+        "nonCommercial": true,
+        "notice": "CC-BY-NC-4.0: non-commercial use only"
       },
       "files": [
         {
@@ -106,6 +137,35 @@
           "url": "https://huggingface.co/Xenova/mms-lid-126/resolve/0a867d6b271b76c068b2ce43f7ecebb76c58205d/onnx/model_quantized.onnx",
           "bytes": 973919443,
           "sha256": "91518d5d1d91b224e21a16b55692d1cec28b18d2c0956f3031ff2dc1be42a03c"
+        }
+      ]
+    },
+    {
+      "id": "voxlingua-lid",
+      "runtime": "onnx",
+      "repository": "beginning-ai/speechbrain-lang-id-voxlingua107-ecapa-onnx",
+      "revision": "746b6a8f7ec7687f637470086a401e77414bf02e",
+      "dtype": "fp32",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "baseModel": "speechbrain/lang-id-voxlingua107-ecapa",
+        "baseRevision": "0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9",
+        "baseLicense": "apache-2.0",
+        "sourceUrl": "https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa"
+      },
+      "files": [
+        {
+          "path": "weights/beginning-ai/speechbrain-lang-id-voxlingua107-ecapa-onnx/labels.json",
+          "url": "https://huggingface.co/beginning-ai/speechbrain-lang-id-voxlingua107-ecapa-onnx/resolve/746b6a8f7ec7687f637470086a401e77414bf02e/labels.json",
+          "bytes": 6241,
+          "sha256": "eb1be935da64b34ad70d57077b5458019593fad0ba195fb8ec8e838f2e765f41"
+        },
+        {
+          "path": "weights/beginning-ai/speechbrain-lang-id-voxlingua107-ecapa-onnx/model.onnx",
+          "url": "https://huggingface.co/beginning-ai/speechbrain-lang-id-voxlingua107-ecapa-onnx/resolve/746b6a8f7ec7687f637470086a401e77414bf02e/model.onnx",
+          "bytes": 85408466,
+          "sha256": "f7d7a3856eec4087dc39fbf5df06ce75a978b45db6121f8afb6fad4796d1d2ed"
         }
       ]
     }

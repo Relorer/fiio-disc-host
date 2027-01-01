@@ -27,10 +27,13 @@ the audio. No pairing, no control session, no Service Worker.
   model package under `<root>/apps/fiio-disc-host/models` (outside `web/` so
   an in-app web update never wipes the weights). Only GET/HEAD, resolved
   inside the models root with the usual traversal checks; `.wasm` is
-  `application/wasm`, `.mjs`/`.js` JavaScript, `.json` JSON, immutable cache.
+  `application/wasm`, `.mjs`/`.js` JavaScript, `.json` JSON, `.onnx` binary,
+  immutable cache. The Host release ships the `full` package (AST + MMS-LID as
+  default LID + VoxLingua107); the hosted Pages site ships the `lite` package
+  (AST + VoxLingua107) with its own same-origin `/models/` path.
 - `GET /api/manifest` → recursive JSON listing of the share:
   `{"root":"/","truncated":bool,"entries":[{"name":str,"path":"/abs/vpath",
-  "is_dir":0|1,"size":int,"mtime":epoch_secs}, ...]}` — depth-first, dot files
+"is_dir":0|1,"size":int,"mtime":epoch_secs}, ...]}` — depth-first, dot files
   and "System Volume Information" skipped, max 20000 entries.
 - `GET`/`HEAD`/`PUT /api/clap/index` → shared CLAP index file on the TF card
   (`.fiio-disc-host/clap-index.json`), see [Shared CLAP index](#shared-clap-index-apiclapindex).
@@ -132,7 +135,11 @@ The bytes are UTF-8 JSON, validated strictly by `stores/clapStorage.ts`:
   "activeProfileKey": "Xenova/clap-htsat-unfused::q8::3x10s",
   "profiles": {
     "Xenova/clap-htsat-unfused::q8::3x10s": {
-      "profile": { "model": "Xenova/clap-htsat-unfused", "dtype": "q8", "windows": 3 },
+      "profile": {
+        "model": "Xenova/clap-htsat-unfused",
+        "dtype": "q8",
+        "windows": 3
+      },
       "generation": "0",
       "updatedAt": 1700000000000,
       "entries": {

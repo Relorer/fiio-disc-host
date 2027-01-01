@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
   AST_CLASS_LABELS,
+  DEFAULT_WAVE_LID_ADAPTER,
   MMS_LANGUAGE_CODES,
+  VOXLINGUA_LANGUAGE_CODES,
   WAVE_CLASSIFIER_THRESHOLDS,
   WAVE_COMPACT_LABELS,
+  WAVE_LID_ADAPTERS,
+  WAVE_LID_RULES,
   buildWaveClassifierSignals,
   cleanLyricText,
   compactAstResult,
   compactMmsResult,
+  compactVoxlinguaResult,
   detectLyricLanguage,
-  selectMmsWindowIndexes,
+  isWaveLidAdapter,
+  selectLidWindowIndexes,
   sigmoid,
   softmax,
   validateWaveCompactResult,
@@ -32,8 +38,16 @@ const mmsLogits = (scores: Record<number, number>) => {
   return logits
 }
 
+const voxProbabilities = (scores: Record<number, number>) => {
+  const values = new Array<number>(waveAdapter('voxlingua-lid').labelCount).fill(0)
+  for (const [rawId, probability] of Object.entries(scores)) values[Number(rawId)] = probability
+  return values
+}
+
 const astWindow = (window: number, scores: Record<number, number>) => compactAstResult(astLogits(scores), window)
 const mmsWindow = (window: number, scores: Record<number, number>) => compactMmsResult(mmsLogits(scores), window)
+const voxWindow = (window: number, scores: Record<number, number>) =>
+  compactVoxlinguaResult(voxProbabilities(scores), window)
 
 const RUSSIAN_TEXT = [
   '[ar:Some Artist]',
@@ -51,6 +65,7 @@ const ENGLISH_TEXT =
 describe('wave classifier registry', () => {
   it('pins real AST and MMS files, revisions, dtypes, sample rates and licenses', () => {
     const ast = waveAdapter('ast-audioset')
+    expect(ast.runtime).toBe('transformers')
     expect(ast.modelRepository).toBe('Xenova/ast-finetuned-audioset-10-10-0.4593')
     expect(ast.modelRevision).toBe('249a1fbf0286b40e7f1ed687a8ae396997bf7dc6')
     expect(ast.processorRevision).toBe(ast.modelRevision)
@@ -65,6 +80,7 @@ describe('wave classifier registry', () => {
     expect(ast.runCondition).toBe('every-audio-window')
 
     const mms = waveAdapter('mms-lid')
+    expect(mms.runtime).toBe('transformers')
     expect(mms.modelRepository).toBe('Xenova/mms-lid-126')
     expect(mms.modelRevision).toBe('0a867d6b271b76c068b2ce43f7ecebb76c58205d')
     expect(mms.processorRevision).toBe(mms.modelRevision)
@@ -75,6 +91,9 @@ describe('wave classifier registry', () => {
     expect(mms.processor.returnAttentionMask).toBe(true)
     expect(mms.labelCount).toBe(126)
     expect(mms.license.id).toBe('CC-BY-NC-4.0')
+    expect(mms.license.baseRevision).toBe('53da6e311f3ce48f324fe335924216187e3109a4')
+    expect(mms.license.nonCommercial).toBe(true)
+    expect(mms.license.notice).toContain('non-commercial')
     expect(mms.runCondition).toBe('vocal-window-without-usable-lyrics')
     expect(MMS_LANGUAGE_CODES).toHaveLength(126)
     expect(MMS_LANGUAGE_CODES[26]).toBe('rus')
@@ -82,10 +101,42 @@ describe('wave classifier registry', () => {
     expect(AST_CLASS_LABELS[276]).toBe('Happy music')
     expect(AST_CLASS_LABELS[500]).toBe('Silence')
   })
+
+  it('pins the permissive lightweight VoxLingua107 ONNX adapter as the alternative LID', () => {
+    const vox = waveAdapter('voxlingua-lid')
+    expect(vox.runtime).toBe('onnx')
+    expect(vox.modelRepository).toBe('beginning-ai/speechbrain-lang-id-voxlingua107-ecapa-onnx')
+    expect(vox.modelRevision).toBe('746b6a8f7ec7687f637470086a401e77414bf02e')
+    expect(vox.dtype).toBe('fp32')
+    expect(vox.weightsFile).toBe('model.onnx')
+    expect(vox.weightsBytes).toBe(85_408_466)
+    expect(vox.weightsSha256).toBe('f7d7a3856eec4087dc39fbf5df06ce75a978b45db6121f8afb6fad4796d1d2ed')
+    expect(vox.labelsFile).toBe('labels.json')
+    expect(vox.labelsBytes).toBe(6_241)
+    expect(vox.labelsSha256).toBe('eb1be935da64b34ad70d57077b5458019593fad0ba195fb8ec8e838f2e765f41')
+    expect(vox.processor.samplingRate).toBe(16_000)
+    expect(vox.processor.featureSize).toBe(60)
+    expect(vox.processor.maxSeconds).toBe(10)
+    expect(vox.labelCount).toBe(107)
+    expect(vox.license.id).toBe('Apache-2.0')
+    expect(vox.license.baseModel).toBe('speechbrain/lang-id-voxlingua107-ecapa')
+    expect(vox.license.baseRevision).toBe('0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9')
+    expect(vox.runCondition).toBe('vocal-window-without-usable-lyrics')
+    expect(VOXLINGUA_LANGUAGE_CODES).toHaveLength(107)
+    expect(VOXLINGUA_LANGUAGE_CODES[77]).toBe('ru')
+    expect(VOXLINGUA_LANGUAGE_CODES[20]).toBe('en')
+    expect(WAVE_LID_ADAPTERS).toEqual(['mms-lid', 'voxlingua-lid'])
+    expect(DEFAULT_WAVE_LID_ADAPTER).toBe('mms-lid')
+    expect(isWaveLidAdapter('mms-lid')).toBe(true)
+    expect(isWaveLidAdapter('voxlingua-lid')).toBe(true)
+    expect(isWaveLidAdapter('ast-audioset')).toBe(false)
+    expect(WAVE_LID_RULES['mms-lid'].russianCode).toBe('rus')
+    expect(WAVE_LID_RULES['voxlingua-lid'].russianCode).toBe('ru')
+  })
 })
 
 describe('compact results', () => {
-  it('uses independent sigmoid for AST and softmax for MMS', () => {
+  it('uses independent sigmoid for AST, softmax for MMS and direct probabilities for VoxLingua', () => {
     expect(sigmoid(0)).toBe(0.5)
     expect(softmax([0, 0]).map((v) => Number(v.toFixed(4)))).toEqual([0.5, 0.5])
     const ast = compactAstResult(astLogits({ 137: 0.8, 276: 0.6, 500: 0.001, 0: 0.9 }), 2)
@@ -101,9 +152,18 @@ describe('compact results', () => {
     expect(mms.labels[0]?.[0]).toBe(26)
     expect(mms.labels[0]?.[1]).toBeCloseTo(0.992, 2)
     expect(mms.labels[1]?.[0]).toBe(37)
+
+    const vox = compactVoxlinguaResult(voxProbabilities({ 77: 0.4, 20: 0.3, 7: 0.05 }), 1)
+    expect(vox.adapter).toBe('voxlingua-lid')
+    expect(vox.window).toBe(1)
+    expect(vox.labels[0]).toEqual([77, 0.4])
+    expect(vox.labels[1]).toEqual([20, 0.3])
+    expect(vox.labels.length).toBeLessThanOrEqual(WAVE_COMPACT_LABELS['voxlingua-lid'])
+    expect(() => compactVoxlinguaResult([1, 2, 3])).toThrow(/107/)
+    expect(() => compactVoxlinguaResult(voxProbabilities({ 77: Number.NaN }))).toThrow(/non-finite/)
   })
 
-  it('validates compact results strictly', () => {
+  it('validates compact results strictly for both LID adapters', () => {
     const ast = astWindow(0, { 137: 0.7, 276: 0.4 })
     expect(validateWaveCompactResult(ast, { adapter: 'ast-audioset', window: 0 })).toEqual({ ok: true, value: ast })
     expect(validateWaveCompactResult({ ...ast, modelRevision: 'main' }).ok).toBe(false)
@@ -133,6 +193,12 @@ describe('compact results', () => {
     expect(validateWaveCompactResult(null).ok).toBe(false)
     expect(() => compactAstResult([1, 2, 3])).toThrow(/527/)
     expect(() => compactMmsResult([1, 2, 3])).toThrow(/126/)
+
+    const vox = voxWindow(0, { 77: 0.93, 7: 0.06 })
+    expect(validateWaveCompactResult(vox, { adapter: 'voxlingua-lid', window: 0 })).toEqual({ ok: true, value: vox })
+    expect(validateWaveCompactResult({ ...vox, adapter: 'mms-lid' }).ok).toBe(false)
+    expect(validateWaveCompactResult({ ...vox, labels: [[107, 0.5]] }).ok).toBe(false)
+    expect(validateWaveCompactResult({ ...vox, labels: [[77, 1.2]] }).ok).toBe(false)
   })
 })
 
@@ -313,60 +379,129 @@ describe('wave signal builder', () => {
       astWindow(1, { 0: 0.8, 7: 0.72, 137: 0.01 }),
       astWindow(2, { 0: 0.77, 7: 0.68, 137: 0.01 }),
     ]
-    expect(selectMmsWindowIndexes(vocalWindows, null)).toEqual([0, 1, 2])
-    expect(selectMmsWindowIndexes(vocalWindows, RUSSIAN_TEXT)).toEqual([])
-    expect(selectMmsWindowIndexes(vocalWindows, 'Привет, как дела?')).toEqual([])
-    expect(selectMmsWindowIndexes([astWindow(0, { 137: 0.8 })], null)).toEqual([])
+    expect(selectLidWindowIndexes(vocalWindows, null)).toEqual([0, 1, 2])
+    expect(selectLidWindowIndexes(vocalWindows, RUSSIAN_TEXT)).toEqual([])
+    expect(selectLidWindowIndexes(vocalWindows, 'Привет, как дела?')).toEqual([])
+    expect(selectLidWindowIndexes([astWindow(0, { 137: 0.8 })], null)).toEqual([])
 
     const ruMms = [mmsWindow(0, { 26: 0.992, 37: 0.007 }), mmsWindow(2, { 26: 0.985, 37: 0.01 })]
-    const ru = buildWaveClassifierSignals({ ast: vocalWindows, mms: ruMms, lyrics: null })
+    const ru = buildWaveClassifierSignals({ ast: vocalWindows, lid: ruMms, lyrics: null })
     expect(ru.vocal).toBe(true)
-    expect(ru.windows.mms).toBe(2)
-    expect(ru.language).toMatchObject({ value: 'ru', code: 'rus', source: 'audio', confidence: 'high' })
+    expect(ru.windows.lid).toBe(2)
+    expect(ru.language).toMatchObject({
+      value: 'ru',
+      code: 'rus',
+      source: 'audio',
+      confidence: 'high',
+      adapter: 'mms-lid',
+    })
 
     const enMms = [mmsWindow(0, { 2: 0.985, 26: 0.005 }), mmsWindow(1, { 2: 0.98, 26: 0.01 })]
-    const en = buildWaveClassifierSignals({ ast: vocalWindows, mms: enMms, lyrics: null })
-    expect(en.language).toMatchObject({ value: 'foreign', code: 'eng', source: 'audio' })
+    const en = buildWaveClassifierSignals({ ast: vocalWindows, lid: enMms, lyrics: null })
+    expect(en.language).toMatchObject({ value: 'foreign', code: 'eng', source: 'audio', adapter: 'mms-lid' })
 
     const disagree = buildWaveClassifierSignals({
       ast: vocalWindows,
-      mms: [mmsWindow(0, { 26: 0.99 }), mmsWindow(1, { 2: 0.99 })],
+      lid: [mmsWindow(0, { 26: 0.99 }), mmsWindow(1, { 2: 0.99 })],
       lyrics: null,
     })
     expect(disagree.language.value).toBe('unknown')
 
     const lowMargin = buildWaveClassifierSignals({
       ast: vocalWindows,
-      mms: [mmsWindow(0, { 26: 0.55, 2: 0.44 }), mmsWindow(1, { 26: 0.55, 2: 0.44 })],
+      lid: [mmsWindow(0, { 26: 0.55, 2: 0.44 }), mmsWindow(1, { 26: 0.55, 2: 0.44 })],
       lyrics: null,
     })
     expect(lowMargin.language.value).toBe('unknown')
 
     const oneWindow = buildWaveClassifierSignals({
       ast: vocalWindows,
-      mms: [mmsWindow(0, { 26: 0.99 })],
+      lid: [mmsWindow(0, { 26: 0.99 })],
       lyrics: null,
     })
     expect(oneWindow.language.value).toBe('unknown')
 
     const nonVocalMms = buildWaveClassifierSignals({
       ast: [astWindow(0, { 137: 0.8 }), astWindow(2, { 137: 0.8 })],
-      mms: [mmsWindow(0, { 26: 0.99 }), mmsWindow(2, { 26: 0.99 })],
+      lid: [mmsWindow(0, { 26: 0.99 }), mmsWindow(2, { 26: 0.99 })],
       lyrics: null,
     })
     expect(nonVocalMms.language.value).toBe('instrumental')
-    expect(nonVocalMms.windows.mms).toBe(0)
+    expect(nonVocalMms.windows.lid).toBe(0)
+  })
+
+  it('maps VoxLingua probabilities (ru/en) with the same agreement and margin rules', () => {
+    const vocalWindows = [
+      astWindow(0, { 0: 0.78, 7: 0.7, 137: 0.01 }),
+      astWindow(1, { 0: 0.8, 7: 0.72, 137: 0.01 }),
+      astWindow(2, { 0: 0.77, 7: 0.68, 137: 0.01 }),
+    ]
+    const ruVox = [voxWindow(0, { 77: 0.93, 7: 0.06 }), voxWindow(2, { 77: 0.94, 7: 0.05 })]
+    const ru = buildWaveClassifierSignals({ ast: vocalWindows, lid: ruVox, lyrics: null })
+    expect(ru.windows.lid).toBe(2)
+    expect(ru.language).toMatchObject({
+      value: 'ru',
+      code: 'ru',
+      source: 'audio',
+      confidence: 'high',
+      adapter: 'voxlingua-lid',
+    })
+
+    const enVox = [voxWindow(0, { 20: 0.999, 26: 0.0001 }), voxWindow(1, { 20: 0.998, 26: 0.0001 })]
+    const en = buildWaveClassifierSignals({ ast: vocalWindows, lid: enVox, lyrics: null })
+    expect(en.language).toMatchObject({ value: 'foreign', code: 'en', source: 'audio', adapter: 'voxlingua-lid' })
+
+    const otherVox = [voxWindow(0, { 7: 0.91, 77: 0.04 }), voxWindow(1, { 7: 0.9, 77: 0.05 })]
+    const other = buildWaveClassifierSignals({ ast: vocalWindows, lid: otherVox, lyrics: null })
+    expect(other.language).toMatchObject({ value: 'foreign', code: 'be', source: 'audio', adapter: 'voxlingua-lid' })
+
+    const lowScore = buildWaveClassifierSignals({
+      ast: vocalWindows,
+      lid: [voxWindow(0, { 77: 0.55, 7: 0.2 }), voxWindow(1, { 77: 0.55, 7: 0.2 })],
+      lyrics: null,
+    })
+    expect(lowScore.language.value).toBe('unknown')
+
+    const lowMargin = buildWaveClassifierSignals({
+      ast: vocalWindows,
+      lid: [voxWindow(0, { 77: 0.45, 7: 0.35 }), voxWindow(1, { 77: 0.45, 7: 0.35 })],
+      lyrics: null,
+    })
+    expect(lowMargin.language.value).toBe('unknown')
+
+    const disagree = buildWaveClassifierSignals({
+      ast: vocalWindows,
+      lid: [voxWindow(0, { 77: 0.99 }), voxWindow(1, { 20: 0.99 })],
+      lyrics: null,
+    })
+    expect(disagree.language.value).toBe('unknown')
+
+    expect(() =>
+      buildWaveClassifierSignals({
+        ast: vocalWindows,
+        lid: [mmsWindow(0, { 26: 0.99 }), voxWindow(1, { 77: 0.99 })],
+        lyrics: null,
+      }),
+    ).toThrow(/mix LID adapters/)
   })
 
   it('prefers confident text over audio, leaves ambiguous text unknown, and accepts text with vocal audio', () => {
     const vocals = [astWindow(0, { 0: 0.8 }), astWindow(1, { 0: 0.8 })]
-    const mms = [mmsWindow(0, { 26: 0.99 }), mmsWindow(1, { 26: 0.99 })]
-    const text = buildWaveClassifierSignals({ ast: vocals, mms, lyrics: ENGLISH_TEXT })
+    const lid = [mmsWindow(0, { 26: 0.99 }), mmsWindow(1, { 26: 0.99 })]
+    const text = buildWaveClassifierSignals({ ast: vocals, lid, lyrics: ENGLISH_TEXT })
     expect(text.language).toMatchObject({ value: 'foreign', source: 'text' })
-    expect(text.windows.mms).toBe(0)
+    expect(text.windows.lid).toBe(0)
 
-    const ambiguous = buildWaveClassifierSignals({ ast: vocals, mms, lyrics: 'Привет, как дела?' })
+    const ambiguous = buildWaveClassifierSignals({ ast: vocals, lid, lyrics: 'Привет, как дела?' })
     expect(ambiguous.language).toMatchObject({ value: 'unknown', source: 'none' })
-    expect(ambiguous.windows.mms).toBe(0)
+    expect(ambiguous.windows.lid).toBe(0)
+
+    const voxText = buildWaveClassifierSignals({
+      ast: vocals,
+      lid: [voxWindow(0, { 77: 0.99 }), voxWindow(1, { 77: 0.99 })],
+      lyrics: ENGLISH_TEXT,
+    })
+    expect(voxText.language).toMatchObject({ value: 'foreign', source: 'text' })
+    expect(voxText.windows.lid).toBe(0)
   })
 })
