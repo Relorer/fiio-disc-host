@@ -29,6 +29,7 @@ import type { PlaybackSource } from '../domain/playback'
 import type { Track } from '../domain/track'
 import { hosted } from '../gateway/address'
 import { audioUrl } from '../gateway/media'
+import { pingPlayback } from '../gateway/playbackPing'
 import type { SelectionTarget } from '../gateway/selection'
 import { readPreference, writePreference } from '../lib/storage'
 import { setSchedulerPlayback } from '../cardmode/scheduler'
@@ -135,6 +136,8 @@ export function restoreBrowserSession(): boolean {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => saveSession(true))
+  window.addEventListener('pagehide', () => stopPing())
+  window.addEventListener('pageshow', () => syncPingAfterShow())
 }
 
 interface BrowserState {
@@ -178,6 +181,113 @@ export const browserHasNext = computed(
 )
 
 let audio: HTMLAudioElement | null = null
+
+/*
+ * Playback keep-alive (issue #21): while the active deck plays, one timer per
+ * session pings the Host at once and then every 20 s. Background tabs have
+ * throttled timers, so timeupdate also checks the same interval. One request
+ * at a time, with a timeout shorter than the interval; a failed or hung ping
+ * is retried on the next tick. Everything stops on pause, final ended, output
+ * change, load error and pagehide, never on hidden alone.
+ */
+const PING_INTERVAL_MS = 20_000
+const PING_TIMEOUT_MS = 8_000
+let pingTimer: ReturnType<typeof setInterval> | null = null
+let pingTimeout: ReturnType<typeof setTimeout> | null = null
+let pingInFlight: { id: number; controller: AbortController } | null = null
+let pingSeq = 0
+let pingLastAttempt = -Infinity
+let pingEpoch = 0
+
+function activeDeckPlaying(): boolean {
+  return Boolean(audio && !audio.paused && !audio.ended && !audio.error && browserTrack.value?.path)
+}
+
+function pingNow(): void {
+  if (!activeDeckPlaying() || pingInFlight) return
+  const now = Date.now()
+  if (now - pingLastAttempt < PING_INTERVAL_MS) return
+  pingLastAttempt = now
+  const controller = new AbortController()
+  const request = { id: ++pingSeq, controller }
+  const epoch = pingEpoch
+  pingInFlight = request
+  pingTimeout = setTimeout(() => {
+    if (pingEpoch !== epoch || pingInFlight !== request) return
+    pingInFlight = null
+    pingTimeout = null
+    controller.abort()
+  }, PING_TIMEOUT_MS)
+  const done = (): void => {
+    if (pingInFlight !== request) return
+    pingInFlight = null
+    if (pingTimeout !== null) {
+      clearTimeout(pingTimeout)
+      pingTimeout = null
+    }
+  }
+  try {
+    void pingPlayback(controller.signal)
+      .catch(() => undefined)
+      .finally(done)
+  } catch {
+    done()
+  }
+}
+
+function startPing(): void {
+  if (!activeDeckPlaying()) return
+  if (pingTimer === null) {
+    pingTimer = setInterval(() => {
+      if (!activeDeckPlaying()) {
+        stopPing()
+        return
+      }
+      pingNow()
+    }, PING_INTERVAL_MS)
+  }
+  pingNow()
+}
+
+function pingIfDue(): void {
+  if (pingTimer === null) return
+  if (!activeDeckPlaying()) {
+    stopPing()
+    return
+  }
+  pingNow()
+}
+
+function stopPing(): void {
+  pingEpoch++
+  if (pingTimer !== null) {
+    clearInterval(pingTimer)
+    pingTimer = null
+  }
+  if (pingTimeout !== null) {
+    clearTimeout(pingTimeout)
+    pingTimeout = null
+  }
+  if (pingInFlight) {
+    const { controller } = pingInFlight
+    pingInFlight = null
+    controller.abort()
+  }
+}
+
+function syncPingAfterShow(): void {
+  if (!activeDeckPlaying()) {
+    stopPing()
+    return
+  }
+  startPing()
+}
+
+/** The output left this browser: no further keep-alive belongs to it. */
+export function stopBrowserPing(): void {
+  stopPing()
+}
+
 /** A passive copy keeps remote previews and the normal audio output independent of Web Audio. */
 export function capturePlayback(): MediaStream | undefined {
   const deck: (HTMLAudioElement & { captureStream?: () => MediaStream }) | null = audio
@@ -353,6 +463,7 @@ function startOverlappingCrossfade(remainingSec: number): void {
           state.lengthMs =
             nextTrack.durationMs ?? (Number.isFinite(incoming.duration) ? incoming.duration * 1000 : null)
           state.playing = true
+          startPing()
           topUpWaveIfNeeded()
           saveSession(true)
           if (feedback && waveFeedbackListener) waveFeedbackListener(feedback)
@@ -451,6 +562,7 @@ function createDeck(): HTMLAudioElement {
     if (el !== audio) return
     state.playing = true
     setSchedulerPlayback(true, false)
+    startPing()
   })
   el.addEventListener('waiting', () => {
     if (el !== audio) return
@@ -458,6 +570,7 @@ function createDeck(): HTMLAudioElement {
   })
   el.addEventListener('pause', () => {
     if (el !== audio) return
+    stopPing()
     if (browserTrack.value?.podcast) flushProgress()
     state.playing = false
     setSchedulerPlayback(false, false)
@@ -467,6 +580,7 @@ function createDeck(): HTMLAudioElement {
     if (el !== audio || el.error) return
     const current = browserTrack.value
     if (!current) return
+    pingIfDue()
     state.position = Math.max(0, el.currentTime * 1000 - current.offsetMs)
     if (current.podcast && current.path && !el.paused && !el.ended)
       recordPosition(current.path, state.position, state.lengthMs)
@@ -503,6 +617,7 @@ function createDeck(): HTMLAudioElement {
   })
   el.addEventListener('ended', () => {
     if (el !== audio || crossfading) return
+    stopPing()
     const current = browserTrack.value
     if (current?.podcast && current.path) markPlayed(current.path, true)
     advance(false)
@@ -516,6 +631,7 @@ function createDeck(): HTMLAudioElement {
     }
     if (!browserTrack.value) return
     // A failed HTTP request can also surface as MEDIA_ERR_SRC_NOT_SUPPORTED.
+    stopPing()
     cancelCrossfade()
     el.pause()
     state.playing = false
@@ -639,7 +755,10 @@ function load(index: number, positionMs?: number, play = true, smoothMs = 0): vo
   state.position = Math.max(0, positionMs)
   state.lengthMs = current.durationMs ?? (Number.isFinite(player.duration) ? player.duration * 1000 : null)
   saveSession(true)
-  if (!play) return
+  if (!play) {
+    stopPing()
+    return
+  }
   fadeIn(player, smoothMs)
   wakeGraph()
   playDeck(player)
@@ -679,6 +798,7 @@ function advance(pressed: boolean): void {
       }
     }
     // The queue ended: its last track stays, paused at its start.
+    stopPing()
     audio?.pause()
     if (state.index >= 0) load(state.index, 0, false)
     return
@@ -793,10 +913,14 @@ export function toggleBrowser(): void {
     audio.muted = false
     if (audio.error) load(state.index, state.position)
     else playDeck(audio)
-  } else audio.pause()
+  } else {
+    stopPing()
+    audio.pause()
+  }
 }
 
 export function pauseBrowser(): void {
+  stopPing()
   cancelCrossfade()
   audio?.pause()
 }
@@ -842,6 +966,7 @@ export function setBrowserRepeat(repeat: Repeat): void {
 }
 
 export function stopInBrowser(): void {
+  stopPing()
   cancelCrossfade()
   audio?.pause()
   if (audio) audio.removeAttribute('src')
