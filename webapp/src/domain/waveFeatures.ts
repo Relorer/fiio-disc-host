@@ -187,8 +187,6 @@ const TECHNICAL_WORDS = new Set([
   'ремастеринг',
 ])
 
-const TECHNICAL_PREFIXES = new Set(['feat', 'ft', 'featuring', 'prod', 'produced', 'producer'])
-
 const ANNOTATION_WORDS: readonly string[] = [
   'version',
   'mix',
@@ -283,15 +281,44 @@ const ANNOTATION_PHRASES: readonly CompiledTerm[] = [
   ...Object.values(COMPILED_ACTIVITIES).flat(),
 ]
 
-const BRACKET_GROUP = /\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g
-const FEATURE_CREDIT = /\s+(?:feat\.?|ft\.?|featuring|prod\.?|produced by)\s+.*$/i
+const BRACKET_PATTERN = String.raw`\([^)]*\)|\[[^\]]*\]|\{[^}]*\}`
+const BRACKET_GROUP = new RegExp(BRACKET_PATTERN, 'g')
+const BRACKET_SPLIT = new RegExp(`(${BRACKET_PATTERN})`, 'g')
+const FEATURE_CREDIT = /(?:^|\s)(?:feat\.?|ft\.?|featuring|prod\.?|produced\s+by)(?=\s|$)/i
 const DASH = /\s+[-–—]\s+/
+const DASH_SPLIT = /(\s+[-–—]\s+)/
 
 function isTechnicalMark(raw: string): boolean {
   const tokens = tokenize(raw)
   if (!tokens.length) return false
-  if (tokens.some((token) => TECHNICAL_PREFIXES.has(token))) return true
   return tokens.every((token) => TECHNICAL_WORDS.has(token) || /^\d+$/.test(token))
+}
+
+/** Drops a feature/production credit and the artist name it introduces, keeping following marks. */
+function stripCredit(part: string): string {
+  const match = FEATURE_CREDIT.exec(part)
+  if (!match) return part
+  return part.slice(0, match.index).trimEnd()
+}
+
+/** Removes credits from plain title text without crossing brackets or dash segments. */
+function stripPlainCredits(text: string): string {
+  return text
+    .split(BRACKET_SPLIT)
+    .map((chunk, index) => {
+      if (index % 2 === 1) return chunk
+      return chunk
+        .split(DASH_SPLIT)
+        .map((piece, pieceIndex) => (pieceIndex % 2 === 0 ? stripCredit(piece) : piece))
+        .join('')
+    })
+    .join('')
+}
+
+function cleanBracketGroup(group: string): string {
+  const inner = stripCredit(group.slice(1, -1)).trim()
+  if (!inner || isTechnicalMark(inner)) return ' '
+  return `${group[0]}${inner}${group[group.length - 1]}`
 }
 
 /** Title with technical annotations removed, keeping meaningful brackets and version marks. */
@@ -299,10 +326,10 @@ function cleanTitle(title: string | null | undefined): string {
   if (typeof title !== 'string' || !title.trim()) return ''
   let text = title.normalize('NFKC')
   text = text.replace(/\b\d{1,3}\s*bpm\b/gi, ' ')
-  text = text.replace(BRACKET_GROUP, (group) => (isTechnicalMark(group.slice(1, -1)) ? ' ' : group))
-  const parts = text.split(DASH)
-  if (parts.length > 1) text = parts.filter((part, index) => index === 0 || !isTechnicalMark(part)).join(' - ')
-  text = text.replace(FEATURE_CREDIT, ' ')
+  text = text.replace(BRACKET_GROUP, cleanBracketGroup)
+  text = stripPlainCredits(text)
+  const parts = text.split(DASH).map(stripCredit)
+  text = parts.filter((part, index) => index === 0 || (part.trim() !== '' && !isTechnicalMark(part))).join(' - ')
   return text.replace(/\s+/g, ' ').trim()
 }
 

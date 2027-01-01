@@ -165,6 +165,20 @@ describe('wave mood signals', () => {
     })
   })
 
+  it('keeps mood and cue marks next to feature and production credits', () => {
+    expect(features({ title: 'Song - Calm Version feat. X' }).moods.calm).toMatchObject({
+      strength: 1,
+      confidence: 'high',
+    })
+    expect(features({ title: 'Song - Lo-Fi feat. X' }).cues.lofi).toMatchObject({ strength: 1 })
+    expect(features({ title: 'Песня feat. X - Грустная версия' }).moods.sad).toMatchObject({
+      strength: 1,
+      confidence: 'high',
+    })
+    expect(features({ title: 'Song feat. X (Calm Version)' }).moods.calm.strength).toBe(1)
+    expect(features({ title: 'Song prod. X - Happy Mix' }).moods.happy.strength).toBe(1)
+  })
+
   it('does not match words by substring', () => {
     const cases: [string, WaveFeatureInput['title']][] = [
       ['sad', 'Saddle'],
@@ -263,6 +277,22 @@ describe('wave language features', () => {
       source: 'version-mark',
     })
     expect(features({ title: 'Русская песня', genre: 'Instrumental' }).language.value).toBe('instrumental')
+    for (const title of [
+      'Song - Instrumental feat. X',
+      'Song feat. X - Instrumental',
+      'Song feat. X (Instrumental)',
+      'Песня - Без слов feat. X',
+      'Песня feat. X - Без слов',
+      'Песня feat. X (Без слов)',
+    ]) {
+      const result = features({ title })
+      expect(result.language).toEqual({
+        value: 'instrumental',
+        confidence: 'high',
+        source: 'version-mark',
+      })
+      expect(result.cues.instrumental).toBe(true)
+    }
     expect(features({ title: 'Русская песня', lyrics: { text: longRussian, instrumental: true } }).language).toEqual({
       value: 'instrumental',
       confidence: 'high',
