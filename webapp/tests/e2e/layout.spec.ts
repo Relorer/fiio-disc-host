@@ -145,6 +145,8 @@ async function expectPopulatedMedia(page: Page, path: string): Promise<void> {
     await expect(main.getByRole('region', { name: /^(My Wave|Моя волна)$/ })).toBeVisible()
     await expect(main.getByRole('region', { name: /^(Podcasts|Подкасты)$/ })).toBeVisible()
     await expect(main.getByRole('link', { name: /^(My podcasts|Мои подкасты)$/ })).toBeVisible()
+    // The subscription tile is replaced when the local episodes finish indexing.
+    await expect(main.locator('.shows article').first()).toBeVisible()
     await expect(main.getByRole('button', { name: /^(All albums|Все альбомы)$/ })).toBeVisible()
     await expect(main.getByTestId('recent-albums').getByRole('article').first()).toBeVisible()
   } else if (path === 'movies') {
@@ -163,13 +165,15 @@ async function expectPopulatedMedia(page: Page, path: string): Promise<void> {
     await expect(main.getByText('18 items', { exact: true })).toBeVisible()
     await expect(main.getByRole('button', { name: 'Albums', exact: true })).toBeVisible()
     await expect(main.getByRole('button', { name: 'Favorites', exact: true })).toBeVisible()
-    await expect(main.locator('img').first()).toBeVisible()
+    await expect(main.locator('.photo-timeline section img').first()).toBeVisible()
   } else if (path === 'podcasts') {
     await expect(main.getByRole('heading', { name: 'Podcasts', level: 1 })).toBeVisible()
     await expect(main.getByRole('button', { name: 'Search', exact: true })).toBeVisible()
     await expect(main.getByRole('button', { name: 'Add', exact: true })).toBeVisible()
     await expect(main.getByRole('heading', { name: 'My podcasts', level: 2 })).toBeVisible()
     await expect(main.getByRole('button', { name: /Sky/ }).first()).toBeVisible()
+    // Subscriptions arrive before the manifest. Measure the actual episode row.
+    await expect(main.locator('.ui-media-row').first()).toContainText('Dawn')
     await expect(main.getByRole('navigation', { name: 'Media' }).getByRole('link', { name: 'Series' })).toBeVisible()
   } else if (path === 'torrents') {
     await expect(main.getByRole('heading', { name: 'Transfers', level: 1 })).toBeVisible()
@@ -1484,15 +1488,15 @@ test('Photos keeps row membership, sticky month headings and scroll stable', asy
   await mockHostMedia(page, baseURL)
   await page.goto('/#/photos')
   await expectPopulatedMedia(page, 'photos')
-  await expect(page.locator('#main .photo-timeline section img').first()).toBeVisible()
-  for (let step = 0; step < 8; step++) {
-    await page.evaluate((offset) => window.scrollTo(0, offset), step * 350)
-    await page.waitForTimeout(80)
+  // Scrolling past a queued thumbnail removes it from the lazy loader's queue.
+  const cells = page.locator('#main .photo-timeline section > div > button')
+  await expect(cells).toHaveCount(18)
+  for (const cell of await cells.all()) {
+    await cell.scrollIntoViewIfNeeded()
+    await expect(cell.locator('img')).toBeVisible()
   }
   await page.evaluate(() => window.scrollTo(0, 0))
-  await expect
-    .poll(() => page.locator('#main .photo-timeline section img').count(), { timeout: 15_000 })
-    .toBe(await page.locator('#main .photo-timeline section > div > button').count())
+  await expect(cells.locator('img')).toHaveCount(18)
   const rows = () =>
     page.locator('#main .photo-timeline section').evaluateAll((sections) =>
       sections.map((section) => {
@@ -1810,9 +1814,6 @@ for (const item of [
     await mockHostMedia(page, baseURL)
     await page.goto('/#/' + item.path)
     await expectPopulatedMedia(page, item.path)
-    if (item.path === 'photos') {
-      await expect(page.locator('#main .photo-timeline section img').first()).toBeVisible()
-    }
     for (const action of ['Collapse sidebar', 'Expand sidebar']) {
       const result = await page.getByRole('button', { name: action }).evaluate(async (button, selector) => {
         if (!(button instanceof HTMLButtonElement)) throw new Error('Missing sidebar toggle')

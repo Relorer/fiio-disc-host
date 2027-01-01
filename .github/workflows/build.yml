@@ -172,7 +172,7 @@ jobs:
             --verify-tag --notes-file "$RUNNER_TEMP/changes.md"
 
   webapp-browser-project:
-    name: Browser tests (${{ matrix.project }})
+    name: Browser tests (${{ matrix.project }}, ${{ matrix.suite }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -181,6 +181,7 @@ jobs:
       fail-fast: false
       matrix:
         project: [desktop, phone]
+        suite: [ui, player, controls]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -195,17 +196,26 @@ jobs:
           npm run build
       - name: Install Chromium
         working-directory: webapp
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps --only-shell chromium
       - name: Install ffmpeg for video card fixtures
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        if: matrix.suite == 'ui'
+        run: sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Run browser tests against the mock gateway
         working-directory: webapp
-        run: npm run e2e -- --project=${{ matrix.project }} --workers=1 --add-reporter=list
+        run: |
+          # Each suite owns a fresh gateway. Keep stateful tests serial within it.
+          case "${{ matrix.suite }}" in
+            ui)       args=(--grep-invert ' player\.spec\.ts ') ;;
+            player)   args=('/player\.spec\.ts$' --grep-invert @player-controls) ;;
+            controls) args=('/player\.spec\.ts$' --grep @player-controls) ;;
+            *) exit 1 ;;
+          esac
+          npm run e2e -- --project=${{ matrix.project }} --workers=1 --add-reporter=list "${args[@]}"
       - name: Upload Playwright traces on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-traces-${{ matrix.project }}
+          name: playwright-traces-${{ matrix.project }}-${{ matrix.suite }}
           path: webapp/test-results
           retention-days: 7
           if-no-files-found: ignore

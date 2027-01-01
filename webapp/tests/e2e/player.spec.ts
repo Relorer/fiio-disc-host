@@ -518,7 +518,7 @@ test('shows compact albums directly below music tabs', async ({ page }, info) =>
     .toBe(albumWidth)
 })
 
-test.describe('player controls on the mock', () => {
+test.describe('player controls on the mock', { tag: '@player-controls' }, () => {
   test.skip(() => !SERIAL || external, 'Needs the mock player and a serial number')
 
   async function openPanel(page: Page, section: 'Open Now Playing panel' | 'Open queue') {
@@ -3173,8 +3173,9 @@ test('shows a karaoke line without word timings white among grey ones, as the si
   const karaokePanel = page.getByRole('complementary', { name: 'Player view' })
   // Opening at the lyrics pins the compact line; wait for that state so the single
   // full-screen button does not swap between the head and the pinned line mid-click.
-  await expect(karaokePanel.getByTestId('now-compact')).toHaveClass(/visible/)
-  await karaokePanel.getByTestId('karaoke-open').filter({ visible: true }).click()
+  const compact = karaokePanel.getByTestId('now-compact')
+  await expect(compact).toContainClass('visible')
+  await compact.getByTestId('karaoke-open').click()
   const current = page.getByTestId('karaoke').locator('[aria-current=true]')
   await expect(current).toHaveText('Weightless, first line', { timeout: 15_000 })
   // As in the side panel: the current line plain white, the lines around it grey.
@@ -3212,8 +3213,9 @@ test('sings along in karaoke: word timings sweep the current line and at most se
   await expect(pause.getByTestId('lyrics-pause').locator('span')).toHaveCount(3)
   await expect(pause).toHaveAttribute('aria-label', 'Go to this line')
   await expect(page.getByTestId('lyrics')).not.toContainText('♪')
-  await expect(panel.getByTestId('now-compact')).toHaveClass(/visible/)
-  await panel.getByTestId('karaoke-open').filter({ visible: true }).click()
+  const compact = panel.getByTestId('now-compact')
+  await expect(compact).toContainClass('visible')
+  await compact.getByTestId('karaoke-open').click()
   const karaoke = page.getByTestId('karaoke')
   await expect(karaoke).toBeVisible()
   await expect(karaoke).toContainText('Still Here')
