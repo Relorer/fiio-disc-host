@@ -172,10 +172,12 @@ export function useBoard(
         channel = link
         const records = boardChannel(link)
         link.binaryType = 'arraybuffer'
-        greetWhenOpen(link, self)
+        const greet = greetWhenOpen(link, self)
         link.onclose = fail
         link.onmessage = ({ data }: MessageEvent<unknown>) => {
           if (stopped) return
+          // A message can beat the open event; say hello before replying.
+          greet()
           if (data === 'bye') {
             close()
             return
@@ -230,6 +232,7 @@ export function useBoard(
             if (raw && replica.merge(raw)) broadcast(raw, link)
           }
         }
+        greet()
       }
       rtc.onconnectionstatechange = () => {
         if (rtc.connectionState === 'failed') fail()

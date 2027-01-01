@@ -1,17 +1,19 @@
 /**
- * Sends the introduction once the data channel is open. An answering channel
- * can already be open when the datachannel event reaches us, in which case its
- * open event has passed; greet immediately instead of waiting for it forever.
+ * Returns a function that sends the introduction once the data channel is
+ * open. An answering channel can already be open when the datachannel event
+ * reaches us, and an incoming message can arrive before the open event; call
+ * the returned function after attaching handlers and at the start of onmessage
+ * so our hello always leaves before any reply.
  */
-export function greetWhenOpen(peer: RTCDataChannel, self: string): void {
+export function greetWhenOpen(peer: RTCDataChannel, self: string): () => void {
   let greeted = false
   const greet = () => {
-    if (greeted) return
+    if (greeted || peer.readyState !== 'open') return
     greeted = true
-    if (peer.readyState === 'open') peer.send('hello:' + self)
+    peer.send('hello:' + self)
   }
   peer.onopen = greet
-  if (peer.readyState === 'open') greet()
+  return greet
 }
 
 // Reliable ordered channel. Only replica records use this framing. File

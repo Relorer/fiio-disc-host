@@ -77,10 +77,12 @@ test('the hello greeting is sent when an answering channel is already open', () 
       sent.push(value)
     },
   }
-  greetWhenOpen(channel as unknown as RTCDataChannel, self)
+  const greet = greetWhenOpen(channel as unknown as RTCDataChannel, self)
+  greet()
   expect(sent).toEqual(['hello:' + self])
-  // A late open event must not send the introduction a second time.
+  // A late open event or message must not send the introduction a second time.
   channel.onopen?.()
+  greet()
   expect(sent).toEqual(['hello:' + self])
 })
 
@@ -94,7 +96,8 @@ test('the hello greeting waits for the open event of a connecting channel', () =
       sent.push(value)
     },
   }
-  greetWhenOpen(channel as unknown as RTCDataChannel, self)
+  const greet = greetWhenOpen(channel as unknown as RTCDataChannel, self)
+  greet()
   expect(sent).toEqual([])
   channel.readyState = 'open'
   channel.onopen?.()
