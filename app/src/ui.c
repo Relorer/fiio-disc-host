@@ -1014,23 +1014,27 @@ static bool drawer_shown;
 static int drawer_view = DRAWER_VIEW_MAIN;
 static int drawer_offset;
 
-/* Brightness arc on the free right edge of the main drawer page. Angles use
- * LVGL's clockwise convention (0 right, 90 bottom): the track runs from the
- * top-right end (300 deg, 100%) to the bottom-right end (60 deg, 1%). */
+/* Brightness arc on the top edge of the main drawer page. Angles use LVGL's
+ * clockwise convention (0 right, 90 bottom, 270 top): the track runs from the
+ * top-left end (210 deg, 1%) to the top-right end (330 deg, 100%) and the
+ * indicator fills from left to right. */
 enum {
     BRIGHTNESS_ARC_DIAMETER = 346,
     BRIGHTNESS_ARC_WIDTH = 5,
-    BRIGHTNESS_ARC_TOP_ANGLE = 300,
-    BRIGHTNESS_ARC_BOTTOM_ANGLE = 60,
+    BRIGHTNESS_ARC_START_ANGLE = 210,
+    BRIGHTNESS_ARC_END_ANGLE = 330,
     BRIGHTNESS_ARC_SPAN = 120,
-    BRIGHTNESS_ARC_MIN_ANGLE = -60,
-    BRIGHTNESS_ARC_MAX_ANGLE = 60,
+    BRIGHTNESS_ARC_MIN_ANGLE = 210,
+    BRIGHTNESS_ARC_MAX_ANGLE = 330,
     BRIGHTNESS_ARC_RADIUS = 170,
     BRIGHTNESS_ARC_TOUCH_TOLERANCE = 18,
     BRIGHTNESS_ARC_ANGLE_SLOP = 8,
+    BRIGHTNESS_ARC_HANDLE_LEFT = 138,
+    BRIGHTNESS_ARC_HANDLE_RIGHT = 222,
+    BRIGHTNESS_ARC_HANDLE_TOP = 4,
+    BRIGHTNESS_ARC_HANDLE_BOTTOM = 32,
 };
-static lv_obj_t *drawer_brightness_arc, *drawer_brightness_box;
-static lv_obj_t *drawer_brightness_label, *drawer_brightness_value;
+static lv_obj_t *drawer_brightness_arc;
 static bool drawer_brightness_available;
 static bool brightness_dragging;
 static unsigned int drawer_brightness;
@@ -1045,8 +1049,8 @@ static uint16_t brightness_indicator_angle(unsigned int percent)
     int steps = SCREEN_BRIGHTNESS_MAX - SCREEN_BRIGHTNESS_MIN;
     /* Round to nearest degree so the track matches the value smoothly. */
     int numerator = (int)(percent - SCREEN_BRIGHTNESS_MIN) * BRIGHTNESS_ARC_SPAN;
-    int angle = BRIGHTNESS_ARC_MAX_ANGLE - (numerator + steps / 2) / steps;
-    return (uint16_t)(angle < 0 ? angle + 360 : angle);
+    int angle = BRIGHTNESS_ARC_MIN_ANGLE + (numerator + steps / 2) / steps;
+    return (uint16_t)angle;
 }
 
 static unsigned int brightness_value_for_angle(int angle)
@@ -1058,7 +1062,7 @@ static unsigned int brightness_value_for_angle(int angle)
     int steps = SCREEN_BRIGHTNESS_MAX - SCREEN_BRIGHTNESS_MIN;
     int range = BRIGHTNESS_ARC_MAX_ANGLE - BRIGHTNESS_ARC_MIN_ANGLE;
     int value = (int)SCREEN_BRIGHTNESS_MIN +
-                ((BRIGHTNESS_ARC_MAX_ANGLE - angle) * steps + range / 2) / range;
+                ((angle - BRIGHTNESS_ARC_MIN_ANGLE) * steps + range / 2) / range;
     if (value > (int)SCREEN_BRIGHTNESS_MAX)
         value = (int)SCREEN_BRIGHTNESS_MAX;
     return (unsigned int)value;
@@ -1066,22 +1070,15 @@ static unsigned int brightness_value_for_angle(int angle)
 
 static void drawer_brightness_render(void)
 {
-    if (!drawer_brightness_arc || !drawer_brightness_box)
+    if (!drawer_brightness_arc)
         return;
     if (!drawer_brightness_available) {
         lv_obj_add_flag(drawer_brightness_arc, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(drawer_brightness_box, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     lv_obj_clear_flag(drawer_brightness_arc, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(drawer_brightness_box, LV_OBJ_FLAG_HIDDEN);
-    char text[8];
-    snprintf(text, sizeof(text), "%u%%", drawer_brightness);
-    if (strcmp(lv_label_get_text(drawer_brightness_value), text))
-        lv_label_set_text(drawer_brightness_value, text);
-    lv_arc_set_angles(drawer_brightness_arc,
-                      brightness_indicator_angle(drawer_brightness),
-                      BRIGHTNESS_ARC_BOTTOM_ANGLE);
+    lv_arc_set_angles(drawer_brightness_arc, BRIGHTNESS_ARC_START_ANGLE,
+                      brightness_indicator_angle(drawer_brightness));
 }
 
 static void drawer_brightness_refresh(void)
@@ -1554,8 +1551,6 @@ static void drawer_refresh_language(void)
         fit_label_font(drawer_theme_label, T(THEME), font_body, font_small, 166);
     if (drawer_custom_label)
         fit_label_font(drawer_custom_label, T(CUSTOM_COLOR), font_body, font_small, 166);
-    if (drawer_brightness_label)
-        lv_label_set_text(drawer_brightness_label, T(BRIGHTNESS));
     if (drawer_require_label)
         lv_label_set_text(drawer_require_label, T(REQUIRE_PASSWORD));
     if (drawer_pin_title_label)
@@ -2013,8 +2008,8 @@ static void build_drawer(void)
     lv_obj_set_size(drawer_brightness_arc, BRIGHTNESS_ARC_DIAMETER,
                     BRIGHTNESS_ARC_DIAMETER);
     lv_obj_center(drawer_brightness_arc);
-    lv_arc_set_bg_angles(drawer_brightness_arc, BRIGHTNESS_ARC_TOP_ANGLE,
-                         BRIGHTNESS_ARC_BOTTOM_ANGLE);
+    lv_arc_set_bg_angles(drawer_brightness_arc, BRIGHTNESS_ARC_START_ANGLE,
+                         BRIGHTNESS_ARC_END_ANGLE);
     lv_obj_set_style_arc_color(drawer_brightness_arc, lv_color_hex(COL_STROKE),
                                LV_PART_MAIN);
     lv_obj_set_style_arc_width(drawer_brightness_arc, BRIGHTNESS_ARC_WIDTH,
@@ -2028,47 +2023,6 @@ static void build_drawer(void)
     lv_obj_set_style_arc_rounded(drawer_brightness_arc, true, LV_PART_INDICATOR);
     lv_obj_set_style_arc_opa(drawer_brightness_arc, LV_OPA_COVER, LV_PART_INDICATOR);
     lv_obj_add_flag(drawer_brightness_arc, LV_OBJ_FLAG_HIDDEN);
-
-    drawer_brightness_box = lv_obj_create(drawer_main);
-    lv_obj_remove_style_all(drawer_brightness_box);
-    lv_obj_clear_flag(drawer_brightness_box,
-                      LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(drawer_brightness_box, 180, 18);
-    lv_obj_align(drawer_brightness_box, LV_ALIGN_TOP_MID, 0, 20);
-    lv_obj_set_flex_flow(drawer_brightness_box, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(drawer_brightness_box, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(drawer_brightness_box, 5, 0);
-
-    lv_obj_t *sun = lv_obj_create(drawer_brightness_box);
-    lv_obj_remove_style_all(sun);
-    lv_obj_clear_flag(sun, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(sun, 16, 16);
-    static const lv_coord_t sun_parts[][2] = {
-        {5, 5}, {7, 0}, {7, 14}, {0, 7}, {14, 7}, {1, 1}, {13, 1}, {1, 13}, {13, 13},
-    };
-    for (size_t i = 0; i < sizeof(sun_parts) / sizeof(sun_parts[0]); ++i) {
-        lv_obj_t *part = lv_obj_create(sun);
-        lv_obj_remove_style_all(part);
-        lv_obj_clear_flag(part, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_coord_t size = i ? 2 : 6;
-        lv_obj_set_size(part, size, size);
-        lv_obj_set_pos(part, sun_parts[i][0], sun_parts[i][1]);
-        lv_obj_set_style_radius(part, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(part, lv_color_hex(COL_ACCENT), 0);
-        lv_obj_set_style_bg_opa(part, LV_OPA_COVER, 0);
-    }
-
-    drawer_brightness_label = lv_label_create(drawer_brightness_box);
-    lv_label_set_text(drawer_brightness_label, T(BRIGHTNESS));
-    lv_obj_set_style_text_font(drawer_brightness_label, font_small, 0);
-    lv_obj_set_style_text_color(drawer_brightness_label, lv_color_hex(COL_MUTED), 0);
-
-    drawer_brightness_value = lv_label_create(drawer_brightness_box);
-    lv_label_set_text(drawer_brightness_value, "");
-    lv_obj_set_style_text_font(drawer_brightness_value, font_small, 0);
-    lv_obj_set_style_text_color(drawer_brightness_value, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_add_flag(drawer_brightness_box, LV_OBJ_FLAG_HIDDEN);
 
     drawer_language_label = drawer_row(drawer_main, 88, drawer_language_row_clicked, LV_SYMBOL_LIST);
     drawer_layouts_label = drawer_row(drawer_main, 134, drawer_layouts_row_clicked, LV_SYMBOL_KEYBOARD);
@@ -2933,8 +2887,8 @@ static bool starts_on_list(lv_point_t point)
 }
 
 /* Touch interaction for the brightness arc. It is hit-tested here rather
- * than through the LVGL arc widget so only the thin edge strip is grabbed and
- * the drawer's close/back gestures stay untouched everywhere else. */
+ * than through the LVGL arc widget so only the thin top strip is grabbed and
+ * the drawer's handle and close/back gestures stay untouched elsewhere. */
 static bool brightness_arc_can_touch(void)
 {
     return drawer_built && drawer_brightness_available && drawer_shown &&
@@ -2957,6 +2911,11 @@ static bool brightness_arc_begin(const lv_point_t *point)
 {
     if (!brightness_arc_can_touch())
         return false;
+    if (point->x >= BRIGHTNESS_ARC_HANDLE_LEFT &&
+        point->x <= BRIGHTNESS_ARC_HANDLE_RIGHT &&
+        point->y >= BRIGHTNESS_ARC_HANDLE_TOP &&
+        point->y <= BRIGHTNESS_ARC_HANDLE_BOTTOM)
+        return false;
     int dx = point->x - 180;
     int dy = point->y - 180;
     if (!dx && !dy)
@@ -2967,7 +2926,7 @@ static bool brightness_arc_begin(const lv_point_t *point)
     if (r2 < inner * inner || r2 > outer * outer)
         return false;
     int theta = (int)lv_atan2(dy, dx);
-    int angle = theta > 180 ? theta - 360 : theta;
+    int angle = theta < 0 ? theta + 360 : theta;
     if (angle < BRIGHTNESS_ARC_MIN_ANGLE - BRIGHTNESS_ARC_ANGLE_SLOP ||
         angle > BRIGHTNESS_ARC_MAX_ANGLE + BRIGHTNESS_ARC_ANGLE_SLOP)
         return false;
