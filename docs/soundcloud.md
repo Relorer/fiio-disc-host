@@ -672,6 +672,63 @@ HTTP server (`sc_sessions_create(NULL)` at listener start and
   the built-in libcurl transport is used and the fixture test-host opt-in is
   honoured only by the injected mock transport.
 
+### Webapp client (S9)
+
+`webapp/src/lib/soundcloud.ts` is the typed browser client for the six Host
+routes. It calls `fetch('/api/soundcloud/...')` directly (same origin, no
+gateway prefix, no external URL, no `gatewayFetch`) with `URLSearchParams`
+for `q`/`url`/`offset`/`id`/`session`/`index`, `cache: 'no-store'` and an
+optional `AbortSignal` that is forwarded unchanged. Aborts reject with the
+original `AbortError`/reason, never a `SoundCloudError`.
+
+Exports:
+
+- types `Track`, `Page`, `PreparedSession` (also exported as `Session`),
+  `CoverImage`, `SoundCloudError`;
+- `searchSoundCloud(q, offset = 0, { signal }?)` → `Page` (trims `q`, sends
+  `offset`; local `bad_request` when `q` is empty/over 200 characters or
+  `offset` is not an integer in `0..100000`);
+- `resolveSoundCloudTrack(url, { signal }?)` → `Track` (trims and sends `url`;
+  the Host validates the URL shape);
+- `prepareSoundCloud(id, { signal }?)` → `PreparedSession` (local
+  `bad_request` unless `id` is 1–20 decimal digits without leading zero);
+- `fetchPart(session, index, { signal?, onProgress?, maxBytes? }?)` →
+  `Uint8Array` (default cap 8 MiB = `SOUNDCLOUD_MAX_PART_BYTES`; `onProgress`
+  receives `(loadedBytes, totalBytes)` where `totalBytes` is `null` unless a
+  numeric `Content-Length` was sent, as `/part` is chunked; bytes are counted
+  as they are read, and an announced `Content-Length` above the cap is
+  rejected before reading; cancels the reader when the cap is exceeded);
+- `fetchCover(id, { signal }?)` → `{ bytes, mimeType }` (`image/jpeg` or
+  `image/png` from the response `Content-Type`, cap 4 MiB =
+  `SOUNDCLOUD_MAX_COVER_BYTES`, empty or other-type bodies are
+  `invalid_response`);
+- `closeSession(session, { signal }?)` → `Promise<void>` (`DELETE`, resolves
+  on any 2xx and on `404`: `204` is the normal idempotent close and `404`
+  means an older Host without the route or nothing to close; other HTTP
+  failures and network errors reject, callers may ignore them while cleaning
+  up).
+
+Successful JSON bodies are validated field by field (track id/title/artist/
+permalink/durationMs/hasCover/unavailableReason, page items/nextOffset,
+prepared session/quality/partCount/durationMs/hasInit); unknown
+`unavailableReason` strings are kept as unavailable. Invalid JSON or shape
+raises `SoundCloudError` with code `invalid_response` and the HTTP status.
+
+`SoundCloudError` carries `code`, `status` (HTTP status, or `null` for local
+validation/network failures before a response) and `retryAfterSec` (from the
+JSON error body, else the HTTP `Retry-After` header; `429` falls back to `1`).
+Recognized server codes are the documented ones (`bad_request`,
+`not_found`, `method_not_allowed`, `unsupported_url`, `unavailable`,
+`no_cover`, `rate_limited`, `service_unavailable`, `upstream_error`,
+`session_expired`, `session_not_found`, `upstream_unavailable`). Client codes:
+`host_unsupported` for a `404` without a SoundCloud error body (older Host),
+`http_error` for any other unrecognized status/body such as the local Host
+PIN `401` with `status: 401` (an unrecognized server code is preserved in
+`serverCode`), `network_error` when `fetch` rejects before a response,
+`invalid_response` for bad JSON/shape, and `response_too_large` when a body
+exceeds its byte cap. Status fallbacks map a bare `410` to `session_expired`,
+`429` to `rate_limited` and `405` to `method_not_allowed`.
+
 ### Confirmed vs assumptions
 
 Confirmed by the live anonymous sample on 2027-01-01 and the public yt-dlp
@@ -883,6 +940,16 @@ LRU session-count and index-memory caps, oversized single index rejection,
 concurrent close and TTL expiry during an active blocked transfer, and stable
 result tokens/status/error-code helpers. ASan/UBSan and TSan builds of SC-C
 are clean; ASan leak mode is unavailable on macOS.
+
+`webapp/tests/unit/soundcloud.test.ts` (vitest, mocked `fetch`, offline) covers
+the S9 client: same-origin URLs and `URLSearchParams` encoding (Cyrillic,
+`& = # + ? %`, session with `+/=`), local validation without fetch, JSON
+shape validation, local PIN `401`, `429` `retryAfterSec` from body/header/
+fallback, `410`/`404`/`503`/`502`/`500` mappings, old-Host `404`, invalid
+JSON/contract, network and abort errors, chunked progress without total,
+`Content-Length` progress, streamed and announced `maxBytes` overflow,
+`fetchPart` mid-stream abort, cover MIME/4 MiB cap, and idempotent
+`closeSession` (`204`, `404`, errors).
 
 Audio fixture verification (run once when the fixture was created, with the
 broken system ffprobe bypassed by a standalone build): `ffprobe` reports
