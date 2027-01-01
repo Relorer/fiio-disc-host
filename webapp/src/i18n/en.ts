@@ -1198,7 +1198,7 @@ export const en = {
   wave_empty: 'There are no playable tracks for My Wave in your library yet.',
   idle_power: 'Power',
   idle_note:
-    'Both timers start from the last network activity. Automatic status checks and service messages do not reset them.',
+    'Both timers run only on battery. They restart after external power is disconnected or network activity occurs. Automatic status checks and service messages do not reset them.',
   idle_wifi: 'Turn off Wi-Fi after (min)',
   idle_off: 'Power off the player after (min)',
   idle_hint: 'Set 0 to disable either timer. To reconnect, tap Enable Wi-Fi on the player.',
