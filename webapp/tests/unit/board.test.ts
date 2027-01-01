@@ -1,5 +1,5 @@
 import { test, expect, vi } from 'vitest'
-import { boardChannel } from '../../src/lib/boardChannel'
+import { boardChannel, greetWhenOpen } from '../../src/lib/boardChannel'
 import { boardReplica } from '../../src/domain/board'
 import { saveBoardFile } from '../../src/lib/boardDownload'
 
@@ -65,6 +65,40 @@ test('a late joiner keeps a tombstone even if it never saw the original', () => 
   c.snapshot().forEach(b.merge)
   expect(c.snapshot()).toEqual(a.snapshot())
   expect(b.snapshot()).toEqual(a.snapshot())
+})
+
+test('the hello greeting is sent when an answering channel is already open', () => {
+  const self = 'a'.repeat(32)
+  const sent: string[] = []
+  const channel = {
+    readyState: 'open',
+    onopen: null as null | (() => void),
+    send(value: string) {
+      sent.push(value)
+    },
+  }
+  greetWhenOpen(channel as unknown as RTCDataChannel, self)
+  expect(sent).toEqual(['hello:' + self])
+  // A late open event must not send the introduction a second time.
+  channel.onopen?.()
+  expect(sent).toEqual(['hello:' + self])
+})
+
+test('the hello greeting waits for the open event of a connecting channel', () => {
+  const self = 'b'.repeat(32)
+  const sent: string[] = []
+  const channel = {
+    readyState: 'connecting',
+    onopen: null as null | (() => void),
+    send(value: string) {
+      sent.push(value)
+    },
+  }
+  greetWhenOpen(channel as unknown as RTCDataChannel, self)
+  expect(sent).toEqual([])
+  channel.readyState = 'open'
+  channel.onopen?.()
+  expect(sent).toEqual(['hello:' + self])
 })
 
 test('writable downloads consume one chunk at a time', async () => {

@@ -1,6 +1,6 @@
 import { boardStorage, type CardInfo } from '../lib/boardStorage'
 import { onUnmounted, ref, shallowReactive } from 'vue'
-import { boardChannel } from '../lib/boardChannel'
+import { boardChannel, greetWhenOpen } from '../lib/boardChannel'
 import { boardReplica } from '../domain/board'
 import { boardInviteUrl, isBoardId as valid, newBoardId as newId } from '../lib/boardAddress'
 import { useBoardFiles } from './boardFiles'
@@ -172,7 +172,7 @@ export function useBoard(
         channel = link
         const records = boardChannel(link)
         link.binaryType = 'arraybuffer'
-        link.onopen = () => send(link, 'hello:' + self)
+        greetWhenOpen(link, self)
         link.onclose = fail
         link.onmessage = ({ data }: MessageEvent<unknown>) => {
           if (stopped) return
