@@ -127,6 +127,7 @@ vi.mock('../../src/stores/clap', async () => {
   return {
     clapStats: ref({ waveReady: false }),
     hydrateClapIndex: vi.fn(),
+    ensureClapIndexLoaded: vi.fn(async () => {}),
     createWaveScorer: () => (path: string, seed: string | null) => ctl.similarity(path, seed),
   }
 })
