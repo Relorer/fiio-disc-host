@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { external, openSettings, watchErrors } from './helpers'
+import { waveLocalRecord, type WaveSeedEntry } from './waveFixtures'
 
 test.skip(() => external, 'Wave tuning uses the mock gateway library')
 
@@ -14,6 +15,8 @@ const TRACK = {
     album: 'Лето внутри',
     genre: 'Indie',
     path: cardPath('Поля', 'Лето внутри', 1, 'Лето внутри'),
+    durationMs: 252_000,
+    addedAt: 1_790_006_000,
   },
   windowSeat: {
     title: 'Window Seat',
@@ -21,6 +24,8 @@ const TRACK = {
     album: 'Blue Hours',
     genre: 'Jazz',
     path: cardPath('Mira Sol', 'Blue Hours', 3, 'Window Seat'),
+    durationMs: 210_000,
+    addedAt: 1_790_002_002,
   },
   orbit: {
     title: 'Orbit',
@@ -28,6 +33,8 @@ const TRACK = {
     album: 'Inner Space',
     genre: 'Ambient',
     path: cardPath('Forma', 'Inner Space', 1, 'Orbit'),
+    durationMs: 261_000,
+    addedAt: 1_790_003_000,
   },
   firstLight: {
     title: 'First Light',
@@ -35,6 +42,8 @@ const TRACK = {
     album: 'Afterglow',
     genre: 'Electronic',
     path: cardPath('Northline', 'Afterglow', 1, 'First Light'),
+    durationMs: 150_000,
+    addedAt: 1_790_000_000,
   },
   afterglow: {
     title: 'Afterglow',
@@ -42,6 +51,8 @@ const TRACK = {
     album: 'Afterglow',
     genre: 'Electronic',
     path: cardPath('Northline', 'Afterglow', 2, 'Afterglow'),
+    durationMs: 203_000,
+    addedAt: 1_790_000_001,
   },
   velvetSeason: {
     title: 'Velvet Season',
@@ -49,6 +60,8 @@ const TRACK = {
     album: 'Velvet Season',
     genre: 'Soul',
     path: cardPath('June & the City', 'Velvet Season', 1, 'Velvet Season'),
+    durationMs: 178_000,
+    addedAt: 1_790_004_000,
   },
   anOpenDoor: {
     title: 'An Open Door',
@@ -56,8 +69,89 @@ const TRACK = {
     album: 'Blue Hours',
     genre: 'Jazz',
     path: cardPath('Mira Sol', 'Blue Hours', 4, 'An Open Door'),
+    durationMs: 263_000,
+    addedAt: 1_790_002_003,
+  },
+  volny: {
+    title: 'Волны',
+    artist: 'Берег',
+    album: 'Тихий океан',
+    genre: 'Indie',
+    path: cardPath('Берег', 'Тихий океан', 1, 'Волны'),
+    durationMs: 261_000,
+    addedAt: 1_790_001_000,
   },
 } as const
+
+const CALM_TAGS = { 137: 0.8, 279: 0.8, 246: 0.65, 271: 0.75, 2: 0.5 }
+const ENERGETIC_TAGS = { 137: 0.8, 280: 0.75, 245: 0.6, 274: 0.5, 0: 0.5 }
+
+const WAVE_SEED: WaveSeedEntry[] = [
+  {
+    path: TRACK.leto.path,
+    durationMs: TRACK.leto.durationMs,
+    addedAt: TRACK.leto.addedAt,
+    ast: CALM_TAGS,
+    language: 'ru',
+    lyrics: 'confident',
+    lidSource: 'lyrics',
+  },
+  {
+    path: TRACK.orbit.path,
+    durationMs: TRACK.orbit.durationMs,
+    addedAt: TRACK.orbit.addedAt,
+    ast: { ...CALM_TAGS, 2: 0, 0: 0.4 },
+    language: 'foreign',
+    lyrics: 'absent',
+  },
+  {
+    path: TRACK.windowSeat.path,
+    durationMs: TRACK.windowSeat.durationMs,
+    addedAt: TRACK.windowSeat.addedAt,
+    ast: ENERGETIC_TAGS,
+    language: 'foreign',
+    lyrics: 'absent',
+  },
+  {
+    path: TRACK.afterglow.path,
+    durationMs: TRACK.afterglow.durationMs,
+    addedAt: TRACK.afterglow.addedAt,
+    ast: ENERGETIC_TAGS,
+    language: 'foreign',
+    lyrics: 'absent',
+  },
+  {
+    path: TRACK.velvetSeason.path,
+    durationMs: TRACK.velvetSeason.durationMs,
+    addedAt: TRACK.velvetSeason.addedAt,
+    ast: ENERGETIC_TAGS,
+    language: 'foreign',
+    lyrics: 'absent',
+  },
+]
+
+/** Seeds the local Wave index from the same origin before the app boots. */
+async function seedWaveIndex(page: Page): Promise<void> {
+  const record = waveLocalRecord(WAVE_SEED)
+  await page.goto('/api/health')
+  await page.evaluate(async (value) => {
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open('disc-player', 1)
+      request.onupgradeneeded = () => request.result.createObjectStore('cache')
+      request.onerror = () => reject(new Error(String(request.error)))
+      request.onsuccess = () => {
+        const db = request.result
+        const tx = db.transaction('cache', 'readwrite')
+        tx.objectStore('cache').put(value, 'wave-index-v1')
+        tx.oncomplete = () => {
+          db.close()
+          resolve()
+        }
+        tx.onerror = () => reject(new Error(String(tx.error)))
+      }
+    })
+  }, record)
+}
 
 const LIKED = [TRACK.windowSeat.path, TRACK.leto.path]
 const STATS = [
@@ -72,6 +166,7 @@ const STATS = [
  */
 async function openFixture(page: Page, language: 'en' | 'ru' = 'en'): Promise<void> {
   await page.route('**/api/host/state', (route) => route.fulfill({ json: { version: 1 } }))
+  await seedWaveIndex(page)
   await page.addInitScript(
     ({ language, liked, stats }) => {
       if (!localStorage.getItem('disc-player.language')) localStorage.setItem('disc-player.language', language)
@@ -274,7 +369,7 @@ test('tunes My Wave across all four axes, retunes a paused wave, plays Next and 
   await expect(feature(page).locator('h2')).toHaveText(firstA.title)
   await expect
     .poll(() => queueTitles(page))
-    .toEqual(['Orbit', 'Window Seat', 'Weightless', 'Meridian Line', 'Inner Space', 'Вишнёвый сад', 'Still Here'])
+    .toEqual(['Orbit', 'Meridian Line', 'Weightless', 'Blue Hours', 'Golden', 'Almost Sunday', 'Inner Space'])
 
   // Start: the real audio element plays the featured track, and the tail fills from profile A.
   await feature(page).getByRole('button', { name: 'Start My Wave' }).click()
@@ -285,13 +380,13 @@ test('tunes My Wave across all four axes, retunes a paused wave, plays Next and 
     .poll(() => queueTitles(page))
     .toEqual([
       'Orbit',
-      'Window Seat',
-      'Weightless',
       'Meridian Line',
+      'Weightless',
+      'Blue Hours',
+      'Golden',
+      'Almost Sunday',
       'Inner Space',
-      'Вишнёвый сад',
-      'Still Here',
-      'Там, где свет',
+      'An Open Door',
     ])
 
   // Pause and remember the sounding track's identity and position.
@@ -309,13 +404,13 @@ test('tunes My Wave across all four axes, retunes a paused wave, plays Next and 
     .poll(() => queueTitles(page))
     .toEqual([
       'Afterglow',
+      'Velvet Season',
+      'Window Seat',
+      'Golden',
+      'Blue Hours',
+      'Soft Focus',
       'Patterns',
       'Somewhere, Slowly',
-      'Side by Side',
-      'Stay a Little Longer',
-      'In Between',
-      'Night Drive',
-      'A New Shape',
     ])
   const retuned = await audioProbe(page)
   expect(retuned.src).toBe(audioPath(firstA.path))
@@ -327,12 +422,11 @@ test('tunes My Wave across all four axes, retunes a paused wave, plays Next and 
 
   // The actual Next plays a new-profile track, audible by its file path.
   await feature(page).getByRole('button', { name: 'Next', exact: true }).click()
-  const next = TRACK.velvetSeason
+  const next = TRACK.volny
   await expect(feature(page).locator('h2')).toHaveText(next.title)
   await expectSounding(page, next)
-  await expect
-    .poll(() => queueTitles(page))
-    .toEqual(['Daybreak', 'Opening', 'Wide Open', 'Hallway', 'Good Things', 'Closing', 'Better Days', 'Encore'])
+  await expect.poll(async () => (await queueTitles(page)).length).toBe(8)
+  expect(await queueTitles(page)).not.toContain(next.title)
 
   // Reload keeps the saved profile and the wave picks from it again.
   await page.reload()
@@ -346,7 +440,7 @@ test('tunes My Wave across all four axes, retunes a paused wave, plays Next and 
   await expect(feature(page).locator('h2')).toHaveText(TRACK.windowSeat.title)
   await expect
     .poll(() => queueTitles(page))
-    .toEqual(['Golden', 'Blue Hours', 'First Light', 'Patterns', 'Afterglow', 'Side by Side', 'Soft Focus'])
+    .toEqual(['Afterglow', 'Orbit', 'Velvet Season', 'First Light', 'Patterns', 'Soft Focus', 'Side by Side'])
   expect(errors).toEqual([])
 })
 

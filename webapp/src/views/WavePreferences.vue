@@ -3,6 +3,7 @@
  * My Wave tuning: four preference axes (mood, language, familiarity, activity)
  * as native radio chips. Changes apply at once, Reset restores the defaults.
  */
+import { computed } from 'vue'
 import {
   ACTIVITIES,
   FAMILIARITIES,
@@ -15,9 +16,20 @@ import {
   type WaveMood,
 } from '../domain/wavePreferences'
 import { t, type MessageKey } from '../i18n'
+import { waveIndexingState } from '../stores/waveIndexing'
 import { autoWaveLanguage, resetWavePreferences, setWavePreference, wavePreferences } from '../stores/wavePreferences'
 import UiIcon from '../ui/UiIcon.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
+
+const covered = computed(() => waveIndexingState.complete)
+const total = computed(() => waveIndexingState.total)
+const coverageNote = computed(() =>
+  !waveIndexingState.enabled
+    ? 'wave_pref_coverage_disabled'
+    : covered.value === 0
+      ? 'wave_pref_coverage_empty'
+      : 'wave_pref_coverage_enabled',
+)
 
 const MOOD_KEYS: Record<WaveMood, MessageKey> = {
   any: 'wave_pref_mood_any',
@@ -81,6 +93,18 @@ function chooseActivity(value: WaveActivity): void {
       t('wave_pref_reset')
     }}</UiPillButton>
     <p class="mt-6 text-footnote text-muted">{{ t('wave_pref_hint') }}</p>
+    <div
+      class="mt-8 flex flex-wrap items-center gap-x-12 gap-y-4 rounded-10 border border-line bg-soft px-12 py-8 text-footnote"
+      data-testid="wave-coverage"
+    >
+      <span class="font-medium text-secondary">
+        {{ t('wave_pref_coverage', { complete: covered, total }) }}
+      </span>
+      <span class="text-muted">{{ t(coverageNote) }}</span>
+      <RouterLink to="/clap" class="text-accent underline-offset-2 hover:underline">
+        {{ t('wave_pref_coverage_manage') }}
+      </RouterLink>
+    </div>
     <div class="mt-8 grid grid-cols-4 gap-x-24 gap-y-10 compact:grid-cols-2 sheet:grid-cols-1">
       <fieldset class="min-w-0">
         <legend class="mb-6 p-0 text-footnote font-medium text-secondary">{{ t('wave_pref_mood') }}</legend>

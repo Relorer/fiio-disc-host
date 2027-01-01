@@ -1,6 +1,6 @@
 import { computed, effectScope, ref, watch } from 'vue'
 import { clapSimilarityToWeight } from '../domain/clap'
-import { extractWaveFeatures, type WaveFeatures } from '../domain/waveFeatures'
+import type { WaveFeatures } from '../domain/waveFeatures'
 import { DEFAULT_WAVE_PREFERENCES } from '../domain/wavePreferences'
 import { buildWaveArtistAggregates, waveCandidateMultiplier, type WaveArtistAggregates } from '../domain/waveTuning'
 import type { LibraryTrack } from '../domain/track'
@@ -19,6 +19,8 @@ import {
 import { clapStats, createWaveScorer, ensureClapIndexLoaded } from './clap'
 import { dislikedSet, hostState, likedSet, toggleDislike } from './hostState'
 import { tracks } from './library'
+import { makeWaveFileSignature } from './waveIndex'
+import { indexedWaveFeatures, onWaveIndexUpdate } from './waveIndexing'
 import { effectiveWavePreferences } from './wavePreferences'
 
 // Watchers live in a detached scope so an explicit teardown can stop them; production
@@ -80,24 +82,13 @@ function isNeutralWaveProfile(preferences: typeof effectiveWavePreferences.value
   )
 }
 
-interface CachedWaveFeatures {
-  source: string
-  features: WaveFeatures
-}
-
-// Features are computed only for candidates that are weighed while a non-neutral profile is active.
-// There is no synchronous per-path lyric access in the app, so lyrics are not passed here.
-const waveFeaturesByPath = new Map<string, CachedWaveFeatures>()
-storeScope.run(() => watch(tracks, () => waveFeaturesByPath.clear()))
-
-function waveFeaturesFor(track: LibraryTrack): WaveFeatures {
-  const key = `${track.path ?? ''}\u0000${track.title}`
-  const source = track.genre ?? ''
-  const cached = waveFeaturesByPath.get(key)
-  if (cached && cached.source === source) return cached.features
-  const features = extractWaveFeatures({ title: track.title, genre: track.genre, artist: track.artist })
-  waveFeaturesByPath.set(key, { source, features })
-  return features
+// Classifier results come only from the hydrated Wave index, read synchronously
+// by path and current file signature. A missing or stale entry stays null, so
+// every content axis keeps its strictly neutral ×1 weight.
+function waveFeaturesFor(track: LibraryTrack): WaveFeatures | null {
+  if (!track.path) return null
+  const sig = makeWaveFileSignature(track.durationMs, track.addedAt)
+  return indexedWaveFeatures(track.path, sig)
 }
 
 // One lazy pass over the music library; rebuilt only when the library, likes or listening stats change.
@@ -280,6 +271,26 @@ function rebuildWave(): void {
   rebuildWaveAhead()
 }
 
+/** Debounce for refreshing after index hydration or a committed indexing batch. */
+export const WAVE_INDEX_REFRESH_DEBOUNCE_MS = 300
+let indexPreviewTimer: ReturnType<typeof setTimeout> | undefined
+
+// Hydration and committed index batches update the preview lazily; with an
+// active wave only the queued tail is rebuilt and the current song continues.
+const unsubscribeWaveIndex = onWaveIndexUpdate(() => {
+  clearTimeout(indexPreviewTimer)
+  indexPreviewTimer = setTimeout(() => {
+    indexPreviewTimer = undefined
+    if (browserIsWave()) {
+      clearTimeout(previewTimer)
+      previewWave.value = []
+      rebuildWave()
+      return
+    }
+    if (previewRequested) refreshPreview()
+  }, WAVE_INDEX_REFRESH_DEBOUNCE_MS)
+})
+
 // One subscription for the lifetime of the store: an effective profile change
 // (including automatic language following the interface) retunes the preview
 // before start, or the queued tail while a wave is active or paused.
@@ -427,11 +438,13 @@ export async function dislikeTrack(path: string | null | undefined, isCurrent: b
 
 /** Stops watchers and pending preview work of this store instance. Explicitly test-only teardown. */
 export function disposeWavePlayback(): void {
+  unsubscribeWaveIndex()
   storeScope.stop()
   clearTimeout(previewTimer)
   previewTimer = undefined
+  clearTimeout(indexPreviewTimer)
+  indexPreviewTimer = undefined
   previewRequested = false
   previewWave.value = []
   earlySkipStreak = 0
-  waveFeaturesByPath.clear()
 }

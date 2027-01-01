@@ -186,7 +186,7 @@ signal for "in the style of {artist}".
   live queue's preference axes are built (2027-01-01); the automatic M3U
   playlist of the same name is a separate thing, see below.
 
-## Tuning My wave: the live queue (built 2027-01-01)
+## Tuning My wave: the live queue (built 2027-01-01; classifiers 2027-01-02)
 
 My Wave on `#/wave` is the endless queue whose next track is picked in the
 browser as the queue runs. Its tuning panel sets four preference axes and
@@ -207,52 +207,109 @@ and is not changed by the tuning panel.
    at once.
 3. Pick values in four groups:
    - **Mood**: Any (default), Energetic, Happy, Calm, Sad.
-   - **Language**: Any (default), Russian, Foreign, Instrumental.
+   - **Language**: Auto (default, follows the interface language — Russian
+     UI prefers Russian songs, other UIs foreign), Any, Russian, Foreign,
+     Instrumental. Choosing any value manually pins it; choosing Auto again
+     resumes following the interface. Other axes never pin language.
    - **Familiar & new**: Balanced (default), Favorites, Discovery.
    - **Activity**: Any (default), Workout, Sleep, Work.
-4. **Reset** (RU: **Сбросить**) restores the defaults
-   (any / any / balanced / any) and deletes the saved key. A hint in the
-   panel says the wave guesses mood and activity approximately, so other
-   tracks may play too.
+4. Under the controls the panel shows classifier coverage — "Wave
+   classifiers: N of M tracks classified" — with a link to
+   **Wave classification** on the Audio analysis page (`#/clap`). There the
+   separate checkbox **Index Wave classifiers in the background** enables the
+   model download, background pass, retry and rescan. An earlier CLAP consent
+   does not enable it.
+5. **Reset** (RU: **Сбросить**) restores the defaults (automatic language,
+   any / balanced / any) and deletes the saved keys (v2 and the migrated v1).
 
 Changes apply from the next track: before playback the preview is rebuilt,
-and while a wave is active or paused the queued tail is rebuilt. The current
-track keeps playing, live session feedback is kept, and penalties for the
-unplayed discarded tail are released. Ordinary album/playlist queues are
-not affected. With the default profile the tuning is skipped entirely, so
-scoring, random jitter and the draw stay as before.
+and while a wave is active or paused the queued tail is rebuilt. Hydration of
+the local index and each committed indexing batch also refresh the preview,
+debounced; the current track keeps playing, live session feedback is kept,
+and penalties for the unplayed discarded tail are released. Ordinary
+album/playlist queues are not affected. With all content axes explicitly
+neutral (mood Any, language Any, activity Any) and Balanced familiarity the
+tuning is skipped entirely, so scoring, random jitter and the draw stay as
+before; automatic language still applies as the effective language until
+changed.
 
 ### What is stored, and where
 
 One profile per browser and origin lives in `localStorage` under
-`fiio-disc-host.wave-preferences.v1`. It holds only the four axis values.
-Track features, lyrics, play history, likes, session feedback and the
-preview/queue are not stored there. The profile is not written to the card
-or the server and does not travel between browsers or devices. Unreadable
-or unknown stored values fall back to the defaults per axis; if storage is
-unavailable the choice still works in memory for the session. Clearing site
-data or using a private window loses it.
+`fiio-disc-host.wave-preferences.v2`. It holds only the four axis values,
+with language stored as a mode (`auto` or an explicit choice). Track features,
+lyrics, play history, likes, session feedback and the preview/queue are not
+stored there. The profile is not written to the card or the server and does
+not travel between browsers or devices. Unreadable or unknown stored values
+fall back to the defaults per axis; if storage is unavailable the choice still
+works in memory for the session. Clearing site data or using a private window
+loses it.
+
+**Migration:** the earlier `fiio-disc-host.wave-preferences.v1` key stored an
+explicit language only (`any` meant neutral). On first load with no v2 key,
+v1 is migrated: explicit Russian / Foreign / Instrumental choices stay
+pinned, while v1 `any` becomes `auto` because the old history is unknown. The
+migrated profile is written to v2 and v1 is kept until Reset; v2 takes
+precedence on every later load. Reset clears both keys so an old v1 cannot
+return on reload.
+
+### Classifier results and the shared index
+
+Mood, activity and language come from the Wave classifiers in
+`docs/wave-classifiers.md` (AST AudioSet for mood/activity/styles, MMS-LID as
+the default audio language adapter on Host, VoxLingua107 on the hosted lite
+package, and lyric text language when lyrics are available). Title words,
+genre tags, version marks and artist names no longer decide any axis.
+
+Background indexing (`src/stores/waveIndexing.ts`) is opt-in and separate from
+CLAP. It walks the library one track at a time, yields during playback and
+CLAP indexing, reads lyrics from lyrics already in this session, Host
+`/api/media/lyrics`, or USB `.lrc`/embedded tags, and never starts online
+lyric searches. Results are compact: top labels with quantized scores
+(0..10000), a state, a lyric fingerprint/state and adapter versions; no lyric
+text, audio bytes or raw vectors. They live in the browser IndexedDB record
+`wave-index-v1`, and when the page is served by Host they are shared through
+`.fiio-disc-host/wave-index.json` via `/api/wave/index` with conditional GET
+and PUT (ETag / If-Match; 412 re-reads and merges; 16 MiB request limit).
+Other browsers get the same results from the player index and do not run
+inference again for files with current signatures and adapter versions.
+Results for changed file signatures or old adapter versions are ignored and
+recomputed; a missing or damaged index is preserved rather than overwritten.
+
+`pickNext` stays synchronous: it reads a Map by path and the current file
+signature (`durationMs:addedAt`) from already hydrated memory, with no
+Promise, network request, IndexedDB read or model call. After hydration and
+committed batches, the preview refreshes with a short debounce; an active or
+paused wave rebuilds only the queued tail.
 
 ### How the axes weigh a candidate
 
 The tuning is an extra multiplier on the candidate's existing weight. It is
-applied before the draw of the best twelve and does not replace the
-player's usual signals: recency, same artist/album spacing, CLAP similarity
-or genre fallback, the standard like bonus ×1.6, live session feedback and
-random jitter still work as before, and the final best twelve are drawn
-with their weights. The axes multiply together, the result is clamped to
-0.1–16, and no candidate is zeroed out (dislikes are excluded separately).
+applied before the draw of the best twelve and does not replace the player's
+usual signals: recency, same artist/album spacing, CLAP similarity or the
+genre fallback, genre/artist live session feedback, the standard like bonus
+×1.6, dislikes and unsupported-format exclusions still work as before, and
+the final best twelve are drawn with their weights. The axes multiply
+together, the result is clamped to 0.1–16, and no candidate is zeroed out
+(dislikes and unplayable formats are excluded separately).
+
+A missing classifier result or an unknown signal is **strictly ×1** on every
+content axis — including absent mood and activity — with no penalty for
+unknown. Only a known signal contributes: a confident match, a weaker known
+link, or a known opposite signal. For language, lyric text language wins over
+audio LID; a confident instrumental result is kept separately from an unknown
+language and matches Instrumental.
 
 | Axis                     | Value                                          | Extra multiplier                        |
 | ------------------------ | ---------------------------------------------- | --------------------------------------- |
-| Mood, Activity           | confident match                                | ×2.5                                    |
-| Mood, Activity           | weak link                                      | ×1.4                                    |
-| Mood, Activity           | opposite signal only                           | ×0.6                                    |
-| Mood, Activity           | no signal / Any                                | ×1                                      |
-| Language                 | confident match                                | ×4                                      |
-| Language                 | confident conflict                             | ×0.25                                   |
-| Language                 | weak match / weak conflict                     | ×1.5 / ×0.8                             |
-| Language                 | unknown / Any                                  | ×1                                      |
+| Mood, Activity           | high-confidence match                          | ×2.5                                    |
+| Mood, Activity           | weaker known link (medium/low confidence)      | ×1.4                                    |
+| Mood, Activity           | known opposite signal only                     | ×0.6                                    |
+| Mood, Activity           | unknown / no result / Any                      | ×1                                      |
+| Language                 | high-confidence match (text, audio or instr.)  | ×4                                      |
+| Language                 | high-confidence conflict                       | ×0.25                                   |
+| Language                 | low-confidence match / conflict                | ×1.5 / ×0.8                             |
+| Language                 | unknown / no result / Any                      | ×1                                      |
 | Familiar & new: Balanced | all tracks                                     | ×1                                      |
 | Favorites                | liked track                                    | ×4                                      |
 | Favorites                | played at least 3 times                        | ×2                                      |
@@ -264,52 +321,66 @@ with their weights. The axes multiply together, the result is clamped to
 | Discovery                | heard but not liked or repeated                | ×1.3                                    |
 | Discovery                | no history                                     | only the liked rule above; otherwise ×1 |
 
-For mood and activity a confident match wins over an opposite signal;
-otherwise an opposite signal wins over a weak link. For language, a title
-script guess currently counts as weak; confident language detection is only
-reached from explicit instrumental marks until lyric text is wired in.
+For mood and activity a known match wins over an opposite signal; otherwise a
+known opposite wins over a weak link. A track with no result at all has all
+four content axes at ×1.
 
 The familiar-artist set is built in one lazy pass over the library from
 tracks that are liked or played at least 3 times, and is rebuilt when the
-library, likes or listening stats change. Without any play history,
-Discovery does not invent familiarity: it demotes liked or repeated tracks
-and leaves the rest neutral (×1) except for those like-based rules.
+library, likes or listening stats change. Without any play history, Discovery
+does not invent familiarity: it demotes liked or repeated tracks and leaves
+the rest neutral (×1) except for those like-based rules.
 
-### Real signal sources, and what they are not
+### Model delivery, privacy and limits
 
-All features are computed locally from the track's own title, genre tag and
-version marks. There is no network request, no model, no storage and no I/O
-in feature extraction; results are cached in memory by path, title and
-genre. The artist name never decides mood or language, and no tempo or BPM
-is inferred.
-
-- **Mood**: words in the title or genre. A direct word (for example "calm",
-  "спокойный", "sad", "happy", "energetic") gives a confident signal;
-  a genre association (ambient → calm, techno/drum and bass → energetic,
-  disco → happy) is weaker.
-- **Activity**: Workout comes from energy plus dance cues; Sleep from calm,
-  ambient and lullaby cues with a penalty for high energy; Work from focus
-  and lo-fi cues, plus calm only when the track is known to be instrumental.
-- **Language**: an explicit instrumental flag, or words such as
-  "instrumental"/"без слов"/"минусовка" in the title or genre, give
-  Instrumental with high confidence. Otherwise the writing system of the
-  title gives only a low-confidence guess: Russian Cyrillic → Russian, other
-  scripts (including non-Russian Cyrillic) → Foreign. Plain lyric text is
-  not passed by the live queue today because there is no synchronous
-  per-path access to it; the domain can read lyric facts when a caller has
-  them, but the wave currently does not. Unknown tracks (or Any) are
-  neutral.
-- **Familiar & new**: likes and listening stats already on the card
-  (`plays`, `lastPlayedAt`), as described above. Session skips and long
-  listens still feed the separate player signals.
-
-This is a guess from tags and titles, not classification. Genre tags are
-free-form, may be missing or broad ("Electronic"), words in titles may be
-incidental, and transliterated, mixed-script or very short titles can be
-misread or stay unknown. "Russian" and "Foreign" are coarse script buckets,
-not language detection. Other tracks can still play by weight; the wave
-keeps no promise of exact mood, activity or language. Tuning also uses no
-text CLAP prompts and never changes the M3U `my_wave` playlist on the card.
+- **Delivery.** The model package root is `models/wave-classifiers/v1/`
+  relative to the page (same origin; works at `/`, under `/apps/Disc%20Player/`
+  and on a Pages project path). `npm run prepare:wave-models -- --profile
+full|lite` downloads pinned revisions, verifies sizes and SHA-256 hashes,
+  writes `manifest.json` and licenses into a staging directory swapped in
+  atomically. Host releases pack `full` (AST + MMS-LID + VoxLingua, 1,173,037,127
+  bytes ≈ 1.1 GiB); hosted Pages packs `lite` (AST + VoxLingua, 199,111,246
+  bytes ≈ 190 MiB, under the 100 MB per-file limit). Weights are never in
+  git and ordinary `npm run check`/CI never download them or touch the
+  network. The browser loads weights only for the enabled indices from the
+  same origin; no CDN, no new origin in `origins.json`, no weakened CSP. On a
+  strict gateway CSP without `'wasm-unsafe-eval'` the backend probe reports
+  unavailable and no weights are fetched.
+- **Licenses.** MMS-LID-126 is **CC-BY-NC-4.0, non-commercial only** and is
+  the Host default (`nonCommercial: true` in the registry, warning in the
+  package NOTICE); VoxLingua107 is Apache-2.0 and is the lite/hosted default;
+  AST is BSD-3-Clause.
+- **Privacy.** Audio is decoded and classified locally in this browser; no
+  audio, lyric text, taste profile or history leaves the page. The shared
+  index stores track paths (as keys), labels/scores, language codes and a
+  lyric hash/state — never lyric text, audio bytes, raw vectors or the
+  preference profile. The index lives in IndexedDB and, when Host serves the
+  page, in `.fiio-disc-host/wave-index.json` on the card through the player's
+  own endpoint.
+- **Limitations.** Classification exists only for indexed tracks with the
+  current file signature and adapter version; everything else stays neutral
+  ×1. Audio LID is trained on speech, not singing, so a choir can be misread
+  as a foreign language; short, mixed or low-margin lyrics are `ambiguous`
+  (unknown, and audio LID is not used for ambiguous text); a confident
+  instrumental needs two non-adjacent music-only windows, a single doubtful
+  window stays unknown; silence or low music leaves moods/activities empty.
+  No tempo or BPM is inferred. The index is capped by the player's 16 MiB
+  request limit and a full model download is large; the gateway CSP may block
+  WASM until the service allows `'wasm-unsafe-eval'`. The M3U `my_wave`
+  playlist on the card is separate and unchanged.
+- **Recovery.** Damaged localStorage per axis falls back to defaults and the
+  choice still saves (v2); Reset clears old keys. A corrupt or unknown local
+  wave record is kept and reported instead of being overwritten; the panel's
+  Wave classification section offers Retry failed (clears temporary per-track
+  errors and retries those tracks), Rescan (rechecks sidecar/embedded lyrics
+  and missing tasks without discarding valid results) and re-enabling the
+  background switch. Without Host (or over USB) results stay local-only; a
+  transient player error retries (1 s, 3 s) and keeps local changes pending,
+  a 412 re-reads and merges, a 413 refuses to send the oversized index, and a
+  valid player snapshot can always restore another browser. If the model
+  package is missing or WASM is blocked, nothing is downloaded and the wave
+  simply stays neutral on classifier axes. Inspecting `#/clap` shows live
+  status, download size, current track, error text and coverage counts.
 
 ### With a local library, CLAP, and no network
 
@@ -317,8 +388,10 @@ With playable music locally on the card, the whole tuning path runs from
 the local library and needs neither network nor CLAP nor any external
 source. CLAP remains optional: when its index is ready the existing audio
 similarity still weights candidates as before, and without it the existing
-genre fallback still applies; the tuning multiplies on top of either. The
-M3U `my_wave` automatic playlist is the one that may consult ListenBrainz
+genre fallback still applies; the tuning multiplies on top of either.
+Classifier results are already shared between browsers through the player
+index when Host is present, so a second browser needs no repeated inference.
+The M3U `my_wave` automatic playlist is the one that may consult ListenBrainz
 when that source is allowed; it is separate and unchanged.
 
 ## Order, if one source at a time

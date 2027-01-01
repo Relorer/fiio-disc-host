@@ -18,7 +18,7 @@
  * detected on rescan by its metadata/text fingerprint and its lyric-derived
  * language result replaces an old audio result.
  */
-import { reactive, shallowRef, watch } from 'vue'
+import { reactive, ref, shallowRef, watch } from 'vue'
 import { cardTransport } from '../gateway/address'
 import { mediaLyrics, type LyricsText } from '../gateway/media'
 import { decodeLyricsBytes, lyricsSidecarPath, readEmbeddedLyrics, type EmbeddedLyricsRead } from '../cardmode/scan'
@@ -29,6 +29,7 @@ import {
   WAVE_CLASSIFIER_THRESHOLDS,
   WAVE_COMPACT_LABELS,
   WAVE_ADAPTERS,
+  WAVE_LID_ADAPTERS,
   detectLyricLanguage,
   selectLidWindowIndexes,
   type LyricTextState,
@@ -36,7 +37,12 @@ import {
   type WaveCompactResult,
   type WaveProcessorInfo,
 } from '../domain/waveClassifiers'
-import type { WaveConfidence } from '../domain/waveFeatures'
+import {
+  waveFeaturesFromSummary,
+  type WaveConfidence,
+  type WaveFeatures,
+  type WaveStoredResult,
+} from '../domain/waveFeatures'
 import { getWaveAdapter, disposeWaveModels, waveModelsStatus } from '../lib/waveModels'
 import type { LibraryTrack } from '../domain/track'
 import { http, connection } from './connection'
@@ -51,12 +57,14 @@ import {
   applyWaveLocalResult,
   clearWaveLocalError,
   compactWaveLabels,
+  dequantizeWaveScore,
   isValidWavePathKey,
   lookupWaveLyrics,
   lookupWaveResult,
   makeWaveFileSignature,
   setWaveLocalError,
   waveLyricsFingerprint,
+  type WaveAdapterResult,
   type WaveLocalState,
 } from './waveIndex'
 import { createWaveSync, type WaveSyncStatus } from './waveSync'
@@ -218,9 +226,86 @@ const sync = createWaveSync({
   },
 })
 export const waveIndexingSyncStatus = shallowRef<WaveSyncStatus>(sync.getStatus())
+/** Bumped after hydration and each committed batch so My Wave can refresh lazily. */
+export const waveIndexRevision = ref(0)
+const waveIndexListeners = new Set<() => void>()
+let featureDataVersion = 0
 sync.subscribe((status) => {
   waveIndexingSyncStatus.value = status
+  featureDataVersion++
 })
+
+/** Subscribes to hydration and committed-batch changes; returns an unsubscribe function. */
+export function onWaveIndexUpdate(listener: () => void): () => void {
+  waveIndexListeners.add(listener)
+  return () => {
+    waveIndexListeners.delete(listener)
+  }
+}
+
+function notifyWaveIndexChanged(): void {
+  featureDataVersion++
+  waveIndexRevision.value++
+  for (const listener of [...waveIndexListeners]) {
+    try {
+      listener()
+    } catch {
+      // A listener must never break indexing or hydration.
+    }
+  }
+}
+
+interface CachedIndexedFeatures {
+  sig: string
+  version: number
+  features: WaveFeatures
+}
+const indexedFeatureCache = new Map<string, CachedIndexedFeatures>()
+
+function storedResult(result: WaveAdapterResult): WaveStoredResult {
+  return {
+    state: result.state,
+    labels: result.labels.map(([id, score]) => [id, dequantizeWaveScore(score)] as const),
+    source: result.source,
+    ...(result.windows !== undefined ? { windows: result.windows } : {}),
+    ...(result.extra !== undefined ? { extra: result.extra } : {}),
+  }
+}
+
+/**
+ * Synchronous, in-memory classifier features for one library path and current
+ * file signature. Reads only the hydrated local state (no Promise, network,
+ * IndexedDB or model call); a missing or stale entry returns null so the tuner
+ * keeps that candidate's content axes strictly neutral.
+ */
+export function indexedWaveFeatures(path: string, sig: string): WaveFeatures | null {
+  const cached = indexedFeatureCache.get(path)
+  if (cached && cached.sig === sig && cached.version === featureDataVersion) return cached.features
+  if (!localState) return null
+  const astLookup = lookupWaveResult(localState, path, 'ast-audioset', { currentSig: sig })
+  const ast =
+    (astLookup.status === 'ok' || astLookup.status === 'unknown') && astLookup.result
+      ? storedResult(astLookup.result)
+      : null
+  let lid: (WaveStoredResult & { adapter: (typeof WAVE_LID_ADAPTERS)[number] }) | null = null
+  let lidPriority = -1
+  for (const adapter of WAVE_LID_ADAPTERS) {
+    const lookup = lookupWaveResult(localState, path, adapter, { currentSig: sig })
+    if ((lookup.status !== 'ok' && lookup.status !== 'unknown') || !lookup.result) continue
+    const stored = storedResult(lookup.result)
+    const priority = (stored.source === 'lyrics' ? 100 : 0) + (stored.state === 'ok' ? 10 : 0)
+    if (priority > lidPriority) {
+      lidPriority = priority
+      lid = { ...stored, adapter }
+    }
+  }
+  if (!ast && !lid) return null
+  const lyricsLookup = lookupWaveLyrics(localState, path, { currentSig: sig })
+  const lyricsState = lyricsLookup.status === 'ok' && lyricsLookup.check ? lyricsLookup.check.state : undefined
+  const features = waveFeaturesFromSummary({ ast, lid, lyricsState })
+  indexedFeatureCache.set(path, { sig, version: featureDataVersion, features })
+  return features
+}
 
 let localState: WaveLocalState | null = null
 let adapterPlan: AdapterPlan = fallbackPlan
@@ -1241,6 +1326,7 @@ function ensureBridge(): void {
   watch(
     () => tracks.value,
     () => {
+      if (localState) recomputeStats()
       if (waveIndexingState.enabled && !userPaused) scheduleAutoIndexCheck(AUTO_START_DELAY_MS)
     },
     { flush: 'post' },
@@ -1329,6 +1415,7 @@ export function hydrateWaveIndexing(): Promise<boolean> {
       }
       localState = result.state
       recomputeStats()
+      notifyWaveIndexChanged()
       return true
     })().then((ok) => {
       if (!ok && hydratePromise === attempt) hydratePromise = null
@@ -1347,7 +1434,10 @@ async function persistLocalProgress(): Promise<boolean> {
     () => sync.persist(),
     () => sync.persist(),
   )
-  return persistChain
+  const saved = await persistChain
+  // Hydration and committed batches wake the preview only after the batch.
+  notifyWaveIndexChanged()
+  return saved
 }
 
 async function maybeBatchPersist(force: boolean): Promise<void> {
@@ -1366,7 +1456,10 @@ async function syncProgressToHost(): Promise<void> {
     await persistLocalProgress()
     await sync.sync(localState)
     const latest = sync.getState()
-    if (latest) localState = latest
+    if (latest) {
+      localState = latest
+      notifyWaveIndexChanged()
+    }
   } catch {
     // Network sync failures never fail indexing; local progress is kept.
   }
@@ -1396,7 +1489,10 @@ async function runLoop(token: number): Promise<void> {
     try {
       await sync.sync(localState)
       const latest = sync.getState()
-      if (latest) localState = latest
+      if (latest) {
+        localState = latest
+        notifyWaveIndexChanged()
+      }
     } catch {
       // Keep local progress when the card map cannot be reached.
     }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { extractWaveFeatures, type WaveFeatures } from '../../src/domain/waveFeatures'
+import {
+  neutralWaveFeatures,
+  type WaveFeatures,
+  type WaveLanguageFeature,
+  type WaveSignal,
+} from '../../src/domain/waveFeatures'
 import { DEFAULT_WAVE_PREFERENCES, type WavePreferences } from '../../src/domain/wavePreferences'
 import {
   WAVE_DISCOVERY_DEMOTED,
@@ -26,17 +31,47 @@ import {
   type WaveTuningInput,
 } from '../../src/domain/waveTuning'
 
-const neutralFeatures = (): WaveFeatures => extractWaveFeatures({})
+const neutralFeatures = (): WaveFeatures => neutralWaveFeatures()
 const preferences = (patch: Partial<WavePreferences> = {}): WavePreferences => ({
   ...DEFAULT_WAVE_PREFERENCES,
   ...patch,
 })
-const weight = (input: Partial<WaveTuningInput> & { features?: WaveFeatures } = {}): number =>
+const weight = (input: Partial<WaveTuningInput> & { features?: WaveFeatures | null } = {}): number =>
   waveCandidateMultiplier({
     preferences: preferences(),
     features: neutralFeatures(),
     ...input,
   })
+
+const signal = (strength: number, confidence: WaveSignal['confidence'] = 'high'): WaveSignal => ({
+  strength,
+  confidence,
+  evidence: [],
+})
+const language = (
+  value: WaveLanguageFeature['value'],
+  confidence: WaveLanguageFeature['confidence'] = 'high',
+): WaveLanguageFeature => ({
+  value,
+  confidence,
+  source: value === 'ru' || value === 'foreign' ? 'text' : value === 'instrumental' ? 'instrumental' : 'none',
+})
+const withMood = (mood: keyof WaveFeatures['moods'], value: WaveSignal): WaveFeatures => {
+  const features = neutralFeatures()
+  features.moods[mood] = value
+  return features
+}
+const withActivity = (activity: keyof WaveFeatures['activities'], value: WaveSignal): WaveFeatures => {
+  const features = neutralFeatures()
+  features.activities[activity] = value
+  return features
+}
+const withLanguage = (value: WaveLanguageFeature, instrumental = false): WaveFeatures => {
+  const features = neutralFeatures()
+  features.language = value
+  features.instrumental = instrumental
+  return features
+}
 
 const neutralAggregates = buildWaveArtistAggregates([])
 
@@ -111,6 +146,25 @@ describe('wave neutral weight', () => {
       true,
     )
     expect(Object.is(weight({ features: neutralFeatures(), aggregates: neutralAggregates }), 1)).toBe(true)
+    // Absent classifier results are strictly neutral on every content axis.
+    expect(
+      Object.is(
+        weight({
+          preferences: preferences({ mood: 'energetic', activity: 'workout', language: 'ru' }),
+          features: null,
+        }),
+        1,
+      ),
+    ).toBe(true)
+    expect(
+      Object.is(
+        weight({
+          preferences: preferences({ mood: 'energetic', activity: 'workout', language: 'ru', familiarity: 'balanced' }),
+          features: neutralFeatures(),
+        }),
+        1,
+      ),
+    ).toBe(true)
     for (const preferencesValue of [
       preferences({ mood: 'any' }),
       preferences({ activity: 'any' }),
@@ -122,47 +176,53 @@ describe('wave neutral weight', () => {
 })
 
 describe('wave mood and activity axes', () => {
-  it('rewards a confident mood match, a weak link, and lowers the opposite signal', () => {
-    const direct = extractWaveFeatures({ title: 'Energetic' })
-    const association = extractWaveFeatures({ genre: 'Techno' })
-    const opposite = extractWaveFeatures({ title: 'Calm' })
+  it('rewards a confident mood match, a weak link, and lowers a known opposite signal', () => {
     const mood = preferences({ mood: 'energetic' })
-    expect(weight({ preferences: mood, features: direct })).toBe(WAVE_SIGNAL_MATCH)
-    expect(weight({ preferences: mood, features: association })).toBe(WAVE_SIGNAL_WEAK)
-    expect(weight({ preferences: mood, features: opposite })).toBe(WAVE_SIGNAL_OPPOSITE)
+    expect(weight({ preferences: mood, features: withMood('energetic', signal(0.6, 'high')) })).toBe(WAVE_SIGNAL_MATCH)
+    expect(weight({ preferences: mood, features: withMood('energetic', signal(0.25, 'medium')) })).toBe(
+      WAVE_SIGNAL_WEAK,
+    )
+    expect(weight({ preferences: mood, features: withMood('calm', signal(0.6, 'high')) })).toBe(WAVE_SIGNAL_OPPOSITE)
     expect(weight({ preferences: mood, features: neutralFeatures() })).toBe(1)
+    // Unknown signals (strength 0 or confidence unknown) never penalize.
+    expect(weight({ preferences: mood, features: withMood('calm', signal(0.4, 'unknown')) })).toBe(1)
   })
 
-  it('lets a strong opposite signal beat a weak link within one axis', () => {
-    const mixed = extractWaveFeatures({ title: 'Calm Techno' })
+  it('lets a confident opposite signal beat a weak link within one axis', () => {
+    const mixed = neutralFeatures()
+    mixed.moods.calm = signal(0.6, 'high')
+    mixed.moods.energetic = signal(0.25, 'medium')
     expect(weight({ preferences: preferences({ mood: 'calm' }), features: mixed })).toBe(WAVE_SIGNAL_MATCH)
-    expect(weight({ preferences: preferences({ mood: 'energetic' }), features: mixed })).toBe(WAVE_SIGNAL_OPPOSITE)
+    expect(weight({ preferences: preferences({ mood: 'energetic' }), features: mixed })).toBe(WAVE_SIGNAL_WEAK)
   })
 
   it('ranks activity matches the same way and ignores the axis when set to any', () => {
-    const energetic = extractWaveFeatures({ title: 'Energetic' })
-    const dance = extractWaveFeatures({ title: 'Dance' })
-    const lullaby = extractWaveFeatures({ title: 'Lullaby' })
-    expect(weight({ preferences: preferences({ activity: 'workout' }), features: energetic })).toBe(WAVE_SIGNAL_MATCH)
-    expect(weight({ preferences: preferences({ activity: 'workout' }), features: dance })).toBe(WAVE_SIGNAL_WEAK)
-    expect(weight({ preferences: preferences({ activity: 'workout' }), features: lullaby })).toBe(WAVE_SIGNAL_OPPOSITE)
-    expect(weight({ preferences: preferences({ activity: 'any' }), features: lullaby })).toBe(1)
+    const workout = preferences({ activity: 'workout' })
+    expect(weight({ preferences: workout, features: withActivity('workout', signal(0.6, 'high')) })).toBe(
+      WAVE_SIGNAL_MATCH,
+    )
+    expect(weight({ preferences: workout, features: withActivity('workout', signal(0.22, 'medium')) })).toBe(
+      WAVE_SIGNAL_WEAK,
+    )
+    expect(weight({ preferences: workout, features: withActivity('sleep', signal(0.5, 'high')) })).toBe(
+      WAVE_SIGNAL_OPPOSITE,
+    )
+    expect(
+      weight({ preferences: preferences({ activity: 'any' }), features: withActivity('sleep', signal(0.5)) }),
+    ).toBe(1)
     expect(weight({ preferences: preferences({ activity: 'sleep' }), features: neutralFeatures() })).toBe(1)
   })
 
   it('prefers the matching track for every mood choice at equal other conditions', () => {
-    const tracks = {
-      energetic: extractWaveFeatures({ title: 'Energetic' }),
-      happy: extractWaveFeatures({ title: 'Happy' }),
-      calm: extractWaveFeatures({ title: 'Calm' }),
-      sad: extractWaveFeatures({ title: 'Sad' }),
-    }
-    for (const mood of ['energetic', 'happy', 'calm', 'sad'] as const) {
-      const chosen = weight({ preferences: preferences({ mood }), features: tracks[mood] })
-      for (const other of ['energetic', 'happy', 'calm', 'sad'] as const) {
+    const moods = ['energetic', 'happy', 'calm', 'sad'] as const
+    for (const mood of moods) {
+      const chosen = weight({ preferences: preferences({ mood }), features: withMood(mood, signal(0.6)) })
+      expect(chosen).toBe(WAVE_SIGNAL_MATCH)
+      for (const other of moods) {
         if (other === mood) continue
-        expect(chosen).toBe(WAVE_SIGNAL_MATCH)
-        expect(weight({ preferences: preferences({ mood }), features: tracks[other] })).toBeLessThan(chosen)
+        expect(weight({ preferences: preferences({ mood }), features: withMood(other, signal(0.6)) })).toBeLessThan(
+          chosen,
+        )
       }
     }
   })
@@ -170,11 +230,8 @@ describe('wave mood and activity axes', () => {
 
 describe('wave language axis', () => {
   it('uses ×4 and ×0.25 for confident matches and conflicts', () => {
-    const english = extractWaveFeatures({
-      title: 'Song',
-      lyrics: 'We are walking home beneath the quiet morning sky every day',
-    })
-    const instrumental = extractWaveFeatures({ title: 'Song (Instrumental)' })
+    const english = withLanguage(language('foreign', 'high'))
+    const instrumental = withLanguage(language('instrumental', 'high'), true)
     expect(weight({ preferences: preferences({ language: 'foreign' }), features: english })).toBe(WAVE_LANGUAGE_MATCH)
     expect(weight({ preferences: preferences({ language: 'ru' }), features: english })).toBe(WAVE_LANGUAGE_CONFLICT)
     expect(weight({ preferences: preferences({ language: 'instrumental' }), features: instrumental })).toBe(
@@ -186,17 +243,21 @@ describe('wave language axis', () => {
     expect(weight({ preferences: preferences({ language: 'any' }), features: english })).toBe(1)
   })
 
-  it('uses weaker multipliers for a low-confidence title guess and 1 for unknown', () => {
-    const russianTitle = extractWaveFeatures({ title: 'Песня о доме' })
-    expect(russianTitle.language).toEqual({ value: 'ru', confidence: 'low', source: 'title' })
-    expect(weight({ preferences: preferences({ language: 'ru' }), features: russianTitle })).toBe(
-      WAVE_LANGUAGE_WEAK_MATCH,
-    )
-    expect(weight({ preferences: preferences({ language: 'foreign' }), features: russianTitle })).toBe(
+  it('keeps weak multipliers for low-confidence language and 1 for unknown', () => {
+    const russian = withLanguage(language('ru', 'low'))
+    expect(weight({ preferences: preferences({ language: 'ru' }), features: russian })).toBe(WAVE_LANGUAGE_WEAK_MATCH)
+    expect(weight({ preferences: preferences({ language: 'foreign' }), features: russian })).toBe(
       WAVE_LANGUAGE_WEAK_CONFLICT,
     )
     expect(weight({ preferences: preferences({ language: 'ru' }), features: neutralFeatures() })).toBe(1)
     expect(weight({ preferences: preferences({ language: 'instrumental' }), features: neutralFeatures() })).toBe(1)
+  })
+
+  it('matches instrumental from the separate confident instrumental fact', () => {
+    const features = neutralFeatures()
+    features.language = language('foreign', 'high')
+    features.instrumental = true
+    expect(weight({ preferences: preferences({ language: 'instrumental' }), features })).toBe(WAVE_LANGUAGE_MATCH)
   })
 })
 
@@ -360,15 +421,20 @@ describe('wave discovery axis', () => {
 
 describe('wave candidate multiplier composition', () => {
   it('multiplies the axes and clamps only the extra multiplier to 0.1–16', () => {
+    const energetic = withMood('energetic', signal(0.6, 'high'))
     const likedTrack = weight({
       preferences: preferences({ mood: 'energetic', familiarity: 'favorites' }),
-      features: extractWaveFeatures({ title: 'Energetic' }),
+      features: energetic,
       artist: 'Act',
       liked: true,
       aggregates: buildWaveArtistAggregates([{ artist: 'Act', liked: true }]),
     })
     // 2.5 mood × 4 like = 10 stays below 16; add activity and language match to hit the ceiling.
     expect(likedTrack).toBe(10)
+    const allHigh = neutralFeatures()
+    allHigh.moods.energetic = signal(0.6, 'high')
+    allHigh.activities.workout = signal(0.6, 'high')
+    allHigh.language = language('foreign', 'high')
     const ceiling = weight({
       preferences: preferences({
         mood: 'energetic',
@@ -376,16 +442,17 @@ describe('wave candidate multiplier composition', () => {
         language: 'foreign',
         familiarity: 'favorites',
       }),
-      features: extractWaveFeatures({
-        title: 'Energetic',
-        lyrics: 'We are walking home beneath the quiet morning sky every day',
-      }),
+      features: allHigh,
       artist: 'Act',
       liked: true,
       aggregates: buildWaveArtistAggregates([{ artist: 'Act', liked: true }]),
     })
     expect(ceiling).toBe(WAVE_TUNING_MAX)
 
+    const allLow = neutralFeatures()
+    allLow.moods.calm = signal(0.6, 'high')
+    allLow.activities.sleep = signal(0.6, 'high')
+    allLow.language = language('foreign', 'high')
     const floor = weight({
       preferences: preferences({
         mood: 'energetic',
@@ -393,10 +460,7 @@ describe('wave candidate multiplier composition', () => {
         language: 'ru',
         familiarity: 'discovery',
       }),
-      features: extractWaveFeatures({
-        title: 'Calm Lullaby',
-        lyrics: 'We are walking home beneath the quiet morning sky every day',
-      }),
+      features: allLow,
       artist: 'Act',
       liked: true,
       aggregates: buildWaveArtistAggregates([{ artist: 'Act', liked: true, plays: 5 }]),
@@ -405,6 +469,9 @@ describe('wave candidate multiplier composition', () => {
   })
 
   it('keeps conflicting axes finite and positive', () => {
+    const features = neutralFeatures()
+    features.moods.calm = signal(0.6, 'high')
+    features.language = language('foreign', 'high')
     const conflicted = weight({
       preferences: preferences({
         mood: 'energetic',
@@ -412,10 +479,7 @@ describe('wave candidate multiplier composition', () => {
         language: 'ru',
         familiarity: 'favorites',
       }),
-      features: extractWaveFeatures({
-        title: 'Calm',
-        lyrics: 'We are walking home beneath the quiet morning sky every day',
-      }),
+      features,
       artist: 'Act',
       liked: true,
       aggregates: buildWaveArtistAggregates([{ artist: 'Act', liked: true }]),
@@ -427,6 +491,10 @@ describe('wave candidate multiplier composition', () => {
   })
 
   it('never zeroes a candidate even with every negative signal at once', () => {
+    const features = neutralFeatures()
+    features.moods.calm = signal(0.6, 'high')
+    features.activities.sleep = signal(0.6, 'high')
+    features.language = language('foreign', 'high')
     const lowest = weight({
       preferences: preferences({
         mood: 'energetic',
@@ -434,7 +502,7 @@ describe('wave candidate multiplier composition', () => {
         language: 'ru',
         familiarity: 'discovery',
       }),
-      features: extractWaveFeatures({ title: 'Lullaby', genre: 'Calm' }),
+      features,
       artist: 'Act',
       liked: true,
       plays: 50,
