@@ -74,6 +74,7 @@ export const ICON_PATHS = {
   clap: 'M3 12h2.5l2-5 3 10 2.5-8 2 6 2-3H21',
   youtube:
     'M2.5 8.2a3.2 3.2 0 0 1 3.2-3.2h12.6a3.2 3.2 0 0 1 3.2 3.2v7.6a3.2 3.2 0 0 1-3.2 3.2H5.7a3.2 3.2 0 0 1-3.2-3.2Z M10 9l5.5 3L10 15Z',
+  soundcloud: 'M7 17a3 3 0 0 1 .6-5.9A5.2 5.2 0 0 1 17 11a4 4 0 0 1 3 4 2.5 2.5 0 0 1-2 3H7Z M5 11v4 M3 12v2',
 } as const
 
 export type IconName = keyof typeof ICON_PATHS
