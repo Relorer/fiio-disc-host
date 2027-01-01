@@ -13,6 +13,50 @@ bounded parts, assembles a normal M4A without re-encoding, writes tags and
 uploads the result with the usual `uploadFilesToCard` path. The Host never
 keeps a whole track in RAM and the device does not need Python or ffmpeg.
 
+## User flow, scope and limitations
+
+- Open **Music → SoundCloud** (`#/soundcloud`), or use **Search SoundCloud
+  for “…”** in the search palette / search page, which opens the same screen
+  with `?q=`. Type a song or artist name, or paste a public track link
+  (`https://soundcloud.com/<artist>/<track>`), and press Search.
+- Search results can be paged with **Load more** (duplicates are dropped by
+  track id). Each playable row has a download button that adds the track to
+  the SoundCloud queue; unavailable rows explain why and keep the button
+  disabled.
+- The queue downloads one track at a time: prepare → sequential parts →
+  assemble M4A → optional cover → tags → upload to the card → optional cover
+  sidecar → library refresh. The saved file is
+  `<music import folder>/SoundCloud/<artist> - <title> [<id>].m4a` (default
+  `/Music/SoundCloud`), with title/artist/album (`SoundCloud`) and the
+  embedded cover; the per-track cover sidecar is written next to it.
+- **No settings are required**: no mirrors, keys or accounts. The browser only
+  calls the same-origin Host routes; the Host on the Disc performs all
+  SoundCloud/CDN HTTPS requests.
+- **Requirements and limitations**:
+  - the Disc needs working internet access (DNS, HTTPS, CDN) and a Host build
+    with the SoundCloud routes (`/api/soundcloud/*`); an older Host answers
+    `404` and the screen shows the “update the Host” message;
+  - it relies on SoundCloud's **unofficial public web API** without keys or
+    OAuth (the `client_id` is scraped from the public web-player JS and cached
+    in Host RAM); SoundCloud can change it at any time, and client-id
+    bootstrap may break until the Host is updated;
+  - there is **no browser playback/streaming**, no OAuth login, no likes,
+    library sync, playlists or user account features;
+  - not every track is downloadable: `unavailableReason` marks blocked/geo/Go+
+    tracks (`blocked`), DRM-only tracks (`drm`), snipped 30-second previews
+    (`preview_only`) and tracks without AAC HLS audio (`no_audio`);
+  - the card write starts only after the whole track is downloaded and
+    assembled; cancellation or a failed part never leaves a partial audio
+    file, and the Host session is always closed;
+  - errors are surfaced per operation: search/resolve errors in the results
+    area (with `retryAfterSec` on rate limits), download failures in the queue
+    item (auto-retried for transient 429/5xx/network errors, with manual retry
+    and **Retry failed** for terminal failures);
+  - the Host must stay reachable while downloading; the track link is resolved
+    by the Host, not the browser.
+- Details of the contract, endpoints and error codes are below; offline tests
+  including the end-to-end Playwright spec are listed under **Tests**.
+
 ## Host HTTP API
 
 All endpoints are under `/api/soundcloud/` on the Host, use the same Basic
@@ -1010,6 +1054,37 @@ explicit retry reusing the file name, separate part/upload progress,
 clearFinished and timer cleanup; `webapp/tests/unit/soundcloudStore.test.ts`
 continues to cover S11 directly.
 
+### Screen, cover previews and navigation (S13–S14)
+
+- `webapp/src/views/SoundCloudView.vue` renders the search form, result rows
+  with duration/unavailable reason/current job status/progress, the queue
+  `<details>` panel (active count, failed count, per-job cancel/retry/remove,
+  **Retry failed**, **Clear finished**), the error block with **Retry search**,
+  and the empty/loading/cancelled states. Search reads `?q=` on open and when
+  it changes, calls `resolveSoundCloudTrack` for pasted SoundCloud URLs (also
+  bare `soundcloud.com/...` values) and `searchSoundCloud` otherwise; "Load
+  more" calls `searchSoundCloud(q, nextOffset)` and merges pages by track id.
+  Unavailable rows are disabled and show the reason text; downloading a row
+  calls `enqueueSoundCloudTrack(track)` and shows the queued toast.
+- `webapp/src/views/SoundCloudCover.vue` loads each row cover lazily through
+  `fetchCover(id)` when the row approaches the viewport (IntersectionObserver,
+  `rootMargin: 200px`), releases/revokes the object URL on unmount or id
+  change, and keeps the placeholder icon on errors. Cover requests are
+  bounded by `webapp/src/views/soundcloudCoverQueue.ts`
+  (`SOUNDCLOUD_COVER_CONCURRENCY = 4`), with queued waiters removed when their
+  `AbortSignal` aborts.
+- `webapp/src/router.ts` registers the `soundcloud` section in `Music`
+  (`/soundcloud`, icon `soundcloud`, lazy `SoundCloudView`); it is always
+  available and independent of the optional YouTube/Invidious mirror setting.
+  `CollectionTabs.vue` shows the SoundCloud tab in the Music section (with the
+  active queue count badge), `AppSidebar.vue` aggregates active YouTube and
+  SoundCloud counts on the single Music item in Host mode,
+  `SearchPalette.vue` offers **Go to SoundCloud** plus **Search SoundCloud
+  for “query”** (`#/soundcloud?q=...`), and `SearchView.vue` offers the same
+  query link on the search page (including phones). New i18n keys are in
+  `webapp/src/i18n/en.ts` and `ru.ts` (`soundcloud`, `sc_*`,
+  `search_soundcloud`).
+
 ### Confirmed vs assumptions
 
 Confirmed by the live anonymous sample on 2027-01-01 and the public yt-dlp
@@ -1290,3 +1365,47 @@ broken system ffprobe bypassed by a standalone build): `ffprobe` reports
 `format_name=mov,mp4,m4a,3gp,3g2,mj2`, `duration=6.000000` for `tone-6s.m4a`;
 full decode with `ffmpeg -v error -i tone-6s.m4a -f null -` succeeds, as does
 the concatenated init + three fMP4 parts (duration 6.023220 s).
+
+### End-to-end browser tests (S15)
+
+`webapp/tests/e2e/soundcloud.spec.ts` runs on both Playwright projects
+(`desktop` and `phone`, `npm run e2e -- soundcloud.spec.ts` after
+`npm run build`; the default mock gateway serves the built `dist/`). It is
+fully offline relative to SoundCloud and does not start a real Host: a
+catch-all route aborts every request outside the mock gateway origin and the
+spec asserts no external request was made. The page is marked
+`x-fio-disc-host: 1` (card mode); `/api/soundcloud/*` answers are mocked per
+the contract (search/resolve/prepare/cover JSON, binary parts from
+`webapp/tests/fixtures/soundcloud/hls/init.mp4` + `data000..002.m4s`, cover
+PNG from `tests/e2e/fixtures/cover.png`), while `/api/host/state`,
+`/api/manifest` and `/files/**` use an in-memory card (MKCOL, PUT capture,
+Range GET, `?list=1` folder listings) so the browser-side card scan can index
+the uploaded M4A and show it in **Tracks** after reload.
+
+Covered flows:
+
+- desktop palette / phone search page → `/soundcloud?q=` → pagination with
+  **Load more** and duplicate suppression → download → prepare + 4 sequential
+  parts → M4A assembly + tags/cover → `PUT` to
+  `/Music/SoundCloud/Synthetic Artist - Daylight Test Tone [1000001].m4a`
+  (asserted `audio/mp4`, starts with `ftyp`, contains `moov`/`mdat`,
+  `©nam`/`©ART`/`©alb`/`covr`, title/artist/`SoundCloud` bytes, size) and the
+  PNG cover sidecar → card index refresh and library row after reload;
+- pasted track link resolves via `/api/soundcloud/resolve` without calling
+  search, then downloads with the deterministic file name and no cover when
+  `hasCover` is false;
+- unavailable tracks (`preview_only`, `drm`, `blocked`, `no_audio`) show
+  reasons and disabled buttons; zero prepare/part/card writes;
+- 429 on search shows `retryAfterSec` (`Try again in 7s.`) and retries; 429 on
+  prepare enters `waiting` (`Retry in 1s · Attempt 2/3`) and completes after
+  `Retry-After`;
+- a segment failing with `503 upstream_unavailable` for all 3 attempts ends
+  in an error with zero card writes, then **Retry failed** completes the job;
+- a terminal `422 unavailable` fails without uploads, then the row's manual
+  **Retry download** completes with the same deterministic file name;
+- cancelling during a pending part leaves zero card writes, shows
+  `Cancelled`, closes the Host session with `DELETE /api/soundcloud/session`
+  and returns the row to the download button;
+- old Host (`404` without a SoundCloud error body → `host_unsupported`) and a
+  failed request (`network_error`) show their messages and recover via
+  **Retry search**.
