@@ -50,6 +50,17 @@ context, so browsers refuse to register one.
 - `src/views/SettingsView.vue`, `src/views/settingsParts.ts` — the last is
   added, not upstream: Settings' parts as data, so a media server offers
   Appearance without the outside sources it cannot keep.
+- Media → Books (issue #1): `src/domain/book.ts`, `src/gateway/books.ts`,
+  `src/stores/books.ts`, `src/components/books/` and `src/views/BooksView.vue`
+  are added, not upstream. The view lists the Host's shared book catalog with
+  covers, formats, sizes and search, edits metadata and variants through the
+  Host `/api/books` API, and shows a copyable OPDS address built from the
+  current origin and port. `src/cardmode/client.ts` passes `/api/books`
+  through to the Host firmware instead of answering it from the music scan;
+  `src/router.ts`, `src/ui/icons.ts`, `src/i18n/en.ts`, `src/i18n/ru.ts`,
+  `src/stores/hostState.ts` and `src/views/HostMediaSettings.vue` add the
+  Media tab, book/copy icons, paired strings, the persisted `bookFolders`
+  setting and its folder list in Settings → Media & folders.
 - `src/layout/TrackMenuDialog.vue`, `src/layout/TrackPanel.vue`,
   `src/views/AlbumView.vue`, `src/layout/InfoPanel.vue` — favorites, playlists,
   cover choice and lyrics lookup left out of a media server, which stores

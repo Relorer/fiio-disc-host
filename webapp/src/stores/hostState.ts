@@ -26,6 +26,7 @@ export interface HostMediaSettings {
   movieFolders: string[]
   seriesFolders: string[]
   photoFolders: string[]
+  bookFolders: string[]
   musicImportFolder: string
   podcastImportFolder: string
   movieImportFolder: string
@@ -121,6 +122,7 @@ export const DEFAULT_HOST_SETTINGS: HostMediaSettings = {
   movieFolders: ['/Movies'],
   seriesFolders: ['/Series'],
   photoFolders: ['/Photos', '/Google Photos'],
+  bookFolders: ['/Books'],
   musicImportFolder: '/Music',
   podcastImportFolder: '/Podcasts',
   movieImportFolder: '/Movies',
@@ -191,6 +193,7 @@ function payload(): HostStatePayload {
       movieFolders: [...state.settings.movieFolders],
       seriesFolders: [...state.settings.seriesFolders],
       photoFolders: [...state.settings.photoFolders],
+      bookFolders: [...state.settings.bookFolders],
       invidiousMirrors: [...state.settings.invidiousMirrors],
     },
     likes: [...state.likes],
@@ -212,6 +215,7 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
       movieFolders: normalizeList(s.movieFolders, DEFAULT_HOST_SETTINGS.movieFolders, true),
       seriesFolders: normalizeList(s.seriesFolders, DEFAULT_HOST_SETTINGS.seriesFolders, true),
       photoFolders: normalizeList(s.photoFolders, DEFAULT_HOST_SETTINGS.photoFolders, true),
+      bookFolders: normalizeList(s.bookFolders, DEFAULT_HOST_SETTINGS.bookFolders, true),
       musicImportFolder:
         typeof s.musicImportFolder === 'string' && s.musicImportFolder.trim()
           ? normalizeFolder(s.musicImportFolder)

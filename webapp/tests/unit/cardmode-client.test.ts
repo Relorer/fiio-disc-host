@@ -141,6 +141,24 @@ describe('card-mode client transport', () => {
     expect((await cardFetch('/api/media/current-lyrics')).status).toBe(204)
   })
 
+  it('passes the player-owned Books API reads and edits through to the Host', async () => {
+    const calls: { path: string; method: string; body: string | null }[] = []
+    globalThis.fetch = (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = input instanceof Request ? input.url : String(input)
+      const path = new URL(url, 'http://card.local').pathname
+      calls.push({ path, method: init.method ?? 'GET', body: typeof init.body === 'string' ? init.body : null })
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    }
+    expect((await cardFetch('/api/books?refresh=1')).status).toBe(200)
+    expect((await cardFetch('/api/books/book/bk-1', { method: 'PUT', body: '{"title":"x"}' })).status).toBe(200)
+    expect((await cardFetch('/api/books/book/bk-1/attach', { method: 'POST', body: '{"fileId":"bf-1"}' })).status).toBe(200)
+    expect(calls).toEqual([
+      { path: '/api/books', method: 'GET', body: null },
+      { path: '/api/books/book/bk-1', method: 'PUT', body: '{"title":"x"}' },
+      { path: '/api/books/book/bk-1/attach', method: 'POST', body: '{"fileId":"bf-1"}' },
+    ])
+  })
+
   it('refuses unknown API routes but passes the Host files through', async () => {
     stubCard()
     expect((await cardFetch('/api/unknown')).status).toBe(404)

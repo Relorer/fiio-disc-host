@@ -68,6 +68,9 @@ export const ICON_PATHS = {
   film: 'M3 5h18v14H3Z M7 5v14 M17 5v14 M3 9.5h4 M3 14.5h4 M17 9.5h4 M17 14.5h4',
   tv: 'M3 7h18v12H3Z M8 21h8 M8 3l4 4 4-4',
   usb: 'M12 20V4.5 M8.5 8.5 12 4.5l3.5 4 M12 16 6.5 11.5V9 M12 13.5 17.5 9.5V7',
+  /* Books and OPDS (issue #1): an open book and a copy action. */
+  book: 'M4 5a2 2 0 0 1 2-2h5v17H6a2 2 0 0 0-2 2Z M11 3h7a2 2 0 0 1 2 2v17h-7Z M14 7h3M14 11h3',
+  copy: 'M9 9h10v11H9Z M5 15V5a1 1 0 0 1 1-1h10',
   clap: 'M3 12h2.5l2-5 3 10 2.5-8 2 6 2-3H21',
   youtube:
     'M2.5 8.2a3.2 3.2 0 0 1 3.2-3.2h12.6a3.2 3.2 0 0 1 3.2 3.2v7.6a3.2 3.2 0 0 1-3.2 3.2H5.7a3.2 3.2 0 0 1-3.2-3.2Z M10 9l5.5 3L10 15Z',

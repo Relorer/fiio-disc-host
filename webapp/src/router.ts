@@ -19,6 +19,7 @@ export const SECTIONS = [
   { name: 'series', path: '/series', icon: 'tv', title: 'series', phone: false },
   { name: 'photos', path: '/photos', icon: 'image', title: 'photos', phone: false },
   { name: 'podcasts', path: '/podcasts', icon: 'karaoke', title: 'podcasts' },
+  { name: 'books', path: '/books', icon: 'book', title: 'books' },
   { name: 'transfers', path: '/transfers', icon: 'download', title: 'transfers' },
   { name: 'torrents', path: '/torrents', icon: 'download', title: 'torrents' },
   { name: 'youtube', path: '/youtube', icon: 'youtube', title: 'youtube', phone: false },
@@ -37,7 +38,7 @@ export type SectionName = (typeof SECTIONS)[number]['name']
 
 const musicNames: readonly SectionName[] = ['albums', 'artists', 'genres', 'tracks', 'playlists', 'youtube']
 export const musicSections = SECTIONS.filter(({ name }) => musicNames.includes(name))
-const mediaNames: readonly SectionName[] = ['movies', 'series', 'photos', 'podcasts']
+const mediaNames: readonly SectionName[] = ['movies', 'series', 'photos', 'podcasts', 'books']
 export const mediaSections = SECTIONS.filter(({ name }) => mediaNames.includes(name))
 
 export function navigationSection(name: unknown) {
@@ -57,12 +58,13 @@ export const MEDIA_SERVER_ROUTES: readonly string[] = []
 
 /** The section a route belongs to (detail pages highlight their list); the search page belongs to none. */
 export function sectionOf(name: unknown): SectionName | null {
-  if(name==='podcastDownloads')return 'transfers'
+  if (name === 'podcastDownloads') return 'transfers'
   if (name === 'search') return null
   if (name === 'album') return 'albums'
   if (name === 'artist') return 'artists'
   if (name === 'hostPlaylist' || name === 'playlist' || name === 'list' || name === 'mix') return 'playlists'
   if (name === 'genre') return 'genres'
+  if (name === 'book') return 'books'
   if (name === 'cardFiles' || name === 'cardTrash' || name === 'cardState') return 'card'
   if (name === 'disliked' || name === 'favorites') return 'tracks'
   if (name === 'clap') return 'wave'
@@ -80,7 +82,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/genres', name: 'genres', component: () => import('./views/GenresView.vue') },
   { path: '/genre/:name', name: 'genre', component: () => import('./views/GenreView.vue') },
   { path: '/tracks', name: 'tracks', component: () => import('./views/TracksView.vue') },
-  {path:'/podcast-downloads',name:'podcastDownloads',component:transfersView,props:{tab:'podcasts'}},
+  { path: '/podcast-downloads', name: 'podcastDownloads', component: transfersView, props: { tab: 'podcasts' } },
   { path: '/transfers', name: 'transfers', redirect: '/torrents' },
   { path: '/torrents', name: 'torrents', component: transfersView, props: { tab: 'torrents' } },
   { path: '/podcasts', name: 'podcasts', component: () => import('./views/PodcastsView.vue') },
@@ -88,9 +90,16 @@ const routes: RouteRecordRaw[] = [
   { path: '/movies', name: 'movies', component: () => import('./views/MoviesView.vue') },
   { path: '/series', name: 'series', component: () => import('./views/SeriesView.vue') },
   { path: '/photos', name: 'photos', component: () => import('./views/PhotosView.vue') },
+  { path: '/books', name: 'books', component: () => import('./views/BooksView.vue') },
+  { path: '/books/:id', name: 'book', component: () => import('./views/BooksView.vue') },
   { path: '/favorites', redirect: { path: '/tracks', query: { favorites: '1' } } },
   { path: '/disliked', name: 'disliked', component: () => import('./views/DislikedView.vue') },
-  { path: '/playlists/:id', name: 'hostPlaylist', props: true, component: () => import('./views/HostPlaylistView.vue') },
+  {
+    path: '/playlists/:id',
+    name: 'hostPlaylist',
+    props: true,
+    component: () => import('./views/HostPlaylistView.vue'),
+  },
   { path: '/playlists', name: 'playlists', component: () => import('./views/PlaylistsView.vue') },
   { path: '/stats', name: 'stats', component: () => import('./views/StatsView.vue') },
   // The global search's page (owner, 2026-09-30): #/search?q=…&from=albums.
