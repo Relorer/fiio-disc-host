@@ -7,10 +7,12 @@
 #include "soundcloud_http.h"
 #include "soundcloud_api.h"
 #include "soundcloud_hls.h"
+#include "soundcloud_session.h"
 #include "soundcloud_mock_transport.h"
 #include "json_util.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -513,6 +515,7 @@ static void test_fixture_files(void)
     check_contract_error("expected/error_rate_limited.json", "rate_limited", 7);
     check_contract_error("expected/error_unavailable.json", "unavailable", 0);
     check_contract_error("expected/error_session_not_found.json", "session_not_found", 0);
+    check_contract_error("expected/error_session_expired.json", "session_expired", 0);
 
     json_val e404, e429, e503, playlist;
     char *e404_raw = load_fixture("error_404.json", &e404);
@@ -658,6 +661,7 @@ static void test_no_live_secrets(void)
         "expected/error_rate_limited.json",
         "expected/error_unavailable.json",
         "expected/error_session_not_found.json",
+        "expected/error_session_expired.json",
     };
     for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); ++i)
         scan_fixture_text(texts[i]);
@@ -900,9 +904,26 @@ static void test_mock_transport(void)
         sc_mock_response_free(&resp);
     }
 
+    {
+        const char *part_urls[4] = {
+            "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_160k/"
+            "11111111-1111-4111-8111-111111111111/init.mp4?fixture=unsigned",
+            "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_160k/"
+            "11111111-1111-4111-8111-111111111111/data000.m4s?fixture=unsigned",
+            "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_160k/"
+            "11111111-1111-4111-8111-111111111111/data001.m4s?fixture=unsigned",
+            "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_160k/"
+            "11111111-1111-4111-8111-111111111111/data002.m4s?fixture=unsigned",
+        };
+        const char *part_files[4] = {"part_init_160k.mp4", "part_data000_160k.m4s",
+                                     "part_data001_160k.m4s", "part_data002_160k.m4s"};
+        for (int i = 0; i < 4; ++i)
+            expect_fetch(mock, part_urls[i], 200, part_files[i], "mock 160k part");
+    }
+
     /* The calls above cover every route in routes.json exactly once; the
      * unmatched request must not be counted as a served fixture. */
-    expect(sc_mock_transport_requests(mock) == 37, "mock served all 37 routes exactly once");
+    expect(sc_mock_transport_requests(mock) == 41, "mock served all 41 routes exactly once");
     sc_mock_transport_free(mock);
 }
 
@@ -999,6 +1020,7 @@ typedef struct {
     size_t body_len;
     long long content_length; /* -2 means body_len, -1 means absent */
     const char *content_type;
+    const char *content_range;
     long retry_after;
 } script_step;
 
@@ -1007,6 +1029,9 @@ typedef struct {
     int count;
     int calls;
     char urls[8][SC_HTTP_MAX_URL];
+    bool last_has_range;
+    uint64_t last_range_offset;
+    uint64_t last_range_length;
 } script_ctx;
 
 static sc_http_result script_perform(void *ctx, const sc_http_request *request, const char *url,
@@ -1016,6 +1041,9 @@ static sc_http_result script_perform(void *ctx, const sc_http_request *request, 
     script_ctx *script = ctx;
     memset(out, 0, sizeof(*out));
     out->content_length = -1;
+    script->last_has_range = request ? request->has_range : false;
+    script->last_range_offset = request ? request->range_offset : 0;
+    script->last_range_length = request ? request->range_length : 0;
     if (script->calls < 8)
         snprintf(script->urls[script->calls], sizeof(script->urls[0]), "%s", url);
     if (script->calls >= script->count) {
@@ -1033,6 +1061,8 @@ static sc_http_result script_perform(void *ctx, const sc_http_request *request, 
         snprintf(out->content_type, sizeof(out->content_type), "%s", step->content_type);
     if (step->location)
         snprintf(out->location, sizeof(out->location), "%s", step->location);
+    if (step->content_range)
+        snprintf(out->content_range, sizeof(out->content_range), "%s", step->content_range);
     if (step->status >= 200 && step->status < 300 && step->body_len && sink && sink->write) {
         if (sink->write(sink->userdata, (const unsigned char *)step->body, step->body_len) != 0)
             return SC_HTTP_ERR_ABORTED;
@@ -3997,6 +4027,1105 @@ static void test_hls_parser(void)
            "HLS result tokens are stable");
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Sessions and streaming (S7)                                          */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int64_t now;
+} fake_clock;
+
+static int64_t fake_clock_now(void *ctx)
+{
+    return ((fake_clock *)ctx)->now;
+}
+
+static void make_manual_prepared(sc_prepared_track *prep, const char *playlist_url,
+                                 int64_t duration_ms, const char *preset)
+{
+    memset(prep, 0, sizeof(*prep));
+    snprintf(prep->track.id, sizeof(prep->track.id), "%s", "1000001");
+    prep->track.duration_ms = duration_ms;
+    snprintf(prep->transcoding.playlist_url, sizeof(prep->transcoding.playlist_url), "%s",
+             playlist_url);
+    snprintf(prep->transcoding.preset, sizeof(prep->transcoding.preset), "%s", preset);
+}
+
+static void script_step_binary(script_ctx *script, int index, int status, const void *body,
+                               size_t body_len, long long content_length,
+                               const char *content_range)
+{
+    script_step *step = &script->steps[index];
+    memset(step, 0, sizeof(*step));
+    step->result = SC_HTTP_OK;
+    step->status = status;
+    step->body = (const char *)body;
+    step->body_len = body_len;
+    step->content_length = content_length;
+    step->content_type = "application/octet-stream";
+    step->content_range = content_range;
+}
+
+static sc_api_result open_playlist_session(sc_sessions *sessions, const char *fixture_name,
+                                           int64_t duration_ms, const char *preset,
+                                           bool allow_test, sc_prepared_session *out)
+{
+    if (out)
+        memset(out, 0, sizeof(*out));
+    size_t text_len = 0;
+    char *text = load_fixture_bytes(fixture_name, &text_len);
+    if (!text)
+        return SC_API_ERR_UPSTREAM_ERROR;
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_binary(&script, 0, 200, text, text_len, -1, NULL);
+    sc_http_transport transport = script_transport(&script);
+    transport.allow_test_hosts = allow_test;
+    sc_prepared_track prep;
+    make_manual_prepared(&prep, HLS_TEST_BASE, duration_ms, preset);
+    sc_api_status status;
+    sc_api_result res = sc_session_open(sessions, &transport, NULL, &prep, out, &status);
+    sc_prepared_track_free(&prep);
+    free(text);
+    return res;
+}
+
+typedef struct {
+    int calls;
+    size_t len;
+    size_t max_block;
+    int fail_on_call;
+} count_sink;
+
+static int count_sink_write(void *userdata, const unsigned char *data, size_t len)
+{
+    (void)data;
+    count_sink *sink = userdata;
+    sink->calls++;
+    if (len > sink->max_block)
+        sink->max_block = len;
+    if (sink->fail_on_call > 0 && sink->calls >= sink->fail_on_call)
+        return 1;
+    sink->len += len;
+    return 0;
+}
+
+static sc_session_result send_small_script(sc_sessions *sessions, const char *session_id,
+                                           const char *index, size_t *out_len)
+{
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_set(&script, 0, 200, "part-payload", "application/octet-stream", 0);
+    sc_http_transport transport = script_transport(&script);
+    transport.allow_test_hosts = true;
+    count_sink sink;
+    memset(&sink, 0, sizeof(sink));
+    sc_http_sink http_sink = {.userdata = &sink, .write = count_sink_write};
+    sc_session_status status;
+    sc_session_result res =
+        sc_session_send_part(sessions, &transport, NULL, session_id, index, &http_sink, &status);
+    if (out_len)
+        *out_len = sink.len;
+    return res;
+}
+
+static bool is_lower_hex(const char *text, size_t len)
+{
+    for (size_t i = 0; i < len; ++i) {
+        char c = text[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return false;
+    }
+    return true;
+}
+
+static void test_session_prepare_mock(void)
+{
+    sc_mock_transport *mock = sc_mock_transport_load(fixture_dir);
+    expect(mock != NULL, "mock transport loads for session prepare tests");
+    if (!mock)
+        return;
+    mock_http_ctx mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.mock = mock;
+    mctx.resolver_result = SC_HTTP_OK;
+    sc_http_transport transport = {
+        .perform = mock_http_perform,
+        .ctx = &mctx,
+        .allow_test_hosts = true,
+        .resolve = NULL,
+    };
+    sc_client_id_cache_reset();
+    char client_id[SC_CLIENT_ID_LEN + 1];
+    expect(sc_get_client_id(&transport, NULL, client_id) == SC_API_OK &&
+               !strcmp(client_id, FIXTURE_CLIENT_ID),
+           "client_id warmed for session prepare tests");
+
+    fake_clock clock = {.now = 1000};
+    sc_session_config config;
+    memset(&config, 0, sizeof(config));
+    config.now_ms = fake_clock_now;
+    config.now_ctx = &clock;
+    sc_sessions *sessions = sc_sessions_create(&config);
+    expect(sessions != NULL, "session manager created for mock prepare");
+    if (!sessions) {
+        sc_mock_transport_free(mock);
+        return;
+    }
+
+    sc_prepared_session info;
+    sc_api_status st;
+    int before = mctx.calls;
+    sc_api_result res = sc_session_prepare(sessions, &transport, NULL, "1000001", &info, &st);
+    expect(res == SC_API_OK && st.result == SC_API_OK && st.status == 200 &&
+               mctx.calls == before + 3,
+           "prepare+session fetches details, transcoding and playlist (3 requests)");
+    expect(strlen(info.session) == SC_SESSION_ID_LEN && is_lower_hex(info.session, SC_SESSION_ID_LEN) &&
+               !strcmp(info.quality, "aac_160k") && info.part_count == 4 &&
+               info.duration_ms == 25000 && info.has_init,
+           "prepare response fields match Prepared contract");
+    sc_session_stats stats;
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 1 && stats.index_bytes == 4 * sizeof(sc_hls_part),
+           "session stored in RAM with bounded index accounting");
+
+    const char *part_files[4] = {"part_init_160k.mp4", "part_data000_160k.m4s",
+                                 "part_data001_160k.m4s", "part_data002_160k.m4s"};
+    const char *part_names[4] = {"0", "1", "2", "3"};
+    for (int i = 0; i < 4; ++i) {
+        collect_sink collect;
+        memset(&collect, 0, sizeof(collect));
+        sc_http_sink sink = {.userdata = &collect, .write = collect_write};
+        sc_session_status sst;
+        before = mctx.calls;
+        sc_session_result sr = sc_session_send_part(sessions, &transport, NULL, info.session,
+                                                    part_names[i], &sink, &sst);
+        char what[220];
+        snprintf(what, sizeof(what), "part %d streams fixture bytes through mock transport", i);
+        expect(sr == SC_SESSION_OK && sst.upstream_status == 200 && mctx.calls == before + 1 &&
+                   file_matches(part_files[i], collect.data, collect.len),
+               what);
+    }
+
+    before = mctx.calls;
+    sc_session_result sr;
+    count_sink sink;
+    memset(&sink, 0, sizeof(sink));
+    sc_http_sink http_sink = {.userdata = &sink, .write = count_sink_write};
+    sc_session_status sst;
+    const char *bad_indexes[] = {NULL, "", "abc", "-1", "+1", " 0", "1a", "4", "999",
+                                 "18446744073709551616"};
+    for (size_t i = 0; i < sizeof(bad_indexes) / sizeof(bad_indexes[0]); ++i) {
+        sr = sc_session_send_part(sessions, &transport, NULL, info.session, bad_indexes[i],
+                                  &http_sink, &sst);
+        char what[180];
+        snprintf(what, sizeof(what), "invalid/out-of-range index case %zu is bad_request", i);
+        expect(sr == SC_SESSION_ERR_BAD_REQUEST &&
+                   !strcmp(sc_session_error_code(sr), "bad_request") &&
+                   sc_session_error_http_status(sr) == 400 && mctx.calls == before &&
+                   sink.calls == 0,
+               what);
+    }
+    sr = sc_session_send_part(sessions, &transport, NULL, "0123456789abcdef0123456789abcdef",
+                              "0", &http_sink, &sst);
+    expect(sr == SC_SESSION_ERR_NOT_FOUND &&
+               !strcmp(sc_session_error_code(sr), "session_not_found") &&
+               sc_session_error_http_status(sr) == 404 && mctx.calls == before,
+           "unknown session returns session_not_found without network");
+    sr = sc_session_send_part(sessions, &transport, NULL, "", "0", &http_sink, &sst);
+    expect(sr == SC_SESSION_ERR_BAD_REQUEST, "empty session id is bad_request");
+
+    sc_session_close(sessions, info.session);
+    sc_session_close(sessions, info.session);
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 0 && stats.index_bytes == 0, "close removes session idempotently");
+    sr = sc_session_send_part(sessions, &transport, NULL, info.session, "0", &http_sink, &sst);
+    expect(sr == SC_SESSION_ERR_NOT_FOUND && mctx.calls == before,
+           "closed session returns session_not_found without network");
+
+    sc_prepared_session blocked;
+    memset(&blocked, 0xAA, sizeof(blocked));
+    before = mctx.calls;
+    res = sc_session_prepare(sessions, &transport, NULL, "1000003", &blocked, &st);
+    expect(res == SC_API_ERR_UNAVAILABLE && st.result == SC_API_ERR_UNAVAILABLE &&
+               !strcmp(sc_api_error_code(res), "unavailable") && mctx.calls == before + 1 &&
+               blocked.session[0] == '\0' && blocked.part_count == 0,
+           "session prepare maps blocked track to unavailable without playlist fetch");
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 0, "failed prepare stores no session");
+
+    before = mctx.calls;
+    res = sc_session_prepare(sessions, &transport, NULL, "bad id", &blocked, &st);
+    expect(res == SC_API_ERR_ARGUMENT && !strcmp(sc_api_error_code(res), "bad_request") &&
+               mctx.calls == before,
+           "session prepare rejects malformed id before network");
+
+    sc_sessions_destroy(sessions);
+    sc_mock_transport_free(mock);
+    sc_client_id_cache_reset();
+}
+
+static void test_session_prepare_errors_and_master(void)
+{
+    fake_clock clock = {.now = 1000};
+    sc_session_config config;
+    memset(&config, 0, sizeof(config));
+    config.now_ms = fake_clock_now;
+    config.now_ctx = &clock;
+    sc_sessions *sessions = sc_sessions_create(&config);
+    expect(sessions != NULL, "session manager created for prepare error tests");
+    if (!sessions)
+        return;
+
+    size_t master_len = 0, media_len = 0, adts_len = 0;
+    char *master = load_fixture_bytes("hls_master_aac.m3u8", &master_len);
+    char *media = load_fixture_bytes("hls_aac_160k.m3u8", &media_len);
+    char *adts = load_fixture_bytes("hls_adts_synthetic.m3u8", &adts_len);
+    expect(master && media && adts, "S7 playlist fixtures readable");
+    if (!master || !media || !adts) {
+        free(master);
+        free(media);
+        free(adts);
+        sc_sessions_destroy(sessions);
+        return;
+    }
+
+    /* Master playlist selects a variant and then parses the media playlist. */
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_binary(&script, 0, 200, master, master_len, -1, NULL);
+    script_step_binary(&script, 1, 200, media, media_len, -1, NULL);
+    sc_http_transport transport = script_transport(&script);
+    transport.allow_test_hosts = true;
+    sc_prepared_track prep;
+    make_manual_prepared(&prep, HLS_TEST_BASE, 25000, "aac_160k");
+    sc_prepared_session info;
+    sc_api_status st;
+    sc_api_result res = sc_session_open(sessions, &transport, NULL, &prep, &info, &st);
+    expect(res == SC_API_OK && script.calls == 2 &&
+               !strcmp(info.quality, "aac_160k") && info.part_count == 4 &&
+               info.duration_ms == 25000 && info.has_init &&
+               prep.transcoding.has_init_known && prep.transcoding.has_init &&
+               strstr(script.urls[1], "playlist.m3u8?fixture=unsigned&token=fixture%2Btoken%3D") !=
+                   NULL,
+           "master playlist one-hop variant is fetched and indexed");
+    sc_prepared_track_free(&prep);
+    sc_session_stats stats;
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 1, "master-flow session stored");
+
+    /* Stored index from the master flow serves the init part. */
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_binary(&script, 0, 200, "INITBYTES", 9, -2, NULL);
+    collect_sink collect;
+    memset(&collect, 0, sizeof(collect));
+    sc_http_sink sink = {.userdata = &collect, .write = collect_write};
+    sc_session_status sst;
+    sc_session_result sr = sc_session_send_part(sessions, &transport, NULL, info.session, "0",
+                                                &sink, &sst);
+    expect(sr == SC_SESSION_OK && collect.len == 9 && !memcmp(collect.data, "INITBYTES", 9) &&
+               !strcmp(script.urls[0],
+                       "https://playback.media-streaming.soundcloud.test/synthetic-fixture/"
+                       "aac_160k/11111111-1111-4111-8111-111111111111/init.mp4?fixture=unsigned"),
+           "master-flow session serves absolute init URL from parsed media playlist");
+    sc_session_close(sessions, info.session);
+
+    /* Playlist fetch errors map to contract codes. */
+    struct {
+        int http_status;
+        long retry_after;
+        sc_api_result want;
+        const char *code;
+    } status_cases[] = {
+        {503, 5, SC_API_ERR_SERVICE_UNAVAILABLE, "upstream_unavailable"},
+        {429, 7, SC_API_ERR_RATE_LIMITED, "rate_limited"},
+        {404, 0, SC_API_ERR_NOT_FOUND, "not_found"},
+        {403, 0, SC_API_ERR_UPSTREAM_ERROR, "upstream_error"},
+    };
+    for (size_t i = 0; i < sizeof(status_cases) / sizeof(status_cases[0]); ++i) {
+        memset(&script, 0, sizeof(script));
+        script.count = 1;
+        script_step_set(&script, 0, status_cases[i].http_status, "{}", "application/json",
+                        status_cases[i].retry_after);
+        transport = script_transport(&script);
+        transport.allow_test_hosts = true;
+        make_manual_prepared(&prep, HLS_TEST_BASE, 25000, "aac_160k");
+        memset(&info, 0xAA, sizeof(info));
+        memset(&st, 0, sizeof(st));
+        res = sc_session_open(sessions, &transport, NULL, &prep, &info, &st);
+        char what[220];
+        snprintf(what, sizeof(what), "playlist HTTP %d maps to %s",
+                 status_cases[i].http_status, status_cases[i].code);
+        expect(res == status_cases[i].want && st.result == status_cases[i].want &&
+                   st.status == status_cases[i].http_status &&
+                   st.retry_after == status_cases[i].retry_after &&
+                   !strcmp(sc_api_error_code(res), status_cases[i].code) &&
+                   info.session[0] == '\0' && !prep.transcoding.has_init_known,
+               what);
+        sc_prepared_track_free(&prep);
+    }
+
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_fail(&script, 0, SC_HTTP_ERR_TIMEOUT);
+    transport = script_transport(&script);
+    transport.allow_test_hosts = true;
+    make_manual_prepared(&prep, HLS_TEST_BASE, 25000, "aac_160k");
+    res = sc_session_open(sessions, &transport, NULL, &prep, &info, &st);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE &&
+               !strcmp(sc_api_error_code(res), "upstream_unavailable"),
+           "playlist transport timeout maps to upstream_unavailable");
+    sc_prepared_track_free(&prep);
+
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_set(&script, 0, 200, "#EXTM3U\nnot a media playlist", "application/vnd.apple.mpegurl",
+                    0);
+    transport = script_transport(&script);
+    transport.allow_test_hosts = true;
+    make_manual_prepared(&prep, HLS_TEST_BASE, 25000, "aac_160k");
+    res = sc_session_open(sessions, &transport, NULL, &prep, &info, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && !strcmp(sc_api_error_code(res), "upstream_error") &&
+               info.session[0] == '\0',
+           "malformed HLS playlist maps to upstream_error");
+    sc_prepared_track_free(&prep);
+
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_binary(&script, 0, 200, media, media_len, -1, NULL);
+    transport = script_transport(&script);
+    transport.allow_test_hosts = true;
+    make_manual_prepared(&prep, HLS_TEST_BASE, 30000, "aac_160k");
+    res = sc_session_open(sessions, &transport, NULL, &prep, &info, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && !prep.transcoding.has_init_known &&
+               info.session[0] == '\0',
+           "playlist duration mismatch against durationMs maps to upstream_error");
+    sc_prepared_track_free(&prep);
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 0, "failed playlist/parse opens store no session");
+
+    /* ADTS fixture has hasInit=false and part 0 is the first media segment. */
+    res = open_playlist_session(sessions, "hls_adts_synthetic.m3u8", 5000, "aac_96k", true, &info);
+    expect(res == SC_API_OK && !info.has_init && info.part_count == 3 &&
+               info.duration_ms == 5000 && !strcmp(info.quality, "aac_96k"),
+           "ADTS playlist stores hasInit=false with three parts");
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_binary(&script, 0, 200, "ADTS-PART", 9, -2, NULL);
+    transport = script_transport(&script);
+    transport.allow_test_hosts = true;
+    memset(&collect, 0, sizeof(collect));
+    sr = sc_session_send_part(sessions, &transport, NULL, info.session, "0", &sink, &sst);
+    expect(sr == SC_SESSION_OK && collect.len == 9 && !memcmp(collect.data, "ADTS-PART", 9),
+           "ADTS session part 0 serves the first media segment");
+    sc_session_close(sessions, info.session);
+
+    free(master);
+    free(media);
+    free(adts);
+    sc_sessions_destroy(sessions);
+}
+
+static void fill_pattern(unsigned char *buf, size_t len, unsigned seed)
+{
+    for (size_t i = 0; i < len; ++i)
+        buf[i] = (unsigned char)((i * 31u + seed * 17u + 7u) & 0xffu);
+}
+
+typedef struct {
+    int mode; /* 0: transport error after partial write, 1: short OK body */
+} drop_ctx;
+
+static sc_http_result drop_perform(void *ctx, const sc_http_request *request,
+                                   const char *url, const sc_http_sink *sink,
+                                   sc_http_transport_response *out)
+{
+    (void)request;
+    (void)url;
+    drop_ctx *drop = ctx;
+    memset(out, 0, sizeof(*out));
+    out->status = 206;
+    out->content_length = 720;
+    snprintf(out->content_type, sizeof(out->content_type), "%s", "application/octet-stream");
+    snprintf(out->content_range, sizeof(out->content_range), "%s", "bytes 0-719/10000");
+    if (sink && sink->write) {
+        unsigned char bytes[10];
+        memset(bytes, 0x5A, sizeof(bytes));
+        if (sink->write(sink->userdata, bytes, sizeof(bytes)) != 0)
+            return SC_HTTP_ERR_ABORTED;
+        out->bytes = sizeof(bytes);
+    }
+    return drop->mode == 0 ? SC_HTTP_ERR_TRANSPORT : SC_HTTP_OK;
+}
+
+static void test_session_range_and_stream_errors(void)
+{
+    fake_clock clock = {.now = 1000};
+    sc_session_config config;
+    memset(&config, 0, sizeof(config));
+    config.now_ms = fake_clock_now;
+    config.now_ctx = &clock;
+    sc_sessions *sessions = sc_sessions_create(&config);
+    expect(sessions != NULL, "session manager created for range tests");
+    if (!sessions)
+        return;
+
+    sc_prepared_session info;
+    sc_api_result res = open_playlist_session(sessions, "hls_byterange_synthetic.m3u8", 25000,
+                                              "aac_160k", true, &info);
+    expect(res == SC_API_OK && info.part_count == 4 && info.has_init,
+           "BYTERANGE playlist creates a four-part session");
+
+    script_ctx script;
+    sc_http_transport transport;
+    collect_sink collect;
+    sc_http_sink sink = {.userdata = &collect, .write = collect_write};
+    sc_session_status sst;
+
+    struct {
+        const char *index;
+        uint64_t offset;
+        uint64_t length;
+        const char *content_range;
+    } ok_cases[] = {
+        {"0", 0, 720, "bytes 0-719/10000"},
+        {"1", 720, 1000, "bytes 720-1719/10000"},
+        {"2", 1720, 500, "bytes 1720-2219/*"},
+        {"3", 5000, 250, "bytes 5000-5249/10000"},
+    };
+    for (size_t i = 0; i < sizeof(ok_cases) / sizeof(ok_cases[0]); ++i) {
+        unsigned char payload[1000];
+        unsigned char expected[1000];
+        size_t len = (size_t)ok_cases[i].length;
+        fill_pattern(payload, len, (unsigned)i + 1);
+        fill_pattern(expected, len, (unsigned)i + 1);
+        memset(&script, 0, sizeof(script));
+        script.count = 1;
+        script_step_binary(&script, 0, 206, payload, len, -2, ok_cases[i].content_range);
+        transport = script_transport(&script);
+        transport.allow_test_hosts = true;
+        memset(&collect, 0, sizeof(collect));
+        sc_session_result sr = sc_session_send_part(sessions, &transport, NULL, info.session,
+                                                    ok_cases[i].index, &sink, &sst);
+        char what[220];
+        snprintf(what, sizeof(what),
+                 "BYTERANGE part %s sends Range and validates 206 Content-Range", ok_cases[i].index);
+        expect(sr == SC_SESSION_OK && script.last_has_range &&
+                   script.last_range_offset == ok_cases[i].offset &&
+                   script.last_range_length == ok_cases[i].length && collect.len == len &&
+                   !memcmp(collect.data, expected, len),
+               what);
+    }
+
+    /* Failure cases on non-init part 1: offset 720, length 1000. */
+    unsigned char payload[1000];
+    fill_pattern(payload, 1000, 9);
+    struct {
+        int status;
+        const char *body;
+        size_t body_len;
+        long long content_length;
+        const char *content_range;
+        long retry_after;
+        sc_session_result want;
+        const char *code;
+        const char *label;
+    } fail_cases[] = {
+        {200, (const char *)payload, 1000, -2, NULL, 0, SC_SESSION_ERR_UPSTREAM_ERROR,
+         "upstream_error", "upstream ignores Range with 200"},
+        {206, (const char *)payload, 1000, -2, NULL, 0, SC_SESSION_ERR_UPSTREAM_ERROR,
+         "upstream_error", "206 without Content-Range"},
+        {206, (const char *)payload, 1000, -2, "bytes 0-999/10000", 0,
+         SC_SESSION_ERR_UPSTREAM_ERROR, "upstream_error", "Content-Range start mismatch"},
+        {206, (const char *)payload, 1000, -2, "bytes 720-1719/1000", 0,
+         SC_SESSION_ERR_UPSTREAM_ERROR, "upstream_error", "Content-Range total too small"},
+        {206, (const char *)payload, 500, -2, "bytes 720-1719/10000", 0,
+         SC_SESSION_ERR_UPSTREAM_ERROR, "upstream_error", "206 body shorter than range"},
+        {206, (const char *)payload, 500, 1000, "bytes 720-1719/10000", 0,
+         SC_SESSION_ERR_UNAVAILABLE, "upstream_unavailable", "206 Content-Length truncation"},
+        {416, "{}", 2, -2, NULL, 0, SC_SESSION_ERR_UPSTREAM_ERROR, "upstream_error",
+         "range not satisfiable maps to upstream_error"},
+        {429, "{}", 2, -2, NULL, 3, SC_SESSION_ERR_RATE_LIMITED, "rate_limited",
+         "part upstream 429 maps to rate_limited"},
+        {503, "{}", 2, -2, NULL, 2, SC_SESSION_ERR_UNAVAILABLE, "upstream_unavailable",
+         "part upstream 503 maps to upstream_unavailable"},
+        {404, "{}", 2, -2, NULL, 0, SC_SESSION_ERR_UPSTREAM_ERROR, "upstream_error",
+         "part upstream 404 maps to upstream_error"},
+    };
+    for (size_t i = 0; i < sizeof(fail_cases) / sizeof(fail_cases[0]); ++i) {
+        memset(&script, 0, sizeof(script));
+        script.count = 1;
+        script_step_binary(&script, 0, fail_cases[i].status, fail_cases[i].body,
+                           fail_cases[i].body_len, fail_cases[i].content_length,
+                           fail_cases[i].content_range);
+        script.steps[0].retry_after = fail_cases[i].retry_after;
+        transport = script_transport(&script);
+        transport.allow_test_hosts = true;
+        memset(&collect, 0, sizeof(collect));
+        memset(&sst, 0xAA, sizeof(sst));
+        sc_session_result sr = sc_session_send_part(sessions, &transport, NULL, info.session,
+                                                    "1", &sink, &sst);
+        char what[260];
+        snprintf(what, sizeof(what), "%s", fail_cases[i].label);
+        expect(sr == fail_cases[i].want && !strcmp(sc_session_error_code(sr), fail_cases[i].code) &&
+                   sst.retry_after == fail_cases[i].retry_after && script.last_has_range &&
+                   script.last_range_offset == 720 && script.last_range_length == 1000,
+               what);
+    }
+
+    /* Upstream transport error before headers. */
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_fail(&script, 0, SC_HTTP_ERR_TIMEOUT);
+    transport = script_transport(&script);
+    transport.allow_test_hosts = true;
+    memset(&collect, 0, sizeof(collect));
+    sc_session_result sr = sc_session_send_part(sessions, &transport, NULL, info.session, "1",
+                                                &sink, &sst);
+    expect(sr == SC_SESSION_ERR_UNAVAILABLE && !strcmp(sc_session_error_code(sr),
+                                                        "upstream_unavailable") &&
+               collect.calls == 0,
+           "upstream timeout before headers fails without client bytes");
+
+    /* Truncation after headers: transport error after partial write and short OK body. */
+    for (int mode = 0; mode < 2; ++mode) {
+        drop_ctx drop = {.mode = mode};
+        sc_http_transport drop_transport = {
+            .perform = drop_perform,
+            .ctx = &drop,
+            .allow_test_hosts = true,
+            .resolve = NULL,
+        };
+        memset(&collect, 0, sizeof(collect));
+        sr = sc_session_send_part(sessions, &drop_transport, NULL, info.session, "0", &sink, &sst);
+        expect(sr == SC_SESSION_ERR_UNAVAILABLE && collect.len == 10,
+               mode == 0 ? "upstream abort after partial bytes is not success"
+                         : "short upstream body after headers is not success");
+    }
+
+    /* Client abort stops the transfer (curl abort path) and is reported distinctly. */
+    sc_prepared_session normal;
+    res = open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true, &normal);
+    expect(res == SC_API_OK, "normal 160k session created for client abort test");
+    size_t big_len = 160 * 1024;
+    unsigned char *big = xmalloc(big_len);
+    fill_pattern(big, big_len, 4);
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_binary(&script, 0, 200, big, big_len, -2, NULL);
+    transport = script_transport(&script);
+    transport.allow_test_hosts = true;
+    count_sink abort_sink;
+    memset(&abort_sink, 0, sizeof(abort_sink));
+    abort_sink.fail_on_call = 2;
+    sc_http_sink abort_http_sink = {.userdata = &abort_sink, .write = count_sink_write};
+    sr = sc_session_send_part(sessions, &transport, NULL, normal.session, "0", &abort_http_sink,
+                              &sst);
+    expect(sr == SC_SESSION_ERR_ABORTED && !strcmp(sc_session_error_code(sr), "aborted") &&
+               sc_session_error_http_status(sr) == 0 && abort_sink.calls == 2 &&
+               abort_sink.len == SC_SESSION_CHUNK_BYTES &&
+               abort_sink.max_block <= SC_SESSION_CHUNK_BYTES,
+           "client sink abort stops upstream transfer and returns aborted");
+    free(big);
+
+    sc_session_close(sessions, info.session);
+    sc_session_close(sessions, normal.session);
+
+    /* Expired signed URL on part fetch drops the session and returns session_expired. */
+    const int expired_statuses[] = {401, 403, 410};
+    for (size_t i = 0; i < sizeof(expired_statuses) / sizeof(expired_statuses[0]); ++i) {
+        sc_prepared_session exp_info;
+        res = open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true,
+                                    &exp_info);
+        memset(&script, 0, sizeof(script));
+        script.count = 1;
+        script_step_set(&script, 0, expired_statuses[i], "{}", "application/json", 0);
+        transport = script_transport(&script);
+        transport.allow_test_hosts = true;
+        memset(&collect, 0, sizeof(collect));
+        sr = sc_session_send_part(sessions, &transport, NULL, exp_info.session, "0", &sink, &sst);
+        char what[200];
+        snprintf(what, sizeof(what), "upstream %d on part maps to session_expired",
+                 expired_statuses[i]);
+        sc_session_stats stats;
+        sc_sessions_stats(sessions, &stats);
+        expect(res == SC_API_OK && sr == SC_SESSION_ERR_EXPIRED &&
+                   !strcmp(sc_session_error_code(sr), "session_expired") &&
+                   sc_session_error_http_status(sr) == 410 &&
+                   sst.upstream_status == expired_statuses[i] && stats.count == 0 &&
+                   send_small_script(sessions, exp_info.session, "0", NULL) ==
+                       SC_SESSION_ERR_NOT_FOUND,
+               what);
+        sc_session_close(sessions, exp_info.session);
+    }
+
+    sc_sessions_destroy(sessions);
+}
+
+typedef struct {
+    size_t length;
+    bool include_content_length;
+    bool completed;
+    size_t chunk;
+} gen_ctx;
+
+static unsigned char gen_pattern_at(size_t index)
+{
+    return (unsigned char)((index * 31u + 7u) & 0xffu);
+}
+
+static sc_http_result gen_perform(void *ctx, const sc_http_request *request, const char *url,
+                                  const sc_http_sink *sink, sc_http_transport_response *out)
+{
+    (void)request;
+    (void)url;
+    gen_ctx *gen = ctx;
+    memset(out, 0, sizeof(*out));
+    out->status = 200;
+    out->content_length = gen->include_content_length ? (long long)gen->length : -1;
+    snprintf(out->content_type, sizeof(out->content_type), "%s", "application/octet-stream");
+    gen->completed = false;
+    unsigned char buffer[16384];
+    if (gen->chunk > sizeof(buffer))
+        gen->chunk = sizeof(buffer);
+    size_t offset = 0;
+    while (offset < gen->length) {
+        size_t take = gen->length - offset;
+        if (take > gen->chunk)
+            take = gen->chunk;
+        for (size_t i = 0; i < take; ++i)
+            buffer[i] = gen_pattern_at(offset + i);
+        if (sink && sink->write &&
+            sink->write(sink->userdata, buffer, take) != 0)
+            return SC_HTTP_ERR_ABORTED;
+        out->bytes += take;
+        offset += take;
+    }
+    gen->completed = true;
+    return SC_HTTP_OK;
+}
+
+typedef struct {
+    size_t total;
+    int calls;
+    size_t max_block;
+    uint64_t checksum;
+    gen_ctx *gen;
+    bool saw_before_complete;
+} stream_sink;
+
+static int stream_sink_write(void *userdata, const unsigned char *data, size_t len)
+{
+    stream_sink *sink = userdata;
+    sink->total += len;
+    sink->calls++;
+    if (len > sink->max_block)
+        sink->max_block = len;
+    if (sink->gen && !sink->gen->completed)
+        sink->saw_before_complete = true;
+    for (size_t i = 0; i < len; ++i)
+        sink->checksum = sink->checksum * 131u + data[i];
+    return 0;
+}
+
+static void test_session_streaming_large(void)
+{
+    fake_clock clock = {.now = 1000};
+    sc_session_config config;
+    memset(&config, 0, sizeof(config));
+    config.now_ms = fake_clock_now;
+    config.now_ctx = &clock;
+    sc_sessions *sessions = sc_sessions_create(&config);
+    expect(sessions != NULL, "session manager created for large streaming test");
+    if (!sessions)
+        return;
+    sc_prepared_session info;
+    sc_api_result res = open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k",
+                                              true, &info);
+    expect(res == SC_API_OK, "session created for >8 MiB sequential streaming test");
+
+    const size_t part_len = 5000000;
+    for (int index = 0; index < 2; ++index) {
+        gen_ctx gen;
+        memset(&gen, 0, sizeof(gen));
+        gen.length = part_len;
+        gen.include_content_length = true;
+        gen.chunk = 16384;
+        sc_http_transport transport = {
+            .perform = gen_perform,
+            .ctx = &gen,
+            .allow_test_hosts = true,
+            .resolve = NULL,
+        };
+        stream_sink sink;
+        memset(&sink, 0, sizeof(sink));
+        sink.gen = &gen;
+        sc_http_sink http_sink = {.userdata = &sink, .write = stream_sink_write};
+        sc_session_status sst;
+        char index_text[8];
+        snprintf(index_text, sizeof(index_text), "%d", index);
+        sc_session_result sr = sc_session_send_part(sessions, &transport, NULL, info.session,
+                                                    index_text, &http_sink, &sst);
+        uint64_t expected = 0;
+        for (size_t i = 0; i < part_len; ++i)
+            expected = expected * 131u + gen_pattern_at(i);
+        char what[240];
+        snprintf(what, sizeof(what),
+                 "5 MB part %d streams in bounded chunks without whole-part buffering", index);
+        expect(sr == SC_SESSION_OK && sink.total == part_len && gen.completed &&
+                   sink.saw_before_complete &&
+                   sink.calls >= (int)((part_len + SC_SESSION_CHUNK_BYTES - 1) /
+                                       SC_SESSION_CHUNK_BYTES) &&
+                   sink.max_block <= SC_SESSION_CHUNK_BYTES && sink.checksum == expected,
+               what);
+    }
+
+    /* Oversized part: Content-Length over 8 MiB and a streamed body over 8 MiB. */
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_set(&script, 0, 200, "x", "application/octet-stream", 0);
+    script.steps[0].content_length = (long long)SC_SESSION_PART_MAX_BYTES + 1;
+    sc_http_transport transport = script_transport(&script);
+    transport.allow_test_hosts = true;
+    count_sink sink;
+    memset(&sink, 0, sizeof(sink));
+    sc_http_sink http_sink = {.userdata = &sink, .write = count_sink_write};
+    sc_session_status sst;
+    sc_session_result sr = sc_session_send_part(sessions, &transport, NULL, info.session, "0",
+                                                &http_sink, &sst);
+    expect(sr == SC_SESSION_ERR_UPSTREAM_ERROR &&
+               !strcmp(sc_session_error_code(sr), "upstream_error") &&
+               sc_session_error_http_status(sr) == 502,
+           "part Content-Length over 8 MiB maps to 502 upstream_error");
+
+    gen_ctx gen;
+    memset(&gen, 0, sizeof(gen));
+    gen.length = (size_t)SC_SESSION_PART_MAX_BYTES + 1;
+    gen.include_content_length = false;
+    gen.chunk = 16384;
+    sc_http_transport gen_transport = {
+        .perform = gen_perform,
+        .ctx = &gen,
+        .allow_test_hosts = true,
+        .resolve = NULL,
+    };
+    stream_sink stream_sink_state;
+    memset(&stream_sink_state, 0, sizeof(stream_sink_state));
+    sc_http_sink stream_http_sink = {.userdata = &stream_sink_state, .write = stream_sink_write};
+    sr = sc_session_send_part(sessions, &gen_transport, NULL, info.session, "0", &stream_http_sink,
+                              &sst);
+    expect(sr == SC_SESSION_ERR_UPSTREAM_ERROR && stream_sink_state.max_block <=
+               SC_SESSION_CHUNK_BYTES,
+           "streamed part over 8 MiB fails with bounded chunks");
+
+    sc_session_close(sessions, info.session);
+    sc_sessions_destroy(sessions);
+}
+
+static void test_session_limits_and_ttl(void)
+{
+    fake_clock clock = {.now = 1000};
+    sc_session_config config;
+    memset(&config, 0, sizeof(config));
+    config.now_ms = fake_clock_now;
+    config.now_ctx = &clock;
+    config.ttl_ms = 1000;
+
+    /* TTL without and with touch. */
+    sc_sessions *sessions = sc_sessions_create(&config);
+    expect(sessions != NULL, "session manager created for TTL tests");
+    if (!sessions)
+        return;
+    sc_prepared_session info;
+    sc_api_result res = open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k",
+                                              true, &info);
+    sc_session_stats stats;
+    clock.now = 1000;
+    sc_sessions_stats(sessions, &stats);
+    expect(res == SC_API_OK && stats.count == 1, "session alive at creation time");
+    clock.now = 1999;
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 1, "session alive 999 ms after last use");
+    clock.now = 2000;
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 0 && stats.index_bytes == 0, "session expires after 1000 ms idle");
+
+    clock.now = 3000;
+    res = open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true, &info);
+    expect(res == SC_API_OK, "session reopened for touch test");
+    clock.now = 3500;
+    sc_session_result sr = send_small_script(sessions, info.session, "0", NULL);
+    expect(sr == SC_SESSION_OK, "part send touches the session");
+    clock.now = 4499;
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 1, "touched session survives past original expiry");
+    clock.now = 4500;
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 0, "touched session expires 1000 ms after touch");
+
+    clock.now = 5000;
+    res = open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true, &info);
+    clock.now = 6000;
+    size_t swept = sc_sessions_sweep(sessions);
+    sc_sessions_stats(sessions, &stats);
+    expect(res == SC_API_OK && swept == 1 && stats.count == 0,
+           "explicit sweep removes expired sessions");
+
+    /* Unique unpredictable-length hex identifiers. */
+    clock.now = 7000;
+    sc_prepared_session ids[3];
+    for (int i = 0; i < 3; ++i) {
+        config.max_sessions = 4;
+        res = open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true, &ids[i]);
+        expect(res == SC_API_OK && strlen(ids[i].session) == SC_SESSION_ID_LEN &&
+                   is_lower_hex(ids[i].session, SC_SESSION_ID_LEN),
+               "session id is 32 random hex characters");
+    }
+    expect(strcmp(ids[0].session, ids[1].session) != 0 &&
+               strcmp(ids[1].session, ids[2].session) != 0 &&
+               strcmp(ids[0].session, ids[2].session) != 0,
+           "three sessions have distinct ids");
+    sc_sessions_destroy(sessions);
+
+    /* LRU cap on session count. */
+    clock.now = 10000;
+    memset(&config, 0, sizeof(config));
+    config.now_ms = fake_clock_now;
+    config.now_ctx = &clock;
+    config.max_sessions = 2;
+    sessions = sc_sessions_create(&config);
+    expect(sessions != NULL, "session manager created for LRU tests");
+    if (!sessions)
+        return;
+    sc_prepared_session s1, s2, s3;
+    expect(open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true, &s1) ==
+               SC_API_OK &&
+               open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true,
+                                     &s2) == SC_API_OK,
+           "two sessions fill max_sessions=2");
+    expect(send_small_script(sessions, s1.session, "0", NULL) == SC_SESSION_OK,
+           "send touches s1 to make it most recently used");
+    expect(open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true, &s3) ==
+               SC_API_OK,
+           "third session evicts least recently used");
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 2, "session count capped at max_sessions");
+    expect(send_small_script(sessions, s2.session, "0", NULL) == SC_SESSION_ERR_NOT_FOUND,
+           "LRU session was evicted");
+    expect(send_small_script(sessions, s1.session, "0", NULL) == SC_SESSION_OK &&
+               send_small_script(sessions, s3.session, "0", NULL) == SC_SESSION_OK,
+           "recent and new sessions remain usable");
+    sc_sessions_destroy(sessions);
+
+    /* Cap on total index memory. */
+    clock.now = 20000;
+    memset(&config, 0, sizeof(config));
+    config.now_ms = fake_clock_now;
+    config.now_ctx = &clock;
+    config.max_sessions = 8;
+    config.max_index_bytes = 6 * sizeof(sc_hls_part);
+    sessions = sc_sessions_create(&config);
+    expect(sessions != NULL, "session manager created for index memory cap tests");
+    if (!sessions)
+        return;
+    sc_prepared_session m1, m2;
+    expect(open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true, &m1) ==
+               SC_API_OK,
+           "first 4-part session fits 6-part index budget");
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 1 && stats.index_bytes == 4 * sizeof(sc_hls_part),
+           "index memory accounting matches part count");
+    expect(open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true, &m2) ==
+               SC_API_OK,
+           "second session evicts first to stay under index memory cap");
+    sc_sessions_stats(sessions, &stats);
+    expect(stats.count == 1 && stats.index_bytes <= config.max_index_bytes,
+           "index memory stays within configured cap");
+    expect(send_small_script(sessions, m1.session, "0", NULL) == SC_SESSION_ERR_NOT_FOUND &&
+               send_small_script(sessions, m2.session, "0", NULL) == SC_SESSION_OK,
+           "memory eviction removes oldest session only");
+    sc_sessions_destroy(sessions);
+
+    clock.now = 30000;
+    memset(&config, 0, sizeof(config));
+    config.now_ms = fake_clock_now;
+    config.now_ctx = &clock;
+    config.max_index_bytes = 3 * sizeof(sc_hls_part);
+    sessions = sc_sessions_create(&config);
+    expect(sessions != NULL, "session manager created for single-index too-large test");
+    if (!sessions)
+        return;
+    sc_prepared_session too_big;
+    res = open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k", true,
+                                &too_big);
+    sc_sessions_stats(sessions, &stats);
+    expect(res == SC_API_ERR_NO_MEMORY && !strcmp(sc_api_error_code(res), "upstream_error") &&
+               too_big.session[0] == '\0' && stats.count == 0,
+           "single index larger than memory cap is rejected without storing");
+    sc_sessions_destroy(sessions);
+}
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    bool started;
+    bool release;
+    bool released_in_time;
+    size_t total_len;
+    const unsigned char *data;
+} hold_ctx;
+
+static sc_http_result hold_perform(void *ctx, const sc_http_request *request, const char *url,
+                                   const sc_http_sink *sink, sc_http_transport_response *out)
+{
+    (void)request;
+    (void)url;
+    hold_ctx *hold = ctx;
+    memset(out, 0, sizeof(*out));
+    out->status = 200;
+    out->content_length = (long long)hold->total_len;
+    snprintf(out->content_type, sizeof(out->content_type), "%s", "application/octet-stream");
+    size_t first = hold->total_len / 2;
+    if (sink && sink->write) {
+        if (sink->write(sink->userdata, hold->data, first) != 0)
+            return SC_HTTP_ERR_ABORTED;
+        out->bytes += first;
+    }
+    pthread_mutex_lock(&hold->mu);
+    hold->started = true;
+    pthread_cond_broadcast(&hold->cv);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += 2;
+    while (!hold->release) {
+        int rc = pthread_cond_timedwait(&hold->cv, &hold->mu, &ts);
+        if (rc == ETIMEDOUT)
+            break;
+    }
+    bool released = hold->release;
+    if (!released)
+        hold->released_in_time = false;
+    pthread_mutex_unlock(&hold->mu);
+    if (!released)
+        return SC_HTTP_ERR_TIMEOUT;
+    if (sink && sink->write) {
+        if (sink->write(sink->userdata, hold->data + first, hold->total_len - first) != 0)
+            return SC_HTTP_ERR_ABORTED;
+        out->bytes += hold->total_len - first;
+    }
+    return SC_HTTP_OK;
+}
+
+typedef struct {
+    sc_sessions *sessions;
+    const sc_http_transport *transport;
+    char session_id[SC_SESSION_ID_LEN + 1];
+    count_sink sink;
+    sc_session_result result;
+} send_worker;
+
+static void *send_worker_main(void *arg)
+{
+    send_worker *worker = arg;
+    sc_http_sink sink = {.userdata = &worker->sink, .write = count_sink_write};
+    worker->result = sc_session_send_part(worker->sessions, worker->transport, NULL,
+                                          worker->session_id, "0", &sink, NULL);
+    return NULL;
+}
+
+static void run_delete_during_send(bool via_expiry)
+{
+    fake_clock clock = {.now = 1000};
+    sc_session_config config;
+    memset(&config, 0, sizeof(config));
+    config.now_ms = fake_clock_now;
+    config.now_ctx = &clock;
+    config.ttl_ms = 1000;
+    sc_sessions *sessions = sc_sessions_create(&config);
+    if (!sessions) {
+        expect(false, "session manager created for concurrent delete test");
+        return;
+    }
+    sc_prepared_session info;
+    sc_api_result res = open_playlist_session(sessions, "hls_aac_160k.m3u8", 25000, "aac_160k",
+                                              true, &info);
+    if (res != SC_API_OK) {
+        expect(false, "session created for concurrent delete test");
+        sc_sessions_destroy(sessions);
+        return;
+    }
+    unsigned char data[200];
+    fill_pattern(data, sizeof(data), 3);
+    hold_ctx hold;
+    memset(&hold, 0, sizeof(hold));
+    pthread_mutex_init(&hold.mu, NULL);
+    pthread_cond_init(&hold.cv, NULL);
+    hold.total_len = sizeof(data);
+    hold.data = data;
+    hold.released_in_time = true;
+    sc_http_transport transport = {
+        .perform = hold_perform,
+        .ctx = &hold,
+        .allow_test_hosts = true,
+        .resolve = NULL,
+    };
+    send_worker worker;
+    memset(&worker, 0, sizeof(worker));
+    worker.sessions = sessions;
+    worker.transport = &transport;
+    snprintf(worker.session_id, sizeof(worker.session_id), "%s", info.session);
+    pthread_t thread;
+    int thread_ok = pthread_create(&thread, NULL, send_worker_main, &worker) == 0;
+    expect(thread_ok, "sender thread started");
+    if (thread_ok) {
+        pthread_mutex_lock(&hold.mu);
+        while (!hold.started)
+            pthread_cond_wait(&hold.cv, &hold.mu);
+        pthread_mutex_unlock(&hold.mu);
+        size_t swept = 0;
+        if (via_expiry) {
+            clock.now = 2000;
+            swept = sc_sessions_sweep(sessions);
+        } else {
+            sc_session_close(sessions, info.session);
+        }
+        sc_session_stats stats;
+        sc_sessions_stats(sessions, &stats);
+        char what[220];
+        snprintf(what, sizeof(what),
+                 via_expiry ? "TTL sweep during active transfer removes table entry"
+                            : "close during active transfer returns and removes table entry");
+        expect(stats.count == 0 && (!via_expiry || swept == 1), what);
+        pthread_mutex_lock(&hold.mu);
+        hold.release = true;
+        pthread_cond_broadcast(&hold.cv);
+        pthread_mutex_unlock(&hold.mu);
+        pthread_join(thread, NULL);
+        snprintf(what, sizeof(what),
+                 via_expiry ? "active transfer completes after TTL eviction"
+                            : "active transfer completes safely after close");
+        expect(worker.result == SC_SESSION_OK && hold.released_in_time &&
+                   worker.sink.len == sizeof(data) && worker.sink.calls >= 2 &&
+                   worker.sink.max_block <= SC_SESSION_CHUNK_BYTES,
+               what);
+    }
+    pthread_cond_destroy(&hold.cv);
+    pthread_mutex_destroy(&hold.mu);
+    sc_sessions_destroy(sessions);
+}
+
+static void test_session_parallel_close(void)
+{
+    run_delete_during_send(false);
+    run_delete_during_send(true);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -4042,6 +5171,18 @@ int main(int argc, char **argv)
     test_cover_custom();
     printf("== HLS playlist parser (S6) ==\n");
     test_hls_parser();
+    printf("== prepare -> session via mock transport (S7) ==\n");
+    test_session_prepare_mock();
+    printf("== session prepare errors and master playlist (S7) ==\n");
+    test_session_prepare_errors_and_master();
+    printf("== session range validation and stream errors (S7) ==\n");
+    test_session_range_and_stream_errors();
+    printf("== session large streaming (S7) ==\n");
+    test_session_streaming_large();
+    printf("== session limits and TTL (S7) ==\n");
+    test_session_limits_and_ttl();
+    printf("== session concurrent close/expiry (S7) ==\n");
+    test_session_parallel_close();
     printf("PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -493,6 +493,10 @@ sc_http_result sc_http_get(const sc_http_transport *transport, const sc_http_req
         *response = local;
     if (!request || !request->url || !request->url[0] || request->max_bytes == 0)
         return SC_HTTP_ERR_ARGUMENT;
+    if (request->has_range &&
+        (request->range_length == 0 ||
+         request->range_offset > UINT64_MAX - (request->range_length - 1)))
+        return SC_HTTP_ERR_ARGUMENT;
     if (sink && !sink->write)
         return SC_HTTP_ERR_ARGUMENT;
     if (!transport) {
@@ -554,6 +558,7 @@ sc_http_result sc_http_get(const sc_http_transport *transport, const sc_http_req
             if (!tr.location[0]) {
                 local.status = tr.status;
                 snprintf(local.content_type, sizeof(local.content_type), "%s", tr.content_type);
+                snprintf(local.content_range, sizeof(local.content_range), "%s", tr.content_range);
                 local.retry_after = tr.retry_after > 0 ? tr.retry_after : 0;
                 if (response)
                     *response = local;
@@ -572,6 +577,7 @@ sc_http_result sc_http_get(const sc_http_transport *transport, const sc_http_req
 
         local.status = tr.status;
         snprintf(local.content_type, sizeof(local.content_type), "%s", tr.content_type);
+        snprintf(local.content_range, sizeof(local.content_range), "%s", tr.content_range);
         local.retry_after = tr.retry_after > 0 ? tr.retry_after : 0;
         local.bytes = guard.bytes;
         if (tr.status < 200 || tr.status >= 300) {
@@ -722,6 +728,7 @@ typedef struct {
     long long content_length;
     char content_type[128];
     char location[SC_HTTP_MAX_URL];
+    char content_range[128];
     long retry_after;
     bool headers_stopped;
     bool header_error;
@@ -851,6 +858,7 @@ static size_t curl_header_cb(char *buffer, size_t size, size_t nitems, void *use
         ctx->content_length = -1;
         ctx->content_type[0] = '\0';
         ctx->location[0] = '\0';
+        ctx->content_range[0] = '\0';
         ctx->retry_after = 0;
         return total;
     }
@@ -887,6 +895,13 @@ static size_t curl_header_cb(char *buffer, size_t size, size_t nitems, void *use
             return 0;
         }
         ctx->content_length = parsed;
+    } else if (header_name_is(buffer, name_len, "Content-Range")) {
+        if (value_len >= sizeof(ctx->content_range)) {
+            ctx->header_error = true;
+            return 0;
+        }
+        memcpy(ctx->content_range, value, value_len);
+        ctx->content_range[value_len] = '\0';
     } else if (header_name_is(buffer, name_len, "Retry-After")) {
         char number[32];
         if (value_len > 0 && value_len < sizeof(number)) {
@@ -984,6 +999,13 @@ static sc_http_result curl_perform(void *unused, const sc_http_request *request,
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, curl_opensocket_cb);
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETDATA, &ctx);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1L);
+    char range_buf[64];
+    if (request->has_range) {
+        snprintf(range_buf, sizeof(range_buf), "%llu-%llu",
+                 (unsigned long long)request->range_offset,
+                 (unsigned long long)(request->range_offset + request->range_length - 1));
+        curl_easy_setopt(curl, CURLOPT_RANGE, range_buf);
+    }
 
     power_network_activity();
     CURLcode res = curl_easy_perform(curl);
@@ -1026,6 +1048,7 @@ static sc_http_result curl_perform(void *unused, const sc_http_request *request,
     out->bytes = ctx.bytes;
     snprintf(out->content_type, sizeof(out->content_type), "%s", ctx.content_type);
     snprintf(out->location, sizeof(out->location), "%s", ctx.location);
+    snprintf(out->content_range, sizeof(out->content_range), "%s", ctx.content_range);
     if (ctx.status >= 200 && ctx.status < 300) {
         if (ctx.content_length >= 0 &&
             (unsigned long long)ctx.content_length != (unsigned long long)ctx.bytes)

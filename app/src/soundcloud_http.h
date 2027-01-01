@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -54,6 +55,11 @@ typedef struct {
     long connect_timeout_ms;  /* 0 => SC_HTTP_DEFAULT_CONNECT_TIMEOUT_MS */
     long transfer_timeout_ms; /* 0 => SC_HTTP_DEFAULT_TRANSFER_TIMEOUT_MS */
     const char *root;         /* share root with shipped ca-certificates.crt */
+    /* Optional single inclusive byte range (Range: bytes=offset-(offset+length-1)).
+     * Both fields are ignored unless has_range is true. */
+    bool has_range;
+    uint64_t range_offset;
+    uint64_t range_length;
 } sc_http_request;
 
 typedef struct {
@@ -61,6 +67,7 @@ typedef struct {
     char content_type[128];
     long retry_after;         /* Retry-After seconds, 0 when absent */
     size_t bytes;             /* body bytes accepted by the sink */
+    char content_range[128];  /* Content-Range header value, empty when absent */
 } sc_http_response;
 
 /* Result of one HTTP request without following redirects. */
@@ -71,6 +78,7 @@ typedef struct {
     char location[SC_HTTP_MAX_URL];
     long retry_after;
     size_t bytes;             /* body bytes passed to the sink */
+    char content_range[128];  /* Content-Range header value, empty when absent */
 } sc_http_transport_response;
 
 typedef struct {

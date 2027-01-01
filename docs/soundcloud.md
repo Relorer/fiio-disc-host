@@ -193,8 +193,9 @@ fields.
   Malformed or out-of-range `index` returns `400` `{"code":"bad_request"}`.
   Upstream CDN failures return `502` `upstream_error` or `503`
   `upstream_unavailable`; the part is not consumed, so the client may retry
-  the same index. If a signed URL has expired, the client starts again with
-  `prepare`.
+  the same index. If the signed upstream playback URL is rejected as expired
+  (upstream `401`/`403`/`410`), the Host drops the session and returns `410`
+  `{"code":"session_expired"}`; the client starts again with `prepare`.
 - A part size is bounded (target limit 8 MiB); an unexpectedly larger part
   returns `502` `{"code":"upstream_error"}`.
 
@@ -216,9 +217,10 @@ fields.
 | 404 | `not_found` | upstream track/URL does not exist |
 | 404 | `no_cover` | requested track has no `artwork_url` |
 | 404 | `session_not_found` | unknown or expired `part` session |
+| 410 | `session_expired` | upstream rejected the session's signed playback URL (`401`/`403`/`410`); restart with `prepare` |
 | 422 | `unavailable` | `prepare` on a track with a non-null `unavailableReason` or no usable AAC HLS |
 | 429 | `rate_limited` | upstream 429 or Host pacing; `retryAfterSec` present |
-| 502 | `upstream_error` | unexpected upstream status, malformed JSON/HLS, expired signed URL or oversized media |
+| 502 | `upstream_error` | unexpected upstream status, malformed JSON/HLS, expired signed playlist URL, range mismatch or oversized media |
 | 503 | `upstream_unavailable` | DNS/connect/TLS/timeout or upstream 5xx after bounded retries; `retryAfterSec` optional |
 
 ## Upstream SoundCloud API
@@ -561,6 +563,61 @@ percent-decoding or re-encoding.
   playlist inside `sc_prepare_track`; that wiring and session creation remain
   S7.
 
+### Sessions and part streaming (S7)
+
+Implemented in `soundcloud_session.c` as a thread-safe in-RAM session manager
+(`sc_sessions_create`/`sc_sessions_destroy`, `sc_session_prepare`,
+`sc_session_open`, `sc_session_send_part`, `sc_session_close`,
+`sc_sessions_sweep`, `sc_sessions_stats`).
+
+- **Prepare to session.** `sc_session_prepare` runs `sc_prepare_track` and
+  `sc_session_open`; `sc_session_open` accepts an already prepared track,
+  fetches the signed playlist through `sc_http_get` (`SC_HTTP_PURPOSE_PLAYBACK`,
+  1 MiB cap) and parses it with `sc_hls_parse_playlist` using the track
+  `durationMs` as the expected duration. A master playlist is followed for one
+  variant hop (`SC_HLS_NEED_VARIANT`) and parsed again with
+  `allow_master = false`. `has_init_known`/`has_init` on the transcoding are
+  filled from the parsed index. The response fields come from the stored
+  session: `quality` is the selected preset, `partCount` and `hasInit` from the
+  index and `durationMs` from the track.
+- **Errors while opening.** Playlist HTTP `404` -> `not_found`, `429` ->
+  `rate_limited` (with `retryAfterSec`), transport/DNS/TLS/timeout and upstream
+  `5xx` -> `upstream_unavailable` (503), other statuses including expired
+  signed playlist URL `401`/`403`/`410`, malformed/rejected HLS, duration
+  mismatch and oversized bodies -> `upstream_error` (502). No session is
+  stored on failure.
+- **Identifiers and lifetime.** The session id is 32 lowercase hex characters
+  from 16 bytes of OS randomness (`getrandom`/`arc4random_buf`/`/dev/urandom`)
+  and is checked for collisions. Sessions live only in RAM; the signed
+  playlist/segment URLs are never persisted or returned. Idle TTL defaults to
+  30 minutes (`SC_SESSION_DEFAULT_TTL_MS`) and is touched on every part access.
+  The table is capped to 64 sessions (`SC_SESSION_DEFAULT_MAX_SESSIONS`,
+  LRU eviction) and 4 MiB of index parts (`SC_SESSION_DEFAULT_MAX_INDEX_BYTES`,
+  `partCount * sizeof(sc_hls_part)` per session, LRU eviction). Expired entries
+  are swept lazily on open/send/close/stats and by `sc_sessions_sweep`; the
+  clock is injectable (`sc_session_config.now_ms`) for offline tests.
+  `DELETE /api/soundcloud/session?session=` maps to `sc_session_close`
+  (idempotent unknown ids).
+- **Streaming part.** `sc_session_send_part` validates the decimal index and
+  streams the part URL via `sc_http_get` with an 8 MiB cap, forwarding bytes to
+  the client sink in callbacks of at most 64 KiB (`SC_SESSION_CHUNK_BYTES`);
+  the part/track is never buffered. Sink callback failure aborts the upstream
+  transfer and returns `SC_SESSION_ERR_ABORTED` (S8 must not complete the
+  response as success). Upstream truncation before/after headers or
+  Content-Length mismatch returns an error, never success. `BYTERANGE` parts
+  send a `Range: bytes=offset-(offset+length-1)` header and require status
+  `206`, a matching `Content-Range` (`bytes start-end/total` or `/*`) and the
+  exact range byte count; a `200` response or mismatch is `502
+  upstream_error`. Upstream `401`/`403`/`410` drops the session and returns
+  `410 session_expired`; `429` -> `rate_limited`, `5xx`/transport -> `503
+  upstream_unavailable`, other statuses/oversized parts -> `502
+  upstream_error`.
+- **Concurrency.** The manager mutex is held only for table lookup/insert/
+  eviction/touch. An active send copies the part descriptor and holds a
+  reference on the session entry; close, LRU eviction or TTL expiry detaches
+  the table entry but the in-flight transfer keeps its parts until it
+  releases the reference, so concurrent deletion cannot free memory under it.
+
 ### Confirmed vs assumptions
 
 Confirmed by the live anonymous sample on 2027-01-01 and the public yt-dlp
@@ -638,6 +695,7 @@ playlists.
 | `hls_master_aac.m3u8` | synthetic master playlist: 96k/160k AAC variants, a higher-bandwidth video+AAC variant and mp3 variant; relative variant with percent-encoded query for S6 selection tests |
 | `hls_relative_synthetic.m3u8` | synthetic VOD playlist with relative, root-relative and protocol-relative init/segment URLs and percent-encoded query (25 s) |
 | `hls_byterange_synthetic.m3u8` | synthetic VOD playlist with `EXT-X-MAP` `BYTERANGE` and segment `BYTERANGE` offset inheritance (25 s) |
+| `part_init_160k.mp4`, `part_data{000,001,002}_160k.m4s` | synthetic 160k part payloads served by the mock routes `part_160k_0..3` for offline prepare→session→part tests |
 | `error_401.body` | empty body matching the observed 401 body |
 | `error_404.json` | `{}` matching the observed 404 body |
 | `error_429.json`, `error_503.json` | synthetic error bodies (shape not observed) |
@@ -653,7 +711,7 @@ playlists.
 | `track_details_snipped_mixed.json` | S5 track `1000018`: snipped 160k plus plain `aac_96k` (selection must pick 96k) |
 | `track_details_cover_png.json` | S5 track `1000021` with a `-t500x500.png` artwork URL served by `cover.png` |
 | `track_details_bad_cover.json` | S5 track `1000022`: valid `aac_160k` audio but artwork serves `cover_bad.bin` (prepare must still work) |
-| `expected/*.json` | expected Host contract responses: `search_page1`, `search_page2`, `resolve_track`, `track_blocked`, `prepare_aac_160k` and the four error examples |
+| `expected/*.json` | expected Host contract responses: `search_page1`, `search_page2`, `resolve_track`, `track_blocked`, `prepare_aac_160k` and the error examples (`session_not_found`, `session_expired`, ...) |
 
 `expected/prepare_aac_160k.json` illustrates the fMP4 fixture: 3 media
 segments plus init = `partCount: 4`, `hasInit: true`, `durationMs: 25000`.
@@ -734,6 +792,25 @@ and disallowed hosts), 1 MiB playlist / 4096-byte line / 513 segments / 33
 variants limits, tolerance boundary (`+1000 ms` accepted, `1 ms` beyond
 rejected) and short-preview rejection against a larger `durationMs`, plus
 argument validation, result tokens and full index zeroing on failure.
+
+S7 tests cover: full offline prepare→session via the mock transport (client_id
+warm, 3 requests, Prepared fields, session id format, part 0..3 payloads),
+unavailable/malformed prepare paths, playlist HTTP error mapping (503/429/404/
+403), timeout, malformed HLS, duration mismatch, master one-hop variant flow
+with percent-encoded signed variant query, ADTS `hasInit=false`, invalid and
+out-of-range index (`400`), unknown/closed session (`404`), BYTERANGE Range
+headers with matching `206`/`Content-Range` (including `/*` total), ignored
+Range `200`, missing/mismatched/short Content-Range, truncated bodies,
+upstream timeout before headers and abort after partial bytes, client sink
+abort, upstream `401`/`403`/`410` -> `session_expired` with session drop and
+`429`/`5xx`/`404` mappings, sequential streaming of two 5 MB parts (>8 MiB
+total) through a generated transport asserting a 64 KiB max block and
+interleaved delivery (no whole-part buffering), 8 MiB+1 header/streamed
+oversize rejection, TTL expiry with touch, explicit sweep, unique random ids,
+LRU session-count and index-memory caps, oversized single index rejection,
+concurrent close and TTL expiry during an active blocked transfer, and stable
+result tokens/status/error-code helpers. ASan/UBSan and TSan builds of SC-C
+are clean; ASan leak mode is unavailable on macOS.
 
 Audio fixture verification (run once when the fixture was created, with the
 broken system ffprobe bypassed by a standalone build): `ffprobe` reports
