@@ -16,34 +16,31 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from build import DLL, build  # noqa: E402
+from preview_env import (PreviewEnvError, resolve_font,  # noqa: E402
+                         resolve_shots_dir)
 
 SIZE = 360
-SHOTS = HERE.parent.parent / "preview"
-if "--ru" in sys.argv:
-    SHOTS /= "ru"
-    os.environ["PODCASTS_PREVIEW_LANGUAGE"] = "ru"
-else:
-    os.environ["PODCASTS_PREVIEW_LANGUAGE"] = "en"
-
-FIRMWARE_FONT = Path("C:/soft/custom/podcasts/app/build/windows-cross/deps/"
-                     "v273/usr/project/config/fonts/SourceHanSans-Regular.ttc")
-SYSTEM_CJK = [Path("C:/Windows/Fonts/msyh.ttc"), Path("C:/Windows/Fonts/simsun.ttc")]
+DLL_HANDLES = []
 
 
 def main():
-    build()
-    fonts = [Path(os.getenv("HOST_PREVIEW_FONT", "")), *SYSTEM_CJK, FIRMWARE_FONT,
-             Path(os.environ["WINDIR"]) / "Fonts/segoeui.ttf"]
-    font = next((p for p in fonts if p.is_file()), None)
-    if font is None:
-        raise SystemExit("No font found for the preview (set HOST_PREVIEW_FONT).")
+    ru = "--ru" in sys.argv
+    os.environ["PODCASTS_PREVIEW_LANGUAGE"] = "ru" if ru else "en"
+    try:
+        shots = resolve_shots_dir(ru=ru)
+        font = resolve_font()
+    except PreviewEnvError as exc:
+        raise SystemExit(str(exc))
+    gcc = build()
     os.environ["HOST_PREVIEW_FONT"] = font.resolve().as_posix()
     print("Font:", font)
 
     # The DLL is linked against MSYS2 runtime libraries (libwinpthread-1.dll).
-    msys_bin = Path("C:/msys64/ucrt64/bin")
-    if hasattr(os, "add_dll_directory") and msys_bin.is_dir():
-        os.add_dll_directory(str(msys_bin))
+    # Find them next to the compiler actually used and keep the directory
+    # handle alive for the rest of the run so Windows does not drop the path.
+    dll_dir = gcc.parent
+    if hasattr(os, "add_dll_directory") and dll_dir.is_dir():
+        DLL_HANDLES.append(os.add_dll_directory(str(dll_dir)))
 
     lib = ctypes.CDLL(str(DLL))
     lib.preview_step.restype = ctypes.c_void_p
@@ -71,7 +68,7 @@ def main():
         frame.putalpha(mask)
         return frame
 
-    SHOTS.mkdir(parents=True, exist_ok=True)
+    shots.mkdir(parents=True, exist_ok=True)
     saved = 0
 
     def save(name, frame):
@@ -79,9 +76,9 @@ def main():
         if frame is None:
             print(f"skip {name}: no frame")
             return
-        if "--ru" in sys.argv and name[:2] not in {"05", "07", "08", "09", "10", "11", "13", "16", "17", "19", "20", "21", "22", "23", "24", "25", "26", "27"}:
+        if ru and name[:2] not in {"05", "07", "08", "09", "10", "11", "13", "16", "17", "19", "20", "21", "22", "23", "24", "25", "26", "27"}:
             return
-        path = SHOTS / (name + ".png")
+        path = shots / (name + ".png")
         frame.save(path)
         print(path)
         saved += 1
@@ -358,7 +355,7 @@ def main():
     lib.preview_key(0)
     settle()
     assert frame.crop(qr_box) == home.crop(qr_box), "settings did not close"
-    print(f"saved {saved} screenshots to {SHOTS}")
+    print(f"saved {saved} screenshots to {shots}")
     return 0
 
 
