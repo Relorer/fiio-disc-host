@@ -102,6 +102,7 @@ Screenshots use sample data in the LVGL preview.
   - configurable podcast folders (dynamic rows with visual SD-card picker) and genres.
   - on the Disc, tap the antenna on Home or in the radial menu to search by name or RSS URL, manage subscriptions, and download episodes. The Disc and web player share subscriptions and the download queue. Feed checks run while the section is open. Queued episode downloads can finish after you leave.
 - **Movies & Series** — dedicated video library sections with cached thumbnails and Windows Explorer–style selection & deletion (single click to select, `Ctrl`/`Shift` multi-select, double click to play, no checkboxes).
+- **Media → Books & OPDS** — the player scans the configured book folders for EPUB, FB2 and PDF, reads metadata and covers from EPUB/FB2, groups matching stems across formats, and serves a searchable Books section with editable title/authors/series/language/description, exact file-size downloads and variant attach/detach. An OPDS 1.2 catalog for e-readers is served by the Host HTTP server at `/opds/` with navigation, authors, series, covers, acquisition links and pagination.
 - **Listening Stats** — tracks plays (`≥ 30s` or `≥ 80%` duration), total listening time, daily 14-day activity chart, and top songs, artists, albums & genres at `#/stats`.
 - **Likes, Dislikes & Playlists** — heart button synced with the stock FiiO `song.db` (`MY_LOVE`), ban button maintaining a `Disliked` playlist, and playlists bridged to `/usr/data/fiio/db/song.db` via runtime `libsqlite3.so.0`.
 - **Apple Music–style fullscreen player** — blurred cover backdrop, large artwork, inline timeline, volume slider, and synced / proportional auto-scrolling lyrics.
@@ -131,11 +132,19 @@ Screenshots use sample data in the LVGL preview.
 | --- | --- |
 | Music, My Wave, Podcasts, Video & Stats | Open `http://fiio-host.local/` (or scan the QR) |
 | Configure media & podcast folders | **Settings → Media & folders** (with visual folder picker) |
+| Browse and edit books / add an e-reader | **Media → Books**, or add `http://<ip>:<port>/opds/` to an e-reader |
 | Browse & manage card files | **Your player → Card → File manager** or `http://<ip>/files/` |
 | Upload files & folders | **Import** in any section, drag onto File manager, or `curl -T file.mp3 http://<ip>/files/` |
 | OTA updates on device | Open settings and tap the version number at the bottom |
 
 Uploads are written to a `.part` file first and atomically renamed on completion. Directory traversal outside the TF card root is refused (HTTP 403).
+
+## Books and OPDS
+
+- **Folder selection:** put `.epub`, `.fb2` and `.pdf` files in the book folders listed in **Settings → Media & folders → Book folders**. The default is `/Books`; the player rescans those folders in the background and after changes (`GET /api/books?refresh=1` forces a rescan). A scan indexes at most **1000 book files**; if there are more, extra files are skipped (`truncated: true` in the API) and the Books section shows a notice explaining why books are missing from the list and OPDS catalog. Original files are never modified: edits and manual grouping live in `<share>/.fiio-disc-host/books.json` on the card.
+- **Web:** open **Media → Books** at `http://fiio-host.local/` (or your player address and custom HTTP port). Search by title, author or series; open a book to see exact file sizes, download each format, edit metadata, attach a differently named variant from another book or detach a wrongly grouped file.
+- **E-reader connection:** the catalog address is shown copyably in the Books section and is `http://<player-address>[:<port>]/opds/` (for example `http://fiio-host.local/opds/`; on a custom port use `http://<player-address>:8081/opds/`). Root navigation links to All books, Authors and Series, with paginated feeds, covers and one acquisition link per available file. The Host authentication applies to `/opds/` too: with an access password set, use username `pin` and the password shown on the player in HTTP Basic auth.
+- **Conversion scope:** this iteration serves the files that already exist on the card and offers grouping them as variants; it does **not** run an eBook converter on the player. A future converter can register its successful output as another variant using the attach API/contract without changing book IDs.
 
 ## Configuration
 
@@ -153,7 +162,7 @@ CLI flags: `--touch`, `--root <path>`, `--http-port <n>`.
 
 ## Repository layout
 
-- `app/src/` — C sources (LVGL 8.4 UI, HTTP/1.1 Keep-Alive server, `manifest_cache`, `power_manager`, `podcast_dl` FIFO downloader, `stock_db` SQLite bridge, QR encoder, mDNS, Wi-Fi helper)
+- `app/src/` — C sources (LVGL 8.4 UI, HTTP/1.1 Keep-Alive server, `manifest_cache`, `power_manager`, `podcast_dl` FIFO downloader, `stock_db` SQLite bridge, `books` catalog/OPDS with EPUB/FB2 parsing, QR encoder, mDNS, Wi-Fi helper)
 - `app/compat/v273/` — firmware startup shim (`disc_entry` / `disc_init`)
 - `webapp/` — Vue 3 + TypeScript Disc Player web UI (card mode, Web Worker tag scanner, podcasts hub, My Wave, stats, file manager, fullscreen lyrics)
 - `sdk/` — toolchain, LVGL/FreeType/lv_drivers sources and prebuilt nan2008 static libs
