@@ -574,6 +574,21 @@ export const en = {
   cover_save_shared: "The album's folder holds other albums too, so a cover there would show for all of them.",
   cover_save_folders: "The album's tracks lie in several folders or at the card's root: add its cover by hand.",
   cover_save_failed: 'The cover was not saved.',
+  cover_remove: 'Remove cover',
+  cover_hide_track: 'Hide cover for this track',
+  cover_embedded_readonly: 'The cover is embedded in the audio file, so it cannot be removed here.',
+  cover_remove_confirm:
+    'Delete the cover file “{file}” of track “{title}” from the card? The file is permanently deleted and automatic cover search for this track stops. You can bring a cover back later with Find cover & lyrics or Upload cover.',
+  cover_hide_confirm:
+    'Hide the cover of “{title}” for this track? This only affects this browser: the shared picture file stays on the card and remains for other tracks. You can show it again with Find cover & lyrics or Upload cover.',
+  cover_cache_confirm:
+    'Remove the cached cover of “{title}” from this browser? Only the local copy is deleted; nothing on the card is touched. You can get it back with Find cover & lyrics or Upload cover.',
+  cover_removed: 'Cover removed.',
+  cover_remove_failed: 'Could not remove the cover. Try again.',
+  cover_lookup_found: 'Cover saved beside the track.',
+  cover_cache_only: 'Cover found; it is shown in this browser only and was not saved to the card.',
+  cover_restore_find: 'Find cover & lyrics',
+  cover_restore_upload: 'Upload cover',
   facts_artist: 'About this artist',
   facts_album: 'About this album',
   fact_type: 'Type',
