@@ -3,9 +3,13 @@
 "My wave" and "In the style of {artist | track | album}" over the collection on
 the card, as streaming services offer over theirs. The owner asked where such
 recommendations can come from and how they can be built; this records the
-answer, source by source, for a later round. Nothing of it is built. Facts
+answer, source by source, for a later round. Nothing of it is built at the
+time of writing; stages built since are marked below. Facts
 were checked on 2026-10-22 against the sources' documentation and with
 requests from a terminal (CORS headers, rate limits, response shapes).
+
+Tuning the live My wave queue by four preference axes was built on
+2027-01-01; see [Tuning My wave: the live queue](#tuning-my-wave-the-live-queue-built-2027-01-01).
 
 ## Summary
 
@@ -178,7 +182,144 @@ signal for "in the style of {artist}".
   liked, by tags and features; what was not played lately; a little new.
   The same artist not within N tracks, dislikes out, skips lowering the
   weight of a neighbourhood. With the account: ListenBrainz's own
-  recommendations intersected with the card, as the first ingredient.
+  recommendations intersected with the card, as the first ingredient. The
+  live queue's preference axes are built (2027-01-01); the automatic M3U
+  playlist of the same name is a separate thing, see below.
+
+## Tuning My wave: the live queue (built 2027-01-01)
+
+My Wave on `#/wave` is the endless queue whose next track is picked in the
+browser as the queue runs. Its tuning panel sets four preference axes and
+changes only that live queue. Do not confuse it with the automatic **M3U
+`my_wave`**: the playlist written to the card's visible Playlists folder
+(internal kind `my_wave`; the file is `My Wave.m3u` / `Моя волна.m3u` in
+English / Russian, up to 50 tracks) and drawn by day from the history and, when
+enabled, ListenBrainz. The M3U playlist is owned by the automatic playlists
+and is not changed by the tuning panel.
+
+### Where and how to use it
+
+1. On Home, in the My Wave stage, press **Tune wave** (RU: **Настроить**;
+   its tooltip is "Open My Wave") or open `#/wave` directly.
+2. The **Wave settings** (RU: **Настройки волны**) panel sits under the
+   featured track card and before the queue. It is expanded by default and
+   can be collapsed; every choice is a native radio chip and takes effect
+   at once.
+3. Pick values in four groups:
+   - **Mood**: Any (default), Energetic, Happy, Calm, Sad.
+   - **Language**: Any (default), Russian, Foreign, Instrumental.
+   - **Familiar & new**: Balanced (default), Favorites, Discovery.
+   - **Activity**: Any (default), Workout, Sleep, Work.
+4. **Reset** (RU: **Сбросить**) restores the defaults
+   (any / any / balanced / any) and deletes the saved key. A hint in the
+   panel says the wave guesses mood and activity approximately, so other
+   tracks may play too.
+
+Changes apply from the next track: before playback the preview is rebuilt,
+and while a wave is active or paused the queued tail is rebuilt. The current
+track keeps playing, live session feedback is kept, and penalties for the
+unplayed discarded tail are released. Ordinary album/playlist queues are
+not affected. With the default profile the tuning is skipped entirely, so
+scoring, random jitter and the draw stay as before.
+
+### What is stored, and where
+
+One profile per browser and origin lives in `localStorage` under
+`fiio-disc-host.wave-preferences.v1`. It holds only the four axis values.
+Track features, lyrics, play history, likes, session feedback and the
+preview/queue are not stored there. The profile is not written to the card
+or the server and does not travel between browsers or devices. Unreadable
+or unknown stored values fall back to the defaults per axis; if storage is
+unavailable the choice still works in memory for the session. Clearing site
+data or using a private window loses it.
+
+### How the axes weigh a candidate
+
+The tuning is an extra multiplier on the candidate's existing weight. It is
+applied before the draw of the best twelve and does not replace the
+player's usual signals: recency, same artist/album spacing, CLAP similarity
+or genre fallback, the standard like bonus ×1.6, live session feedback and
+random jitter still work as before, and the final best twelve are drawn
+with their weights. The axes multiply together, the result is clamped to
+0.1–16, and no candidate is zeroed out (dislikes are excluded separately).
+
+| Axis                     | Value                                          | Extra multiplier                        |
+| ------------------------ | ---------------------------------------------- | --------------------------------------- |
+| Mood, Activity           | confident match                                | ×2.5                                    |
+| Mood, Activity           | weak link                                      | ×1.4                                    |
+| Mood, Activity           | opposite signal only                           | ×0.6                                    |
+| Mood, Activity           | no signal / Any                                | ×1                                      |
+| Language                 | confident match                                | ×4                                      |
+| Language                 | confident conflict                             | ×0.25                                   |
+| Language                 | weak match / weak conflict                     | ×1.5 / ×0.8                             |
+| Language                 | unknown / Any                                  | ×1                                      |
+| Familiar & new: Balanced | all tracks                                     | ×1                                      |
+| Favorites                | liked track                                    | ×4                                      |
+| Favorites                | played at least 3 times                        | ×2                                      |
+| Favorites                | artist with a liked or repeatedly played track | ×1.4                                    |
+| Favorites                | otherwise                                      | ×1                                      |
+| Discovery                | liked or played at least 3 times               | ×0.25                                   |
+| Discovery                | unseen track of an unfamiliar artist           | ×3                                      |
+| Discovery                | unseen track of a familiar or unknown artist   | ×2                                      |
+| Discovery                | heard but not liked or repeated                | ×1.3                                    |
+| Discovery                | no history                                     | only the liked rule above; otherwise ×1 |
+
+For mood and activity a confident match wins over an opposite signal;
+otherwise an opposite signal wins over a weak link. For language, a title
+script guess currently counts as weak; confident language detection is only
+reached from explicit instrumental marks until lyric text is wired in.
+
+The familiar-artist set is built in one lazy pass over the library from
+tracks that are liked or played at least 3 times, and is rebuilt when the
+library, likes or listening stats change. Without any play history,
+Discovery does not invent familiarity: it demotes liked or repeated tracks
+and leaves the rest neutral (×1) except for those like-based rules.
+
+### Real signal sources, and what they are not
+
+All features are computed locally from the track's own title, genre tag and
+version marks. There is no network request, no model, no storage and no I/O
+in feature extraction; results are cached in memory by path, title and
+genre. The artist name never decides mood or language, and no tempo or BPM
+is inferred.
+
+- **Mood**: words in the title or genre. A direct word (for example "calm",
+  "спокойный", "sad", "happy", "energetic") gives a confident signal;
+  a genre association (ambient → calm, techno/drum and bass → energetic,
+  disco → happy) is weaker.
+- **Activity**: Workout comes from energy plus dance cues; Sleep from calm,
+  ambient and lullaby cues with a penalty for high energy; Work from focus
+  and lo-fi cues, plus calm only when the track is known to be instrumental.
+- **Language**: an explicit instrumental flag, or words such as
+  "instrumental"/"без слов"/"минусовка" in the title or genre, give
+  Instrumental with high confidence. Otherwise the writing system of the
+  title gives only a low-confidence guess: Russian Cyrillic → Russian, other
+  scripts (including non-Russian Cyrillic) → Foreign. Plain lyric text is
+  not passed by the live queue today because there is no synchronous
+  per-path access to it; the domain can read lyric facts when a caller has
+  them, but the wave currently does not. Unknown tracks (or Any) are
+  neutral.
+- **Familiar & new**: likes and listening stats already on the card
+  (`plays`, `lastPlayedAt`), as described above. Session skips and long
+  listens still feed the separate player signals.
+
+This is a guess from tags and titles, not classification. Genre tags are
+free-form, may be missing or broad ("Electronic"), words in titles may be
+incidental, and transliterated, mixed-script or very short titles can be
+misread or stay unknown. "Russian" and "Foreign" are coarse script buckets,
+not language detection. Other tracks can still play by weight; the wave
+keeps no promise of exact mood, activity or language. Tuning also uses no
+text CLAP prompts and never changes the M3U `my_wave` playlist on the card.
+
+### With a local library, CLAP, and no network
+
+With playable music locally on the card, the whole tuning path runs from
+the local library and needs neither network nor CLAP nor any external
+source. CLAP remains optional: when its index is ready the existing audio
+similarity still weights candidates as before, and without it the existing
+genre fallback still applies; the tuning multiplies on top of either. The
+M3U `my_wave` automatic playlist is the one that may consult ListenBrainz
+when that source is allowed; it is separate and unchanged.
 
 ## Order, if one source at a time
 
