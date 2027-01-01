@@ -18,7 +18,9 @@
       in three panes and constant workspace height during divider drags.
 - [x] **File drops.** Mark allowed and blocked folder, pane and tab
       targets during the drag. Domain and component tests cover invalid
-      destinations, cancellation, valid moves, copies and uploads.
+      destinations, cancellation, valid moves, copies and uploads. In a
+      four-pane browser check, the blocked drop badge appeared over the
+      file area and kept the selection controls visible.
 - [x] **Trash.** Remove the macOS cleanup section and its extra request.
       Keep older entries restorable by file count. The Card trash component
       test and the desktop and phone service tests cover this change.

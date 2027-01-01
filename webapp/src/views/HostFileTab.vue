@@ -420,13 +420,10 @@ defineExpose(api)
   >
     <div
       v-if="rootDropState"
-      class="pointer-events-none absolute top-8 right-8 z-10 grid size-24 place-items-center rounded-full border bg-surface shadow-sm"
-      :class="rootDropState === 'invalid' ? 'border-notice text-notice' : 'border-accent text-accent'"
-      :data-drop-icon="rootDropState === 'invalid' ? 'ban' : 'check'"
+      class="pointer-events-none absolute inset-0 z-30 rounded-10 border-2"
+      :class="rootDropState === 'invalid' ? 'border-notice bg-notice/5' : 'border-accent bg-accent/5'"
       aria-hidden="true"
-    >
-      <UiIcon :name="rootDropState === 'invalid' ? 'ban' : 'check'" class="size-14" />
-    </div>
+    ></div>
     <div class="flex min-w-0 flex-nowrap items-center gap-2">
       <button
         type="button"
@@ -538,39 +535,55 @@ defineExpose(api)
       </div>
     </div>
 
-    <div v-if="failed && !entries.length" role="alert" class="ui-empty flex flex-col items-center gap-8">
-      <span>{{ t('host_failed') }}</span>
-      <UiTextButton @click="refresh()">{{ t('host_retry') }}</UiTextButton>
-    </div>
-    <template v-else>
-      <p v-if="loading && !entries.length" role="status" class="ui-empty">{{ t('host_loading') }}</p>
-      <p v-else-if="!entries.length" class="ui-empty">{{ t('host_empty') }}</p>
-      <p v-else-if="!listEntries.length" class="ui-empty">{{ t('host_no_matches') }}</p>
-      <HostFileList
-        v-else
-        ref="list"
-        :entries="listEntries"
-        :selected="selected"
-        :file-url="fileUrl"
-        :loading="loading"
-        :view="view"
-        @row-click="onRowClick"
-        @row-open="openEntry"
-        @toggle="toggleEntry"
-        @folder-drop="onFolderDrop"
-      />
-      <p v-if="loading && entries.length" role="status" class="m-0 text-caption text-muted">
-        {{ t('host_loading') }}
-      </p>
-      <p
-        v-if="failed && entries.length"
-        role="alert"
-        class="m-0 flex flex-wrap items-center gap-8 text-caption text-notice"
-      >
+    <div class="relative flex min-h-0 min-w-0 flex-1 flex-col gap-8" :style="{ flex: '1 1 0%' }" data-host-file-area>
+      <div v-if="failed && !entries.length" role="alert" class="ui-empty flex flex-col items-center gap-8">
         <span>{{ t('host_failed') }}</span>
         <UiTextButton @click="refresh()">{{ t('host_retry') }}</UiTextButton>
-      </p>
-    </template>
-    <p v-if="legacy" role="status" class="m-0 text-caption text-notice">{{ t('host_legacy') }}</p>
+      </div>
+      <template v-else>
+        <p v-if="loading && !entries.length" role="status" class="ui-empty">{{ t('host_loading') }}</p>
+        <p v-else-if="!entries.length" class="ui-empty">{{ t('host_empty') }}</p>
+        <p v-else-if="!listEntries.length" class="ui-empty">{{ t('host_no_matches') }}</p>
+        <HostFileList
+          v-else
+          ref="list"
+          :entries="listEntries"
+          :selected="selected"
+          :file-url="fileUrl"
+          :loading="loading"
+          :view="view"
+          @row-click="onRowClick"
+          @row-open="openEntry"
+          @toggle="toggleEntry"
+          @folder-drop="onFolderDrop"
+        />
+        <p v-if="loading && entries.length" role="status" class="m-0 text-caption text-muted">
+          {{ t('host_loading') }}
+        </p>
+        <p
+          v-if="failed && entries.length"
+          role="alert"
+          class="m-0 flex flex-wrap items-center gap-8 text-caption text-notice"
+        >
+          <span>{{ t('host_failed') }}</span>
+          <UiTextButton @click="refresh()">{{ t('host_retry') }}</UiTextButton>
+        </p>
+      </template>
+      <p v-if="legacy" role="status" class="m-0 text-caption text-notice">{{ t('host_legacy') }}</p>
+      <div
+        v-if="rootDropState"
+        class="pointer-events-none absolute inset-0 z-30 grid place-items-center"
+        aria-hidden="true"
+      >
+        <span
+          class="grid size-32 place-items-center rounded-full border-2 bg-surface shadow-md"
+          :class="rootDropState === 'invalid' ? 'border-notice text-notice' : 'border-accent text-accent'"
+          :data-drop-icon="rootDropState === 'invalid' ? 'ban' : 'check'"
+          aria-hidden="true"
+        >
+          <UiIcon :name="rootDropState === 'invalid' ? 'ban' : 'check'" class="size-18" />
+        </span>
+      </div>
+    </div>
   </div>
 </template>
