@@ -171,12 +171,16 @@ jobs:
             --title "fiio-disc-host $GITHUB_REF_NAME" \
             --verify-tag --notes-file "$RUNNER_TEMP/changes.md"
 
-  webapp-browser:
-    name: Browser tests (web UI)
+  webapp-browser-project:
+    name: Browser tests (${{ matrix.project }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [desktop, phone]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -196,15 +200,33 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Run browser tests against the mock gateway
         working-directory: webapp
-        run: npm run e2e
+        run: npm run e2e -- --project=${{ matrix.project }} --workers=1 --add-reporter=list
       - name: Upload Playwright traces on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-traces
+          name: playwright-traces-${{ matrix.project }}
           path: webapp/test-results
           retention-days: 7
           if-no-files-found: ignore
+
+  webapp-browser:
+    name: Browser tests (web UI)
+    if: always()
+    needs: [webapp-browser-project]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require both browser projects to pass
+        env:
+          MATRIX_RESULT: ${{ needs.webapp-browser-project.result }}
+        run: |
+          echo "Browser project matrix result: $MATRIX_RESULT"
+          if [ "$MATRIX_RESULT" != "success" ]; then
+            echo "Browser tests did not pass for every project (result: $MATRIX_RESULT)" >&2
+            exit 1
+          fi
 
   release-main:
     name: Tag and release main

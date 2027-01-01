@@ -3170,11 +3170,11 @@ test('shows a karaoke line without word timings white among grey ones, as the si
   await page.getByRole('button', { name: 'Play Weightless' }).click()
   await expect(title).toHaveText('Weightless', { timeout: 15_000 })
   await page.getByRole('button', { name: 'Lyrics' }).filter({ visible: true }).first().click()
-  await page
-    .getByRole('complementary', { name: 'Player view' })
-    .getByTestId('karaoke-open')
-    .filter({ visible: true })
-    .click()
+  const karaokePanel = page.getByRole('complementary', { name: 'Player view' })
+  // Opening at the lyrics pins the compact line; wait for that state so the single
+  // full-screen button does not swap between the head and the pinned line mid-click.
+  await expect(karaokePanel.getByTestId('now-compact')).toHaveClass(/visible/)
+  await karaokePanel.getByTestId('karaoke-open').filter({ visible: true }).click()
   const current = page.getByTestId('karaoke').locator('[aria-current=true]')
   await expect(current).toHaveText('Weightless, first line', { timeout: 15_000 })
   // As in the side panel: the current line plain white, the lines around it grey.
@@ -3212,6 +3212,7 @@ test('sings along in karaoke: word timings sweep the current line and at most se
   await expect(pause.getByTestId('lyrics-pause').locator('span')).toHaveCount(3)
   await expect(pause).toHaveAttribute('aria-label', 'Go to this line')
   await expect(page.getByTestId('lyrics')).not.toContainText('♪')
+  await expect(panel.getByTestId('now-compact')).toHaveClass(/visible/)
   await panel.getByTestId('karaoke-open').filter({ visible: true }).click()
   const karaoke = page.getByTestId('karaoke')
   await expect(karaoke).toBeVisible()
