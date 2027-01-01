@@ -204,6 +204,12 @@ function toggleEntry(entry: ManifestEntry): void {
   lastClickedPath.value = entry.path
 }
 
+function selectAllVisible(): void {
+  const next = new Set(selected.value)
+  for (const entry of listEntries.value) next.add(entry.path)
+  if (next.size !== selected.value.size) selected.value = next
+}
+
 function toggleSelectAll(): void {
   const next = new Set(selected.value)
   if (allVisibleSelected.value) {
@@ -212,6 +218,21 @@ function toggleSelectAll(): void {
     for (const entry of listEntries.value) next.add(entry.path)
   }
   selected.value = next
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  if (target.closest('input, textarea, select')) return true
+  return Boolean(target.closest('[contenteditable]:not([contenteditable="false"])'))
+}
+
+function onTabKeydown(event: KeyboardEvent): void {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+  if (event.key.toLowerCase() !== 'a') return
+  if (isEditableTarget(event.target)) return
+  event.preventDefault()
+  selectAllVisible()
 }
 
 function openEntry(entry: ManifestEntry): void {
@@ -357,6 +378,7 @@ defineExpose(api)
     @dragover="onRootDragOver"
     @dragleave="onRootDragLeave"
     @drop="onRootDrop"
+    @keydown="onTabKeydown"
   >
     <div class="flex min-w-0 flex-wrap items-center gap-4">
       <button
@@ -426,20 +448,17 @@ defineExpose(api)
         :class="sortDir === 'desc' ? '-rotate-90' : 'rotate-90'"
         @click="toggleSortDir"
       />
-      <label
+      <button
         v-if="entries.length"
-        class="flex shrink-0 cursor-pointer items-center gap-6 text-caption text-muted select-none"
+        type="button"
+        class="ui-chip shrink-0 px-8 text-caption disabled:opacity-40"
+        :disabled="!listEntries.length"
+        :aria-pressed="allVisibleSelected"
+        data-testid="host-select-all"
+        @click="toggleSelectAll"
       >
-        <input
-          type="checkbox"
-          class="size-15 accent-accent"
-          :checked="allVisibleSelected"
-          :disabled="!listEntries.length"
-          :aria-label="t('host_select_all')"
-          @change="toggleSelectAll"
-        />
-        <span>{{ t('host_select_all') }}</span>
-      </label>
+        {{ t('host_select_all') }}
+      </button>
     </div>
 
     <div v-if="failed && !entries.length" role="alert" class="ui-empty flex flex-col items-center gap-8">

@@ -100,7 +100,61 @@ function metaText(entry: ManifestEntry): string {
   return parts.join(' · ')
 }
 
+const LONG_PRESS_MS = 500
+const LONG_PRESS_SLOP = 10
+let pressTimer: ReturnType<typeof setTimeout> | null = null
+let pressPath: string | null = null
+let pressStart: { x: number; y: number } | null = null
+let suppressClickPath: string | null = null
+let suppressClickTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelLongPress(): void {
+  if (pressTimer !== null) clearTimeout(pressTimer)
+  pressTimer = null
+  pressPath = null
+  pressStart = null
+}
+
+// Touch screens have no Ctrl/Cmd or Shift; holding a row toggles it in the
+// selection without opening it. Movement cancels the hold so scrolling stays
+// responsive, and the click that follows a completed hold is ignored.
+function onRowPointerDown(entry: ManifestEntry, event: PointerEvent): void {
+  cancelLongPress()
+  if (suppressClickTimer !== null) clearTimeout(suppressClickTimer)
+  suppressClickTimer = null
+  suppressClickPath = null
+  if (event.target instanceof Element && event.target.closest('button')) return
+  if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
+  if (!event.isPrimary) return
+  pressPath = entry.path
+  pressStart = { x: event.clientX, y: event.clientY }
+  pressTimer = setTimeout(() => {
+    pressTimer = null
+    if (pressPath !== entry.path) return
+    pressPath = null
+    pressStart = null
+    suppressClickPath = entry.path
+    suppressClickTimer = setTimeout(() => {
+      suppressClickPath = null
+      suppressClickTimer = null
+    }, 800)
+    focusIndex.value = props.entries.findIndex((item) => item.path === entry.path)
+    emit('toggle', entry)
+  }, LONG_PRESS_MS)
+}
+
+function onRowPointerMove(event: PointerEvent): void {
+  if (!pressStart) return
+  if (Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y) > LONG_PRESS_SLOP) cancelLongPress()
+}
+
 function onRowClick(entry: ManifestEntry, event: MouseEvent): void {
+  if (suppressClickPath === entry.path) {
+    suppressClickPath = null
+    if (suppressClickTimer !== null) clearTimeout(suppressClickTimer)
+    suppressClickTimer = null
+    return
+  }
   focusIndex.value = props.entries.findIndex((item) => item.path === entry.path)
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
   emit('row-click', entry, event)
@@ -154,6 +208,7 @@ function onRowKey(entry: ManifestEntry, index: number, event: KeyboardEvent): vo
 }
 
 function onDragStart(entry: ManifestEntry, event: DragEvent): void {
+  cancelLongPress()
   const target = event.target
   if (target instanceof Element && target.closest('button, input')) {
     event.preventDefault()
@@ -224,6 +279,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = null
+  cancelLongPress()
+  if (suppressClickTimer !== null) clearTimeout(suppressClickTimer)
+  suppressClickTimer = null
 })
 
 watch(
@@ -264,6 +322,11 @@ defineExpose({ scrollTo, getScrollTop, measure })
           dragOverPath === row.entry.path ? 'bg-accent/15 ring-1 ring-accent ring-inset' : '',
         ]"
         :style="{ height: `${HOST_ROW_HEIGHT}px`, transform: `translateY(${row.index * HOST_ROW_HEIGHT}px)` }"
+        @pointerdown="onRowPointerDown(row.entry, $event)"
+        @pointermove="onRowPointerMove"
+        @pointerup="cancelLongPress"
+        @pointercancel="cancelLongPress"
+        @contextmenu.prevent
         @click="onRowClick(row.entry, $event)"
         @dblclick="emit('row-open', row.entry)"
         @focus="onRowFocus(row.index)"
@@ -273,14 +336,6 @@ defineExpose({ scrollTo, getScrollTop, measure })
         @dragleave="onRowDragLeave(row.entry, $event)"
         @drop="onRowDrop(row.entry, $event)"
       >
-        <input
-          type="checkbox"
-          class="size-15 shrink-0 accent-accent"
-          :checked="selected.has(row.entry.path)"
-          :aria-label="t('host_select', { name: row.entry.name })"
-          @click.stop
-          @change.stop="emit('toggle', row.entry)"
-        />
         <span class="grid size-32 shrink-0 place-items-center overflow-hidden rounded-8 bg-soft">
           <img
             v-if="

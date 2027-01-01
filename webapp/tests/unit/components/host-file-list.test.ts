@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import HostFileList from '../../../src/components/host/HostFileList.vue'
 import type { ManifestEntry } from '../../../src/cardmode/scan'
 
@@ -37,7 +37,7 @@ it('renders only a bounded window of a large directory and moves it on scroll', 
   }
 })
 
-it('emits selection, open and toggle intents from rows and checkboxes', async () => {
+it('emits selection and open intents from rows without checkboxes', async () => {
   const entries = [
     { name: 'Album', path: '/Album', is_dir: 1, size: 0, mtime: 1 },
     { name: 'note.txt', path: '/note.txt', is_dir: 0, size: 4, mtime: 2 },
@@ -46,20 +46,57 @@ it('emits selection, open and toggle intents from rows and checkboxes', async ()
     props: { entries, selected: new Set<string>(['/note.txt']), fileUrl },
   })
   try {
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
     const fileRow = wrapper.get('[data-path="/note.txt"]')
     expect(fileRow.attributes('aria-selected')).toBe('true')
+    expect(fileRow.classes()).toContain('bg-selected')
     await fileRow.trigger('click')
     expect(wrapper.emitted('row-click')?.[0]?.[0]).toMatchObject({ path: '/note.txt' })
     await fileRow.trigger('dblclick')
     expect(wrapper.emitted('row-open')?.[0]?.[0]).toMatchObject({ path: '/note.txt' })
 
-    const checkbox = wrapper.get('[data-path="/Album"] input[type="checkbox"]')
-    await checkbox.trigger('change')
-    expect(wrapper.emitted('toggle')?.[0]?.[0]).toMatchObject({ path: '/Album' })
-
     await wrapper.get('[data-path="/Album"] button').trigger('click')
     expect(wrapper.emitted('row-open')).toHaveLength(2)
   } finally {
+    wrapper.unmount()
+  }
+})
+
+it('toggles selection on a touch hold and ignores the click that follows', async () => {
+  vi.useFakeTimers()
+  const entries = [
+    { name: 'Album', path: '/Album', is_dir: 1, size: 0, mtime: 1 },
+    { name: 'note.txt', path: '/note.txt', is_dir: 0, size: 4, mtime: 2 },
+  ]
+  const wrapper = mount(HostFileList, { props: { entries, selected: new Set<string>(), fileUrl } })
+  try {
+    const row = wrapper.get('[data-path="/note.txt"]')
+    await row.trigger('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10, isPrimary: true })
+    expect(wrapper.emitted('toggle')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(wrapper.emitted('toggle')?.[0]?.[0]).toMatchObject({ path: '/note.txt' })
+    await row.trigger('click')
+    expect(wrapper.emitted('row-click')).toBeUndefined()
+
+    await row.trigger('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10, isPrimary: true })
+    await row.trigger('pointermove', { pointerType: 'touch', clientX: 30, clientY: 10 })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(wrapper.emitted('toggle')).toHaveLength(1)
+
+    await wrapper.get('[data-path="/Album"]').trigger('pointerdown', {
+      pointerType: 'mouse',
+      clientX: 10,
+      clientY: 10,
+    })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(wrapper.emitted('toggle')).toHaveLength(1)
+
+    const openButton = wrapper.get('[data-path="/Album"] button')
+    await openButton.trigger('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10, isPrimary: true })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(wrapper.emitted('toggle')).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
     wrapper.unmount()
   }
 })

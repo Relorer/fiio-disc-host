@@ -14,7 +14,9 @@ stacked views and **+** to add tabs. Each tab keeps its current directory,
 history, sort order, selection, filter and scroll position. A single click
 selects a row. Double click, press Enter or use the arrow to open it.
 
-- Use the checkboxes, Shift for a range or Ctrl/Cmd for individual items.
+- Hold Shift to select a range. Ctrl/Cmd-click, press Space or long-press
+  on a touch screen to toggle individual items. **Select all** or Ctrl/Cmd+A
+  selects all visible items. Selected items have a highlighted background.
   Escape clears the selection. F2 renames an item. Delete opens a confirmation.
   Confirming a Host delete permanently removes the selected contents.
 - Drop onto a folder, a tab or the open space in a pane to move. Hold Ctrl,
