@@ -69,7 +69,19 @@ export interface PodcastSubscription {
 }
 
 export interface ListeningStatsPayload {
-  byPath: Record<string, { path: string; plays: number; totalMs: number; lastPlayedAt: number; title: string; artist: string; album: string; genre: string }>
+  byPath: Record<
+    string,
+    {
+      path: string
+      plays: number
+      totalMs: number
+      lastPlayedAt: number
+      title: string
+      artist: string
+      album: string
+      genre: string
+    }
+  >
   byDay: Record<string, { plays: number; ms: number }>
 }
 
@@ -239,7 +251,11 @@ function applyPayload(raw: Partial<HostStatePayload>): void {
       autoSaveOnlineMedia:
         typeof s.autoSaveOnlineMedia === 'boolean' ? s.autoSaveOnlineMedia : DEFAULT_HOST_SETTINGS.autoSaveOnlineMedia,
       invidiousMirrors: Array.isArray(s.invidiousMirrors)
-        ? [...new Set(s.invidiousMirrors.map((x) => (typeof x === 'string' ? normalizeMirrorUrl(x) : '')).filter(Boolean))]
+        ? [
+            ...new Set(
+              s.invidiousMirrors.map((x) => (typeof x === 'string' ? normalizeMirrorUrl(x) : '')).filter(Boolean),
+            ),
+          ]
         : [],
       invidiousQuality: s.invidiousQuality === 'm4a' ? 'm4a' : 'highest-wav',
     }
@@ -354,9 +370,7 @@ async function syncFromStockDb(): Promise<void> {
         // Never duplicate a playlist that matches a local generated mix by name: keep the generated metadata
         // so refreshes overwrite it in place instead of multiplying entries.
         const localGenByName = new Map(
-          state.playlists
-            .filter((p) => p.generated && p.mixId)
-            .map((p) => [p.name.toLowerCase(), p] as const),
+          state.playlists.filter((p) => p.generated && p.mixId).map((p) => [p.name.toLowerCase(), p] as const),
         )
         const stockPlaylists = data.playlists
           .filter((pl): pl is { id: string; name: string; paths: string[] } =>
@@ -375,10 +389,7 @@ async function syncFromStockDb(): Promise<void> {
         const stockIds = new Set(stockPlaylists.map((p) => p.id))
         const stockNames = new Set(stockPlaylists.map((p) => p.name.toLowerCase()))
         const keptLocal = state.playlists.filter(
-          (p) =>
-            !p.id.startsWith('stock-') &&
-            !stockIds.has(p.id) &&
-            !stockNames.has(p.name.toLowerCase()),
+          (p) => !p.id.startsWith('stock-') && !stockIds.has(p.id) && !stockNames.has(p.name.toLowerCase()),
         )
         state.playlists = [...stockPlaylists, ...keptLocal]
         changed = true
@@ -489,10 +500,7 @@ export async function saveHostState(): Promise<boolean> {
   }
 }
 
-export async function setTrackMetaOverride(
-  path: string,
-  patch: TrackMetaOverride,
-): Promise<void> {
+export async function setTrackMetaOverride(path: string, patch: TrackMetaOverride): Promise<void> {
   if (!path) return
   const next: TrackMetaOverride = { ...state.trackOverrides[path] }
   if (patch.artist !== undefined) next.artist = patch.artist.trim()
@@ -512,8 +520,12 @@ function timestamp(value?: number) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-type PodcastUpdate = Partial<Pick<PodcastSubscription,
-  'description' | 'lastCheckedAt' | 'lastOpenedAt' | 'latestPublishedAt' | 'latestEpisodeId' | 'hasNewEpisodes'>>
+type PodcastUpdate = Partial<
+  Pick<
+    PodcastSubscription,
+    'description' | 'lastCheckedAt' | 'lastOpenedAt' | 'latestPublishedAt' | 'latestEpisodeId' | 'hasNewEpisodes'
+  >
+>
 
 export async function updatePodcastState(feedUrl: string, patch: PodcastUpdate) {
   const sub = state.podcastSubscriptions.find((s) => s.feedUrl === feedUrl)
@@ -932,7 +944,12 @@ export async function uploadFilesToCard(
     }
     const item = items[i]
     if (!item) continue
-    const rel = item.relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/\.\//g, '/')
+    const rel = item.relPath
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+      .replace(/\/+/g, '/')
+      .replace(/^\.\//, '')
+      .replace(/\/\.\//g, '/')
     const fullPath = base === '/' ? `/${rel}` : `${base}/${rel}`
     const dir = fullPath.slice(0, fullPath.lastIndexOf('/'))
 

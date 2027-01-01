@@ -34,7 +34,8 @@ export const en = {
   board_unavailable: 'Offline',
   board_restore: 'Restore access',
   board_clear: 'Clear all',
-  board_confirm: 'Remove all drawings, notes and attachments for everyone? This cannot be undone. Original files on disk will be kept.',
+  board_confirm:
+    'Remove all drawings, notes and attachments for everyone? This cannot be undone. Original files on disk will be kept.',
   board_offline: 'Disconnect',
   board_guests: 'Other participants',
   board_move: 'Move',
@@ -1203,16 +1204,19 @@ export const en = {
   wave_mode: 'Set up audio similarity',
   wave_empty: 'There are no playable tracks for My Wave in your library yet.',
   idle_power: 'Power',
-  idle_note: 'Both timers start from the last network activity. Automatic status checks and service messages do not reset them.',
+  idle_note:
+    'Both timers start from the last network activity. Automatic status checks and service messages do not reset them.',
   idle_wifi: 'Turn off Wi-Fi after (min)',
   idle_off: 'Power off the player after (min)',
   idle_hint: 'Set 0 to disable either timer. To reconnect, tap Enable Wi-Fi on the player.',
-  idle_order: 'Use whole minutes from 0 to 1440. Power-off must come after Wi-Fi turns off when both timers are enabled.',
+  idle_order:
+    'Use whole minutes from 0 to 1440. Power-off must come after Wi-Fi turns off when both timers are enabled.',
   idle_save: 'Save timers',
   idle_saved: 'Timers saved on the player',
   idle_failed: 'Could not read or save timers. Check the connection and card.',
   bt_low: 'Paused · Battery below 15%',
-  bt_guard: 'Battery below 15%. Torrents will resume on external power or at 15%. Manually paused torrents stay paused.',
+  bt_guard:
+    'Battery below 15%. Torrents will resume on external power or at 15%. Manually paused torrents stay paused.',
   bt_unit: 'KiB/s',
   bt_speed: 'Speed limit',
   bt_down_cap: 'Download (KiB/s)',
@@ -1386,8 +1390,7 @@ export const en = {
   books_detach: 'Detach',
   books_detach_file: 'Detach {name}',
   books_variants: 'Formats and variants',
-  books_variants_hint:
-    'Group another file under this book, or detach a wrongly grouped file. Files are never deleted.',
+  books_variants_hint: 'Group another file under this book, or detach a wrongly grouped file. Files are never deleted.',
   books_attach: 'Attach variant',
   books_attach_choose: 'Choose a file from another book',
   books_attach_none: 'No other files in the catalog',

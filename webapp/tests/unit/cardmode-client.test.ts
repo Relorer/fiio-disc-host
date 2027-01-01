@@ -151,7 +151,9 @@ describe('card-mode client transport', () => {
     }
     expect((await cardFetch('/api/books?refresh=1')).status).toBe(200)
     expect((await cardFetch('/api/books/book/bk-1', { method: 'PUT', body: '{"title":"x"}' })).status).toBe(200)
-    expect((await cardFetch('/api/books/book/bk-1/attach', { method: 'POST', body: '{"fileId":"bf-1"}' })).status).toBe(200)
+    expect((await cardFetch('/api/books/book/bk-1/attach', { method: 'POST', body: '{"fileId":"bf-1"}' })).status).toBe(
+      200,
+    )
     expect(calls).toEqual([
       { path: '/api/books', method: 'GET', body: null },
       { path: '/api/books/book/bk-1', method: 'PUT', body: '{"title":"x"}' },

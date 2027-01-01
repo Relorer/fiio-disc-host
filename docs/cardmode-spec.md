@@ -11,6 +11,13 @@ the audio. No pairing, no control session, no Service Worker.
 - Any other root path that exists under `WEB_ROOT` → that file (no-store).
 - `GET /files` / `/files/<vpath>` → classic file browser / file on the TF card,
   with HTTP Range support (206, Accept-Ranges). PUT/DELETE/MKCOL under /files.
+- `GET /api/books` / `PUT /api/books/book/<id>` / `POST .../attach|detach` →
+  player-owned shared book catalog API (docs/gateway-contract.md §11); reads
+  and edits go straight to the firmware, not through the page-local music
+  scan. `GET /api/books/files/<id>/download` and `GET /api/books/book/<id>/cover`
+  stream existing files/art or 404. OPDS 1.2 lives under `/opds/` on the same
+  HTTP server and reuses Basic auth and the selected share; OPDS routes are
+  read-only.
 - `GET /api/manifest` → recursive JSON listing of the share:
   `{"root":"/","truncated":bool,"entries":[{"name":str,"path":"/abs/vpath",
   "is_dir":0|1,"size":int,"mtime":epoch_secs}, ...]}` — depth-first, dot files
