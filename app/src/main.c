@@ -184,6 +184,11 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
 
     bool poll_touch = evdev_fd >= 0;
     bool was_screen_off = screen_control_is_off();
+#ifdef DISC_USB
+    uint32_t policy_check = 0;
+    bool off_due_pending = false;
+    bool can_poweroff = geteuid() == 0 && access("/sbin/poweroff", X_OK) == 0;
+#endif
     uint32_t previous = monotonic_ms();
     while (!app_exiting() && fbdev_is_ready()) {
         uint32_t now = monotonic_ms();
@@ -197,15 +202,12 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
         /* Cable removal must restore networking even while the panel sleeps. */
         bool watch_usb = ui_poll_usb_wifi(now, usb_changed, usb_fd >= 0);
         usb_changed = false;
-        static uint32_t policy_check;
         if (!policy_check || now - policy_check >= 1000) {
             policy_check = now;
             network_policy policy = power_network_policy();
-            if (policy.off_due && geteuid() == 0 && access("/sbin/poweroff", X_OK) == 0) {
-                shutdown_due = true;
-                break;
-            }
             ui_network_idle(policy.wifi_due);
+            /* Rechecked after touch handling below before an irreversible exit. */
+            off_due_pending = policy.off_due && can_poweroff;
         }
 #endif
 
@@ -234,6 +236,19 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
             status_bar_update();
             ui_poll(elapsed);
             uint32_t lv_next = lv_timer_handler();
+#ifdef DISC_USB
+            if (off_due_pending && poll_touch) {
+                /* Process an already pending touch before deciding to power off. */
+                struct pollfd pending = {.fd = evdev_fd, .events = POLLIN};
+                int ready = poll(&pending, 1, 0);
+                if (ready > 0 && (pending.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                    poll_touch = false;
+                } else if (ready > 0 && (pending.revents & POLLIN)) {
+                    lv_timer_ready(touch.read_timer);
+                    lv_timer_handler();
+                }
+            }
+#endif
             bool active_anim = ui_has_active_work();
             uint32_t pm_next = power_manager_next_timeout(active_anim);
             delay = active_anim ? LV_MIN(pm_next, lv_next) : pm_next;
@@ -244,9 +259,21 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
             if (delay < 5)
                 delay = 5;
         }
-
 #ifdef DISC_USB
+        if (off_due_pending) {
+            network_policy latest = power_network_policy();
+            if (latest.off_due && can_poweroff) {
+                shutdown_due = true;
+                break;
+            }
+            off_due_pending = false;
+            ui_network_idle(latest.wifi_due);
+        }
         if (watch_usb && delay > 500) delay = 500;
+        /* Network activity and unplug wake the radio from any screen state. */
+        uint32_t policy_elapsed = now - policy_check;
+        uint32_t policy_wait = policy_elapsed >= 1000 ? 0 : 1000 - policy_elapsed;
+        if (delay > policy_wait) delay = policy_wait;
 #endif
         /* Never sleep past an active Wi-Fi helper timeout. */
         uint32_t radio_timeout = radio_ui_next_timeout_ms();

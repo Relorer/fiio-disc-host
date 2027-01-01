@@ -737,39 +737,47 @@ static void wifi_resume_clicked(lv_event_t *e)
         lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
 }
 
-void ui_wake_idle_wifi(void)
+static bool wifi_raise_idle(void)
 {
-    if (!wifi_suspended_by_idle || wifi_suspended_by_usb)
-        return;
-    if (read_usb_paired_flag() == 1 && link_settings_enabled(LINK_USB_WIFI_OFF))
-        return;
-    power_network_activity();
-    if (!set_wlan0_up(true))
-        return;
-    wifi_suspended_by_idle = false;
+    return set_wlan0_up(true);
+}
+
+static bool wifi_restore_idle(void)
+{
+    if (!wifi_suspended_by_idle)
+        return false;
+    bool paired = !wifi_suspended_by_usb && read_usb_paired_flag() == 1;
+    if (!network_idle_wifi_restore(&wifi_suspended_by_idle, wifi_suspended_by_usb,
+                                   paired, link_settings_enabled(LINK_USB_WIFI_OFF),
+                                   wifi_raise_idle))
+        return false;
     current_ip[0] = 0;
     update_connection();
     if (wifi_resume_btn)
         lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+    return true;
+}
+
+void ui_wake_idle_wifi(void)
+{
+    wifi_restore_idle();
 }
 
 void ui_network_idle(bool due)
 {
     if (wifi_suspended_by_usb) return;
-    if (due && (!wifi_suspended_by_idle || wlan0_up() == 1)) {
-        if (!set_wlan0_up(false)) {
-            wifi_suspended_by_idle = !set_wlan0_up(true);
-            return;
+    if (due) {
+        if (!wifi_suspended_by_idle || wlan0_up() == 1) {
+            if (!set_wlan0_up(false)) {
+                wifi_suspended_by_idle = !set_wlan0_up(true);
+                return;
+            }
+            wifi_suspended_by_idle = true;
+            current_ip[0] = 0;
+            update_connection();
         }
-        wifi_suspended_by_idle = true;
-        current_ip[0] = 0;
-        update_connection();
-    } else if (!due && wifi_suspended_by_idle) {
-        if (!set_wlan0_up(true)) return;
-        wifi_suspended_by_idle = false;
-        current_ip[0] = 0;
-        update_connection();
-        lv_obj_add_flag(wifi_resume_btn, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        wifi_restore_idle();
     }
 }
 
