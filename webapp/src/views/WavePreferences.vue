@@ -59,19 +59,22 @@ function chooseActivity(value: WaveActivity): void {
 
 <template>
   <details
-    class="wave-prefs group rounded-16 mb-24 border border-line bg-raised px-16 py-12"
+    class="wave-prefs group rounded-16 relative mb-16 border border-line bg-raised px-16 py-10"
     open
     data-testid="wave-preferences"
   >
     <summary
-      class="wave-prefs-toggle flex min-h-(--ui-control) cursor-pointer list-none items-center gap-8 rounded-10 text-body font-semibold text-ink [&::-webkit-details-marker]:hidden"
+      class="wave-prefs-toggle flex min-h-(--ui-control) cursor-pointer list-none items-center gap-8 rounded-10 pr-140 text-body font-semibold text-ink [&::-webkit-details-marker]:hidden"
     >
       <UiIcon name="sliders" class="size-16 rotate-90 text-muted" />
       <span>{{ t('wave_pref_title') }}</span>
       <UiIcon name="chevron" class="ml-auto size-16 text-muted transition-transform group-open:rotate-180" />
     </summary>
-    <p class="mt-10 text-footnote text-muted">{{ t('wave_pref_hint') }}</p>
-    <div class="mt-12 grid grid-cols-2 gap-x-24 gap-y-14 sheet:grid-cols-1">
+    <UiPillButton class="absolute top-10 right-16" variant="secondary" icon="refresh" @click="resetWavePreferences">{{
+      t('wave_pref_reset')
+    }}</UiPillButton>
+    <p class="mt-6 text-footnote text-muted">{{ t('wave_pref_hint') }}</p>
+    <div class="mt-8 grid grid-cols-4 gap-x-24 gap-y-10 compact:grid-cols-2 sheet:grid-cols-1">
       <fieldset class="min-w-0">
         <legend class="mb-6 p-0 text-footnote font-medium text-secondary">{{ t('wave_pref_mood') }}</legend>
         <div class="flex flex-wrap gap-6">
@@ -172,11 +175,6 @@ function chooseActivity(value: WaveActivity): void {
           </label>
         </div>
       </fieldset>
-    </div>
-    <div class="mt-14 flex flex-wrap items-center gap-12">
-      <UiPillButton variant="secondary" icon="refresh" @click="resetWavePreferences">{{
-        t('wave_pref_reset')
-      }}</UiPillButton>
     </div>
   </details>
 </template>
