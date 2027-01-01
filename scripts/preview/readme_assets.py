@@ -245,7 +245,7 @@ def check_readmes(root, links: str = "any") -> list:
             continue
         for reference in references:
             if reference.ignored:
-                if links == "published" and reference.style != "local":
+                if reference.style != "local":
                     errors.append(
                         f"{filename}: non-managed asset must stay local: {reference.path}"
                     )
@@ -461,10 +461,19 @@ def assemble_preview(en_dir, ru_dir, out_dir) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
         verify_preview_dir(temp_dir)
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
-        os.replace(str(temp_dir), str(out_dir))
+        backup_dir = temp_dir.with_name(temp_dir.name + ".backup")
+        had_out = out_dir.exists()
+        if had_out:
+            os.replace(str(out_dir), str(backup_dir))
+        try:
+            os.replace(str(temp_dir), str(out_dir))
+        except BaseException:
+            if had_out and backup_dir.exists() and not out_dir.exists():
+                os.replace(str(backup_dir), str(out_dir))
+            raise
         temp_dir = None
+        if had_out:
+            shutil.rmtree(backup_dir, ignore_errors=True)
     finally:
         if temp_dir is not None:
             shutil.rmtree(temp_dir, ignore_errors=True)

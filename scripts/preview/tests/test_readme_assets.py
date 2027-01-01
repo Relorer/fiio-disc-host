@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image, ImageDraw
 
@@ -203,6 +204,29 @@ class CheckReadmesTests(unittest.TestCase):
         errors = assets.check_readmes(self.temp, "local")
         self.assertTrue(any("unsupported raw URL" in e for e in errors), errors)
 
+    def test_published_non_managed_asset_is_rejected_in_all_modes(self):
+        write_manifest_files(self.temp)
+        write_readme(self.temp, "local")
+        readme = self.temp / "README.ru.md"
+        text = readme.read_text(encoding="utf-8")
+        text = text.replace(
+            '<img src="preview/icon.svg"',
+            f'<img src="{assets.RAW_REPO_ROOT}preview/icon.svg"',
+        ).replace(
+            '<img src="preview/hero-device.jpg"',
+            f'<img src="{assets.RAW_REPO_ROOT}preview/hero-device.jpg"',
+        )
+        readme.write_text(text, encoding="utf-8")
+        for mode in ("any", "local", "published"):
+            with self.subTest(mode=mode):
+                errors = assets.check_readmes(self.temp, mode)
+                for ignored in ("preview/icon.svg", "preview/hero-device.jpg"):
+                    self.assertTrue(
+                        any(f"non-managed asset must stay local: {ignored}" in e
+                            for e in errors),
+                        errors,
+                    )
+
 
 class ValidationTests(unittest.TestCase):
     def setUp(self):
@@ -318,6 +342,27 @@ class AssembleTests(unittest.TestCase):
         with self.assertRaisesRegex(assets.PreviewError, "360x360"):
             assets.assemble_preview(self.en, self.ru, self.out)
         self.assertFalse(self.out.exists())
+
+    def test_failed_swap_keeps_existing_output_and_cleans_up(self):
+        self.out.mkdir()
+        (self.out / "old-marker.png").write_bytes(b"old")
+        real_replace = os.replace
+        calls = []
+
+        def failing_replace(src, dst):
+            calls.append((src, dst))
+            if len(calls) == 2:
+                raise OSError("simulated swap failure")
+            return real_replace(src, dst)
+
+        with mock.patch.object(assets.os, "replace", side_effect=failing_replace):
+            with self.assertRaises(OSError):
+                assets.assemble_preview(self.en, self.ru, self.out)
+        self.assertEqual((self.out / "old-marker.png").read_bytes(), b"old")
+        self.assertEqual(
+            sorted(p.name for p in self.temp.iterdir()),
+            ["preview", "render-en", "render-ru"],
+        )
 
     def test_output_must_be_separate_from_sources(self):
         with self.assertRaisesRegex(assets.PreviewError, "separate"):
