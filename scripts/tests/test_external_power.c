@@ -293,7 +293,10 @@ int main(void)
     fixture_init(&f);
     {
         char missing[PATH_MAX];
-        snprintf(missing, sizeof(missing), "%s/no-such-dir", f.root);
+        if (snprintf(missing, sizeof(missing), "%s/no-such-dir", f.root) >= (int)sizeof(missing)) {
+            fprintf(stderr, "path too long\n");
+            exit(1);
+        }
         if (external_power_detect(missing)) {
             fprintf(stderr, "FAIL missing root returned true\n");
             return 1;
