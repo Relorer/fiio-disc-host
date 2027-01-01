@@ -93,7 +93,7 @@ Screenshots use sample data in the LVGL preview.
 
 ### Media & web player
 - **Music library** — albums, artists, genres, tracks, instant search (`Ctrl+K`), playlists, equalizer / AutoEQ, format & quality badge in the player bar, and persistent browser playback state across reloads.
-- **My Wave & CLAP audio indexing** — smart infinite radio powered by optional client-side CLAP embeddings (with background auto-indexing for new tracks), boosts likes, avoids recently played tracks across sessions, and excludes podcasts and dislikes.
+- **My Wave & CLAP audio indexing** — smart infinite radio powered by optional client-side CLAP embeddings (with background auto-indexing for new tracks), boosts likes, avoids recently played tracks across sessions, and excludes podcasts and dislikes. Tune the live wave by mood, language, familiar & new, and activity in **Tune wave** on Home — see [My Wave tuning](webapp/docs/recommendations.md#tuning-my-wave-the-live-queue-built-2027-01-01).
 - **Optional YouTube (Invidious)** — hidden until configured in **Settings → Media & folders**. Add one or more mirrors (including local instances), search tracks & playlists, preview in the bottom player, open originals on YouTube, and download in highest quality with automatic browser-side conversion, per-track cover art, cancel, pacing, and retry backoff.
 - **Instant track durations** — background metadata duration index cached in IndexedDB so every track displays its length immediately.
 - **Podcasts hub** — full 4-tab view (**Library**, **Subscriptions**, **Search & RSS**, **Downloads**):
