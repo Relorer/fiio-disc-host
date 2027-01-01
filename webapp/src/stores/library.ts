@@ -226,9 +226,11 @@ async function readCollection(force: boolean): Promise<void> {
       http.data('playlists'),
     ])
     const snapshot = { savedAt: Date.now(), tracks: trackRows, favorites: favoriteRows, playlists: playlistRows(lists) }
-    apply(snapshot)
+    // Save before showing: what is on screen has its saved copy already committed, so a reload
+    // interrupted right after the collection appears still opens the saved copy when unreachable.
     if (signature) await cacheSet(SNAPSHOT, { signature, ...snapshot })
-    else void refreshSummary()
+    apply(snapshot)
+    if (!signature) void refreshSummary()
   } catch {
     state.status = state.tracks.length ? 'ready' : 'failed'
   }
