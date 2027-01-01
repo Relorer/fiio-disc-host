@@ -1,9 +1,38 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import HostFileList from '../../../src/components/host/HostFileList.vue'
 import type { ManifestEntry } from '../../../src/cardmode/scan'
+import { clearHostDragPaths, encodeHostDrag, HOST_DRAG_MIME, sharedHostDragPaths } from '../../../src/domain/hostFiles'
+
+function makeTransfer(types: string[] = []) {
+  const store = new Map<string, string>()
+  const transfer = {
+    types: [...types],
+    dropEffect: 'none',
+    effectAllowed: 'none',
+    setData(type: string, value: string) {
+      store.set(type, value)
+      if (!transfer.types.includes(type)) transfer.types.push(type)
+    },
+    getData(type: string) {
+      return store.get(type) ?? ''
+    },
+  }
+  return transfer
+}
+
+function fireDrag(target: Element, type: string, transfer: unknown, init: MouseEventInit = {}): MouseEvent {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 100, clientY: 200, ...init })
+  Object.defineProperty(event, 'dataTransfer', { value: transfer })
+  target.dispatchEvent(event)
+  return event
+}
+
+afterEach(() => {
+  clearHostDragPaths()
+})
 
 const makeEntries = (count: number): ManifestEntry[] =>
   Array.from({ length: count }, (_, index) => ({
@@ -321,6 +350,107 @@ it('does not fetch full-size photos just to draw previews', () => {
     const images = wrapper.findAll('img')
     expect(images.map((image) => image.attributes('src'))).toEqual(['/files/small.jpg'])
     expect(images[0]?.attributes('loading')).toBe('lazy')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('shows distinct folder drop feedback and revalidates before emitting a drop', async () => {
+  const entries = [
+    { name: 'Album', path: '/Album', is_dir: 1, size: 0, mtime: 1 },
+    { name: 'Child', path: '/Album/Child', is_dir: 1, size: 0, mtime: 1 },
+    { name: 'Out', path: '/Out', is_dir: 1, size: 0, mtime: 1 },
+    { name: 'note.txt', path: '/Album/note.txt', is_dir: 0, size: 4, mtime: 2 },
+  ]
+  const wrapper = mount(HostFileList, {
+    props: { entries, selected: new Set<string>(), fileUrl },
+  })
+  try {
+    wrapper.get('[role="listbox"]').element.getBoundingClientRect = () => new DOMRect(0, 0, 640, 420)
+    const album = wrapper.get('[data-path="/Album"]').element
+    const child = wrapper.get('[data-path="/Album/Child"]').element
+    const out = wrapper.get('[data-path="/Out"]').element
+    const hostTypes = [HOST_DRAG_MIME]
+
+    const start = makeTransfer()
+    fireDrag(album, 'dragstart', start)
+    await nextTick()
+    expect(sharedHostDragPaths()).toEqual(['/Album'])
+    expect(start.effectAllowed).toBe('copyMove')
+    expect(start.getData(HOST_DRAG_MIME)).toBe(encodeHostDrag(['/Album']))
+
+    const selfTransfer = makeTransfer(hostTypes)
+    const selfOver = fireDrag(album, 'dragover', selfTransfer)
+    await nextTick()
+    expect(selfOver.defaultPrevented).toBe(true)
+    expect(selfTransfer.dropEffect).toBe('none')
+    expect(wrapper.get('[data-path="/Album"]').attributes('data-drop-state')).toBe('invalid')
+    expect(wrapper.get('[data-path="/Album"]').classes()).toContain('cursor-not-allowed')
+    expect(wrapper.get('[data-path="/Album"] [data-drop-icon]').attributes('data-drop-icon')).toBe('ban')
+
+    const descendantTransfer = makeTransfer(hostTypes)
+    fireDrag(child, 'dragover', descendantTransfer)
+    await nextTick()
+    expect(descendantTransfer.dropEffect).toBe('none')
+    expect(wrapper.get('[data-path="/Album/Child"]').attributes('data-drop-state')).toBe('invalid')
+
+    const moveTransfer = makeTransfer(hostTypes)
+    fireDrag(out, 'dragover', moveTransfer)
+    await nextTick()
+    expect(moveTransfer.dropEffect).toBe('move')
+    expect(wrapper.get('[data-path="/Out"]').attributes('data-drop-state')).toBe('valid')
+    expect(wrapper.get('[data-path="/Out"]').classes()).toContain('ring-accent')
+    expect(wrapper.get('[data-path="/Out"] [data-drop-icon]').attributes('data-drop-icon')).toBe('check')
+
+    const copyTransfer = makeTransfer(hostTypes)
+    fireDrag(out, 'dragover', copyTransfer, { altKey: true })
+    await nextTick()
+    expect(copyTransfer.dropEffect).toBe('copy')
+
+    const externalTransfer = makeTransfer(['Files'])
+    fireDrag(album, 'dragover', externalTransfer)
+    await nextTick()
+    expect(externalTransfer.dropEffect).toBe('copy')
+    expect(wrapper.get('[data-path="/Album"]').attributes('data-drop-state')).toBe('valid')
+
+    const invalidDrop = makeTransfer(hostTypes)
+    invalidDrop.setData(HOST_DRAG_MIME, encodeHostDrag(['/Album']))
+    const invalidDropEvent = fireDrag(album, 'drop', invalidDrop)
+    await nextTick()
+    expect(invalidDropEvent.defaultPrevented).toBe(true)
+    expect(wrapper.emitted('folder-drop')).toBeUndefined()
+    expect(wrapper.get('[data-path="/Album"]').attributes('data-drop-state')).toBeUndefined()
+    expect(sharedHostDragPaths()).toEqual([])
+
+    fireDrag(album, 'dragstart', makeTransfer())
+    await nextTick()
+    const validDrop = makeTransfer(hostTypes)
+    validDrop.setData(HOST_DRAG_MIME, encodeHostDrag(['/Album']))
+    fireDrag(out, 'dragover', validDrop)
+    await nextTick()
+    fireDrag(out, 'drop', validDrop)
+    await nextTick()
+    expect(wrapper.emitted('folder-drop')?.[0]?.[0]).toBe('/Out')
+    expect(wrapper.get('[data-path="/Out"]').attributes('data-drop-state')).toBeUndefined()
+    expect(sharedHostDragPaths()).toEqual([])
+
+    fireDrag(album, 'dragstart', makeTransfer())
+    await nextTick()
+    fireDrag(out, 'dragover', makeTransfer(hostTypes))
+    await nextTick()
+    expect(wrapper.get('[data-path="/Out"]').attributes('data-drop-state')).toBe('valid')
+    fireDrag(out, 'dragleave', makeTransfer(hostTypes), { relatedTarget: document.body })
+    await nextTick()
+    expect(wrapper.get('[data-path="/Out"]').attributes('data-drop-state')).toBeUndefined()
+
+    fireDrag(album, 'dragstart', makeTransfer())
+    await nextTick()
+    fireDrag(out, 'dragover', makeTransfer(hostTypes))
+    await nextTick()
+    fireDrag(out, 'dragend', makeTransfer(hostTypes))
+    await nextTick()
+    expect(wrapper.get('[data-path="/Out"]').attributes('data-drop-state')).toBeUndefined()
+    expect(sharedHostDragPaths()).toEqual([])
   } finally {
     wrapper.unmount()
   }

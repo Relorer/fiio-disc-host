@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import type { ManifestEntry } from '../../src/cardmode/scan'
 import {
   captureDropTransfer,
+  clearHostDragPaths,
   decodeHostDrag,
   decodeHostText,
   destinationProblem,
@@ -9,12 +10,16 @@ import {
   filterHostEntries,
   hostBaseName,
   hostBreadcrumbs,
+  hostDropFeedback,
   hostEntryKind,
   hostNameProblem,
+  HOST_DRAG_MIME,
   invalidHostDrop,
   joinHostPath,
   normalizeHostPath,
   parentHostPath,
+  rememberHostDragPaths,
+  sharedHostDragPaths,
   sortHostEntries,
   wantsCopy,
 } from '../../src/domain/hostFiles'
@@ -90,6 +95,49 @@ it('refuses descendants, self and the source folder as destinations', () => {
   expect(invalidHostDrop(['/a.txt'], '/')).toBe(true)
   expect(invalidHostDrop(['/a.txt'], '/Out')).toBe(false)
   expect(invalidHostDrop(['/Album'], '/Album/sub')).toBe(true)
+})
+
+it('shares dragged paths and derives valid, invalid and external drop feedback', () => {
+  try {
+    rememberHostDragPaths(['/Album/', '/Album', 'relative', '/Out'])
+    expect(sharedHostDragPaths()).toEqual(['/Album', '/Out'])
+    expect(hostDropFeedback(['text/plain'], '/Target', false)).toBeNull()
+    expect(hostDropFeedback(['Files'], '/Album', false)).toEqual({ state: 'valid', effect: 'copy', external: true })
+    expect(hostDropFeedback([HOST_DRAG_MIME], '/Album', false)).toEqual({
+      state: 'invalid',
+      effect: 'none',
+      external: false,
+    })
+    expect(hostDropFeedback([HOST_DRAG_MIME], '/Album/Sub', false)).toEqual({
+      state: 'invalid',
+      effect: 'none',
+      external: false,
+    })
+    expect(hostDropFeedback([HOST_DRAG_MIME], '/', false)).toEqual({
+      state: 'invalid',
+      effect: 'none',
+      external: false,
+    })
+    expect(hostDropFeedback([HOST_DRAG_MIME], '/Target', false)).toEqual({
+      state: 'valid',
+      effect: 'move',
+      external: false,
+    })
+    expect(hostDropFeedback([HOST_DRAG_MIME], '/Target', true)).toEqual({
+      state: 'valid',
+      effect: 'copy',
+      external: false,
+    })
+    rememberHostDragPaths([])
+    expect(sharedHostDragPaths()).toEqual([])
+    expect(hostDropFeedback([HOST_DRAG_MIME], '/Target', false)).toEqual({
+      state: 'invalid',
+      effect: 'none',
+      external: false,
+    })
+  } finally {
+    clearHostDragPaths()
+  }
 })
 
 it('rejects names the card cannot hold', () => {

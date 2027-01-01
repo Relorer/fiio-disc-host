@@ -8,6 +8,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ManifestEntry } from '../../cardmode/scan'
 import {
+  clearHostDragPaths,
+  decodeHostDrag,
   dragTypes,
   encodeHostDrag,
   formatHostDate,
@@ -16,8 +18,12 @@ import {
   hasHostDrag,
   HOST_DRAG_MIME,
   HOST_ROW_HEIGHT,
+  hostDropFeedback,
   hostEntryKind,
+  invalidHostDrop,
+  rememberHostDragPaths,
   wantsCopy,
+  type HostDropState,
 } from '../../domain/hostFiles'
 import { locale, t } from '../../i18n'
 import UiIcon from '../../ui/UiIcon.vue'
@@ -60,6 +66,7 @@ const scrollTop = ref(0)
 const viewportWidth = ref(DEFAULT_WIDTH)
 const viewportHeight = ref(DEFAULT_HEIGHT)
 const dragOverPath = ref<string | null>(null)
+const dragOverState = ref<HostDropState | null>(null)
 const focusIndex = ref(0)
 
 const isGrid = computed(() => props.view !== 'list')
@@ -314,6 +321,11 @@ function onRowKey(entry: ManifestEntry, index: number, event: KeyboardEvent): vo
   }
 }
 
+function clearDragOver(): void {
+  dragOverPath.value = null
+  dragOverState.value = null
+}
+
 function onDragStart(entry: ManifestEntry, event: DragEvent): void {
   cancelLongPress()
   const target = event.target
@@ -326,9 +338,17 @@ function onDragStart(entry: ManifestEntry, event: DragEvent): void {
   const dragged = props.selected.has(entry.path)
     ? props.entries.filter((item) => props.selected.has(item.path))
     : [entry]
+  const paths = dragged.map((item) => item.path)
+  rememberHostDragPaths(paths)
+  clearDragOver()
   transfer.effectAllowed = 'copyMove'
-  transfer.setData(HOST_DRAG_MIME, encodeHostDrag(dragged.map((item) => item.path)))
+  transfer.setData(HOST_DRAG_MIME, encodeHostDrag(paths))
   transfer.setData('text/plain', dragged.map((item) => item.name).join('\n'))
+}
+
+function onDragEnd(): void {
+  clearDragOver()
+  clearHostDragPaths()
 }
 
 function canAcceptDrop(transfer: DataTransfer | null): boolean {
@@ -351,31 +371,41 @@ function scrollOnDrag(event: DragEvent) {
 }
 
 function onRowDragOver(entry: ManifestEntry, event: DragEvent): void {
-  if (!entry.is_dir || !canAcceptDrop(event.dataTransfer)) return
+  if (!entry.is_dir) {
+    if (dragOverPath.value) clearDragOver()
+    return
+  }
+  const feedback = hostDropFeedback(dragTypes(event.dataTransfer), entry.path, wantsCopy(event))
+  if (!feedback) return
   event.preventDefault()
   event.stopPropagation()
   dragOverPath.value = entry.path
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = hasExternalFiles(dragTypes(event.dataTransfer))
-      ? 'copy'
-      : wantsCopy(event)
-        ? 'copy'
-        : 'move'
-  }
+  dragOverState.value = feedback.state
+  if (event.dataTransfer) event.dataTransfer.dropEffect = feedback.effect
 }
 
 function onRowDragLeave(entry: ManifestEntry, event: DragEvent): void {
   if (dragOverPath.value !== entry.path) return
   const current = event.currentTarget
   if (current instanceof Node && event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) return
-  dragOverPath.value = null
+  clearDragOver()
 }
 
 function onRowDrop(entry: ManifestEntry, event: DragEvent): void {
   if (!entry.is_dir || !canAcceptDrop(event.dataTransfer)) return
   event.preventDefault()
   event.stopPropagation()
-  dragOverPath.value = null
+  clearDragOver()
+  const transfer = event.dataTransfer
+  if (!transfer) return
+  const types = dragTypes(transfer)
+  if (hasHostDrag(types)) {
+    const paths = decodeHostDrag(transfer.getData(HOST_DRAG_MIME))
+    clearHostDragPaths()
+    if (invalidHostDrop(paths, entry.path)) return
+  } else {
+    clearHostDragPaths()
+  }
   emit('folder-drop', entry.path, event)
 }
 
@@ -391,6 +421,8 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = null
   cancelLongPress()
+  clearDragOver()
+  clearHostDragPaths()
   if (suppressClickTimer !== null) clearTimeout(suppressClickTimer)
   suppressClickTimer = null
 })
@@ -458,12 +490,18 @@ defineExpose({ scrollTo, getScrollTop, measure })
           :data-path="cell.entry.path"
           :data-index="cell.index"
           :tabindex="cell.index === focusIndex ? 0 : -1"
+          :data-drop-state="dragOverPath === cell.entry.path && dragOverState ? dragOverState : undefined"
           draggable="true"
           class="relative flex min-w-0 cursor-default overflow-hidden rounded-8 transition-colors outline-none select-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
           :class="[
             isGrid ? 'flex-col items-stretch gap-4 p-6' : 'flex-1 items-center gap-8 px-8',
-            selected.has(cell.entry.path) ? 'bg-selected ring-1 ring-accent/35 ring-inset' : 'hover:bg-soft',
-            dragOverPath === cell.entry.path ? 'bg-accent/15 ring-1 ring-accent ring-inset' : '',
+            dragOverPath === cell.entry.path
+              ? dragOverState === 'invalid'
+                ? 'cursor-not-allowed bg-notice/10 ring-2 ring-notice ring-inset'
+                : 'bg-accent/15 ring-2 ring-accent ring-inset'
+              : selected.has(cell.entry.path)
+                ? 'bg-selected ring-1 ring-accent/35 ring-inset'
+                : 'hover:bg-soft',
           ]"
           @pointerdown="onRowPointerDown(cell.entry, $event)"
           @pointermove="onRowPointerMove"
@@ -475,10 +513,23 @@ defineExpose({ scrollTo, getScrollTop, measure })
           @focus="onRowFocus(cell.index)"
           @keydown="onRowKey(cell.entry, cell.index, $event)"
           @dragstart="onDragStart(cell.entry, $event)"
+          @dragend="onDragEnd"
           @dragover="onRowDragOver(cell.entry, $event)"
           @dragleave="onRowDragLeave(cell.entry, $event)"
           @drop="onRowDrop(cell.entry, $event)"
         >
+          <span
+            v-if="dragOverPath === cell.entry.path && dragOverState"
+            class="pointer-events-none absolute z-10 grid size-20 place-items-center rounded-full border bg-surface shadow-sm"
+            :class="[
+              isGrid ? 'top-4 left-4' : 'top-1/2 right-36 -translate-y-1/2',
+              dragOverState === 'invalid' ? 'border-notice text-notice' : 'border-accent text-accent',
+            ]"
+            :data-drop-icon="dragOverState === 'invalid' ? 'ban' : 'check'"
+            aria-hidden="true"
+          >
+            <UiIcon :name="dragOverState === 'invalid' ? 'ban' : 'check'" class="size-13" />
+          </span>
           <template v-if="isGrid">
             <span class="grid min-h-0 w-full flex-1 place-items-center overflow-hidden rounded-8 bg-soft">
               <img

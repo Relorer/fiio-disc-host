@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import HostFileManager from '../../../src/views/HostFileManager.vue'
 import HostFileTab from '../../../src/views/HostFileTab.vue'
@@ -7,6 +8,37 @@ import { refreshCardAfterChange } from '../../../src/stores/hostState'
 import { invalidateHostFolders } from '../../../src/stores/hostFolders'
 import { getManifest } from '../../../src/stores/manifestStore'
 import type { ManifestEntry } from '../../../src/cardmode/scan'
+import {
+  clearHostDragPaths,
+  encodeHostDrag,
+  HOST_DRAG_MIME,
+  rememberHostDragPaths,
+  sharedHostDragPaths,
+} from '../../../src/domain/hostFiles'
+
+function makeTransfer(types: string[] = []) {
+  const store = new Map<string, string>()
+  const transfer = {
+    types: [...types],
+    dropEffect: 'none',
+    effectAllowed: 'none',
+    setData(type: string, value: string) {
+      store.set(type, value)
+      if (!transfer.types.includes(type)) transfer.types.push(type)
+    },
+    getData(type: string) {
+      return store.get(type) ?? ''
+    },
+  }
+  return transfer
+}
+
+function fireDrag(target: Element, type: string, transfer: unknown, init: MouseEventInit = {}): MouseEvent {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+  Object.defineProperty(event, 'dataTransfer', { value: transfer })
+  target.dispatchEvent(event)
+  return event
+}
 
 vi.mock('../../../src/stores/hostState', () => ({
   refreshCardAfterChange: vi.fn(() => Promise.resolve()),
@@ -52,6 +84,7 @@ const buttonByText = (wrapper: VueWrapper, label: string, selector = 'button') =
 
 afterEach(() => {
   invalidateHostFolders([], ['/'])
+  clearHostDragPaths()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   vi.restoreAllMocks()
@@ -478,5 +511,85 @@ it('previews and creates the stacked split when narrow screens drop on left or r
     expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('2')
   } finally {
     cleanup()
+  }
+})
+
+it('shows tab header drop feedback and blocks invalid drops without alerts', async () => {
+  const fetchMock = makeFetch()
+  vi.stubGlobal('fetch', fetchMock)
+  const wrapper = mount(HostFileManager)
+  try {
+    await flushPromises()
+    await wrapper.get('[data-path="/Album"] button[aria-label="Open folder Album"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="host-pane-1"] [data-testid="host-new-tab"]').trigger('click')
+    await flushPromises()
+    const tabs = wrapper.findAll('[data-testid="host-pane-1"] [role="tab"]')
+    const rootTab = tabs.find((tab) => tab.text() === 'SD Card')
+    const albumTab = tabs.find((tab) => tab.text() === 'Album')
+    if (!rootTab || !albumTab) throw new Error('Missing tabs')
+    const rootTabBox = rootTab.element.parentElement as HTMLElement
+    const albumTabBox = albumTab.element.parentElement as HTMLElement
+
+    rememberHostDragPaths(['/Empty'])
+    const invalidTransfer = makeTransfer([HOST_DRAG_MIME])
+    const invalidOver = fireDrag(rootTabBox, 'dragover', invalidTransfer)
+    await nextTick()
+    expect(invalidOver.defaultPrevented).toBe(true)
+    expect(invalidTransfer.dropEffect).toBe('none')
+    expect(rootTabBox.getAttribute('data-drop-state')).toBe('invalid')
+    expect(rootTabBox.className).toContain('cursor-not-allowed')
+    expect(rootTabBox.querySelector('[data-drop-icon]')?.getAttribute('data-drop-icon')).toBe('ban')
+
+    const invalidDrop = makeTransfer([HOST_DRAG_MIME])
+    invalidDrop.setData(HOST_DRAG_MIME, encodeHostDrag(['/Empty']))
+    fireDrag(rootTabBox, 'drop', invalidDrop)
+    await nextTick()
+    await flushPromises()
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'MOVE' || init?.method === 'COPY')).toBe(false)
+    expect(wrapper.find('[data-testid="host-error"]').exists()).toBe(false)
+    expect(rootTabBox.getAttribute('data-drop-state')).toBeNull()
+    expect(sharedHostDragPaths()).toEqual([])
+
+    rememberHostDragPaths(['/Empty'])
+    const validTransfer = makeTransfer([HOST_DRAG_MIME])
+    fireDrag(albumTabBox, 'dragover', validTransfer)
+    await nextTick()
+    expect(validTransfer.dropEffect).toBe('move')
+    expect(albumTabBox.getAttribute('data-drop-state')).toBe('valid')
+    expect(albumTabBox.className).toContain('ring-accent')
+    expect(albumTabBox.querySelector('[data-drop-icon]')?.getAttribute('data-drop-icon')).toBe('check')
+
+    const copyTransfer = makeTransfer([HOST_DRAG_MIME])
+    fireDrag(albumTabBox, 'dragover', copyTransfer, { ctrlKey: true })
+    await nextTick()
+    expect(copyTransfer.dropEffect).toBe('copy')
+
+    const validDrop = makeTransfer([HOST_DRAG_MIME])
+    validDrop.setData(HOST_DRAG_MIME, encodeHostDrag(['/Empty']))
+    fireDrag(albumTabBox, 'drop', validDrop)
+    await nextTick()
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledWith('/files/Empty', {
+      method: 'MOVE',
+      headers: { Destination: '/files/Album/Empty', Overwrite: 'F' },
+      cache: 'no-store',
+    })
+    expect(albumTabBox.getAttribute('data-drop-state')).toBeNull()
+    expect(sharedHostDragPaths()).toEqual([])
+
+    rememberHostDragPaths(['/Empty'])
+    const externalTransfer = makeTransfer(['Files'])
+    fireDrag(albumTabBox, 'dragover', externalTransfer)
+    await nextTick()
+    expect(externalTransfer.dropEffect).toBe('copy')
+    expect(albumTabBox.getAttribute('data-drop-state')).toBe('valid')
+
+    fireDrag(wrapper.get('[data-testid="host-file-manager"]').element, 'dragend', makeTransfer())
+    await nextTick()
+    expect(albumTabBox.getAttribute('data-drop-state')).toBeNull()
+    expect(sharedHostDragPaths()).toEqual([])
+  } finally {
+    wrapper.unmount()
   }
 })

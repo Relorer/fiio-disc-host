@@ -9,6 +9,7 @@ import { encodeCardPath, type ManifestEntry } from '../cardmode/scan'
 import HostFileList from '../components/host/HostFileList.vue'
 import {
   captureDropTransfer,
+  clearHostDragPaths,
   decodeHostDrag,
   dragTypes,
   filterHostEntries,
@@ -16,11 +17,13 @@ import {
   hasHostDrag,
   HOST_DRAG_MIME,
   hostBreadcrumbs,
+  hostDropFeedback,
   invalidHostDrop,
   normalizeHostPath,
   parentHostPath,
   sortHostEntries,
   wantsCopy,
+  type HostDropState,
   type HostFileTabApi,
   type HostSelectionItem,
   type HostSortDirection,
@@ -63,7 +66,7 @@ const filter = ref('')
 const sortKey = ref<HostSortKey>('name')
 const sortDir = ref<HostSortDirection>('asc')
 const savedScrollTop = ref(0)
-const rootDragActive = ref(false)
+const rootDropState = ref<HostDropState | null>(null)
 const view = ref<'grid' | 'list'>('grid')
 const list = ref<ListApi | null>(null)
 
@@ -259,14 +262,13 @@ function handleDrop(destination: string, event: DragEvent): void {
   if (hasHostDrag(types)) {
     const paths = decodeHostDrag(transfer.getData(HOST_DRAG_MIME))
     const copy = wantsCopy(event)
-    if (invalidHostDrop(paths, destination)) {
-      emit('notify', { text: t('host_drop_invalid'), error: true })
-      return
-    }
+    clearHostDragPaths()
+    if (invalidHostDrop(paths, destination)) return
     emit('transfer', { paths, destination, copy })
     return
   }
   if (hasExternalFiles(types)) {
+    clearHostDragPaths()
     const resolve = captureDropTransfer(transfer)
     void resolve()
       .then((items) => {
@@ -277,32 +279,33 @@ function handleDrop(destination: string, event: DragEvent): void {
 }
 
 function onFolderDrop(destination: string, event: DragEvent): void {
-  rootDragActive.value = false
+  rootDropState.value = null
   handleDrop(destination, event)
 }
 
 function onRootDragOver(event: DragEvent): void {
-  const types = dragTypes(event.dataTransfer)
-  if (!hasHostDrag(types) && !hasExternalFiles(types)) return
+  const feedback = hostDropFeedback(dragTypes(event.dataTransfer), folder.value, wantsCopy(event))
+  if (!feedback) return
   event.preventDefault()
-  rootDragActive.value = true
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = hasExternalFiles(types) || wantsCopy(event) ? 'copy' : 'move'
-  }
+  rootDropState.value = feedback.state
+  if (event.dataTransfer) event.dataTransfer.dropEffect = feedback.effect
 }
 
-function onRootDragLeave(event: DragEvent): void {
-  const current = event.currentTarget
-  if (current instanceof Node && event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) return
-  rootDragActive.value = false
+function onRootDragLeave(): void {
+  rootDropState.value = null
 }
 
 function onRootDrop(event: DragEvent): void {
   const types = dragTypes(event.dataTransfer)
   if (!hasHostDrag(types) && !hasExternalFiles(types)) return
   event.preventDefault()
-  rootDragActive.value = false
+  rootDropState.value = null
   handleDrop(folder.value, event)
+}
+
+function onRootDragEnd(): void {
+  rootDropState.value = null
+  clearHostDragPaths()
 }
 
 function remapPath(path: string, moves: ReadonlyMap<string, string>): string {
@@ -386,13 +389,30 @@ defineExpose(api)
   <div
     data-testid="host-file-tab"
     :data-view="view"
-    class="flex min-h-0 min-w-0 flex-1 flex-col gap-8 rounded-10"
-    :class="rootDragActive ? 'ring-2 ring-accent/40' : ''"
+    :data-drop-state="rootDropState ?? undefined"
+    class="relative flex min-h-0 min-w-0 flex-1 flex-col gap-8 rounded-10 transition-shadow"
+    :class="
+      rootDropState === 'invalid'
+        ? 'cursor-not-allowed bg-notice/10 ring-2 ring-notice ring-inset'
+        : rootDropState === 'valid'
+          ? 'bg-accent/5 ring-2 ring-accent ring-inset'
+          : ''
+    "
     @dragover="onRootDragOver"
     @dragleave="onRootDragLeave"
     @drop="onRootDrop"
+    @dragend="onRootDragEnd"
     @keydown="onTabKeydown"
   >
+    <div
+      v-if="rootDropState"
+      class="pointer-events-none absolute top-8 right-8 z-10 grid size-24 place-items-center rounded-full border bg-surface shadow-sm"
+      :class="rootDropState === 'invalid' ? 'border-notice text-notice' : 'border-accent text-accent'"
+      :data-drop-icon="rootDropState === 'invalid' ? 'ban' : 'check'"
+      aria-hidden="true"
+    >
+      <UiIcon :name="rootDropState === 'invalid' ? 'ban' : 'check'" class="size-14" />
+    </div>
     <div class="flex min-w-0 flex-wrap items-center gap-4">
       <button
         type="button"

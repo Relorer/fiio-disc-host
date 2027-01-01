@@ -236,6 +236,57 @@ export function invalidHostDrop(paths: readonly string[], destination: string): 
   return paths.every((path) => parentHostPath(path) === normalizeHostPath(destination))
 }
 
+let activeHostDragPaths: readonly string[] = []
+
+/**
+ * Remember the paths dragged inside this window: native dragover events only
+ * expose dataTransfer types, not the encoded path payload. Drag and drop
+ * handlers clear this on drop, dragend and cancellation.
+ */
+export function rememberHostDragPaths(paths: readonly string[]): void {
+  const seen = new Set<string>()
+  const next: string[] = []
+  for (const path of paths) {
+    if (typeof path !== 'string' || !path.startsWith('/')) continue
+    const clean = normalizeHostPath(path)
+    if (seen.has(clean)) continue
+    seen.add(clean)
+    next.push(clean)
+  }
+  activeHostDragPaths = next
+}
+
+export function sharedHostDragPaths(): readonly string[] {
+  return activeHostDragPaths
+}
+
+export function clearHostDragPaths(): void {
+  activeHostDragPaths = []
+}
+
+export type HostDropState = 'valid' | 'invalid'
+
+export interface HostDropFeedback {
+  state: HostDropState
+  effect: 'copy' | 'move' | 'none'
+  external: boolean
+}
+
+/** Shared visual and dropEffect decision for folder, pane and tab targets. */
+export function hostDropFeedback(
+  types: readonly string[],
+  destination: string,
+  copy: boolean,
+): HostDropFeedback | null {
+  const external = hasExternalFiles(types)
+  if (external) return { state: 'valid', effect: 'copy', external: true }
+  if (!hasHostDrag(types)) return null
+  if (invalidHostDrop(activeHostDragPaths, destination)) {
+    return { state: 'invalid', effect: 'none', external: false }
+  }
+  return { state: 'valid', effect: copy ? 'copy' : 'move', external: false }
+}
+
 export interface DroppedHostFile {
   relPath: string
   file: File

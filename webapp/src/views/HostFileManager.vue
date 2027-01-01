@@ -14,16 +14,19 @@ import HostSplitLayout from '../components/host/HostSplitLayout.vue'
 import { pickedFiles } from '../lib/dropFiles'
 import {
   captureDropTransfer,
+  clearHostDragPaths,
   decodeHostDrag,
   dragTypes,
   hasExternalFiles,
   hasHostDrag,
   HOST_DRAG_MIME,
   hostBaseName,
+  hostDropFeedback,
   invalidHostDrop,
   normalizeHostPath,
   parentHostPath,
   wantsCopy,
+  type HostDropState,
   type HostFileTabApi,
   type HostSelectionItem,
   type HostTabInfo,
@@ -142,7 +145,7 @@ const managerElement = ref<HTMLElement | null>(null)
 const busy = ref(false)
 const notice = ref('')
 const error = ref('')
-const tabDragOverId = ref<string | null>(null)
+const tabDropState = ref<{ tabId: string; state: HostDropState } | null>(null)
 const tabDrag = ref<TabDragState | null>(null)
 let suppressTabClick = false
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -744,6 +747,8 @@ let downloading: AbortController | undefined
 onBeforeUnmount(() => {
   downloading?.abort()
   endTabDrag(false)
+  tabDropState.value = null
+  clearHostDragPaths()
   if (narrowQuery) {
     narrowQuery.removeEventListener('change', onNarrowChange)
     narrowQuery = null
@@ -781,23 +786,27 @@ function onPickedFiles(event: Event): void {
 }
 
 function onTabDragOver(tabId: string, event: DragEvent): void {
-  const types = dragTypes(event.dataTransfer)
-  if (!hasHostDrag(types) && !hasExternalFiles(types)) return
+  const feedback = hostDropFeedback(dragTypes(event.dataTransfer), tabFolder(tabId), wantsCopy(event))
+  if (!feedback) return
   event.preventDefault()
-  tabDragOverId.value = tabId
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = hasExternalFiles(types) ? 'copy' : wantsCopy(event) ? 'copy' : 'move'
-  }
+  tabDropState.value = { tabId, state: feedback.state }
+  if (event.dataTransfer) event.dataTransfer.dropEffect = feedback.effect
 }
 
 function onTabDragLeave(tabId: string, event: DragEvent): void {
-  if (tabDragOverId.value !== tabId) return
+  if (tabDropState.value?.tabId !== tabId) return
   const current = event.currentTarget
   if (current instanceof Node && event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) return
-  tabDragOverId.value = null
+  tabDropState.value = null
+}
+
+function onWorkspaceDragEnd(): void {
+  tabDropState.value = null
+  clearHostDragPaths()
 }
 
 function onTabDrop(tabId: string, event: DragEvent): void {
+  tabDropState.value = null
   const transfer = event.dataTransfer
   if (!transfer) return
   const types = dragTypes(transfer)
@@ -805,21 +814,17 @@ function onTabDrop(tabId: string, event: DragEvent): void {
   if (hasHostDrag(types)) {
     event.preventDefault()
     event.stopPropagation()
-    tabDragOverId.value = null
     const paths = decodeHostDrag(transfer.getData(HOST_DRAG_MIME))
     const copy = wantsCopy(event)
-    if (invalidHostDrop(paths, destination)) {
-      error.value = t('host_drop_invalid')
-      notice.value = ''
-      return
-    }
+    clearHostDragPaths()
+    if (invalidHostDrop(paths, destination)) return
     void performTransfer(paths, destination, copy ? 'copy' : 'move')
     return
   }
   if (hasExternalFiles(types)) {
     event.preventDefault()
     event.stopPropagation()
-    tabDragOverId.value = null
+    clearHostDragPaths()
     const resolve = captureDropTransfer(transfer)
     void resolve()
       .then((items) => {
@@ -839,6 +844,7 @@ function onTabDrop(tabId: string, event: DragEvent): void {
     :class="tabDrag?.active ? 'host-tab-dragging' : ''"
     data-testid="host-file-manager"
     @keydown="onWorkspaceKey"
+    @dragend="onWorkspaceDragEnd"
   >
     <div class="ui-toolbar min-w-0 gap-4" data-testid="host-toolbar">
       <input ref="fileInput" type="file" multiple class="hidden" @change="onPickedFiles" />
@@ -1041,15 +1047,30 @@ function onTabDrop(tabId: string, event: DragEvent): void {
           <div role="tablist" :aria-label="t('host_tabs')" class="flex min-w-0 flex-1 flex-wrap items-center gap-4">
             <template v-for="tab in paneTabStates(pane)" :key="tab.id">
               <div
-                class="flex min-w-0 items-center rounded-full border transition-colors"
-                :class="[
-                  pane.activeTabId === tab.id ? 'border-accent/50 bg-accent/10' : 'border-line bg-surface',
-                  tabDragOverId === tab.id ? 'ring-2 ring-accent' : '',
-                ]"
+                class="relative flex min-w-0 items-center rounded-full border transition-colors"
+                :class="
+                  tabDropState?.tabId === tab.id
+                    ? tabDropState.state === 'invalid'
+                      ? 'cursor-not-allowed border-notice bg-notice/10 ring-2 ring-notice'
+                      : 'border-accent bg-accent/10 ring-2 ring-accent'
+                    : pane.activeTabId === tab.id
+                      ? 'border-accent/50 bg-accent/10'
+                      : 'border-line bg-surface'
+                "
+                :data-drop-state="tabDropState?.tabId === tab.id ? tabDropState.state : undefined"
                 @dragover="onTabDragOver(tab.id, $event)"
                 @dragleave="onTabDragLeave(tab.id, $event)"
                 @drop="onTabDrop(tab.id, $event)"
               >
+                <span
+                  v-if="tabDropState?.tabId === tab.id"
+                  class="pointer-events-none absolute -top-6 -right-4 z-10 grid size-20 place-items-center rounded-full border bg-surface shadow-sm"
+                  :class="tabDropState.state === 'invalid' ? 'border-notice text-notice' : 'border-accent text-accent'"
+                  :data-drop-icon="tabDropState.state === 'invalid' ? 'ban' : 'check'"
+                  aria-hidden="true"
+                >
+                  <UiIcon :name="tabDropState.state === 'invalid' ? 'ban' : 'check'" class="size-13" />
+                </span>
                 <button
                   type="button"
                   role="tab"

@@ -1,9 +1,41 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import HostFileTab from '../../../src/views/HostFileTab.vue'
 import { invalidateHostFolders } from '../../../src/stores/hostFolders'
 import type { ManifestEntry } from '../../../src/cardmode/scan'
+import {
+  clearHostDragPaths,
+  encodeHostDrag,
+  HOST_DRAG_MIME,
+  rememberHostDragPaths,
+  sharedHostDragPaths,
+} from '../../../src/domain/hostFiles'
+
+function makeTransfer(types: string[] = []) {
+  const store = new Map<string, string>()
+  const transfer = {
+    types: [...types],
+    dropEffect: 'none',
+    effectAllowed: 'none',
+    setData(type: string, value: string) {
+      store.set(type, value)
+      if (!transfer.types.includes(type)) transfer.types.push(type)
+    },
+    getData(type: string) {
+      return store.get(type) ?? ''
+    },
+  }
+  return transfer
+}
+
+function fireDrag(target: Element, type: string, transfer: unknown, init: MouseEventInit = {}): MouseEvent {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+  Object.defineProperty(event, 'dataTransfer', { value: transfer })
+  target.dispatchEvent(event)
+  return event
+}
 
 const entries: ManifestEntry[] = [
   { name: 'Album', path: '/Album', is_dir: 1, size: 0, mtime: 1 },
@@ -38,6 +70,7 @@ const selectedPaths = (wrapper: ReturnType<typeof mount>) =>
 
 afterEach(() => {
   invalidateHostFolders([], ['/'])
+  clearHostDragPaths()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -226,6 +259,131 @@ it('keeps scroll position after switching views in a long folder', async () => {
     await flushPromises()
     expect(list.attributes('data-view')).toBe('grid')
     expect(list.element.scrollTop).toBe(700)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('shows root drop feedback, blocks invalid drops without alerts and preserves valid and external drops', async () => {
+  const wrapper = mountTab()
+  const outWrapper = mount(HostFileTab, {
+    props: { tabId: 'tab-out', initialFolder: '/Out', active: true },
+  })
+  try {
+    await flushPromises()
+    const root = wrapper.get('[data-testid="host-file-tab"]')
+    const album = wrapper.get('[data-path="/Album"]')
+
+    fireDrag(album.element, 'dragstart', makeTransfer())
+    await nextTick()
+    expect(sharedHostDragPaths()).toEqual(['/Album'])
+
+    const invalidOver = makeTransfer([HOST_DRAG_MIME])
+    const invalidOverEvent = fireDrag(root.element, 'dragover', invalidOver)
+    await nextTick()
+    expect(invalidOverEvent.defaultPrevented).toBe(true)
+    expect(invalidOver.dropEffect).toBe('none')
+    expect(root.attributes('data-drop-state')).toBe('invalid')
+    expect(root.classes()).toContain('cursor-not-allowed')
+    expect(root.get('[data-drop-icon]').attributes('data-drop-icon')).toBe('ban')
+
+    const invalidDrop = makeTransfer([HOST_DRAG_MIME])
+    invalidDrop.setData(HOST_DRAG_MIME, encodeHostDrag(['/Album']))
+    fireDrag(root.element, 'drop', invalidDrop)
+    await nextTick()
+    expect(wrapper.emitted('transfer')).toBeUndefined()
+    expect(wrapper.emitted('notify')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('Cannot drop items into that folder')
+    expect(root.attributes('data-drop-state')).toBeUndefined()
+    expect(sharedHostDragPaths()).toEqual([])
+
+    const outRoot = outWrapper.get('[data-testid="host-file-tab"]')
+    rememberHostDragPaths(['/Album'])
+    const moveOver = makeTransfer([HOST_DRAG_MIME])
+    fireDrag(outRoot.element, 'dragover', moveOver)
+    await nextTick()
+    expect(moveOver.dropEffect).toBe('move')
+    expect(outRoot.attributes('data-drop-state')).toBe('valid')
+    expect(outRoot.classes()).toContain('ring-accent')
+    expect(outRoot.get('[data-drop-icon]').attributes('data-drop-icon')).toBe('check')
+
+    const copyOver = makeTransfer([HOST_DRAG_MIME])
+    fireDrag(outRoot.element, 'dragover', copyOver, { metaKey: true })
+    await nextTick()
+    expect(copyOver.dropEffect).toBe('copy')
+
+    const validDrop = makeTransfer([HOST_DRAG_MIME])
+    validDrop.setData(HOST_DRAG_MIME, encodeHostDrag(['/Album']))
+    fireDrag(outRoot.element, 'drop', validDrop)
+    await nextTick()
+    expect(outWrapper.emitted('transfer')?.[0]?.[0]).toEqual({
+      paths: ['/Album'],
+      destination: '/Out',
+      copy: false,
+    })
+    expect(outRoot.attributes('data-drop-state')).toBeUndefined()
+    expect(sharedHostDragPaths()).toEqual([])
+
+    rememberHostDragPaths(['/Album'])
+    fireDrag(outRoot.element, 'dragover', makeTransfer([HOST_DRAG_MIME]))
+    await nextTick()
+    expect(outRoot.attributes('data-drop-state')).toBe('valid')
+    fireDrag(outRoot.element, 'dragleave', makeTransfer())
+    await nextTick()
+    expect(outRoot.attributes('data-drop-state')).toBeUndefined()
+
+    rememberHostDragPaths(['/Album'])
+    fireDrag(outRoot.element, 'dragover', makeTransfer([HOST_DRAG_MIME]))
+    await nextTick()
+    fireDrag(outRoot.element, 'dragend', makeTransfer([HOST_DRAG_MIME]))
+    await nextTick()
+    expect(outRoot.attributes('data-drop-state')).toBeUndefined()
+    expect(sharedHostDragPaths()).toEqual([])
+
+    const file = new File(['dropped'], 'dropped.txt', { type: 'text/plain' })
+    const external = makeTransfer(['Files'])
+    Object.defineProperties(external, {
+      files: { value: [file] },
+      items: { value: [{ kind: 'file', getAsFile: () => file }] },
+    })
+    const externalOver = fireDrag(outRoot.element, 'dragover', external)
+    await nextTick()
+    expect(externalOver.defaultPrevented).toBe(true)
+    expect(external.dropEffect).toBe('copy')
+    expect(outRoot.attributes('data-drop-state')).toBe('valid')
+    fireDrag(outRoot.element, 'drop', external)
+    await nextTick()
+    await flushPromises()
+    expect(outWrapper.emitted('upload')?.[0]?.[0]).toMatchObject({ destination: '/Out' })
+    expect(outRoot.attributes('data-drop-state')).toBeUndefined()
+  } finally {
+    wrapper.unmount()
+    outWrapper.unmount()
+  }
+})
+
+it('still reports real dropped file read errors', async () => {
+  const wrapper = mountTab()
+  try {
+    await flushPromises()
+    const root = wrapper.get('[data-testid="host-file-tab"]')
+    const entry = {
+      isFile: true,
+      isDirectory: false,
+      name: 'broken.txt',
+      file: (_resolve: (file: File) => void, reject: (error: Error) => void) => reject(new Error('read failed')),
+    }
+    const transfer = {
+      types: ['Files'],
+      files: [],
+      items: [{ kind: 'file', webkitGetAsEntry: () => entry }],
+    }
+    fireDrag(root.element, 'drop', transfer)
+    await flushPromises()
+    expect(wrapper.emitted('notify')?.[0]?.[0]).toEqual({
+      text: 'Could not read the dropped files.',
+      error: true,
+    })
   } finally {
     wrapper.unmount()
   }

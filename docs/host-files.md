@@ -32,8 +32,10 @@ arrow keys. Double-click a divider to give both sides equal space.
   Escape clears the selection. F2 renames an item. Delete opens a confirmation.
   Confirming a Host delete permanently removes the selected contents.
 - Drop onto a folder, a tab or the open space in a pane to move. Hold Ctrl,
-  Cmd or Alt while dropping to copy instead. **Move** and **Copy** open a
-  destination picker and also work on touch screens.
+  Cmd or Alt while dropping to copy instead. A check mark indicates an
+  available target. A crossed circle means the drop will have no effect,
+  for example when dragging a folder into itself. **Move** and **Copy**
+  open a destination picker and also work on touch screens.
 - Drop files or a directory from the computer to start a background upload.
   The file manager uses conditional HTTP creation. The raw USB protocol
   checks for an existing file immediately before transfer with HEAD. This

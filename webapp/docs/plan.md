@@ -12,7 +12,9 @@
 - [x] **Pane layout.** Drag tabs to split or merge panes and resize each
       divider by pointer or keyboard. Layout and manager tests cover nested
       splits, narrow screens and tab state after a move or collapse.
-- [ ] Show blocked file drops on their targets without a text alert.
+- [x] **File drops.** Mark allowed and blocked folder, pane and tab
+      targets during the drag. Domain and component tests cover invalid
+      destinations, cancellation, valid moves, copies and uploads.
 - [x] **Trash.** Remove the macOS cleanup section and its extra request.
       Keep older entries restorable by file count. The Card trash component
       test and the desktop and phone service tests cover this change.
