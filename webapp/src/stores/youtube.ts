@@ -12,6 +12,7 @@ import { computed, reactive, readonly } from 'vue'
 import {
   convertAudioToWavInBrowser,
   downloadStreamBytes,
+  fetchCoverImage,
   fetchInvidiousVideo,
   formatBitrate,
   sanitizeFilename,
@@ -225,24 +226,6 @@ export function retryFailedYouTubeJobs(): number {
   return count
 }
 
-async function fetchCover(urls: string[], signal: AbortSignal): Promise<Blob | null> {
-  for (const url of new Set(urls.filter(Boolean))) {
-    signal.throwIfAborted()
-    try {
-      const res = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]) })
-      if (!res.ok) continue
-      const blob = await res.blob()
-      if (!blob.size || blob.size > 8 * 1024 * 1024) continue
-      const bytes = new Uint8Array(await blob.slice(0, 4).arrayBuffer())
-      if (bytes[0] === 255 && bytes[1] === 216) return blob.slice(0, blob.size, 'image/jpeg')
-      if (bytes[0] === 137 && bytes[1] === 80) return blob.slice(0, blob.size, 'image/png')
-    } catch {
-      signal.throwIfAborted()
-    }
-  }
-  return null
-}
-
 async function tryUploadTrackCover(
   trackPath: string,
   folder: string,
@@ -337,7 +320,7 @@ async function processJobOnce(job: YouTubeDownloadJob, signal: AbortSignal): Pro
 
   signal.throwIfAborted()
   const imageBase = details.mirror + '/vi/' + encodeURIComponent(job.videoId) + '/'
-  const cover = await fetchCover(
+  const cover = await fetchCoverImage(
     [
       details.thumbnailUrl,
       job.thumbnailUrl,

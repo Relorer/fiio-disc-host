@@ -6,24 +6,27 @@
  * caching.
  */
 import { cacheGet } from '../lib/idb'
+import { isCoverRemoved } from '../lib/mediaLookup'
 import { readUSB } from '../stores/usb'
 import { CARD_HEALTH, CardLibrary } from './library'
 import { loadLibrarySnapshot, saveLibrarySnapshot, SNAPSHOT_SCHEMA_VERSION, type LibrarySnapshot } from './snapshot'
 import {
+  basename,
   cardPathFromUrl,
-  coverKey,
-  coverSidecars,
   decodeLyricsBytes,
   encodeCardPath,
-  fetchEmbeddedCover,
   fileKey,
   lyricsSidecarPath,
   normalizeCardPath,
+  pickCoverSidecar,
+  probeEmbeddedCover,
   reconcileLibraryChanges,
   scanLibrary,
+  type CoverDirEntry,
   type Manifest,
   type ScannedFile,
 } from './scan'
+import { readHostFolder, type HostListing } from '../lib/hostFolderRead'
 
 export interface CardScanState {
   phase: 'idle' | 'cached' | 'scanning' | 'ready' | 'error'
@@ -76,6 +79,14 @@ export function onCardScanState(listener: (state: CardScanState) => void): () =>
 /** Bounded LRU-ish Object URL cache for covers (prevents unbounded RAM growth). */
 const MAX_COVER_URLS = 256
 const coverUrls = new Map<string, string>()
+
+/** Drops one track's cached cover Object URL after its cover was removed. */
+export function forgetCardCover(path: string): void {
+  const url = coverUrls.get(path)
+  if (!url) return
+  if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+  coverUrls.delete(path)
+}
 
 function coverObjectUrl(path: string, blob: Blob): string {
   const existing = coverUrls.get(path)
@@ -508,12 +519,37 @@ function audioResponse(path: string, request: Request, fetchImpl: typeof fetch):
   return fileFetch(path, request.headers.get('Range'), fetchImpl)
 }
 
+function coverFolder(path: string): string {
+  const slash = path.lastIndexOf('/')
+  return slash <= 0 ? '/' : path.slice(0, slash)
+}
+
+/** Directory children of the indexed card, built lazily from the path set. */
+let coverIndexSource: Set<string> | null = null
+let coverIndexFolders = new Map<string, CoverDirEntry[]>()
+function cardFolderEntries(): Map<string, CoverDirEntry[]> {
+  if (coverIndexSource === cardPaths) return coverIndexFolders
+  const folders = new Map<string, CoverDirEntry[]>()
+  for (const path of cardPaths) {
+    const folder = coverFolder(path).toLowerCase()
+    let entries = folders.get(folder)
+    if (!entries) {
+      entries = []
+      folders.set(folder, entries)
+    }
+    entries.push({ name: basename(path), path, is_dir: 0 })
+  }
+  coverIndexSource = cardPaths
+  coverIndexFolders = folders
+  return folders
+}
+
 async function infoResponse(path: string): Promise<Response> {
   await hydrateFromSnapshot()
   if (!library.isReady) await ensureScan()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
-  const sidecarCover = coverSidecars(path).some((candidate) => cardPaths.has(candidate))
+  const sidecarCover = pickCoverSidecar(path, cardFolderEntries().get(coverFolder(path).toLowerCase()) ?? []) !== null
   const sidecarLyrics = cardPaths.has(lyricsSidecarPath(path))
   return jsonResponse(200, {
     path,
@@ -537,30 +573,112 @@ async function infoResponse(path: string): Promise<Response> {
   })
 }
 
-async function coverResponse(path: string, fetchImpl: typeof fetch): Promise<Response> {
+/**
+ * The real cover source of a track: embedded first, then the first sidecar in
+ * coverSidecars order. `absent` is returned only when the embedded probe and
+ * the sidecar lookup both confirmed there is none; read errors stay `unknown`
+ * so a failed lookup never allows a write or an online search.
+ *
+ * `fresh` reads the track's folder listing instead of the cached index (used
+ * for mutations, so a stale card snapshot cannot hide a file). Matching is
+ * case-insensitive and returns the listing's exact path; `shared` reports
+ * whether another track or the folder relies on that sidecar.
+ */
+export interface ResolveCardCoverOptions {
+  fetchImpl?: typeof fetch
+  fresh?: boolean
+  readFolder?: (path: string) => Promise<HostListing>
+  signal?: AbortSignal
+}
+
+export type CardCoverResolution =
+  | { source: 'embedded'; blob: Blob }
+  | { source: 'sidecar'; path: string; shared: boolean }
+  | { source: 'absent' }
+  | { source: 'unknown' }
+
+async function ensureCoverIndexReady(): Promise<void> {
   await hydrateFromSnapshot()
   if (!library.isReady) await ensureScan()
+  await whenCardIndexIdle()
+}
+
+export async function resolveCardCover(
+  path: string,
+  options: ResolveCardCoverOptions = {},
+): Promise<CardCoverResolution> {
+  await ensureCoverIndexReady()
+  if (!library.isReady) return { source: 'unknown' }
   const track = library.trackByPath(path)
-  if (!track) return textResponse(404, 'No such music file\n')
+  if (!track) return { source: 'unknown' }
+  const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init))
+  let embeddedUnknown = false
   const canProbeEmbedded = track.hasCover || track.format === 'mp3' || track.format === 'flac' || track.format === 'mp4'
   if (canProbeEmbedded) {
-    // Check IndexedDB first, otherwise extract lazily from the audio file now.
-    const blob =
-      (await cacheGet<Blob>(coverKey(path, track.mtime, track.size))) ?? (await fetchEmbeddedCover(track, fetchImpl))
-    if (blob) {
+    const embedded = await probeEmbeddedCover(track, fetchImpl, options.signal)
+    if (embedded.state === 'present') {
       track.hasCover = true
-      coverObjectUrl(path, blob)
-      return new Response(blob, {
-        headers: {
-          'Content-Type': blob.type === '' ? 'image/jpeg' : blob.type,
-          'Cache-Control': 'private, max-age=604800',
-        },
-      })
+      return { source: 'embedded', blob: embedded.blob }
     }
+    if (embedded.state === 'unknown') embeddedUnknown = true
   }
-  for (const candidate of coverSidecars(path)) {
-    if (!cardPaths.has(candidate)) continue
-    const response = await fileFetch(candidate, null, fetchImpl)
+  let entries: readonly CoverDirEntry[]
+  if (options.fresh) {
+    const readFolder = options.readFolder ?? ((folder: string) => readHostFolder(folder))
+    try {
+      const listing = await readFolder(coverFolder(path))
+      if (listing.legacy) return { source: 'unknown' }
+      entries = listing.entries
+    } catch {
+      return { source: 'unknown' }
+    }
+  } else {
+    entries = cardFolderEntries().get(coverFolder(path).toLowerCase()) ?? []
+  }
+  const sidecar = pickCoverSidecar(path, entries)
+  if (sidecar) return { source: 'sidecar', path: sidecar.path, shared: sidecar.shared }
+  return embeddedUnknown ? { source: 'unknown' } : { source: 'absent' }
+}
+
+/**
+ * Reads a card cover for an explicit restore, ignoring the browser's removed
+ * flag so the caller can clear it only after an image was actually obtained.
+ */
+export async function restoreCardCover(
+  path: string,
+  fetchImpl: typeof fetch = (input, init) => fetch(input, init),
+): Promise<Blob | null> {
+  await ensureCoverIndexReady()
+  const track = library.trackByPath(path)
+  if (!track) return null
+  const resolved = await resolveCardCover(path, { fetchImpl, fresh: true })
+  if (resolved.source === 'embedded') return resolved.blob
+  if (resolved.source !== 'sidecar') return null
+  const response = await fileFetch(resolved.path, null, fetchImpl)
+  if (!response.ok) return null
+  const blob = await response.blob()
+  if (!blob.size) return null
+  coverObjectUrl(path, blob)
+  return blob
+}
+
+async function coverResponse(path: string, fetchImpl: typeof fetch): Promise<Response> {
+  await ensureCoverIndexReady()
+  const track = library.trackByPath(path)
+  if (!track) return textResponse(404, 'No such music file\n')
+  if (isCoverRemoved(path)) return noContent()
+  const resolved = await resolveCardCover(path, { fetchImpl })
+  if (resolved.source === 'embedded') {
+    coverObjectUrl(path, resolved.blob)
+    return new Response(resolved.blob, {
+      headers: {
+        'Content-Type': resolved.blob.type === '' ? 'image/jpeg' : resolved.blob.type,
+        'Cache-Control': 'private, max-age=604800',
+      },
+    })
+  }
+  if (resolved.source === 'sidecar') {
+    const response = await fileFetch(resolved.path, null, fetchImpl)
     if (response.ok) {
       coverObjectUrl(path, await response.clone().blob())
       return response
@@ -626,11 +744,11 @@ export function cardAudioUrl(path: string): string {
 
 /** Cover URL for a read cover (or its sidecar file), else the browser's own icon. */
 export function cardCoverUrl(path: string): string {
+  if (isCoverRemoved(path)) return ''
   const cached = coverUrls.get(path)
   if (cached) return cached
-  for (const candidate of coverSidecars(path)) {
-    if (cardPaths.has(candidate)) return `/files${encodeCardPath(candidate)}`
-  }
+  const sidecar = pickCoverSidecar(path, cardFolderEntries().get(coverFolder(path).toLowerCase()) ?? [])
+  if (sidecar) return `/files${encodeCardPath(sidecar.path)}`
   return ''
 }
 

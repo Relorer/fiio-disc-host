@@ -29,7 +29,7 @@ import { lookupTrackMedia } from './cardmode/mediaSync'
 import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/podcasts'
 import { browserTrack, restoreBrowserSession } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
-import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
+import { coverFor, loadEnrichment } from './stores/enrichment'
 import { checkSubscriptions } from './stores/podcastDownloads'
 import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
 import { startStatsTracker } from './stores/stats'
@@ -66,24 +66,23 @@ const barVisible = computed(() => playerVisible.value || output.side === 'browse
 // Auto-lookup missing cover & lyrics when a track plays in Host mode (with 3-day retry cooldown).
 watch(
   () => browserTrack.value?.path,
-  (path) => {
+  async (path) => {
+    if (!connection.mediaServer || !path) return
+    // Search settings (mirrors, auto-save) come from the Host state.
+    await loadHostState()
     const track = browserTrack.value
-    if (!connection.mediaServer || !path || !track) return
-    const hasCover = Boolean(coverFor(track))
-    void lookupTrackMedia(
-      {
-        path,
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        durationMs: track.durationMs,
-      },
-      {
-        hasCover,
-        hasLyrics: false,
-        onCover: (blob) => void setCustomCover({ path, album: track.album, artist: track.artist }, blob),
-      },
-    )
+    if (!track || track.path !== path) return
+    const snapshot = {
+      path,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      durationMs: track.durationMs,
+    }
+    // A cached cover is only a positive hint: lookupTrackMedia checks the
+    // store and card before any network request.
+    const hasCover = Boolean(coverFor(snapshot))
+    void lookupTrackMedia(snapshot, { hasCover, hasLyrics: false })
   },
 )
 
