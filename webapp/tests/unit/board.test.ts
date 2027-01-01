@@ -1,5 +1,5 @@
 import { test, expect, vi } from 'vitest'
-import { boardChannel, greetWhenOpen } from '../../src/lib/boardChannel'
+import { boardChannel, boardHandshake } from '../../src/lib/boardChannel'
 import { boardReplica } from '../../src/domain/board'
 import { saveBoardFile } from '../../src/lib/boardDownload'
 
@@ -67,41 +67,47 @@ test('a late joiner keeps a tombstone even if it never saw the original', () => 
   expect(b.snapshot()).toEqual(a.snapshot())
 })
 
-test('the hello greeting is sent when an answering channel is already open', () => {
-  const self = 'a'.repeat(32)
-  const sent: string[] = []
+function handshake(answering: boolean, readyState: RTCDataChannelState) {
+  const events: string[] = []
   const channel = {
-    readyState: 'open',
+    readyState,
     onopen: null as null | (() => void),
     send(value: string) {
-      sent.push(value)
+      events.push(value)
     },
   }
-  const greet = greetWhenOpen(channel as unknown as RTCDataChannel, self)
-  greet()
-  expect(sent).toEqual(['hello:' + self])
-  // A late open event or message must not send the introduction a second time.
-  channel.onopen?.()
-  greet()
-  expect(sent).toEqual(['hello:' + self])
+  const receive = boardHandshake(channel as unknown as RTCDataChannel, id, answering, () => events.push('sync'))
+  function open() {
+    channel.readyState = 'open'
+    channel.onopen?.()
+  }
+  return { events, receive, open }
+}
+
+test('an already-open answer waits for the offerer before sending hello and syncing', () => {
+  const guest = handshake(true, 'open')
+  guest.open()
+  expect(guest.events).toEqual([])
+  guest.receive()
+  guest.receive()
+  expect(guest.events).toEqual(['hello:' + id, 'sync'])
 })
 
-test('the hello greeting waits for the open event of a connecting channel', () => {
-  const self = 'b'.repeat(32)
-  const sent: string[] = []
-  const channel = {
-    readyState: 'connecting',
-    onopen: null as null | (() => void),
-    send(value: string) {
-      sent.push(value)
-    },
-  }
-  const greet = greetWhenOpen(channel as unknown as RTCDataChannel, self)
-  greet()
-  expect(sent).toEqual([])
-  channel.readyState = 'open'
-  channel.onopen?.()
-  expect(sent).toEqual(['hello:' + self])
+test('the offerer sends hello once on open and waits for the reply before syncing', () => {
+  const host = handshake(false, 'connecting')
+  expect(host.events).toEqual([])
+  host.open()
+  expect(host.events).toEqual(['hello:' + id])
+  host.receive()
+  expect(host.events).toEqual(['hello:' + id, 'sync'])
+})
+
+test('a hello before open cannot start a snapshot on a connecting channel', () => {
+  const guest = handshake(true, 'connecting')
+  guest.receive()
+  expect(guest.events).toEqual([])
+  guest.open()
+  expect(guest.events).toEqual(['hello:' + id, 'sync'])
 })
 
 test('writable downloads consume one chunk at a time', async () => {
