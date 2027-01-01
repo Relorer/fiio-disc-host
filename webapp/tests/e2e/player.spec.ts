@@ -3561,14 +3561,14 @@ test('reads no queue while stock has dropped its queue table, and shows none', a
   }
 })
 
-test('Media groups movies, series, photos and podcasts', async ({ page }) => {
+test('Media groups movies, series, photos, podcasts and books', async ({ page }) => {
   await english(page)
   const media = page.locator('aside').getByRole('link', { name: 'Media', exact: true })
   await media.click()
   await expect(page).toHaveURL(/#\/movies$/)
   const tabs = page.getByRole('navigation', { name: 'Media', exact: true })
-  await expect(tabs.getByRole('link')).toHaveCount(4)
-  for (const name of ['movies', 'series', 'photos', 'podcasts']) {
+  await expect(tabs.getByRole('link')).toHaveCount(5)
+  for (const name of ['books', 'movies', 'series', 'photos', 'podcasts']) {
     const tab = tabs.locator(`[href="#/${name}"]`)
     await tab.click()
     await expect(tab).toHaveAttribute('aria-current', 'page')
