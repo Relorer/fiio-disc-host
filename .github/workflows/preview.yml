@@ -1,0 +1,245 @@
+name: Preview
+
+# Renders the managed README preview set on clean runners and verifies it.
+# Render/verify jobs are read-only. Only the final publish job on main in
+# Relorer/fiio-disc-host may write, and only to refs/heads/readme-previews
+# through scripts/preview/publish.py from the trusted run SHA; artifacts are
+# never executed. The 45-file manifest lives in scripts/preview/readme_assets.py;
+# SDK files and the preview font stay in the runner temp directory and are
+# never uploaded.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'webapp/**'
+      - 'scripts/preview/**'
+      - 'ci/SHA256SUMS'
+      - 'README.md'
+      - 'README.ru.md'
+      - '.github/workflows/preview.yml'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Console output on Windows runners defaults to cp1252; Python steps print
+# Cyrillic/CJK font diagnostics, so keep Python streams in UTF-8 everywhere.
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  windows-preview:
+    name: Windows LVGL previews
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Install Pillow
+        run: python -m pip install --disable-pip-version-check -r scripts/preview/requirements.txt
+
+      - name: Set up MSYS2 UCRT64 GCC
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Prepare SDK and pinned preview font
+        run: python scripts/preview/prepare_ci.py --workspace . --env-root "${{ runner.temp }}/fiio-preview-env"
+
+      - name: Capture LVGL previews (EN and RU)
+        env:
+          PREVIEW_CC: '${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\gcc.exe'
+          PREVIEW_OUT: ${{ runner.temp }}/preview-frames
+        run: |
+          python scripts/preview/capture.py
+          python scripts/preview/capture.py --ru
+
+      - name: Stage selected preview files
+        run: |
+          python scripts/preview/stage_ci.py en --source "${{ runner.temp }}/preview-frames" --out "${{ runner.temp }}/preview-en"
+          python scripts/preview/stage_ci.py ru --source "${{ runner.temp }}/preview-frames/ru" --out "${{ runner.temp }}/preview-ru"
+
+      - name: Upload English preview PNGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-en-png
+          path: ${{ runner.temp }}/preview-en/*.png
+          if-no-files-found: error
+
+      - name: Upload Russian preview PNGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-ru-png
+          path: ${{ runner.temp }}/preview-ru/*.png
+          if-no-files-found: error
+
+  ubuntu-web-preview:
+    name: Web app previews
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow
+        run: python -m pip install --disable-pip-version-check -r scripts/preview/requirements.txt
+
+      - name: Install web dependencies
+        working-directory: webapp
+        run: npm ci
+
+      - name: Install Chromium
+        working-directory: webapp
+        run: npx playwright install --with-deps chromium
+
+      - name: Build web app
+        working-directory: webapp
+        run: npm run build
+
+      - name: Capture seven web README scenes
+        working-directory: webapp
+        env:
+          SCREENSHOTS_DIR: ${{ runner.temp }}/web-shots
+        run: npm run screenshots:host
+
+      - name: Stage selected web screenshots
+        run: python scripts/preview/stage_ci.py web --source "${{ runner.temp }}/web-shots" --out "${{ runner.temp }}/preview-web"
+
+      - name: Upload web preview JPEGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-web-jpg
+          path: ${{ runner.temp }}/preview-web/*.jpg
+          if-no-files-found: error
+
+  verify-preview:
+    name: Assemble and verify preview set
+    needs: [windows-preview, ubuntu-web-preview]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow
+        run: python -m pip install --disable-pip-version-check -r scripts/preview/requirements.txt
+
+      - name: Download English preview PNGs
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-en-png
+          path: ${{ runner.temp }}/render/en
+
+      - name: Download web preview JPEGs
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-web-jpg
+          path: ${{ runner.temp }}/render/en
+
+      - name: Download Russian preview PNGs
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-ru-png
+          path: ${{ runner.temp }}/render/ru
+
+      - name: Assemble and strictly verify 45 files
+        run: |
+          python scripts/preview/readme_assets.py assemble \
+            --en-dir "${{ runner.temp }}/render/en" \
+            --ru-dir "${{ runner.temp }}/render/ru" \
+            --out "${{ runner.temp }}/preview"
+          python scripts/preview/readme_assets.py verify --dir "${{ runner.temp }}/preview"
+
+      - name: Record preview file checksums
+        run: |
+          cd "${{ runner.temp }}/preview"
+          find . -type f | LC_ALL=C sort | xargs sha256sum
+
+      - name: Upload verified preview set
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-readme
+          path: ${{ runner.temp }}/preview/
+          if-no-files-found: error
+
+  publish-preview:
+    name: Publish README previews
+    needs: verify-preview
+    if: >-
+      needs.verify-preview.result == 'success' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.repository == 'Relorer/fiio-disc-host' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified preview set
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-readme
+          path: ${{ runner.temp }}/preview
+
+      # Publish script comes from the trusted main commit of this run, never
+      # from the artifact or a pull request.
+      - name: Checkout trusted script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow
+        run: python -m pip install --disable-pip-version-check -r scripts/preview/requirements.txt
+
+      - name: Publish verified previews
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/preview/publish.py \
+            --preview-dir "${{ runner.temp }}/preview" \
+            --remote "${{ github.server_url }}/${{ github.repository }}.git" \
+            --source-sha "${{ github.sha }}" \
+            --main-sha "${{ github.sha }}"
