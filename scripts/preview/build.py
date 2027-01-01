@@ -36,6 +36,11 @@ def include_dirs(sdk_root=None, src=None, lv=None, ft=None):
             sdk / "lvgl/include", sdk_root / "include"]
 
 
+def compat_headers(root=None):
+    root = COMPAT if root is None else Path(root)
+    return sorted(root.rglob("*.h")) if root.is_dir() else []
+
+
 def is_windows(platform_name=None):
     name = sys.platform if platform_name is None else platform_name
     return name == "win32"
@@ -80,7 +85,8 @@ def build():
     files.extend(FT / f for f in ft_files + ["src/base/ftsystem.c", "src/base/ftdebug.c"])
     headers = max([p.stat().st_mtime_ns for p in SRC.glob("*.h")] +
                   [p.stat().st_mtime_ns for p in SRC.glob("*.inc")] +
-                  [p.stat().st_mtime_ns for p in HERE.glob("*.inc")])
+                  [p.stat().st_mtime_ns for p in HERE.glob("*.inc")] +
+                  [p.stat().st_mtime_ns for p in compat_headers()])
     config = max(Path(__file__).stat().st_mtime_ns, (LV / "src/lv_conf.h").stat().st_mtime_ns)
     objects, jobs = [], []
     for src in files + SOURCES:

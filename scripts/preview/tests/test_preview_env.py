@@ -127,8 +127,18 @@ class PreviewCompatTests(PreviewEnvTestCase):
         compat = (build.COMPAT / "preview_win_compat.h").read_text()
         self.assertIn("ioctl", ioctl)
         self.assertIn("ENOTTY", ioctl)
-        for token in ("_IO", "O_CLOEXEC", "nanosleep", "usleep", "EINVAL"):
+        self.assertIn("errno", ioctl)
+        for token in ("_IO", "O_CLOEXEC", "errno.h"):
             self.assertIn(token, compat)
+        # mingw-w64 UCRT64 already declares nanosleep via <time.h>.
+        self.assertNotRegex(compat, r"\bnanosleep\s*\(")
+        self.assertNotIn("#include <time.h>", compat)
+
+    def test_compat_headers_are_build_dependencies(self):
+        paths = build.compat_headers()
+        self.assertIn(build.COMPAT / "preview_win_compat.h", paths)
+        self.assertIn(build.COMPAT / "sys/ioctl.h", paths)
+        self.assertEqual(build.compat_headers(self.temp / "missing"), [])
 
 
 class CompilerTests(PreviewEnvTestCase):
