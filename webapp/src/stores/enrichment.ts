@@ -80,6 +80,7 @@ const NO_COVER = 'enrichment:no-cover:v4'
 const NO_DURATION = 'enrichment:no-duration'
 const YEARS = 'enrichment:years'
 const NO_YEAR = 'enrichment:no-year'
+const TRACK_COVERS = 'enrichment:track-covers'
 const QUALITIES = 'enrichment:qualities'
 const NO_QUALITY = 'enrichment:no-quality'
 const FILES = 'enrichment:files'
@@ -89,6 +90,16 @@ let noCover: Record<string, number> = {}
 let noDuration: Record<string, number> = {}
 let noYear: Record<string, number> = {}
 let noQuality: Record<string, number> = {}
+/**
+ * Paths whose cover belongs to the track file alone (including YouTube
+ * fallbacks): kept in IndexedDB and restored directly, never linked to an
+ * album scope by wantCover.
+ */
+let trackCovers = new Set<string>()
+
+async function saveTrackCovers(): Promise<void> {
+  await cacheSet(TRACK_COVERS, [...trackCovers])
+}
 
 let loading: Promise<void> | null = null
 /** What this browser remembered; loaded once, when the page starts. */
@@ -115,7 +126,12 @@ async function restore(): Promise<void> {
   noQuality = (await cacheGet<Record<string, number>>(NO_QUALITY)) ?? {}
   state.files = (await cacheGet<Record<string, FileFacts>>(FILES)) ?? {}
   state.unmeasured = (await cacheGet<Record<string, number>>(NO_SIZE)) ?? {}
-  for (const path of new Set([...Object.values(state.albumCovers), ...Object.values(state.scopedCovers)])) {
+  trackCovers = new Set((await cacheGet<string[]>(TRACK_COVERS)) ?? [])
+  for (const path of new Set([
+    ...Object.values(state.albumCovers),
+    ...Object.values(state.scopedCovers),
+    ...trackCovers,
+  ])) {
     const blob = await cacheGet<Blob>(coverKey(path))
     if (blob) state.covers[path] = blob
   }
@@ -188,18 +204,22 @@ function wantCover(key: string, path: string, album: { title: string; key: strin
       }
       state.covers[path] = blob
       await cacheSet(coverKey(path), blob)
-      if (album?.key) {
-        const current = state.scopedCovers[album.key]
-        if (!current || !state.covers[current]) {
-          state.scopedCovers[album.key] = path
-          await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+      // A path-only cover (such as a YouTube thumbnail) is never linked to
+      // an album, including when wantCover later reads it from the card.
+      if (!trackCovers.has(path)) {
+        if (album?.key) {
+          const current = state.scopedCovers[album.key]
+          if (!current || !state.covers[current]) {
+            state.scopedCovers[album.key] = path
+            await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+          }
         }
-      }
-      if (album) {
-        const current = state.albumCovers[album.title]
-        if (!current || !state.covers[current]) {
-          state.albumCovers[album.title] = path
-          await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+        if (album) {
+          const current = state.albumCovers[album.title]
+          if (!current || !state.covers[current]) {
+            state.albumCovers[album.title] = path
+            await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+          }
         }
       }
     } catch {
@@ -415,7 +435,7 @@ function albumMemberPath(album: { paths?: Readonly<Record<string, string>> }, ar
   if (!paths) return null
   const preferred = artist ? paths[artist] : paths['']
   const candidates = preferred ? [preferred, ...Object.values(paths)] : Object.values(paths)
-  return candidates.find((path) => Boolean(path) && !isCoverRemoved(path)) ?? null
+  return candidates.find((path) => Boolean(path) && !isCoverRemoved(path) && !trackCovers.has(path)) ?? null
 }
 
 /**
@@ -490,6 +510,7 @@ export async function forgetCover(path: string): Promise<void> {
   // cannot write the blob or association back while IndexedDB is busy.
   bumpCoverVersion(path)
   state.covers = Object.fromEntries(Object.entries(state.covers).filter(([name]) => name !== path))
+  if (trackCovers.delete(path)) await saveTrackCovers()
   await cacheDelete(coverKey(path))
   const missing = new Set<string>([path])
   const albumCovers: Record<string, string> = {}
@@ -524,21 +545,48 @@ export async function forgetCover(path: string): Promise<void> {
   state.coverMisses++
 }
 
-/** Immediately store a fetched or uploaded custom cover in memory and IndexedDB. */
+/**
+ * Store a cover only for the track's own path, without linking it to an
+ * album scope: the YouTube fallback thumbnail is one track's cover, not the
+ * release's. Survives reloads through its own IndexedDB path list.
+ */
+export async function setPathCover(path: string, blob: Blob): Promise<void> {
+  state.covers[path] = blob
+  trackCovers.add(path)
+  await cacheSet(coverKey(path), blob)
+  await saveTrackCovers()
+  noCover = Object.fromEntries(Object.entries(noCover).filter(([k]) => k !== path))
+  await cacheSet(NO_COVER, { ...noCover })
+  clearCoverRemoved(path)
+  bumpCoverVersion(path)
+}
+
+/**
+ * Immediately store a fetched or uploaded custom cover in memory and
+ * IndexedDB. A track without an album (or a local restore) is kept path-only.
+ */
 export async function setCustomCover(
   track: { path: string; album?: string | null; artist?: string | null },
   blob: Blob,
 ): Promise<void> {
   state.covers[track.path] = blob
   await cacheSet(coverKey(track.path), blob)
-  if (track.album && !state.albumCovers[track.album]) {
-    state.albumCovers[track.album] = track.path
-    await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
-  }
-  if (track.album && track.artist) {
-    const scoped = scopeKey(track.album, track.artist)
-    state.scopedCovers[scoped] = track.path
-    await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+  if (!track.album) {
+    if (!trackCovers.has(track.path)) {
+      trackCovers.add(track.path)
+      await saveTrackCovers()
+    }
+  } else {
+    if (trackCovers.delete(track.path)) await saveTrackCovers()
+    if (!state.albumCovers[track.album]) {
+      state.albumCovers[track.album] = track.path
+      await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+    }
+    if (track.artist) {
+      const scoped = scopeKey(track.album, track.artist)
+      state.scopedCovers[scoped] = track.path
+      await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+    }
   }
   noCover = Object.fromEntries(Object.entries(noCover).filter(([k]) => k !== track.path))
   await cacheSet(NO_COVER, { ...noCover })
@@ -577,6 +625,7 @@ export async function recheckAlbumCover(
     return
   }
   clearCoverRemoved(path)
+  if (trackCovers.delete(path)) await saveTrackCovers()
   state.covers[path] = blob
   await cacheSet(coverKey(path), blob)
   if (artist) {

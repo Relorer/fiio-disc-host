@@ -220,20 +220,16 @@ async function choose(id: string): Promise<void> {
   if (id === 'dislike') await toggleDislike(current.track)
   if (id === 'host-dislike' && current.track.path) await toggleHostDislike(current.track.path)
   if (id === 'find-media' && current.track.path) {
-    const path = current.track.path
+    const track = current.track
     const res = await lookupTrackMedia(
       {
-        path,
-        title: current.track.title,
-        artist: current.track.artist,
-        album: current.track.album,
-        durationMs: current.track.durationMs,
+        path: track.path,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        durationMs: track.durationMs,
       },
-      {
-        force: true,
-        onCover: (blob) =>
-          void setCustomCover({ path, album: current.track.album, artist: current.track.artist }, blob),
-      },
+      { force: true },
     )
     if (res.coverFound || res.lyricsFound) toast('lyrics_saved')
   }

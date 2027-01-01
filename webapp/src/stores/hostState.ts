@@ -1257,12 +1257,12 @@ export async function saveCoverSidecar(
   trackPath: string,
   blob: Blob,
   perTrack = false,
-  guard?: () => boolean,
+  guard?: () => boolean | Promise<boolean>,
 ): Promise<boolean> {
   const target = coverSidecarPath(trackPath, blob, perTrack)
   if (!target) return false
   return withCoverPathLock(target, async () => {
-    if (guard && !guard()) return false
+    if (guard && !(await guard())) return false
     try {
       const response = await fetch(`/files${encodeCardPath(target)}`, {
         method: 'PUT',
@@ -1270,7 +1270,7 @@ export async function saveCoverSidecar(
         body: blob,
       })
       if (!response.ok) return false
-      if (guard && !guard()) {
+      if (guard && !(await guard())) {
         try {
           await fetch(`/files${encodeCardPath(target)}`, { method: 'DELETE' })
         } catch {

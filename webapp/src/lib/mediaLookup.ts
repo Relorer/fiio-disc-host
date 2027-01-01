@@ -14,6 +14,8 @@ export type MediaLookupStatus = 'ok' | 'miss' | 'removed'
 export interface LookupRecord {
   status: MediaLookupStatus
   at: number
+  /** A cover miss recorded after the YouTube fallback was available and tried. */
+  youtube?: boolean
 }
 
 export const LOOKUP_CACHE_KEY = 'fiio-disc-host.media-lookup.v1'
@@ -79,8 +81,29 @@ export function clearCoverRemoved(path: string | null | undefined): void {
   writeLookupCache(next)
 }
 
-/** Only a failure after a removed cover must leave the removed status in place. */
-export function recordCoverMissUnlessRemoved(path: string): void {
+/**
+ * Only a failure after a removed cover must leave the removed status in
+ * place. `youtubeAttempted` remembers whether the fallback had its chance,
+ * so a miss recorded before mirrors were configured can retry it once.
+ */
+export function recordCoverMissUnlessRemoved(path: string, youtubeAttempted = false): void {
   if (isCoverRemoved(path)) return
-  recordLookup('cover', path, 'miss')
+  const cache = readLookupCache()
+  cache[lookupKey('cover', path)] = {
+    status: 'miss',
+    at: Date.now(),
+    ...(youtubeAttempted ? { youtube: true } : {}),
+  }
+  writeLookupCache(cache)
+}
+
+/**
+ * A recent cover miss from before the YouTube fallback had mirrors gets one
+ * extra automatic attempt once they are configured; the next miss records
+ * `youtube: true` so it is not repeated until the normal cooldown.
+ */
+export function shouldRetryCoverWithYouTube(path: string | null, mirrorsConfigured: boolean): boolean {
+  if (!path || !mirrorsConfigured) return false
+  const entry = lookupRecord('cover', path)
+  return entry?.status === 'miss' && entry.youtube !== true
 }
