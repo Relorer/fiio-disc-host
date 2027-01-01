@@ -193,7 +193,7 @@ describe('wave mood and activity axes', () => {
     mixed.moods.calm = signal(0.6, 'high')
     mixed.moods.energetic = signal(0.25, 'medium')
     expect(weight({ preferences: preferences({ mood: 'calm' }), features: mixed })).toBe(WAVE_SIGNAL_MATCH)
-    expect(weight({ preferences: preferences({ mood: 'energetic' }), features: mixed })).toBe(WAVE_SIGNAL_WEAK)
+    expect(weight({ preferences: preferences({ mood: 'energetic' }), features: mixed })).toBe(WAVE_SIGNAL_OPPOSITE)
   })
 
   it('ranks activity matches the same way and ignores the axis when set to any', () => {

@@ -119,12 +119,12 @@ function hasSignal(signal: WaveSignal | undefined): signal is WaveSignal {
 }
 
 function signalAxis(target: WaveSignal | undefined, opposites: readonly (WaveSignal | undefined)[]): number {
+  const opposite = opposites.some((signal) => hasSignal(signal))
+  // A confident match wins over an opposite signal; otherwise a known opposite wins over a weak link.
+  if (hasSignal(target) && target.confidence === 'high') return WAVE_SIGNAL_MATCH
+  if (opposite) return WAVE_SIGNAL_OPPOSITE
   // A missing or unknown signal is strictly neutral: no reward, no penalty.
-  if (!hasSignal(target)) {
-    if (opposites.some((signal) => hasSignal(signal))) return WAVE_SIGNAL_OPPOSITE
-    return 1
-  }
-  if (target.confidence === 'high') return WAVE_SIGNAL_MATCH
+  if (!hasSignal(target)) return 1
   return WAVE_SIGNAL_WEAK
 }
 
