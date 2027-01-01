@@ -29,12 +29,12 @@ import { lookupTrackMedia } from './cardmode/mediaSync'
 import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/podcasts'
 import { browserTrack, restoreBrowserSession } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
-import { coverFor, loadEnrichment, setCustomCover } from './stores/enrichment'
+import { coverFor, loadEnrichment } from './stores/enrichment'
 import { checkSubscriptions } from './stores/podcastDownloads'
 import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
 import { startStatsTracker } from './stores/stats'
 import { autoResumeInterruptedUploads } from './stores/uploads'
-import { hydrateClapIndex, isClapAutoIndexEnabled } from './stores/clap'
+import { restoreClapIndex } from './stores/clap'
 import { startDurationIndex } from './stores/durations'
 import { loadArtistPictures } from './stores/artistPictures'
 import { loadCollection, loadLibraryFacts, loadSavedCollection } from './stores/library'
@@ -66,24 +66,23 @@ const barVisible = computed(() => playerVisible.value || output.side === 'browse
 // Auto-lookup missing cover & lyrics when a track plays in Host mode (with 3-day retry cooldown).
 watch(
   () => browserTrack.value?.path,
-  (path) => {
+  async (path) => {
+    if (!connection.mediaServer || !path) return
+    // Search settings (mirrors, auto-save) come from the Host state.
+    await loadHostState()
     const track = browserTrack.value
-    if (!connection.mediaServer || !path || !track) return
-    const hasCover = Boolean(coverFor(track))
-    void lookupTrackMedia(
-      {
-        path,
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        durationMs: track.durationMs,
-      },
-      {
-        hasCover,
-        hasLyrics: false,
-        onCover: (blob) => void setCustomCover({ path, album: track.album, artist: track.artist }, blob),
-      },
-    )
+    if (!track || track.path !== path) return
+    const snapshot = {
+      path,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      durationMs: track.durationMs,
+    }
+    // A cached cover is only a positive hint: lookupTrackMedia checks the
+    // store and card before any network request.
+    const hasCover = Boolean(coverFor(snapshot))
+    void lookupTrackMedia(snapshot, { hasCover, hasLyrics: false })
   },
 )
 
@@ -103,9 +102,20 @@ function skipToContent(event: MouseEvent): void {
 function checkVisiblePodcasts() {
   void checkSubscriptions()
 }
+function checkVisibleClap() {
+  if (document.hidden) return
+  void restoreClapIndex()
+}
+function checkOnlineClap() {
+  void restoreClapIndex()
+}
 let subscriptionTimer: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
   document.addEventListener('keydown', handleShortcut)
+  document.addEventListener('visibilitychange', checkVisibleClap)
+  window.addEventListener('online', checkOnlineClap)
+  // Restore the CLAP index from Host regardless of auto-indexing; non-blocking.
+  void restoreClapIndex()
   let lastRefreshPhase: CardScanState['phase'] = 'idle'
   let lastRefreshedRev = ''
   stopScanWatch = onCardScanState((next) => {
@@ -122,13 +132,14 @@ onMounted(async () => {
   void loadHostState()
   startStatsTracker()
   void autoResumeInterruptedUploads()
-  if (isClapAutoIndexEnabled()) void hydrateClapIndex()
   void startDurationIndex()
   void loadEnrichment()
   void loadArtistPictures()
   // Stale-while-revalidate: show saved collection immediately before network probe finishes.
   void loadSavedCollection()
   if (await probeGateway()) {
+    // A reachable Host may have been the first moment the card map is readable.
+    void restoreClapIndex()
     if (connection.mediaServer) {
       // The Host is a pure media server: no control session to resume, and
       // tracks play in this browser straight away.
@@ -162,6 +173,8 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', handleShortcut)
+  document.removeEventListener('visibilitychange', checkVisibleClap)
+  window.removeEventListener('online', checkOnlineClap)
   document.removeEventListener('visibilitychange', checkVisiblePodcasts)
   clearInterval(subscriptionTimer)
   stopScanWatch?.()

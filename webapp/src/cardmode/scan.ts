@@ -196,23 +196,105 @@ export function cardPathFromUrl(encoded: string): string | null {
 /**
  * The cover files a track may carry beside itself, in lookup order: the
  * folder covers first, then the track's own stem. Absolute card paths.
+ * A stem such as "cover" can repeat a folder name; the first occurrence wins.
  */
 export function coverSidecars(path: string): string[] {
   const dir = path.slice(0, path.lastIndexOf('/') + 1)
   const stem = fileStem(basename(path))
   const names = [
-    'folder.jpg',
-    'folder.png',
-    'cover.jpg',
-    'cover.png',
-    'poster.jpg',
-    'poster.png',
-    `${stem}.jpg`,
-    `${stem}.jpeg`,
-    `${stem}.png`,
-    `${stem}.webp`,
+    ...new Set([
+      'folder.jpg',
+      'folder.png',
+      'cover.jpg',
+      'cover.png',
+      'poster.jpg',
+      'poster.png',
+      `${stem}.jpg`,
+      `${stem}.jpeg`,
+      `${stem}.png`,
+      `${stem}.webp`,
+    ]),
   ]
   return names.map((name) => `${dir}${name}`)
+}
+
+/** One child of a track's folder, as a manifest or directory listing gives it. */
+export interface CoverDirEntry {
+  name: string
+  path: string
+  is_dir: number
+}
+
+/** Names that describe the folder's own cover, shared by every track in it. */
+const SHARED_COVER_STEMS = new Set(['folder', 'cover', 'poster'])
+
+function trackFolder(path: string): string {
+  return path.slice(0, path.lastIndexOf('/') + 1)
+}
+
+/**
+ * Whether deleting this sidecar would take away a cover other tracks rely on.
+ * folder/cover/poster belong to the folder; a stem cover is shared when
+ * another playable audio file in the same folder has the same stem. When the
+ * owner cannot be established (the track itself is not in the listing), the
+ * cover is treated as shared so a DELETE is refused.
+ */
+export function isSharedCoverSidecar(sidecarPath: string, trackPath: string, audioPaths: readonly string[]): boolean {
+  const stem = fileStem(basename(sidecarPath)).toLowerCase()
+  if (SHARED_COVER_STEMS.has(stem)) return true
+  const dir = trackFolder(sidecarPath).toLowerCase()
+  const target = trackPath.toLowerCase()
+  let owners = 0
+  let hasTarget = false
+  for (const audioPath of audioPaths) {
+    const name = basename(audioPath)
+    const format = formatFromName(name)
+    if (!format || !PLAYABLE.has(format)) continue
+    if (trackFolder(audioPath).toLowerCase() !== dir) continue
+    if (fileStem(name).toLowerCase() !== stem) continue
+    owners++
+    if (audioPath.toLowerCase() === target) hasTarget = true
+    if (owners > 1) return true
+  }
+  return !hasTarget
+}
+
+export interface ResolvedSidecar {
+  /** The exact path from the listing, keeping its on-card case. */
+  path: string
+  shared: boolean
+}
+
+/**
+ * Pick the first sidecar that exists beside a track. Comparison is
+ * case-insensitive (FAT names are), but the returned path is the listing's
+ * own spelling. Entries may be the whole card's files or one fresh listing;
+ * only children of the track's folder are considered.
+ */
+export function pickCoverSidecar(path: string, entries: readonly CoverDirEntry[]): ResolvedSidecar | null {
+  const dir = trackFolder(path)
+  const dirLower = dir.toLowerCase()
+  const byLower = new Map<string, CoverDirEntry[]>()
+  const audioPaths: string[] = []
+  for (const entry of entries) {
+    if (entry.is_dir) continue
+    if (trackFolder(entry.path).toLowerCase() !== dirLower) continue
+    const key = entry.name.toLowerCase()
+    const list = byLower.get(key)
+    if (list) list.push(entry)
+    else byLower.set(key, [entry])
+    const format = formatFromName(entry.name)
+    if (format && PLAYABLE.has(format)) audioPaths.push(entry.path)
+  }
+  for (const candidate of coverSidecars(path)) {
+    const name = basename(candidate)
+    const matches = byLower.get(name.toLowerCase())
+    const first = matches?.[0]
+    if (!matches || !first) continue
+    const picked = matches.find((entry) => entry.name === name) ?? first
+    return { path: picked.path, shared: isSharedCoverSidecar(picked.path, path, audioPaths) }
+  }
+  return null
 }
 
 /** The lyrics file a track may carry beside itself: <stem>.lrc. */
@@ -591,25 +673,49 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
   return file
 }
 
+export type EmbeddedCoverResult = { state: 'present'; blob: Blob } | { state: 'absent' } | { state: 'unknown' }
+
+/** Range read for cover probing: null means the read failed, not "no cover". */
+async function fetchCoverRange(
+  url: string,
+  start: number,
+  endInclusive: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<Uint8Array | null> {
+  try {
+    const response = await fetchImpl(url, {
+      headers: { Range: `bytes=${start}-${endInclusive}` },
+      signal,
+    })
+    if (!response.ok) return null
+    return new Uint8Array(await response.arrayBuffer())
+  } catch {
+    return null
+  }
+}
+
 /**
  * Lazy on-demand embedded cover extraction: called only when a cover is
- * actually requested for display and not yet cached in IndexedDB.
+ * actually requested for display and not yet cached in IndexedDB. A failed
+ * range read is `unknown`, never a cached miss; only a parsed file with no
+ * picture is remembered as `absent`.
  */
-export async function fetchEmbeddedCover(
+export async function probeEmbeddedCover(
   track: Pick<TrackRecord, 'path' | 'mtime' | 'size' | 'format'>,
   fetchImpl: typeof fetch = (input, init) => fetch(input, init),
   signal?: AbortSignal,
-): Promise<Blob | null> {
+): Promise<EmbeddedCoverResult> {
   const key = coverKey(track.path, track.mtime, track.size)
-  if (missedCoverKeys.has(key)) return null
+  if (missedCoverKeys.has(key)) return { state: 'absent' }
   const cached = await cacheGet<Blob>(key)
-  if (cached) return cached
+  if (cached) return { state: 'present', blob: cached }
   const url = `/files${encodeCardPath(track.path)}`
   const maxBytes = Math.min(track.size, MAX_COVER_FETCH_BYTES)
-  if (maxBytes <= 0) return null
+  if (maxBytes <= 0) return { state: 'absent' }
   try {
-    const head = await fetchRange(url, 0, Math.min(maxBytes - 1, MAX_EXTENDED_BYTES - 1), fetchImpl, signal)
-    if (!head) return null
+    const head = await fetchCoverRange(url, 0, Math.min(maxBytes - 1, MAX_EXTENDED_BYTES - 1), fetchImpl, signal)
+    if (!head) return { state: 'unknown' }
     let tags = parseAudioTags(track.format as AudioFormat, head, null, { skipCover: false })
     if (!tags.cover && track.size > head.length) {
       let end = Math.min(maxBytes, MAX_COVER_FETCH_BYTES)
@@ -618,22 +724,32 @@ export async function fetchEmbeddedCover(
         if (id3Size > head.length) end = Math.min(maxBytes, id3Size)
       }
       if (end > head.length) {
-        const rest = await fetchRange(url, head.length, end - 1, fetchImpl, signal)
-        if (rest)
-          tags = parseAudioTags(track.format as AudioFormat, concatBytes(head, rest), null, { skipCover: false })
+        const rest = await fetchCoverRange(url, head.length, end - 1, fetchImpl, signal)
+        if (!rest) return { state: 'unknown' }
+        tags = parseAudioTags(track.format as AudioFormat, concatBytes(head, rest), null, { skipCover: false })
       }
     }
     if (!tags.cover) {
       missedCoverKeys.add(key)
-      return null
+      return { state: 'absent' }
     }
     let blob = new Blob([new Uint8Array(tags.cover.bytes)], { type: tags.cover.mime })
     blob = await normalizeCoverBlob(blob)
     await cacheSet(key, blob)
-    return blob
+    return { state: 'present', blob }
   } catch {
-    return null
+    return { state: 'unknown' }
   }
+}
+
+/** Blob-only wrapper used where an unreadable cover is simply "no cover". */
+export async function fetchEmbeddedCover(
+  track: Pick<TrackRecord, 'path' | 'mtime' | 'size' | 'format'>,
+  fetchImpl: typeof fetch = (input, init) => fetch(input, init),
+  signal?: AbortSignal,
+): Promise<Blob | null> {
+  const result = await probeEmbeddedCover(track, fetchImpl, signal)
+  return result.state === 'present' ? result.blob : null
 }
 
 /**

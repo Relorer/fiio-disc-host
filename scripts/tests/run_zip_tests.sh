@@ -20,7 +20,7 @@ printf 'beta-data\n' > "$SHARE/Music/b.mp3"
 head -c 300000 /dev/urandom > "$SHARE/Music/Sub/c.bin"
 printf 'gamma\n' > "$SHARE/Music/Sub/d.txt"
 
-gcc -O1 -g -Wall -Wextra -Werror -pthread \
+gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
     -I "$ROOT_DIR/app/src" \
     "$ROOT_DIR/scripts/tests/test_servers.c" \
     "$ROOT_DIR/app/src/http_server.c" \
@@ -28,6 +28,16 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread \
     "$ROOT_DIR/app/src/pathutil.c" \
     "$ROOT_DIR/app/src/transfer_stats.c" \
     "$ROOT_DIR/app/src/link_settings.c" \
+    "$ROOT_DIR/app/src/power_manager.c" \
+    "$ROOT_DIR/app/src/manifest_cache.c" \
+    "$ROOT_DIR/app/src/book_inflate.c" \
+    "$ROOT_DIR/app/src/book_archive.c" \
+    "$ROOT_DIR/app/src/book_meta.c" \
+    "$ROOT_DIR/app/src/books.c" \
+    "$ROOT_DIR/app/src/json_util.c" \
+    "$ROOT_DIR/app/src/stock_db.c" \
+    "$ROOT_DIR/app/src/podcast_dl.c" \
+    -ldl -lm \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
 mkdir -p /tmp/sdcard/apps/fiio-disc-host/data

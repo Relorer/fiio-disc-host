@@ -14,10 +14,13 @@ import {
   encodeCardPath,
   fileKey,
   fileStem,
+  isSharedCoverSidecar,
   lyricsSidecarPath,
   manifestSignature,
+  pickCoverSidecar,
   playableEntries,
   trackFromScan,
+  type CoverDirEntry,
   type Manifest,
   type ManifestEntry,
   type ScannedFile,
@@ -149,6 +152,64 @@ describe('cardmode sidecar picking', () => {
 
   it('names the lyrics sidecar after the track stem', () => {
     expect(lyricsSidecarPath('/Music/A - B/02 track.wav')).toBe('/Music/A - B/02 track.lrc')
+  })
+
+  it('does not repeat a folder name when the track stem is cover', () => {
+    expect(coverSidecars('/Music/cover.mp3')).toEqual([
+      '/Music/folder.jpg',
+      '/Music/folder.png',
+      '/Music/cover.jpg',
+      '/Music/cover.png',
+      '/Music/poster.jpg',
+      '/Music/poster.png',
+      '/Music/cover.jpeg',
+      '/Music/cover.webp',
+    ])
+  })
+})
+
+describe('cardmode sidecar resolution', () => {
+  const dirEntry = (path: string): CoverDirEntry => ({ name: basename(path), path, is_dir: 0 })
+
+  it('picks the first existing extension case-insensitively with its exact path', () => {
+    const entries = [
+      dirEntry('/Music/Album/Folder.PNG'),
+      dirEntry('/Music/Album/Track.FLAC'),
+      dirEntry('/Music/Album/Track.jpeg'),
+      dirEntry('/Music/Album/Track.webp'),
+    ]
+    expect(pickCoverSidecar('/Music/Album/Track.flac', entries)).toEqual({
+      path: '/Music/Album/Folder.PNG',
+      shared: true,
+    })
+    expect(pickCoverSidecar('/Music/Album/Track.flac', entries.slice(1))).toEqual({
+      path: '/Music/Album/Track.jpeg',
+      shared: false,
+    })
+  })
+
+  it('marks folder/cover/poster covers shared, including a track named cover.mp3', () => {
+    const entries = [dirEntry('/Music/cover.mp3'), dirEntry('/Music/cover.jpg'), dirEntry('/Music/other.flac')]
+    expect(pickCoverSidecar('/Music/cover.mp3', entries)).toEqual({ path: '/Music/cover.jpg', shared: true })
+    expect(pickCoverSidecar('/Music/other.flac', entries)).toEqual({ path: '/Music/cover.jpg', shared: true })
+  })
+
+  it('marks a stem cover shared when two audio files carry the same stem', () => {
+    const entries = [
+      dirEntry('/Music/Track.flac'),
+      dirEntry('/Music/Track.mp3'),
+      dirEntry('/Music/Track.jpg'),
+      dirEntry('/Music/Solo.flac'),
+      dirEntry('/Music/Solo.jpg'),
+    ]
+    expect(pickCoverSidecar('/Music/Track.flac', entries)).toEqual({ path: '/Music/Track.jpg', shared: true })
+    expect(pickCoverSidecar('/Music/Solo.flac', entries)).toEqual({ path: '/Music/Solo.jpg', shared: false })
+  })
+
+  it('treats an unknown owner as shared so a delete is refused', () => {
+    expect(isSharedCoverSidecar('/Music/song.jpg', '/Music/song.mp3', [])).toBe(true)
+    expect(isSharedCoverSidecar('/Music/song.jpg', '/Music/song.mp3', ['/Music/other.flac'])).toBe(true)
+    expect(isSharedCoverSidecar('/Music/song.jpg', '/Music/song.mp3', ['/Music/song.mp3'])).toBe(false)
   })
 })
 

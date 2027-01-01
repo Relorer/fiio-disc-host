@@ -37,18 +37,60 @@ export async function cacheGet<T>(key: string): Promise<T | undefined> {
   })
 }
 
-export async function cacheSet(key: string, value: unknown): Promise<void> {
+/**
+ * Writes a value and reports whether the transaction committed. Callers that
+ * need to know whether data survived (CLAP pending changes) use this variant;
+ * `cacheSet` keeps the forgiving fire-and-forget contract for other caches.
+ */
+export async function cacheSetChecked(key: string, value: unknown): Promise<boolean> {
   const db = await open()
-  if (!db) return
-  await new Promise<void>((resolve) => {
+  if (!db) return false
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
     try {
       const transaction = db.transaction(STORE, 'readwrite')
       transaction.objectStore(STORE).put(value, key)
-      transaction.oncomplete = () => resolve()
-      transaction.onerror = () => resolve()
-      transaction.onabort = () => resolve()
+      transaction.oncomplete = () => finish(true)
+      transaction.onerror = () => finish(false)
+      transaction.onabort = () => finish(false)
     } catch {
-      resolve()
+      finish(false)
     }
   })
+}
+
+export async function cacheSet(key: string, value: unknown): Promise<void> {
+  await cacheSetChecked(key, value)
+}
+
+/** Deletes a key and reports whether the transaction committed. */
+export async function cacheDeleteChecked(key: string): Promise<boolean> {
+  const db = await open()
+  if (!db) return false
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
+    try {
+      const transaction = db.transaction(STORE, 'readwrite')
+      transaction.objectStore(STORE).delete(key)
+      transaction.oncomplete = () => finish(true)
+      transaction.onerror = () => finish(false)
+      transaction.onabort = () => finish(false)
+    } catch {
+      finish(false)
+    }
+  })
+}
+
+export async function cacheDelete(key: string): Promise<void> {
+  await cacheDeleteChecked(key)
 }

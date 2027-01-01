@@ -41,6 +41,11 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
     "$ROOT_DIR/app/src/transfer_stats.c" \
     "$ROOT_DIR/app/src/power_manager.c" \
     "$ROOT_DIR/app/src/manifest_cache.c" \
+    "$ROOT_DIR/app/src/book_inflate.c" \
+    "$ROOT_DIR/app/src/book_archive.c" \
+    "$ROOT_DIR/app/src/book_meta.c" \
+    "$ROOT_DIR/app/src/books.c" \
+    "$ROOT_DIR/app/src/json_util.c" \
     "$ROOT_DIR/app/src/stock_db.c" \
     "$ROOT_DIR/app/src/podcast_dl.c" \
     "$ROOT_DIR/app/src/link_settings.c" \
@@ -48,7 +53,6 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
     "$ROOT_DIR/app/src/soundcloud_api.c" \
     "$ROOT_DIR/app/src/soundcloud_hls.c" \
     "$ROOT_DIR/app/src/soundcloud_session.c" \
-    "$ROOT_DIR/app/src/json_util.c" \
     -ldl -lm \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
@@ -409,6 +413,14 @@ echo "== soundcloud HTTP API (authorized, mock transport) =="
 python3 "$ROOT_DIR/scripts/tests/test_soundcloud_http.py" main "$H" "$SHARE" "$SC_FIXTURES"
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
+echo "== http: /api/clap/index =="
+python3 "$ROOT_DIR/scripts/tests/test_clap_index.py" "$H" "$SHARE"
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
+echo "== http: /api/playback/ping =="
+python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H"
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
 echo "== auth phase =="
 printf 'http=1\nmdns=0\npin_on=1\npin=4321\n' > "$DATA/link_settings"
 kill "$SERVER_PID" 2>/dev/null
@@ -488,6 +500,29 @@ print(("  ok   " if b"101" in status else "  FAIL ") + "ws: handshake allowed wi
 sock.close()
 sys.exit(0 if b"101" in status else 1)
 PYEOF
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
+echo "== auth: clap index after restart =="
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/api/clap/index")
+[ "$CODE" = "401" ] && ok "clap GET 401 without credentials" || bad "clap GET auth (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/api/clap/index")
+[ "$CODE" = "200" ] && ok "clap GET 200 with credentials" || bad "clap GET auth ok (got $CODE)"
+curl -s -u pin:4321 "$H/api/clap/index" | grep -q '"final":true' &&
+    ok "clap index survives a restart" || bad "clap index survives a restart"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary '{"blocked":true}' \
+    -H 'If-Match: "0000000000000000"' "$H/api/clap/index")
+[ "$CODE" = "401" ] && ok "clap PUT 401 without credentials" || bad "clap PUT auth (got $CODE)"
+curl -s -u pin:4321 "$H/api/clap/index" | grep -q '"final":true' &&
+    ok "unauthenticated clap PUT changes nothing" || bad "unauthenticated clap PUT changes file"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-host/clap-index.json")
+{ [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } &&
+    ok "clap index stays closed under /files with auth" || bad "clap under /files (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-host/")
+{ [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } &&
+    ok "hidden host folder stays closed under /files" || bad "hidden host folder under /files (got $CODE)"
+
+echo "== auth: /api/playback/ping =="
+python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H" --auth pin:4321
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
 echo

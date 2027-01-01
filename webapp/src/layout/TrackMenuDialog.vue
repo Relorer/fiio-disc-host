@@ -9,7 +9,10 @@ import { creditLabel } from '../domain/artist'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Artwork from '../components/artwork/Artwork.vue'
+import HostConfirmDialog from '../components/host/HostConfirmDialog.vue'
+import { planCoverRemoval, removeTrackCover, type CoverRemovalPlan } from '../cardmode/coverActions'
 import { lookupTrackMedia } from '../cardmode/mediaSync'
+import { clearCoverRemoved } from '../lib/mediaLookup'
 import { downloadFromPlayer } from '../stores/download'
 import { coverFor, setCustomCover } from '../stores/enrichment'
 import { t } from '../i18n'
@@ -24,7 +27,7 @@ import {
 } from '../stores/hostState'
 import { library, loadCollection, trackByPath } from '../stores/library'
 import { disliked, isDisliked, toggleDislike } from '../stores/disliked'
-import { closeTrackMenu, openPlaylistDialog, toast, ui } from '../stores/ui'
+import { closeTrackMenu, openPlaylistDialog, toast, ui, type TrackMenu } from '../stores/ui'
 import { backdropDismissal, trackOpen } from '../ui/dialogs'
 import UiIcon from '../ui/UiIcon.vue'
 import type { IconName } from '../ui/icons'
@@ -40,6 +43,95 @@ const editingMeta = ref(false)
 const editArtist = ref('')
 const editAlbum = ref('')
 const menu = computed(() => ui.trackMenu)
+interface CoverRemoveTarget {
+  track: { path: string; title: string; artist: string | null; album: string | null }
+  plan: CoverRemovalPlan
+}
+interface TrackMenuItem {
+  id: string
+  icon: IconName
+  label: string
+  enabled: boolean
+  note?: string
+}
+const removeTarget = ref<CoverRemoveTarget | null>(null)
+const removeBusy = ref(false)
+const coverPlan = ref<CoverRemovalPlan | null>(null)
+const coverPlanPath = ref<string | null>(null)
+let coverPlanRequest = 0
+
+function resetCoverPlan(): void {
+  coverPlanRequest++
+  coverPlan.value = null
+  coverPlanPath.value = null
+}
+
+async function loadCoverPlan(track: {
+  path: string | null
+  album: string | null
+  artist: string | null
+}): Promise<void> {
+  const request = ++coverPlanRequest
+  coverPlan.value = null
+  coverPlanPath.value = null
+  if (!connection.mediaServer || !track.path) return
+  const path = track.path
+  try {
+    const plan = await planCoverRemoval({ path, album: track.album, artist: track.artist })
+    if (request !== coverPlanRequest) return
+    coverPlan.value = plan
+    coverPlanPath.value = path
+  } catch {
+    if (request === coverPlanRequest) {
+      coverPlan.value = null
+      coverPlanPath.value = null
+    }
+  }
+}
+
+const coverRemoveItem = computed<TrackMenuItem | null>(() => {
+  const current = menu.value
+  if (!connection.mediaServer || !current?.track.path) return null
+  const plan = coverPlan.value
+  if (!plan || coverPlanPath.value !== current.track.path) return null
+  if (plan.action === 'embedded') {
+    return {
+      id: 'cover-remove',
+      icon: 'image',
+      label: t('cover_remove'),
+      enabled: false,
+      note: t('cover_embedded_readonly'),
+    }
+  }
+  if (plan.action === 'unavailable') return null
+  if (plan.action === 'hide' && plan.source === 'absent') return null
+  if (plan.action === 'hide') {
+    return { id: 'cover-remove', icon: 'ban', label: t('cover_hide_track'), enabled: !removeBusy.value }
+  }
+  return { id: 'cover-remove', icon: 'trash', label: t('cover_remove'), enabled: !removeBusy.value }
+})
+
+const coverConfirm = computed(() => {
+  const target = removeTarget.value
+  if (!target) return { title: '', message: '', confirmLabel: '' }
+  const { plan, track } = target
+  if (plan.action === 'hide') {
+    return {
+      title: t('cover_hide_track'),
+      message: t('cover_hide_confirm', { title: track.title }),
+      confirmLabel: t('cover_hide_track'),
+    }
+  }
+  const file = plan.path ? (plan.path.split('/').pop() ?? plan.path) : ''
+  return {
+    title: t('cover_remove'),
+    message:
+      plan.action === 'forget'
+        ? t('cover_cache_confirm', { title: track.title })
+        : t('cover_remove_confirm', { title: track.title, file }),
+    confirmLabel: t('cover_remove'),
+  }
+})
 /**
  * The row's file is on the card. A favorite or playlist entry whose file was deleted stays
  * listed (stock keeps it); its menu can still go to the album or leave the playlist, but
@@ -49,7 +141,7 @@ const onCard = computed(() => {
   const path = menu.value?.track.path
   return library.status !== 'ready' || (path != null && trackByPath.value.has(path))
 })
-const items = computed<{ id: string; icon: IconName; label: string; enabled: boolean }[]>(() => [
+const items = computed<TrackMenuItem[]>(() => [
   {
     id: 'play',
     icon: 'play',
@@ -82,15 +174,16 @@ const items = computed<{ id: string; icon: IconName; label: string; enabled: boo
         {
           id: 'find-media',
           icon: 'search' as const,
-          label: 'Find cover & lyrics',
+          label: t('cover_restore_find'),
           enabled: true,
         },
         {
           id: 'upload-cover',
           icon: 'image' as const,
-          label: 'Upload cover',
+          label: t('cover_restore_upload'),
           enabled: true,
         },
+        ...(coverRemoveItem.value ? [coverRemoveItem.value] : []),
         {
           id: 'upload-lyrics',
           icon: 'lyrics' as const,
@@ -176,7 +269,8 @@ async function onCoverFile(event: Event): Promise<void> {
   const saved = await saveCoverSidecar(target.path, file, !target.album)
   if (saved) {
     await setCustomCover(target, file)
-    toast('lyrics_saved')
+    clearCoverRemoved(target.path)
+    toast('cover_lookup_found')
   }
 }
 
@@ -205,12 +299,61 @@ async function saveMetaEdit(): Promise<void> {
   closeTrackMenu()
 }
 
+function requestCoverRemoval(current: TrackMenu): void {
+  const path = current.track.path
+  const plan = coverPlan.value
+  if (!path || !plan || coverPlanPath.value !== path || removeTarget.value || removeBusy.value) return
+  removeTarget.value = {
+    track: {
+      path,
+      title: current.track.title,
+      artist: current.track.artist,
+      album: current.track.album,
+    },
+    plan: { ...plan },
+  }
+  editingMeta.value = false
+  closeTrackMenu()
+}
+
+function closeCoverConfirm(): void {
+  if (removeBusy.value) return
+  removeTarget.value = null
+}
+
+async function confirmCoverRemoval(): Promise<void> {
+  const target = removeTarget.value
+  if (!target || removeBusy.value) return
+  removeBusy.value = true
+  try {
+    const result = await removeTrackCover(
+      { path: target.track.path, album: target.track.album, artist: target.track.artist },
+      { expected: target.plan },
+    )
+    if (result.outcome === 'deleted' || result.outcome === 'hidden' || result.outcome === 'forgotten') {
+      toast('cover_removed')
+    } else if (result.outcome === 'failed' || result.outcome === 'embedded' || result.outcome === 'unavailable') {
+      toast('cover_remove_failed', true)
+    }
+    removeTarget.value = null
+  } catch {
+    toast('cover_remove_failed', true)
+    removeTarget.value = null
+  } finally {
+    removeBusy.value = false
+  }
+}
+
 async function choose(id: string): Promise<void> {
   const current = menu.value
   if (id === 'edit-meta' && current?.track.path) {
     editArtist.value = current.track.artist ?? ''
     editAlbum.value = current.track.album ?? ''
     editingMeta.value = true
+    return
+  }
+  if (id === 'cover-remove' && current) {
+    requestCoverRemoval(current)
     return
   }
   editingMeta.value = false
@@ -220,22 +363,19 @@ async function choose(id: string): Promise<void> {
   if (id === 'dislike') await toggleDislike(current.track)
   if (id === 'host-dislike' && current.track.path) await toggleHostDislike(current.track.path)
   if (id === 'find-media' && current.track.path) {
-    const path = current.track.path
+    const track = current.track
     const res = await lookupTrackMedia(
       {
-        path,
-        title: current.track.title,
-        artist: current.track.artist,
-        album: current.track.album,
-        durationMs: current.track.durationMs,
+        path: track.path,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        durationMs: track.durationMs,
       },
-      {
-        force: true,
-        onCover: (blob) =>
-          void setCustomCover({ path, album: current.track.album, artist: current.track.artist }, blob),
-      },
+      { force: true },
     )
-    if (res.coverFound || res.lyricsFound) toast('lyrics_saved')
+    if (res.lyricsFound) toast('lyrics_saved')
+    else if (res.coverFound) toast(res.coverSaved ? 'cover_lookup_found' : 'cover_cache_only')
   }
   if (id === 'upload-cover' && current.track.path) {
     pendingTarget.value = {
@@ -290,11 +430,19 @@ onMounted(() => {
     if (menu.value) closeTrackMenu()
   })
 })
-watch(menu, (value) => {
-  if (!value) editingMeta.value = false
+watch(menu, (value, previous) => {
+  if (!value) {
+    editingMeta.value = false
+    resetCoverPlan()
+  } else if (!previous || previous.track.path !== value.track.path) {
+    void loadCoverPlan(value.track)
+  }
   void sync(value !== null)
 })
-onBeforeUnmount(() => cleanup())
+onBeforeUnmount(() => {
+  coverPlanRequest++
+  cleanup()
+})
 </script>
 
 <template>
@@ -337,11 +485,32 @@ onBeforeUnmount(() => cleanup())
         <input ref="lyricsInput" type="file" accept=".lrc,.txt,text/plain" class="hidden" @change="onLyricsFile" />
         <template v-for="item in items" :key="item.id">
           <div v-if="item.id === 'album'" role="separator" class="mx-10 my-7 h-1 bg-line" />
-          <button type="button" role="menuitem" :disabled="!item.enabled" class="ui-menu-item" @click="choose(item.id)">
-            <UiIcon :name="item.icon" class="size-18" />{{ item.label }}
+          <button
+            type="button"
+            role="menuitem"
+            :disabled="!item.enabled"
+            :title="item.note"
+            class="ui-menu-item"
+            @click="choose(item.id)"
+          >
+            <UiIcon :name="item.icon" class="size-18" />
+            <span class="min-w-0 flex-1">
+              <span class="block">{{ item.label }}</span>
+              <span v-if="item.note" class="mt-2 block text-footnote text-muted">{{ item.note }}</span>
+            </span>
           </button>
         </template>
       </div>
     </template>
   </dialog>
+  <HostConfirmDialog
+    v-if="connection.mediaServer"
+    :open="removeTarget !== null"
+    :title="coverConfirm.title"
+    :message="coverConfirm.message"
+    :confirm-label="coverConfirm.confirmLabel"
+    :busy="removeBusy"
+    @confirm="confirmCoverRemoval"
+    @close="closeCoverConfirm"
+  />
 </template>

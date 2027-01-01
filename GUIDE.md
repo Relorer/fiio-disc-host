@@ -69,7 +69,8 @@ something to put on a card). GitHub Actions always builds (2).
 | --- | --- |
 | `app/src/main.c` | fbdev/evdev/touch bootstrap, servers before `lv_init` |
 | `app/src/ui.c` | main screen: QR card, credential hint under the QR, links, speed row, Wi-Fi row, exit dialog |
-| `app/src/http_server.c` | HTTP/1.1 server: the web UI at the root (`/api/manifest` card listing included, the SPA shell stamped `X-Fio-Disc-Host: 1` for the card-mode gate), the classic browser + GET/HEAD/PUT/DELETE/MKCOL/OPTIONS under `/files`, Range, drag-&-drop upload page |
+| `app/src/http_server.c` | HTTP/1.1 server: the web UI at the root (`/api/manifest` card listing included, the SPA shell stamped `X-Fio-Disc-Host: 1` for the card-mode gate), the Books API `/api/books` and OPDS 1.2 `/opds/` routes, the classic browser + GET/HEAD/PUT/DELETE/MKCOL/OPTIONS under `/files`, Range, drag-&-drop upload page |
+| `app/src/books.c`, `book_meta.c`, `book_archive.c`, `book_inflate.c` | Player-side shared book catalog: bounded EPUB/FB2 metadata and cover extraction, atomic grouping/edit persistence (`<share>/.fiio-disc-host/books.json`), Books API and OPDS 1.2 feeds; original files stay untouched and no converter runs |
 | `app/src/ws_server.c` | minimal RFC6455 gateway socket (`/api/websocket`): answers the Disc Player connect handshake (`a599`/`a501`/`a102`/`a202`), one owner at a time |
 | `app/src/servers.c` | start/stop bundle with the HTTP port fallback (80 → 8080) and a runtime switch |
 | `app/src/link_settings.c` | persisted on/off switches for HTTP and mDNS (settings drawer; both on by default) |
@@ -122,6 +123,17 @@ something to put on a card). GitHub Actions always builds (2).
   `/__zip?p=...` endpoint the web page's multi-select Download uses: single
   file, recursive folder, multi-select and traversal containment (validated
   with Python's `zipfile`).
+- **Books and OPDS:** `bash scripts/tests/run_books_tests.sh` (WSL/Linux)
+  builds the native server and runs `scripts/tests/test_books.py`: fictional
+  EPUB (deflate ZIP), FB2 (UTF-8 and windows-1251), malformed/missing-art
+  fixtures, two formats under one book, separate editions, Cyrillic and XML
+  punctuation, catalog/cover/download byte checks, OPDS navigation/authors/
+  series/pagination parsed with an XML client, metadata edits, attach/detach,
+  restart persistence, rescans, empty collection, custom port, Basic-auth
+  checks and traversal/unknown-ID refusals. On macOS run it inside a Linux
+  container because `http_server.c` uses Linux `sendfile`/`accept4`. A real
+  browser flow against the native Host server is possible by copying
+  `webapp/dist` to `WEB_ROOT` and opening `/#/books`.
 - **Web page screenshots:** `python scripts/preview/capture_web.py` starts
   the native server in WSL against a fixture share and saves `preview/web-*.png`
   (listing, folder, selection, grid states) via headless Edge.
@@ -144,12 +156,58 @@ something to put on a card). GitHub Actions always builds (2).
   image and checks the binary replacement and web bundle swap against the
   real release assets.
 
+## Books and OPDS
+
+Copy EPUB, FB2 or PDF files into the book folders configured in
+**Settings → Media & folders → Book folders** (default `/Books`; stored as
+`settings.bookFolders` in the share's `.fiio-disc-host/state.json`, or
+defaulted to `/Books` when absent). The player owns the catalog, scans on
+startup and after share changes, and exposes:
+
+- **Web:** Media → Books (`/#/books`) lists covers, authors, series, formats
+  and sizes; search matches title/author/series; details show exact file
+  sizes, downloads, metadata editing and attach/detach variant management.
+  The copyable OPDS address uses `window.location.origin` (so a custom HTTP
+  port is kept): `http://<player>:<port>/opds/`.
+- **E-readers:** OPDS 1.2 at `/opds/` in HTTP mode with `All books`, `Authors`
+  and `Series` navigation, paginated acquisition feeds, stable entry IDs,
+  timestamps, available cover links and one acquisition link per format. It
+  reuses the Host HTTP Basic password (`pin` username) and selected HTTP
+  share; OPDS routes are read-only.
+- **Persistence:** edits and manual grouping live atomically in
+  `<share>/.fiio-disc-host/books.json`, scoped to the share; original book
+  files are never changed. Missing files are omitted and downloads resolve
+  only IDs in the authorized catalog.
+- **Limits:** one scan indexes at most 1000 book files (`BOOKS_MAX_FILES`);
+  when more are found the catalog response sets `truncated: true` and the
+  Books section shows a notice that additional books are missing from the web
+  list and OPDS catalog. The scanner also bounds directory depth, visited
+  entries, metadata size and cover size.
+- **Conversion:** not part of this iteration; a future converter can register
+  its output as another variant through the contract after a successful
+  write.
+
+The acceptance plan is [docs/books-and-opds.md](docs/books-and-opds.md); the
+Host API/OPDS contract is in
+[docs/gateway-contract.md](docs/gateway-contract.md) §11.
+
 ## Releases and in-app updates
 
-`.github/workflows/build.yml` restores the build environment from this
-repository's `build-deps-v1` release (`scripts/ci/restore_env.sh`, checked
-against `ci/SHA256SUMS`), runs the C tests listed above, builds the package
-and - on a `vX.Y.Z` tag - publishes a GitHub Release with four assets:
+`.github/workflows/build.yml` runs on pull requests and pushes to `main` (and
+on `v*` tags): it restores the build environment from this repository's
+`build-deps-v1` release (`scripts/ci/restore_env.sh`, checked against
+`ci/SHA256SUMS`), runs the web UI checks (`npm run check`) and browser tests
+(`npm run e2e` against the mock gateway), runs the C tests listed above,
+builds the package with `APP_VERSION` taken from the release tag, and
+uploads the build artifact. Pull requests publish nothing.
+
+On a push to `main` (a merged pull request), the same workflow prints the
+next patch tag with `scripts/ci/next_version_tag.sh`, builds the package with
+that version, pushes the tag and publishes the GitHub Release with
+`scripts/ci/tag_and_release.sh`. Re-running the workflow reuses an existing
+tag on the same commit and refreshes the release assets. Pushing a `vX.Y.Z`
+tag by hand still builds and releases that exact tag. Each release has four
+assets:
 
 | Asset | What it is |
 | --- | --- |
@@ -159,7 +217,14 @@ and - on a `vX.Y.Z` tag - publishes a GitHub Release with four assets:
 | `fiio-disc-host-transfer-fw273-v1.bin` | the BitTorrent worker the device installs |
 
 Publishing a release is therefore: bump nothing by hand (the tag name becomes
-`APP_VERSION`), `git tag v0.2.0 && git push origin v0.2.0`.
+`APP_VERSION`). Merge a pull request into `main` and the next patch tag
+(`v0.8.57` -> `v0.8.58`) is tagged and released automatically. To release an
+explicit version instead, push the tag yourself:
+`git tag v0.2.0 && git push origin v0.2.0`.
+
+When a pull request is merged, issues referenced in its description with a
+closing keyword (`Closes #N`, `Fixes #N`, `Resolves #N`) are closed by
+GitHub and, as a safety net, by `.github/workflows/close-linked-issues.yml`.
 
 The **Updates** page on the player polls `Relorer/fiio-disc-host`
 (`HOST_UPDATE_REPO` or `data/update-source` override), and a release becomes

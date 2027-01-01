@@ -6,6 +6,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import FolderPickerDialog from './FolderPickerDialog.vue'
+import { t } from '../i18n'
 import { hostState, normalizeMirrorUrl, updateHostSettings } from '../stores/hostState'
 import { probeInvidiousMirror, type MirrorProbeResult } from '../lib/invidious'
 import {
@@ -45,6 +46,7 @@ const podcastFolders = ref([...hostState.settings.podcastFolders])
 const movieFolders = ref([...hostState.settings.movieFolders])
 const seriesFolders = ref([...hostState.settings.seriesFolders])
 const photoFolders = ref([...hostState.settings.photoFolders])
+const bookFolders = ref([...hostState.settings.bookFolders])
 const musicImportFolder = ref(hostState.settings.musicImportFolder)
 const podcastImportFolder = ref(hostState.settings.podcastImportFolder)
 const movieImportFolder = ref(hostState.settings.movieImportFolder)
@@ -74,7 +76,7 @@ async function testMirror(idx: number): Promise<void> {
 
 type SingleField =
   'musicImportFolder' | 'podcastImportFolder' | 'movieImportFolder' | 'seriesImportFolder' | 'photoImportFolder'
-type ListField = 'podcastFolders' | 'movieFolders' | 'seriesFolders' | 'photoFolders'
+type ListField = 'podcastFolders' | 'movieFolders' | 'seriesFolders' | 'photoFolders' | 'bookFolders'
 
 const pickerOpen = ref(false)
 const pickerTitle = ref('Choose folder')
@@ -98,6 +100,7 @@ function listRef(field: ListField) {
   if (field === 'podcastFolders') return podcastFolders
   if (field === 'movieFolders') return movieFolders
   if (field === 'photoFolders') return photoFolders
+  if (field === 'bookFolders') return bookFolders
   return seriesFolders
 }
 
@@ -138,6 +141,7 @@ watch(
     movieFolders.value = [...hostState.settings.movieFolders]
     seriesFolders.value = [...hostState.settings.seriesFolders]
     photoFolders.value = [...hostState.settings.photoFolders]
+    bookFolders.value = [...hostState.settings.bookFolders]
     musicImportFolder.value = hostState.settings.musicImportFolder
     podcastImportFolder.value = hostState.settings.podcastImportFolder
     movieImportFolder.value = hostState.settings.movieImportFolder
@@ -162,6 +166,7 @@ async function save(): Promise<void> {
     movieFolders: movieFolders.value.map((s) => s.trim()).filter(Boolean),
     seriesFolders: seriesFolders.value.map((s) => s.trim()).filter(Boolean),
     photoFolders: photoFolders.value.map((s) => s.trim()).filter(Boolean),
+    bookFolders: bookFolders.value.map((s) => s.trim()).filter(Boolean),
     musicImportFolder: musicImportFolder.value,
     podcastImportFolder: podcastImportFolder.value,
     movieImportFolder: movieImportFolder.value,
@@ -268,6 +273,35 @@ async function save(): Promise<void> {
         </div>
         <button type="button" class="ui-action w-fit" @click="addFolderRow('seriesFolders', 'Add series folder')">
           <span>+ Add folder</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="ui-panel grid gap-14">
+      <h3 class="m-0 text-callout font-semibold">{{ t('book_folders') }}</h3>
+      <p class="m-0 -mt-8 text-caption text-muted">{{ t('book_folders_note') }}</p>
+      <div class="grid gap-8">
+        <div v-for="(_, idx) in bookFolders" :key="idx" class="flex gap-8">
+          <input v-model="bookFolders[idx]" type="text" class="ui-field min-w-0 flex-1" placeholder="/Books" />
+          <button
+            type="button"
+            class="inline-flex shrink-0 items-center gap-6 rounded-8 border border-line bg-surface px-12 text-footnote text-ink hover:bg-hover"
+            @click="openListPicker('bookFolders', idx, t('books_choose_folder'))"
+          >
+            <UiIcon name="folder" class="size-15" />
+            <span>{{ t('books_browse') }}</span>
+          </button>
+          <button
+            type="button"
+            class="grid w-36 shrink-0 place-items-center rounded-8 border border-line bg-surface text-muted hover:bg-hover hover:text-accent"
+            :aria-label="t('books_remove_folder')"
+            @click="removeFolderRow('bookFolders', idx)"
+          >
+            <UiIcon name="close" class="size-14" />
+          </button>
+        </div>
+        <button type="button" class="ui-action w-fit" @click="addFolderRow('bookFolders', t('books_add_folder'))">
+          <span>+ {{ t('books_add_folder') }}</span>
         </button>
       </div>
     </div>

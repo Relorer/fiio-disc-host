@@ -19,6 +19,7 @@ import UiSkeleton from '../ui/UiSkeleton.vue'
 import CollectionGate from './CollectionGate.vue'
 import { artistRoute, trackAlbumRoute } from './captions'
 import { trackColumnLabels } from './trackRows'
+import WavePreferences from './WavePreferences.vue'
 import { useWaveControls } from './useWaveControls'
 
 const { waveActive, wavePlaying, waveTrack, waveCover, toggleWave } = useWaveControls()
@@ -109,6 +110,7 @@ function next() {
         <UiIconButton v-if="waveActive" icon="refresh" :label="t('wave_restart')" @click="startWave" />
       </div>
     </section>
+    <WavePreferences />
     <TrackList
       v-if="queue.length"
       :tracks="queue"

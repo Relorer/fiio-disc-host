@@ -78,6 +78,7 @@ OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_s
            build/servers.o build/http_server.o build/ws_server.o \
            build/dlna_server.o build/smb_server.o build/sftp_server.o \
            build/pathutil.o build/web_bundle.o \
+           build/book_inflate.o build/book_archive.o build/book_meta.o build/books.o \
            build/qr.o build/key_input.o build/screen_control.o build/status_bar.o \
            build/text_keyboard.o build/radio_ui.o build/fbdev.o build/evdev.o
 
@@ -170,6 +171,12 @@ build/manifest_cache.o: src/manifest_cache.c | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
 build/http_server.o: src/http_server.c | build
+	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
+
+build/book_archive.o build/book_meta.o build/books.o: build/%.o: src/%.c | build
+	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
+
+build/book_inflate.o: src/book_inflate.c src/book_inflate.h src/stb_image.h | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
 build/ui.o: src/ui_round.inc src/podcasts_screen.inc src/podcast_antenna.inc src/theme.h src/localization_strings.inc

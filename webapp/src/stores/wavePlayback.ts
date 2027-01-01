@@ -1,5 +1,8 @@
 import { computed, ref, watch } from 'vue'
 import { clapSimilarityToWeight } from '../domain/clap'
+import { extractWaveFeatures, type WaveFeatures } from '../domain/waveFeatures'
+import { DEFAULT_WAVE_PREFERENCES } from '../domain/wavePreferences'
+import { buildWaveArtistAggregates, waveCandidateMultiplier, type WaveArtistAggregates } from '../domain/waveTuning'
 import type { LibraryTrack } from '../domain/track'
 import {
   browserCanPlay,
@@ -13,11 +16,14 @@ import {
   type BrowserTrack,
   type WaveFeedback,
 } from './browser'
-import { clapStats, createWaveScorer, hydrateClapIndex } from './clap'
+import { clapStats, createWaveScorer, ensureClapIndexLoaded } from './clap'
 import { dislikedSet, hostState, likedSet, toggleDislike } from './hostState'
 import { tracks } from './library'
+import { wavePreferences } from './wavePreferences'
 
 const recentPaths = ref<string[]>([])
+// Paths that have actually been current in this session (unlike queued-ahead picks in recentPaths).
+const playedPaths = new Set<string>()
 const lastTrack = ref<LibraryTrack | null>(null)
 const previewWave = ref<LibraryTrack[]>([])
 
@@ -29,6 +35,8 @@ const negativeGenres = ref<Map<string, number>>(new Map())
 const positiveArtists = ref<Map<string, number>>(new Map())
 const negativeArtists = ref<Map<string, number>>(new Map())
 const feedbackRevision = ref(0)
+// Consecutive early skips inside an algorithmic wave session; not persisted.
+let earlySkipStreak = 0
 
 const waveScore = computed(() => {
   const ready = feedbackRevision.value >= 0 && clapStats.value.waveReady
@@ -49,6 +57,60 @@ export const current = computed(() => {
   const path = browserTrack.value?.path
   return path ? (playableMusic.value.find((t) => t.path === path) ?? lastTrack.value) : lastTrack.value
 })
+watch(
+  () => current.value?.path,
+  (path) => {
+    if (path) playedPaths.add(path)
+  },
+  { immediate: true, flush: 'sync' },
+)
+
+function isNeutralWaveProfile(preferences: typeof wavePreferences.value): boolean {
+  return (
+    preferences.mood === DEFAULT_WAVE_PREFERENCES.mood &&
+    preferences.language === DEFAULT_WAVE_PREFERENCES.language &&
+    preferences.familiarity === DEFAULT_WAVE_PREFERENCES.familiarity &&
+    preferences.activity === DEFAULT_WAVE_PREFERENCES.activity
+  )
+}
+
+interface CachedWaveFeatures {
+  source: string
+  features: WaveFeatures
+}
+
+// Features are computed only for candidates that are weighed while a non-neutral profile is active.
+// There is no synchronous per-path lyric access in the app, so lyrics are not passed here.
+const waveFeaturesByPath = new Map<string, CachedWaveFeatures>()
+watch(tracks, () => waveFeaturesByPath.clear())
+
+function waveFeaturesFor(track: LibraryTrack): WaveFeatures {
+  const key = `${track.path ?? ''}\u0000${track.title}`
+  const source = track.genre ?? ''
+  const cached = waveFeaturesByPath.get(key)
+  if (cached && cached.source === source) return cached.features
+  const features = extractWaveFeatures({ title: track.title, genre: track.genre, artist: track.artist })
+  waveFeaturesByPath.set(key, { source, features })
+  return features
+}
+
+// One lazy pass over the music library; rebuilt only when the library, likes or listening stats change.
+const waveArtistAggregates = computed<WaveArtistAggregates>(() => {
+  const liked = likedSet.value
+  const statsByPath = hostState.listeningStats?.byPath
+  return buildWaveArtistAggregates(
+    tracks.value.map((track) => {
+      const path = track.path ?? ''
+      const stats = path ? statsByPath?.[path] : undefined
+      return {
+        artist: track.artist,
+        liked: path ? liked.has(path) : false,
+        plays: stats?.plays,
+        lastPlayedAt: stats?.lastPlayedAt,
+      }
+    }),
+  )
+})
 
 function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> = new Set()): LibraryTrack | null {
   const all = playableMusic.value
@@ -68,6 +130,10 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
   const statsByPath = hostState.listeningStats?.byPath
   const nowMs = Date.now()
   const HOUR_MS = 3_600_000
+  const preferences = wavePreferences.value
+  const tuning = !isNeutralWaveProfile(preferences)
+  const aggregates =
+    tuning && preferences.familiarity !== DEFAULT_WAVE_PREFERENCES.familiarity ? waveArtistAggregates.value : null
 
   // Only the best twelve participate in the draw. Avoid sorting the whole card.
   const top: { track: LibraryTrack; weight: number }[] = []
@@ -102,6 +168,18 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
     }
 
     if (path && liked.has(path)) weight *= 1.6
+    if (tuning) {
+      const trackStats = path ? statsByPath?.[path] : undefined
+      weight *= waveCandidateMultiplier({
+        preferences,
+        features: waveFeaturesFor(track),
+        liked: path ? liked.has(path) : false,
+        plays: trackStats?.plays,
+        lastPlayedAt: trackStats?.lastPlayedAt,
+        artist: track.artist,
+        aggregates,
+      })
+    }
     // Apply live session feedback from skips and long listens / finishes.
     const posG = genre ? (positiveGenres.value.get(genre) ?? 0) : 0
     const negG = genre ? (negativeGenres.value.get(genre) ?? 0) : 0
@@ -131,7 +209,7 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 let previewRequested = false
 export function prepareWave(): void {
-  void hydrateClapIndex()
+  void ensureClapIndexLoaded()
   previewRequested = true
   if (!previewWave.value.length && playableMusic.value.length) refreshPreview()
 }
@@ -165,11 +243,47 @@ watch(
   [playableMusic, () => browserPlayback.queue],
   ([list]) => {
     if (list.length && browserIsWave()) {
-      void hydrateClapIndex()
+      void ensureClapIndexLoaded()
       installInfiniteProvider()
     }
   },
-  { immediate: true },
+  { immediate: true, flush: 'sync' },
+)
+
+/** Drops the queue penalties of future tracks that a rebuild is about to discard. */
+function unpenalizeDroppedTail(): void {
+  const queue = browserPlayback.queue
+  const index = browserPlayback.index
+  if (index < 0) return
+  const currentPath = queue[index]?.path ?? current.value?.path ?? null
+  const dropped = new Set<string>()
+  for (const item of queue.slice(index + 1)) {
+    if (item.path && item.path !== currentPath && !playedPaths.has(item.path)) dropped.add(item.path)
+  }
+  if (!dropped.size) return
+  const kept = recentPaths.value.filter((path) => !dropped.has(path))
+  if (kept.length !== recentPaths.value.length) recentPaths.value = kept
+}
+
+function rebuildWave(): void {
+  unpenalizeDroppedTail()
+  rebuildWaveAhead()
+}
+
+// One subscription for the lifetime of the store: a profile replacement retunes the
+// preview before start, or the queued tail while a wave is active or paused.
+watch(
+  () => wavePreferences.value,
+  () => {
+    if (browserIsWave()) {
+      clearTimeout(previewTimer)
+      previewWave.value = []
+      rebuildWave()
+      return
+    }
+    refreshPreview()
+  },
+  { flush: 'sync' },
 )
 
 export const upcomingTracks = computed<LibraryTrack[]>(() => {
@@ -196,15 +310,26 @@ function recordWaveSignal(feedback: WaveFeedback): void {
     if (genre) negativeGenres.value.set(genre, (negativeGenres.value.get(genre) ?? 0) + strength)
     if (artist) negativeArtists.value.set(artist, (negativeArtists.value.get(artist) ?? 0) + strength)
     feedbackRevision.value++
-    rebuildWaveAhead()
-    refreshPreview()
+    // A skip only rebuilds an algorithmic wave, with a cumulative probability:
+    // one skipped track does not necessarily mean the whole wave is bad.
+    if (!clapStats.value.waveReady) {
+      earlySkipStreak = 0
+      return
+    }
+    earlySkipStreak += 1
+    if (Math.random() < 1 - 0.25 ** earlySkipStreak) {
+      earlySkipStreak = 0
+      rebuildWave()
+      refreshPreview()
+    }
   } else if (feedback.outcome === 'finished') {
     const strength = Math.max(0.6, feedback.ratio || 1)
     positiveSignals.value.set(feedback.path, Math.min(1.5, (positiveSignals.value.get(feedback.path) ?? 0) + strength))
     if (genre) positiveGenres.value.set(genre, (positiveGenres.value.get(genre) ?? 0) + strength)
     if (artist) positiveArtists.value.set(artist, (positiveArtists.value.get(artist) ?? 0) + strength)
     feedbackRevision.value++
-    rebuildWaveAhead()
+    earlySkipStreak = 0
+    rebuildWave()
   }
 }
 
@@ -223,7 +348,8 @@ function installInfiniteProvider(): void {
 }
 
 export function startWave(): void {
-  void hydrateClapIndex()
+  void ensureClapIndexLoaded()
+  earlySkipStreak = 0
   const first = previewWave.value[0] ?? pickNext(current.value)
   if (!first) return
   playTrack(first)
@@ -232,6 +358,7 @@ export function startWave(): void {
 export function playTrack(track: LibraryTrack): void {
   if (!track.path) return
   lastTrack.value = track
+  playedPaths.add(track.path)
   recentPaths.value = [track.path, ...recentPaths.value.filter((p) => p !== track.path)].slice(0, 50)
   clearTimeout(previewTimer)
   // Start inside the click, reusing any already prepared successors.
@@ -244,6 +371,7 @@ export function playTrack(track: LibraryTrack): void {
 }
 
 export function skipNext(): void {
+  earlySkipStreak = 0
   const prev = current.value
   const duration = browserPlayback.lengthMs
   const heard = browserPlayback.position

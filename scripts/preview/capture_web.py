@@ -57,7 +57,9 @@ mkdir -p /tmp/sdcard/apps/fiio-disc-host/data
 printf 'http=1\nmdns=0\npin_on=0\n' > /tmp/sdcard/apps/fiio-disc-host/data/link_settings
 gcc -O1 -g -w -pthread -I app/src \
     scripts/tests/test_servers.c app/src/http_server.c app/src/ws_server.c \
-    app/src/pathutil.c app/src/transfer_stats.c app/src/link_settings.c -o /tmp/fiio-web-server
+    app/src/pathutil.c app/src/transfer_stats.c app/src/link_settings.c \
+    app/src/manifest_cache.c app/src/book_inflate.c app/src/book_archive.c \
+    app/src/book_meta.c app/src/books.c app/src/json_util.c -o /tmp/fiio-web-server
 exec /tmp/fiio-web-server "$SHARE" PORTNUM
 """.replace("PORTNUM", str(PORT))
 

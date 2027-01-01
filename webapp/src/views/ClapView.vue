@@ -3,11 +3,15 @@
  * CLAP Audio Indexing & Sound Playlists page (#/clap).
  *
  * Manual opt-in: nothing is downloaded or computed until the user clicks Start.
- * Shows live progress across the library and lets the user optionally cluster
- * indexed embeddings (cosine k-means, adapted from `musik`) into playlists.
+ * Shows live progress across the library, the shared player sync status
+ * (`.fiio-disc-host/clap-index.json` on the card), profile switching,
+ * export/import and Clear of the selected profile, and lets the user
+ * optionally cluster indexed embeddings (cosine k-means, adapted from `musik`)
+ * into playlists.
  */
 import { computed, onMounted, ref } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'
+import HostConfirmDialog from '../components/host/HostConfirmDialog.vue'
 import { t } from '../i18n'
 import { isUsbConnected } from '../stores/usb'
 import type { ClapDtype, ClapProfile, ClapWindowCount } from '../domain/clap'
@@ -15,9 +19,9 @@ import {
   activeProfileLabel,
   clapState,
   clapStats,
+  clapSyncStatus,
   clearClapIndex,
   exportClapIndexJson,
-  hydrateClapIndex,
   importClapIndexJson,
   isClapBusy,
   pauseClapIndexing,
@@ -26,15 +30,118 @@ import {
   setClapAutoIndexNew,
   startClapIndexing,
   storedProfiles,
+  syncClapIndex,
 } from '../stores/clap'
 import { toast } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const clearDialogOpen = ref(false)
+const clearing = ref(false)
 
 onMounted(() => {
-  void hydrateClapIndex()
+  void syncClapIndex()
 })
+
+const syncPending = computed(() => clapSyncStatus.value.pending)
+const syncTone = computed<'ok' | 'busy' | 'muted' | 'error'>(() => {
+  const status = clapSyncStatus.value
+  if (status.phase === 'error') return 'error'
+  if (status.phase === 'local-only') return 'muted'
+  if (status.phase === 'synced' && !status.pending) return 'ok'
+  return 'busy'
+})
+const syncPanelClass = computed(() => {
+  switch (syncTone.value) {
+    case 'error':
+      return 'border-danger/30 bg-danger/10'
+    case 'ok':
+      return 'border-accent/30 bg-accent/10'
+    default:
+      return 'border-line bg-soft'
+  }
+})
+const syncTitleClass = computed(() =>
+  syncTone.value === 'error' ? 'text-danger' : syncTone.value === 'ok' ? 'text-accent' : 'text-ink',
+)
+const syncDotClass = computed(() =>
+  syncTone.value === 'error'
+    ? 'bg-danger'
+    : syncTone.value === 'ok'
+      ? 'bg-accent'
+      : syncTone.value === 'muted'
+        ? 'bg-muted'
+        : 'animate-pulse bg-accent',
+)
+const syncTitle = computed(() => {
+  const status = clapSyncStatus.value
+  if (status.pending) {
+    if (status.phase === 'syncing') return t('clap_sync_saving')
+    if (status.phase === 'error') return t('clap_sync_not_saved')
+    if (status.phase === 'local-only') return t('clap_sync_local_only')
+    return t('clap_sync_pending')
+  }
+  switch (status.phase) {
+    case 'syncing':
+      return status.reason ? t('clap_sync_reconnecting') : t('clap_sync_reading')
+    case 'synced':
+      return t('clap_sync_saved')
+    case 'local-only':
+      return t('clap_sync_local_only')
+    case 'error':
+      return status.reason === 'too-large' ? t('clap_sync_not_saved') : t('clap_sync_error')
+    default:
+      return t('clap_sync_loading')
+  }
+})
+const syncDetail = computed(() => {
+  const status = clapSyncStatus.value
+  if (status.phase === 'error') {
+    return status.pending ? t('clap_sync_not_saved_detail') : t('clap_sync_error_detail')
+  }
+  if (status.phase === 'local-only') return t('clap_sync_local_only_detail')
+  if (status.phase === 'synced' && !status.pending) return t('clap_sync_saved_detail')
+  if (status.pending) return t('clap_sync_pending_detail')
+  return t('clap_sync_loading_detail')
+})
+const syncReason = computed(() => {
+  const status = clapSyncStatus.value
+  if (!status.reason || status.reason === 'no-host') return null
+  if (status.phase !== 'error' && !(status.phase === 'syncing' && status.retryable)) return null
+  switch (status.reason) {
+    case 'timeout':
+      return t('clap_sync_reason_timeout')
+    case 'network':
+      return t('clap_sync_reason_network')
+    case 'server-error':
+      return t('clap_sync_reason_server')
+    case 'unauthorized':
+      return t('clap_sync_reason_unauthorized')
+    case 'read-only':
+      return t('clap_sync_reason_read_only')
+    case 'unsupported':
+      return t('clap_sync_reason_unsupported')
+    case 'too-large':
+      return t('clap_sync_reason_too_large')
+    case 'invalid-response':
+    case 'missing-etag':
+    case 'invalid-snapshot':
+      return t('clap_sync_reason_invalid')
+    case 'conflict':
+      return t('clap_sync_reason_conflict')
+    case 'http-error':
+      return t('clap_sync_reason_http', { status: status.httpStatus ?? '?' })
+    case 'cache-unreadable':
+      return t('clap_sync_reason_cache')
+    default:
+      return status.message
+  }
+})
+const syncOverflow = computed(() => clapSyncStatus.value.reason === 'too-large')
+const syncStorageRisk = computed(() => clapSyncStatus.value.lossRiskOnClose)
+const showSyncActions = computed(() => syncOverflow.value || syncStorageRisk.value)
+const canRetrySync = computed(() => clapSyncStatus.value.phase === 'error')
+const syncConflictCount = computed(() => clapSyncStatus.value.conflicts.length)
 
 const statusLabel = computed(() => {
   switch (clapState.status) {
@@ -83,10 +190,29 @@ function toggleRun(): void {
   }
 }
 
-async function onClear(): Promise<void> {
+function onClear(): void {
   if (!clapStats.value.totalStored && !clapStats.value.failed) return
-  await clearClapIndex()
-  toast('clap_cleared')
+  clearDialogOpen.value = true
+}
+
+function closeClearDialog(): void {
+  if (!clearing.value) clearDialogOpen.value = false
+}
+
+async function confirmClear(): Promise<void> {
+  if (clearing.value) return
+  clearing.value = true
+  try {
+    await clearClapIndex()
+    clearDialogOpen.value = false
+    toast('clap_cleared')
+  } finally {
+    clearing.value = false
+  }
+}
+
+function onRetrySync(): void {
+  void syncClapIndex()
 }
 
 async function onRetryFailed(): Promise<void> {
@@ -170,6 +296,7 @@ async function onImportFile(event: Event): Promise<void> {
             {{ statusLabel }}
           </span>
           <span
+            data-testid="clap-active-profile"
             class="inline-flex items-center rounded-full border border-accent/25 bg-accent/10 px-10 py-3 text-caption font-semibold text-accent"
           >
             {{ activeProfileLabel }}
@@ -204,9 +331,11 @@ async function onImportFile(event: Event): Promise<void> {
           </span>
         </div>
 
-        <p class="mt-12 mb-0 text-body text-secondary">
-          Computes audio embeddings locally in this browser (<code>Xenova/clap-htsat-unfused</code>) so
-          <strong>My Wave</strong> can match tracks by sound. Everything runs manually and gently one track at a time.
+        <p class="mt-12 mb-0 text-body break-words text-secondary">
+          {{ t('clap_description_local', { model: 'Xenova/clap-htsat-unfused' }) }}
+        </p>
+        <p class="mt-6 mb-0 text-footnote break-words text-muted">
+          {{ t('clap_description_shared', { path: '.fiio-disc-host/clap-index.json' }) }}
         </p>
 
         <label class="mt-12 flex items-start gap-8 text-footnote text-ink">
@@ -239,6 +368,77 @@ async function onImportFile(event: Event): Promise<void> {
           <UiIcon name="refresh" class="size-15" />
           <span>Retry failed ({{ clapStats.failed }})</span>
         </button>
+      </div>
+    </div>
+
+    <!-- Shared index sync status (separate from model download progress) -->
+    <div
+      class="mt-18 rounded-12 border p-14"
+      :class="syncPanelClass"
+      data-testid="clap-sync-status"
+      :data-phase="clapSyncStatus.phase"
+      :data-pending="String(syncPending)"
+      :data-reason="clapSyncStatus.reason ?? ''"
+      :data-persistence="clapSyncStatus.persistence"
+    >
+      <div class="flex flex-wrap items-start justify-between gap-10">
+        <div class="min-w-0 flex-1">
+          <div class="flex min-w-0 flex-wrap items-center gap-8">
+            <span class="size-8 shrink-0 rounded-full" :class="syncDotClass" aria-hidden="true" />
+            <strong class="min-w-0 text-callout font-semibold break-words" :class="syncTitleClass">{{
+              syncTitle
+            }}</strong>
+          </div>
+          <p class="mt-4 mb-0 text-caption break-words text-secondary">{{ syncDetail }}</p>
+          <p
+            v-if="syncReason"
+            class="mt-4 mb-0 text-caption break-words"
+            :class="syncTone === 'error' ? 'text-danger' : 'text-muted'"
+          >
+            {{ syncReason }}
+          </p>
+          <p v-if="syncOverflow" class="text-danger mt-4 mb-0 text-caption break-words">
+            {{ t('clap_sync_overflow') }}
+          </p>
+          <p v-if="syncStorageRisk" class="text-danger mt-4 mb-0 text-caption break-words">
+            {{ t('clap_sync_storage_warning') }}
+          </p>
+          <p v-if="syncConflictCount > 0" class="mt-4 mb-0 text-caption text-muted">
+            {{ t('clap_sync_conflicts', { count: syncConflictCount }) }}
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-8">
+          <button
+            v-if="canRetrySync"
+            type="button"
+            class="ui-action"
+            data-testid="clap-sync-retry"
+            @click="onRetrySync"
+          >
+            <UiIcon name="refresh" class="size-14" />
+            <span>{{ t('clap_sync_retry') }}</span>
+          </button>
+          <template v-if="showSyncActions">
+            <button
+              type="button"
+              :disabled="!clapStats.totalStored"
+              class="ui-action disabled:opacity-40"
+              @click="onExport"
+            >
+              <UiIcon name="download" class="size-14" />
+              <span>{{ t('clap_export') }}</span>
+            </button>
+            <button
+              type="button"
+              :disabled="(!clapStats.totalStored && !clapStats.failed) || isClapBusy"
+              class="ui-action disabled:opacity-40"
+              @click="onClear"
+            >
+              <UiIcon name="trash" class="size-14" />
+              <span>{{ t('clap_clear') }}</span>
+            </button>
+          </template>
+        </div>
       </div>
     </div>
 
@@ -277,11 +477,13 @@ async function onImportFile(event: Event): Promise<void> {
     <div class="mt-20 grid grid-cols-4 gap-12 phone:grid-cols-2">
       <div class="rounded-12 border border-line bg-soft p-14">
         <div class="text-caption text-muted">Total tracks</div>
-        <div class="mt-4 text-title3 font-bold tabular-nums">{{ clapStats.total }}</div>
+        <div data-testid="clap-stat-total" class="mt-4 text-title3 font-bold tabular-nums">{{ clapStats.total }}</div>
       </div>
       <div class="rounded-12 border border-line bg-soft p-14">
         <div class="text-caption text-muted">Indexed</div>
-        <div class="mt-4 text-title3 font-bold text-accent tabular-nums">{{ clapStats.indexed }}</div>
+        <div data-testid="clap-stat-indexed" class="mt-4 text-title3 font-bold text-accent tabular-nums">
+          {{ clapStats.indexed }}
+        </div>
       </div>
       <div class="rounded-12 border border-line bg-soft p-14">
         <div class="text-caption text-muted">Remaining</div>
@@ -313,6 +515,7 @@ async function onImportFile(event: Event): Promise<void> {
         v-for="item in storedProfiles"
         :key="item.key"
         type="button"
+        :data-profile-key="item.key"
         :disabled="isClapBusy"
         class="inline-flex items-center gap-7 rounded-full border px-12 py-5 text-caption transition-colors disabled:opacity-50"
         :class="
@@ -376,21 +579,22 @@ async function onImportFile(event: Event): Promise<void> {
           @click="onExport"
         >
           <UiIcon name="download" class="size-14" />
-          <span>Export</span>
+          <span>{{ t('clap_export') }}</span>
         </button>
         <button type="button" class="ui-action" @click="triggerImport">
           <UiIcon name="upload" class="size-14" />
-          <span>Import</span>
+          <span>{{ t('clap_import') }}</span>
         </button>
         <input ref="fileInputRef" type="file" accept="application/json,.json" class="hidden" @change="onImportFile" />
         <button
           type="button"
+          data-testid="clap-clear"
           :disabled="!clapStats.totalStored && !clapStats.failed"
           class="hover:border-danger/40 hover:text-danger inline-flex items-center gap-6 rounded-full border border-line px-12 py-6 text-footnote text-muted disabled:opacity-40"
           @click="onClear"
         >
           <UiIcon name="trash" class="size-14" />
-          <span>Clear</span>
+          <span>{{ t('clap_clear') }}</span>
         </button>
       </div>
     </div>
@@ -413,4 +617,15 @@ async function onImportFile(event: Event): Promise<void> {
       <UiIcon name="arrow" class="size-15" />
     </RouterLink>
   </section>
+
+  <HostConfirmDialog
+    :open="clearDialogOpen"
+    :title="t('clap_clear_title')"
+    :message="t('clap_clear_confirm', { profile: activeProfileLabel })"
+    :detail="t('clap_clear_detail')"
+    :confirm-label="t('clap_clear_confirm_action')"
+    :busy="clearing"
+    @confirm="confirmClear"
+    @close="closeClearDialog"
+  />
 </template>

@@ -2,6 +2,9 @@
 #include "app.h"
 #ifdef DISC_USB
 #include "secure_usb.h"
+#if defined(__linux__)
+#include "external_power.h"
+#endif
 #endif
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -252,6 +255,8 @@ static power_state_t compute_state_locked(uint64_t now)
  * polls keep a worker busy briefly but must not hold the radio awake. */
 #define IDLE_FILE APP_DATA_ROOT "/network_idle"
 static uint64_t last_network_ms;
+static uint64_t network_activity_count;
+static bool was_external;
 static unsigned wifi_minutes = 10, off_minutes = 60;
 #ifdef __linux__
 static int activity_pipe[2] = {-1, -1};
@@ -275,6 +280,7 @@ void power_network_activity(void)
 {
     pthread_mutex_lock(&lock);
     last_network_ms = monotonic_ms64();
+    ++network_activity_count;
     pthread_mutex_unlock(&lock);
 }
 
@@ -307,6 +313,10 @@ bool power_network_save(unsigned wifi, unsigned off)
 network_policy power_network_policy(void)
 {
     pthread_mutex_lock(&lock);
+    bool external = false;
+#if defined(DISC_USB) && defined(__linux__)
+    external = external_power_detect("/sys/class/power_supply");
+#endif
     uint64_t now = monotonic_ms64();
 #ifdef __linux__
     char data[256];
@@ -321,6 +331,8 @@ network_policy power_network_policy(void)
         last_network_ms = now;
     }
 #endif
+    last_network_ms = network_anchor_ms(now, last_network_ms, was_external, external);
+    was_external = external;
     network_policy policy = network_deadlines(wifi_minutes, off_minutes, now - last_network_ms);
     pthread_mutex_unlock(&lock);
     return policy;
@@ -331,6 +343,7 @@ void power_manager_init(void)
     uint64_t now = monotonic_ms64();
     pthread_mutex_lock(&lock);
     last_network_ms = now;
+    was_external = false;
     FILE *settings = fopen(IDLE_FILE, "r");
     if (settings) {
         unsigned wifi, off;
@@ -344,6 +357,7 @@ void power_manager_init(void)
     active_transfers = 0;
     last_input_ms = now;
     last_transfer_ms = 0;
+    network_activity_count = 0;
     loop_iterations = 0;
     wakeups = 0;
     wifi_stopping = false;
@@ -392,7 +406,10 @@ void power_manager_notify_input(void)
 {
     uint64_t now = monotonic_ms64();
     pthread_mutex_lock(&lock);
+    /* Physical input counts for both the screen idle timer and the shared
+     * Wi-Fi/power-off countdown, using a single timestamp. */
     last_input_ms = now;
+    last_network_ms = now;
     pthread_mutex_unlock(&lock);
 }
 
@@ -655,11 +672,14 @@ bool power_debug_json(char *out, size_t capacity)
     pthread_mutex_lock(&lock);
     uint64_t now = monotonic_ms64();
     bool ok = debug_append(&out, &capacity,
-        "{\"monotonicMs\":%llu,\"state\":\"%s\",\"screenOn\":%s,"
+        "{\"monotonicMs\":%llu,\"lastNetworkMs\":%llu,\"lastInputMs\":%llu,"
+        "\"networkActivityCount\":%llu,\"state\":\"%s\",\"screenOn\":%s,"
         "\"loopIterations\":%llu,\"wakeups\":%llu,\"httpTransfers\":%d,"
         "\"wifiSaveRequested\":%s,\"wifiSaveLastApplied\":%s,\"iwRetryPending\":%s,"
         "\"wifiBackend\":\"%s\",\"wifiErrno\":%d,\"wifiOriginal\":%s",
-        (unsigned long long)now, power_manager_state_name(compute_state_locked(now)),
+        (unsigned long long)now, (unsigned long long)last_network_ms,
+        (unsigned long long)last_input_ms, (unsigned long long)network_activity_count,
+        power_manager_state_name(compute_state_locked(now)),
         screen_enabled ? "true" : "false", (unsigned long long)loop_iterations,
         (unsigned long long)wakeups, active_transfers,
         wifi_native ? "null" : wifi_ps_desired ? "true" : "false",
