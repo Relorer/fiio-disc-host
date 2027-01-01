@@ -170,6 +170,8 @@ interface SetupOptions {
   similarity?: (path: string, seed: string | null) => number
 }
 
+const createdWaves: { disposeWavePlayback: () => void }[] = []
+
 async function setup(libTracks: LibraryTrack[], options: SetupOptions = {}) {
   vi.resetModules()
   ctl.provider = null
@@ -218,6 +220,7 @@ async function setup(libTracks: LibraryTrack[], options: SetupOptions = {}) {
     ctl.wave = true
   }
   const wave = await import('../../src/stores/wavePlayback')
+  createdWaves.push(wave)
   return { wave, library, host, preferences }
 }
 
@@ -242,6 +245,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  while (createdWaves.length) createdWaves.pop()?.disposeWavePlayback()
+  vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
   localStorage.removeItem(KEY)
