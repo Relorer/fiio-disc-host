@@ -243,26 +243,26 @@ random jitter still work as before, and the final best twelve are drawn
 with their weights. The axes multiply together, the result is clamped to
 0.1–16, and no candidate is zeroed out (dislikes are excluded separately).
 
-| Axis | Value | Extra multiplier |
-| --- | --- | --- |
-| Mood, Activity | confident match | ×2.5 |
-| Mood, Activity | weak link | ×1.4 |
-| Mood, Activity | opposite signal only | ×0.6 |
-| Mood, Activity | no signal / Any | ×1 |
-| Language | confident match | ×4 |
-| Language | confident conflict | ×0.25 |
-| Language | weak match / weak conflict | ×1.5 / ×0.8 |
-| Language | unknown / Any | ×1 |
-| Familiar & new: Balanced | all tracks | ×1 |
-| Favorites | liked track | ×4 |
-| Favorites | played at least 3 times | ×2 |
-| Favorites | artist with a liked or repeatedly played track | ×1.4 |
-| Favorites | otherwise | ×1 |
-| Discovery | liked or played at least 3 times | ×0.25 |
-| Discovery | unseen track of an unfamiliar artist | ×3 |
-| Discovery | unseen track of a familiar or unknown artist | ×2 |
-| Discovery | heard but not liked or repeated | ×1.3 |
-| Discovery | no history | only the liked rule above; otherwise ×1 |
+| Axis                     | Value                                          | Extra multiplier                        |
+| ------------------------ | ---------------------------------------------- | --------------------------------------- |
+| Mood, Activity           | confident match                                | ×2.5                                    |
+| Mood, Activity           | weak link                                      | ×1.4                                    |
+| Mood, Activity           | opposite signal only                           | ×0.6                                    |
+| Mood, Activity           | no signal / Any                                | ×1                                      |
+| Language                 | confident match                                | ×4                                      |
+| Language                 | confident conflict                             | ×0.25                                   |
+| Language                 | weak match / weak conflict                     | ×1.5 / ×0.8                             |
+| Language                 | unknown / Any                                  | ×1                                      |
+| Familiar & new: Balanced | all tracks                                     | ×1                                      |
+| Favorites                | liked track                                    | ×4                                      |
+| Favorites                | played at least 3 times                        | ×2                                      |
+| Favorites                | artist with a liked or repeatedly played track | ×1.4                                    |
+| Favorites                | otherwise                                      | ×1                                      |
+| Discovery                | liked or played at least 3 times               | ×0.25                                   |
+| Discovery                | unseen track of an unfamiliar artist           | ×3                                      |
+| Discovery                | unseen track of a familiar or unknown artist   | ×2                                      |
+| Discovery                | heard but not liked or repeated                | ×1.3                                    |
+| Discovery                | no history                                     | only the liked rule above; otherwise ×1 |
 
 For mood and activity a confident match wins over an opposite signal;
 otherwise an opposite signal wins over a weak link. For language, a title
