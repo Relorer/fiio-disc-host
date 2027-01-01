@@ -3614,13 +3614,20 @@ test('keeps the reference layout on a phone without horizontal scrolling', async
     ['/#/artist/Northline', 'Northline'],
     ['/#/card', 'Card'],
     ['/#/card/files', 'Card'],
-    ['/#/card/trash', 'Card'],
   ] as const) {
     await page.goto(path)
     await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible()
     await expect(page.getByRole('main').getByRole('button').first()).toBeVisible()
     expect(await overflow(), path).toBeLessThanOrEqual(0)
   }
+  // Empty Trash has no action button: wait for the Trash region and its loaded empty or populated content.
+  await page.goto('/#/card/trash')
+  await expect(page.getByRole('heading', { level: 1, name: 'Card' })).toBeVisible()
+  await expect(page.getByRole('main').getByText(/\d+ items?, \S/)).toBeVisible()
+  const trash = page.getByRole('region', { name: 'Trash' })
+  await expect(trash).toBeVisible()
+  await expect(trash.getByTestId('trash-nothing').or(trash.getByTestId('trash-list'))).toBeVisible()
+  expect(await overflow(), '/#/card/trash').toBeLessThanOrEqual(0)
 })
 
 test('shows what ListenBrainz says of an identified artist: popular tracks, similar artists and the albums the card lacks', async ({

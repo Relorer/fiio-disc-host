@@ -22,6 +22,8 @@
 - [x] **Trash.** Remove the macOS cleanup section and its extra request.
       Keep older entries restorable by file count. The Card trash component
       test and the desktop and phone service tests cover this change.
+      The phone layout test checks the loaded Trash region, including
+      the empty state where no actions are available.
 - [x] **Integrated workspace.** All 16 Host Files Playwright cases passed
       on desktop and phone. They cover both themes, nested panes, keyboard
       and pointer resizing, retained tab state, transfers and blocked drops.
