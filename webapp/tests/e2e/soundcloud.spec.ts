@@ -1,5 +1,7 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, type Page, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
+
+import { test } from './fixtures'
 
 /**
  * End-to-end SoundCloud flows without a real Host or any SoundCloud network:
