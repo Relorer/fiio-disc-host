@@ -1,9 +1,12 @@
 name: Preview
 
 # Renders the managed README preview set on clean runners and verifies it.
-# Read-only: no write permissions, no push, no publication. The 45-file
-# manifest lives in scripts/preview/readme_assets.py; SDK files and the
-# preview font stay in the runner temp directory and are never uploaded.
+# Render/verify jobs are read-only. Only the final publish job on main in
+# Relorer/fiio-disc-host may write, and only to refs/heads/readme-previews
+# through scripts/preview/publish.py from the trusted run SHA; artifacts are
+# never executed. The 45-file manifest lives in scripts/preview/readme_assets.py;
+# SDK files and the preview font stay in the runner temp directory and are
+# never uploaded.
 
 on:
   pull_request:
@@ -192,3 +195,47 @@ jobs:
           name: preview-readme
           path: ${{ runner.temp }}/preview/
           if-no-files-found: error
+
+  publish-preview:
+    name: Publish README previews
+    needs: verify-preview
+    if: >-
+      needs.verify-preview.result == 'success' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.repository == 'Relorer/fiio-disc-host' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified preview set
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-readme
+          path: ${{ runner.temp }}/preview
+
+      # Publish script comes from the trusted main commit of this run, never
+      # from the artifact or a pull request.
+      - name: Checkout trusted script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow
+        run: python -m pip install --disable-pip-version-check -r scripts/preview/requirements.txt
+
+      - name: Publish verified previews
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/preview/publish.py \
+            --preview-dir "${{ runner.temp }}/preview" \
+            --remote "${{ github.server_url }}/${{ github.repository }}.git" \
+            --source-sha "${{ github.sha }}" \
+            --main-sha "${{ github.sha }}"
