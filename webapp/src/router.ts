@@ -22,6 +22,7 @@ export const SECTIONS = [
   { name: 'transfers', path: '/transfers', icon: 'download', title: 'transfers' },
   { name: 'torrents', path: '/torrents', icon: 'download', title: 'torrents' },
   { name: 'youtube', path: '/youtube', icon: 'youtube', title: 'youtube', phone: false },
+  { name: 'soundcloud', path: '/soundcloud', icon: 'soundcloud', title: 'soundcloud', phone: false },
   { name: 'favorites', path: '/favorites', icon: 'heart', title: 'favorites' },
   { name: 'playlists', path: '/playlists', icon: 'playlist', title: 'playlists' },
   { name: 'stats', path: '/stats', icon: 'clock', title: 'stats', phone: false },
@@ -35,7 +36,15 @@ export const SECTIONS = [
 
 export type SectionName = (typeof SECTIONS)[number]['name']
 
-const musicNames: readonly SectionName[] = ['albums', 'artists', 'genres', 'tracks', 'playlists', 'youtube']
+const musicNames: readonly SectionName[] = [
+  'albums',
+  'artists',
+  'genres',
+  'tracks',
+  'playlists',
+  'youtube',
+  'soundcloud',
+]
 export const musicSections = SECTIONS.filter(({ name }) => musicNames.includes(name))
 const mediaNames: readonly SectionName[] = ['movies', 'series', 'photos', 'podcasts']
 export const mediaSections = SECTIONS.filter(({ name }) => mediaNames.includes(name))
@@ -85,6 +94,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/torrents', name: 'torrents', component: transfersView, props: { tab: 'torrents' } },
   { path: '/podcasts', name: 'podcasts', component: () => import('./views/PodcastsView.vue') },
   { path: '/youtube', name: 'youtube', component: () => import('./views/YouTubeView.vue') },
+  { path: '/soundcloud', name: 'soundcloud', component: () => import('./views/SoundCloudView.vue') },
   { path: '/movies', name: 'movies', component: () => import('./views/MoviesView.vue') },
   { path: '/series', name: 'series', component: () => import('./views/SeriesView.vue') },
   { path: '/photos', name: 'photos', component: () => import('./views/PhotosView.vue') },

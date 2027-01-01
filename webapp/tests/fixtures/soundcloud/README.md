@@ -10,15 +10,15 @@ the public domain; no attribution required).
 
 ## Contents
 
-| File | Role | Duration | SHA-256 |
-| --- | --- | --- | --- |
-| `tone-6s.m4a` | ordinary M4A control recording | 6.000 s (container) | `4b27ff5ce76e9718c3fdceb0929aec7abdae40bb3c227c6d00c0a95df1279a1e` |
-| `hls/init.mp4` | fMP4 init (`ftyp` + `moov`) | - | `c952523561f75919860a8668252005527ba37d82f1dcc669791209b3c2c7f3c7` |
-| `hls/data000.m4s` | media segment | 2.113016 s | `b1d16e123a79094bb74a0a36f06ad56e851bef5702e536343e19c0773ddd2bc4` |
-| `hls/data001.m4s` | media segment | 2.089796 s | `a897b3949c8bf860a06b7de4fa1622266fcb0f0794cfa2f415644d43a08e7f0e` |
-| `hls/data002.m4s` | media segment | 1.820408 s | `2e8c65384eaf68400f30f8c25cd57555b6841d2b9c09d6645cdcb51013fb3a43` |
-| `hls/playlist.m3u8` | VOD playlist with `#EXT-X-MAP` | sum 6.023220 s | `b16b1428123e6cacbcbe9d311fae4705570c320b67d9a28c9e81eac05f43fdbb` |
-| `manifest.json` | machine-readable inventory/hashes | - | - |
+| File                | Role                              | Duration            | SHA-256                                                            |
+| ------------------- | --------------------------------- | ------------------- | ------------------------------------------------------------------ |
+| `tone-6s.m4a`       | ordinary M4A control recording    | 6.000 s (container) | `4b27ff5ce76e9718c3fdceb0929aec7abdae40bb3c227c6d00c0a95df1279a1e` |
+| `hls/init.mp4`      | fMP4 init (`ftyp` + `moov`)       | -                   | `c952523561f75919860a8668252005527ba37d82f1dcc669791209b3c2c7f3c7` |
+| `hls/data000.m4s`   | media segment                     | 2.113016 s          | `b1d16e123a79094bb74a0a36f06ad56e851bef5702e536343e19c0773ddd2bc4` |
+| `hls/data001.m4s`   | media segment                     | 2.089796 s          | `a897b3949c8bf860a06b7de4fa1622266fcb0f0794cfa2f415644d43a08e7f0e` |
+| `hls/data002.m4s`   | media segment                     | 1.820408 s          | `2e8c65384eaf68400f30f8c25cd57555b6841d2b9c09d6645cdcb51013fb3a43` |
+| `hls/playlist.m3u8` | VOD playlist with `#EXT-X-MAP`    | sum 6.023220 s      | `b16b1428123e6cacbcbe9d311fae4705570c320b67d9a28c9e81eac05f43fdbb` |
+| `manifest.json`     | machine-readable inventory/hashes | -                   | -                                                                  |
 
 The HLS parts concatenate in order (`init`, `data000`, `data001`, `data002`)
 to a decodable fragmented MP4 with duration 6.023220 s. The segments follow

@@ -104,6 +104,7 @@ export const en = {
   yt_saved: 'Saved',
   yt_back: 'Back',
   search_youtube: 'Search YouTube for “{query}”',
+  search_soundcloud: 'Search SoundCloud for “{query}”',
   youtube_search_hint: 'Search music or paste a video or playlist link',
   youtube_queued: 'Queued: {title}',
   youtube_playlist_queued: 'Queued {count} tracks',

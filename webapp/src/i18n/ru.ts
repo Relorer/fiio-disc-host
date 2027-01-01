@@ -106,6 +106,7 @@ export const ru: Messages = {
   yt_saved: 'Сохранено',
   yt_back: 'Назад',
   search_youtube: 'Искать в YouTube «{query}»',
+  search_soundcloud: 'Искать в SoundCloud «{query}»',
   youtube_search_hint: 'Поиск музыки или ссылка на видео или плейлист',
   youtube_queued: 'В очереди: {title}',
   youtube_playlist_queued: 'Добавлено в очередь треков: {count}',
