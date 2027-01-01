@@ -405,8 +405,8 @@ Implemented in `soundcloud_api.c` as `sc_select_transcoding`,
 - The selected `sc_transcoding` exposes `url` (metadata endpoint), `preset`,
   `quality` (upstream `sq`/`lq`/...), `protocol`, `mime_type`, `bitrate_kbps`,
   `duration_ms` (transcoding `duration` when a valid integer, else track
-  `duration`), and `has_init_known`/`has_init` (left false by S5; S6's
-  playlist parser fills them). `sc_prepared_track` additionally carries the
+  `duration`), and `has_init_known`/`has_init` (left false by S5/S6
+  `sc_prepare_track`; S7 fills them from the S6 parsed index). `sc_prepared_track` additionally carries the
   fresh normalized `sc_track` for tags/duration and, on
   `SC_API_ERR_UNAVAILABLE`, the reason token `blocked`/`drm`/`no_audio`/
   `preview_only`.
@@ -489,6 +489,78 @@ Confirmed from that sample (25 segments, duration 240527 ms):
 - Audio: AAC-LC (`mp4a.40.2`), 44100 Hz stereo, about 160 kbps for
   `aac_160k`.
 
+### VOD HLS playlist parser (S6)
+
+Implemented in `soundcloud_hls.c` as a pure, bounded parser:
+`sc_hls_parse_playlist(playlist_url, playlist, playlist_len, options,
+&index)`. It performs no network I/O; the caller (S7) fetches the playlist
+with `sc_http_get` and passes the base URL plus response body. Signed query
+strings are preserved byte-for-byte; relative references are joined without
+percent-decoding or re-encoding.
+
+- Result of a media playlist is an ordered `sc_hls_index`: when
+  `has_init` is true, `parts[0]` is the init part (`ftyp`/`moov`, duration 0)
+  followed by media segments in playlist order; otherwise `parts[0]` is the
+  first media segment. Each part carries `url`, optional `has_byterange` with
+  `range_offset`/`range_length`, `is_init` and `duration_s`; the index also
+  carries `count`, `media_count` and `total_duration_s`. Release with
+  `sc_hls_index_free`. Any error zeroes the index, so callers never see a
+  partial or silently truncated list.
+- Supported media tags: `#EXTM3U`, `#EXT-X-VERSION`,
+  `#EXT-X-TARGETDURATION`, `#EXT-X-MEDIA-SEQUENCE`, `#EXT-X-PLAYLIST-TYPE`
+  (`VOD`/`EVENT`), `#EXTINF`, `#EXT-X-MAP` (with optional `BYTERANGE`),
+  `#EXT-X-BYTERANGE` (with RFC 8216 offset inheritance from the immediately
+  preceding segment; init `BYTERANGE` without `@` starts at 0) and
+  `#EXT-X-ENDLIST`. Unknown benign `#EXT-X-*` metadata tags are ignored.
+- One master-playlist hop is supported: a `#EXT-X-STREAM-INF` playlist selects
+  the highest-`BANDWIDTH` variant that has no `RESOLUTION`/`FRAME-RATE`/video
+  marker and whose `CODECS` (when present) contains `mp4a.40.2`. The parser
+  returns `SC_HLS_NEED_VARIANT` with the resolved, validated signed URL in
+  `index.variant_url`; the caller fetches it and calls again with
+  `allow_master = false` using that URL as the base. A nested master returns
+  `SC_HLS_ERR_MASTER_NESTED`. Master selection is not an observed SoundCloud
+  response shape (the single sample returned a media playlist directly); it
+  is defensive support and assumes audio-only AAC variants carry `mp4a.40.2`.
+- Every playlist, init, variant and segment URL is resolved against
+  `playlist_url` and validated with `sc_http_validate_url(...,
+  SC_HTTP_PURPOSE_PLAYBACK, allow_test_hosts)`: HTTPS only, no userinfo or
+  non-default port, no dot segments, PLAYBACK host allowlist and media
+  extension (`.m4s`/`.mp4` for fMP4 segments/init, `.aac` for ADTS segments,
+  `.m3u8` for playlist/variant). Query bytes are never copied through a
+  decoder/encoder.
+- Rejections (stable `sc_hls_result_name` tokens): missing `#EXTM3U`
+  (`missing_header`), malformed tag/attribute/nesting (`syntax`), live or
+  truncated playlists without `#EXT-X-ENDLIST` (`live_without_endlist`),
+  `#EXT-X-KEY`/`#EXT-X-SESSION-KEY` (`encrypted`),
+  `#EXT-X-DISCONTINUITY`/`-SEQUENCE` (`discontinuity`), `#EXT-X-ID3`/`#EXT-X-GAP`
+  (`unsupported_tag`), repeated identical init (`duplicate_init`),
+  changed or late init (`init_changed`), fMP4 segment without init
+  (`missing_init`), ADTS/fMP4 mix or init/segment mismatch (`codec_changed`),
+  zero/overflowing/malformed or non-inheritable ranges (`invalid_range`), no
+  media segments (`empty_playlist`), over-limit lists
+  (`too_many_segments`, `too_many_variants`), URL syntax/policy failures
+  (`invalid_url`, `forbidden_url`), master without an audio-only AAC variant
+  (`no_aac_variant`), nested master (`master_nested`), and duration sum
+  outside tolerance (`duration_short`, `duration_long`).
+- Limits: playlist body `SC_HLS_MAX_BYTES` (1 MiB), line
+  `SC_HLS_MAX_LINE` (4096 bytes), `SC_HLS_MAX_SEGMENTS` (512 media segments,
+  so at most 513 parts including init), `SC_HLS_MAX_VARIANTS` (32),
+  `SC_HLS_MAX_URL` (2048 bytes, same as `SC_HTTP_MAX_URL`). Segments beyond a
+  limit fail the whole parse rather than truncating.
+- `EXTINF` sum comparison against `expected_duration_ms` uses documented
+  tolerance `max(1000 ms, expected_ms / 50)` (2%, at least 1 s): below
+  `expected - tolerance` returns `duration_short` (a 30 s preview against a
+  full track is therefore rejected distinctly), above
+  `expected + tolerance` returns `duration_long`. Passing
+  `expected_duration_ms = 0` disables the check; negative values are
+  `argument`.
+- Parser failures map in the Host contract to `502 upstream_error`
+  (malformed/unsupported HLS) or `404 not_found`/`502` for upstream fetch
+  failures as in S7; `unavailable` stays reserved for S5 selection
+  (`blocked`/`drm`/`no_audio`/`preview_only`). S6 does not fetch or parse the
+  playlist inside `sc_prepare_track`; that wiring and session creation remain
+  S7.
+
 ### Confirmed vs assumptions
 
 Confirmed by the live anonymous sample on 2027-01-01 and the public yt-dlp
@@ -530,7 +602,10 @@ Assumptions or open points (not observed in the single sample):
   the fixture route table and contract use 20).
 - An HLS playlist without `#EXT-X-MAP` (ADTS AAC) is supported by the
   contract via `hasInit: false`; `hls_adts_synthetic.m3u8` is a synthetic
-  parser guard, not a SoundCloud response.
+  parser guard, not a SoundCloud response. `BYTERANGE`, master playlists,
+  relative segment URLs, encryption tags and codec changes are likewise
+  covered by synthetic fixtures/rejections, not observed SoundCloud payloads;
+  the S6 parser accepts one master hop and rejects nested masters.
 - Client-id bootstrap may break if SoundCloud changes its JS bundle layout;
   this remains an upstream risk until replaced by another keyless method.
 - `on.soundcloud.com` short links are not accepted by the contract yet; add
@@ -560,6 +635,9 @@ playlists.
 | `transcoding_aac_160k.json`, `transcoding_aac_96k.json` | `{ "url": ... }` responses pointing at the synthetic unsigned playlists |
 | `hls_aac_160k.m3u8`, `hls_aac_96k.m3u8` | service-shaped playlists: VERSION 7, MAP init, 3 segments (10+10+5 s = 25 s), no BYTERANGE/KEY/ID3 |
 | `hls_adts_synthetic.m3u8` | synthetic no-MAP/ADTS playlist (3 segments, 5 s) for `hasInit: false` parser coverage; not a service sample |
+| `hls_master_aac.m3u8` | synthetic master playlist: 96k/160k AAC variants, a higher-bandwidth video+AAC variant and mp3 variant; relative variant with percent-encoded query for S6 selection tests |
+| `hls_relative_synthetic.m3u8` | synthetic VOD playlist with relative, root-relative and protocol-relative init/segment URLs and percent-encoded query (25 s) |
+| `hls_byterange_synthetic.m3u8` | synthetic VOD playlist with `EXT-X-MAP` `BYTERANGE` and segment `BYTERANGE` offset inheritance (25 s) |
 | `error_401.body` | empty body matching the observed 401 body |
 | `error_404.json` | `{}` matching the observed 404 body |
 | `error_429.json`, `error_503.json` | synthetic error bodies (shape not observed) |
@@ -641,6 +719,21 @@ non-HTTPS / non-allowlisted artwork, upstream 404/503/timeout, corrupt bytes,
 JSON body as image, Content-Length and streamed body above 4 MiB, and prepare
 still succeeding for a track whose cover is broken. It does not require
 ffprobe or ffmpeg.
+
+S6 tests cover: real-shaped `hls_aac_160k.m3u8` and `hls_aac_96k.m3u8`
+(init + 3 ordered parts, durations, signed query preserved), synthetic ADTS
+(`hasInit=false`), master selection and one-hop depth (`allow_master=false`
+-> `master_nested`), relative/root-relative/protocol-relative/cross-host URL
+resolution, BYTERANGE capture and offset inheritance, all rejection classes
+(no ENDLIST/live, encryption KEY/SESSION-KEY, discontinuity, ID3, duplicate /
+changed / late init, missing init for fMP4, ADTS/fMP4 codec change, zero /
+overflow / malformed / non-inheritable ranges, empty and dangling/duplicate
+EXTINF, malformed tags, missing header, invalid/disallowed segment/init/
+variant/base URLs including HTTP, userinfo, non-default port, dot segments
+and disallowed hosts), 1 MiB playlist / 4096-byte line / 513 segments / 33
+variants limits, tolerance boundary (`+1000 ms` accepted, `1 ms` beyond
+rejected) and short-preview rejection against a larger `durationMs`, plus
+argument validation, result tokens and full index zeroing on failure.
 
 Audio fixture verification (run once when the fixture was created, with the
 broken system ffprobe bypassed by a standalone build): `ffprobe` reports

@@ -16,7 +16,9 @@ reserved `.test` TLD and signatures are replaced by `fixture=unsigned` or
   `resolve_track.json`, `resolve_playlist.json`, `track_details.json`,
   `track_details_blocked.json`, `transcoding_aac_160k.json`,
   `transcoding_aac_96k.json`, `hls_aac_160k.m3u8`, `hls_aac_96k.m3u8`,
-  `hls_adts_synthetic.m3u8`, `error_401.body`, `error_404.json`,
+  `hls_adts_synthetic.m3u8`, `hls_master_aac.m3u8`,
+  `hls_relative_synthetic.m3u8`, `hls_byterange_synthetic.m3u8`,
+  `error_401.body`, `error_404.json`,
   `error_429.json`, `error_503.json`, `cover.jpg`, `cover.png`,
   `cover_bad.bin`, and the S5 availability/cover matrix
   `track_details_96_only.json`, `track_details_no_format.json`,

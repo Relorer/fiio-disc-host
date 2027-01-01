@@ -148,7 +148,7 @@ sc_api_result sc_resolve_track(const sc_http_transport *transport, const char *r
  * metadata endpoint from track details; `playlist_url` is the short-lived
  * signed playback URL resolved by sc_prepare_track (RAM only, never logged or
  * persisted). `has_init_known`/`has_init` are left false by S5 selection and
- * are filled by the HLS playlist parser in S6. */
+ * sc_prepare_track; S7 fills them from the S6 sc_hls_index parser result. */
 typedef struct {
     char url[SC_HTTP_MAX_URL];
     char playlist_url[SC_HTTP_MAX_URL];
@@ -165,8 +165,9 @@ typedef struct {
 /* Result of sc_prepare_track: fresh normalized track details, the selected
  * transcoding and, only for SC_API_ERR_UNAVAILABLE, the stable contract
  * unavailableReason token ("blocked", "drm", "no_audio", "preview_only").
- * Release with sc_prepared_track_free(). S6 fills has_init/part count from the
- * HLS playlist and S7 creates the Host session; S5 performs no HLS parsing. */
+ * Release with sc_prepared_track_free(). S5/S6 prepare performs no HLS
+ * playlist fetch/parse; S7 fetches the playlist, uses sc_hls_parse_playlist
+ * and creates the Host session. */
 typedef struct {
     sc_track track;
     sc_transcoding transcoding;

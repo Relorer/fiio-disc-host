@@ -6,6 +6,7 @@
  * or network socket is linked or opened. */
 #include "soundcloud_http.h"
 #include "soundcloud_api.h"
+#include "soundcloud_hls.h"
 #include "soundcloud_mock_transport.h"
 #include "json_util.h"
 
@@ -641,6 +642,9 @@ static void test_no_live_secrets(void)
         "hls_aac_160k.m3u8",
         "hls_aac_96k.m3u8",
         "hls_adts_synthetic.m3u8",
+        "hls_master_aac.m3u8",
+        "hls_relative_synthetic.m3u8",
+        "hls_byterange_synthetic.m3u8",
         "error_401.body",
         "error_404.json",
         "error_429.json",
@@ -3382,6 +3386,617 @@ static void test_cover_custom(void)
     sc_client_id_cache_reset();
 }
 
+#define HLS_TEST_BASE \
+    "https://playback.media-streaming.soundcloud.test/synthetic-fixture/test/playlist.m3u8?fixture=unsigned"
+
+static sc_hls_result parse_hls_str(const char *base, const char *text, size_t len,
+                                   bool allow_test, bool allow_master, int64_t expected_ms,
+                                   sc_hls_index *index)
+{
+    sc_hls_parse_options options;
+    memset(&options, 0, sizeof(options));
+    options.allow_test_hosts = allow_test;
+    options.allow_master = allow_master;
+    options.expected_duration_ms = expected_ms;
+    return sc_hls_parse_playlist(base, text, len, &options, index);
+}
+
+static void expect_hls_error(const char *label, const char *base, const char *text,
+                             size_t len, bool allow_test, bool allow_master, int64_t expected_ms,
+                             sc_hls_result want)
+{
+    sc_hls_index index;
+    memset(&index, 0, sizeof(index));
+    sc_hls_result got =
+        parse_hls_str(base, text, len, allow_test, allow_master, expected_ms, &index);
+    char what[320];
+    snprintf(what, sizeof(what), "%s (want %s, got %s)", label, sc_hls_result_name(want),
+             sc_hls_result_name(got));
+    expect(got == want && index.parts == NULL && index.count == 0 &&
+               index.media_count == 0 && !index.has_init && index.variant_url[0] == '\0' &&
+               index.total_duration_s == 0.0,
+           what);
+    sc_hls_index_free(&index);
+}
+
+static char *load_fixture_bytes(const char *name, size_t *out_len)
+{
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/%s", fixture_dir, name);
+    return read_file(path, out_len);
+}
+
+static void test_hls_parser(void)
+{
+    sc_hls_parse_options opts;
+    sc_hls_index idx;
+    sc_hls_result res;
+    const char *base160 =
+        "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_160k/"
+        "11111111-1111-4111-8111-111111111111/playlist.m3u8?fixture=unsigned";
+    const char *base96 =
+        "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_96k/"
+        "22222222-2222-4222-8222-222222222222/playlist.m3u8?fixture=unsigned";
+
+    /* Real-shaped fixture playlists. */
+    size_t len = 0;
+    char *raw160 = load_fixture_bytes("hls_aac_160k.m3u8", &len);
+    expect(raw160 && len > 0, "S6 reads hls_aac_160k.m3u8");
+    if (raw160) {
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(base160, raw160, len, true, true, 25000, &idx);
+        expect(res == SC_HLS_OK && idx.has_init && idx.count == 4 && idx.media_count == 3 &&
+                   fabs(idx.total_duration_s - 25.0) < 0.000001 && idx.parts != NULL,
+               "160k fixture parses to init + 3 segments totalling 25 s");
+        if (res == SC_HLS_OK && idx.count == 4) {
+            expect(idx.parts[0].is_init && idx.parts[0].duration_s == 0.0 &&
+                       !idx.parts[0].has_byterange &&
+                       !strcmp(idx.parts[0].url,
+                               "https://playback.media-streaming.soundcloud.test/synthetic-"
+                               "fixture/aac_160k/11111111-1111-4111-8111-111111111111/"
+                               "init.mp4?fixture=unsigned") &&
+                       !strcmp(idx.parts[1].url,
+                               "https://playback.media-streaming.soundcloud.test/synthetic-"
+                               "fixture/aac_160k/11111111-1111-4111-8111-111111111111/"
+                               "data000.m4s?fixture=unsigned") &&
+                       !strcmp(idx.parts[3].url,
+                               "https://playback.media-streaming.soundcloud.test/synthetic-"
+                               "fixture/aac_160k/11111111-1111-4111-8111-111111111111/"
+                               "data002.m4s?fixture=unsigned"),
+                   "160k index keeps ordered init/data URLs and signed query verbatim");
+            expect(fabs(idx.parts[1].duration_s - 10.0) < 0.000001 &&
+                       fabs(idx.parts[2].duration_s - 10.0) < 0.000001 &&
+                       fabs(idx.parts[3].duration_s - 5.0) < 0.000001 &&
+                       !idx.parts[1].is_init && !idx.parts[1].has_byterange,
+                   "160k segment durations and flags");
+        }
+        sc_hls_index_free(&idx);
+        expect(idx.parts == NULL && idx.count == 0 && idx.media_count == 0 && !idx.has_init,
+               "sc_hls_index_free resets the index");
+
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(base160, raw160, len, true, true, 0, &idx);
+        expect(res == SC_HLS_OK && idx.count == 4,
+               "expected_duration_ms=0 disables the duration check");
+        sc_hls_index_free(&idx);
+
+        /* Tolerance boundary: tolerance = max(1000 ms, expected / 50). */
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(base160, raw160, len, true, true, 26000, &idx);
+        expect(res == SC_HLS_OK, "EXTINF sum at +1000 ms tolerance boundary is accepted");
+        sc_hls_index_free(&idx);
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(base160, raw160, len, true, true, 26001, &idx);
+        expect(res == SC_HLS_ERR_DURATION_SHORT && idx.parts == NULL,
+               "EXTINF sum 1 ms below tolerance is rejected as duration_short");
+        sc_hls_index_free(&idx);
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(base160, raw160, len, true, true, 24000, &idx);
+        expect(res == SC_HLS_OK, "EXTINF sum -1000 ms tolerance boundary is accepted");
+        sc_hls_index_free(&idx);
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(base160, raw160, len, true, true, 23999, &idx);
+        expect(res == SC_HLS_ERR_DURATION_LONG && idx.parts == NULL,
+               "EXTINF sum 1 ms above tolerance is rejected as duration_long");
+        sc_hls_index_free(&idx);
+        expect_hls_error("short preview fixture against full durationMs", base160, raw160, len,
+                         true, true, 240527, SC_HLS_ERR_DURATION_SHORT);
+        expect_hls_error("small track tolerance uses 1000 ms minimum", base160, raw160, len,
+                         true, true, 28000, SC_HLS_ERR_DURATION_SHORT);
+        free(raw160);
+    }
+
+    char *raw96 = load_fixture_bytes("hls_aac_96k.m3u8", &len);
+    expect(raw96 && len > 0, "S6 reads hls_aac_96k.m3u8");
+    if (raw96) {
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(base96, raw96, len, true, true, 25000, &idx);
+        expect(res == SC_HLS_OK && idx.has_init && idx.count == 4 &&
+                   fabs(idx.total_duration_s - 25.0) < 0.000001 &&
+                   strstr(idx.parts[0].url, "/aac_96k/") != NULL,
+               "96k fixture parses to init + 3 segments with its own paths");
+        sc_hls_index_free(&idx);
+        free(raw96);
+    }
+
+    char *raw_adts = load_fixture_bytes("hls_adts_synthetic.m3u8", &len);
+    expect(raw_adts && len > 0, "S6 reads hls_adts_synthetic.m3u8");
+    if (raw_adts) {
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(
+            "https://playback.media-streaming.soundcloud.test/synthetic-fixture/adts/"
+            "44444444-4444-4444-8444-444444444444/playlist.m3u8?fixture=unsigned",
+            raw_adts, len, true, true, 5000, &idx);
+        expect(res == SC_HLS_OK && !idx.has_init && idx.count == 3 && idx.media_count == 3 &&
+                   fabs(idx.total_duration_s - 5.0) < 0.000001 &&
+                   !idx.parts[0].is_init && strstr(idx.parts[0].url, "segment000.aac") != NULL,
+               "ADTS fixture parses without init (hasInit=false, 3 parts)");
+        sc_hls_index_free(&idx);
+        expect_hls_error("ADTS fixture against larger full duration", HLS_TEST_BASE, raw_adts, len,
+                         true, true, 25000, SC_HLS_ERR_DURATION_SHORT);
+        free(raw_adts);
+    }
+
+    /* Master playlist: selects highest-bandwidth non-video AAC variant. */
+    char *raw_master = load_fixture_bytes("hls_master_aac.m3u8", &len);
+    expect(raw_master && len > 0, "S6 reads hls_master_aac.m3u8");
+    if (raw_master) {
+        const char *master_base =
+            "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_160k/"
+            "11111111-1111-4111-8111-111111111111/master.m3u8?fixture=unsigned";
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(master_base, raw_master, len, true, true, 25000, &idx);
+        expect(res == SC_HLS_NEED_VARIANT && idx.parts == NULL && idx.count == 0 &&
+                   !strcmp(idx.variant_url,
+                           "https://playback.media-streaming.soundcloud.test/synthetic-"
+                           "fixture/aac_160k/11111111-1111-4111-8111-111111111111/"
+                           "playlist.m3u8?fixture=unsigned&token=fixture%2Btoken%3D"),
+               "master selects the highest-bandwidth non-video AAC variant with exact query");
+        sc_hls_index_free(&idx);
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(master_base, raw_master, len, true, false, 25000, &idx);
+        expect(res == SC_HLS_ERR_MASTER_NESTED && idx.parts == NULL,
+               "master with allow_master=false is rejected as nested master");
+        sc_hls_index_free(&idx);
+        expect_hls_error("master with test host rejected for production", master_base, raw_master,
+                         len, false, true, 25000, SC_HLS_ERR_FORBIDDEN_URL);
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(master_base, raw_master, len, true, true,
+                            (int64_t)1, &idx);
+        expect(res == SC_HLS_NEED_VARIANT, "master selection does not apply media duration check");
+        sc_hls_index_free(&idx);
+        free(raw_master);
+    }
+
+    /* Relative segment/init URLs and query preservation. */
+    char *raw_rel = load_fixture_bytes("hls_relative_synthetic.m3u8", &len);
+    expect(raw_rel && len > 0, "S6 reads hls_relative_synthetic.m3u8");
+    if (raw_rel) {
+        const char *rel_base =
+            "https://playback.media-streaming.soundcloud.test/synthetic-fixture/relative/sub/"
+            "playlist.m3u8?fixture=unsigned";
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(rel_base, raw_rel, len, true, true, 25000, &idx);
+        expect(res == SC_HLS_OK && idx.has_init && idx.count == 4 &&
+                   fabs(idx.total_duration_s - 25.0) < 0.000001,
+               "relative-URL fixture parses to 4 parts");
+        if (res == SC_HLS_OK && idx.count == 4) {
+            expect(!strcmp(idx.parts[0].url,
+                           "https://playback.media-streaming.soundcloud.test/synthetic-fixture/"
+                           "relative/sub/init.mp4?fixture=unsigned") &&
+                       !strcmp(idx.parts[1].url,
+                               "https://playback.media-streaming.soundcloud.test/synthetic-"
+                               "fixture/relative/sub/segments/data000.m4s?fixture=unsigned&"
+                               "sig=fixture%2Funsigned%3D") &&
+                       !strcmp(idx.parts[2].url,
+                               "https://playback.media-streaming.soundcloud.test/"
+                               "root-relative/data001.m4s?fixture=unsigned") &&
+                       !strcmp(idx.parts[3].url,
+                               "https://playback.media-streaming.soundcloud.test/"
+                               "protocol-relative/data002.m4s?fixture=unsigned"),
+                   "relative/root-relative/protocol-relative URLs resolve without re-encoding");
+        }
+        sc_hls_index_free(&idx);
+        free(raw_rel);
+    }
+
+    /* BYTERANGE on init and segments including offset inheritance. */
+    char *raw_br = load_fixture_bytes("hls_byterange_synthetic.m3u8", &len);
+    expect(raw_br && len > 0, "S6 reads hls_byterange_synthetic.m3u8");
+    if (raw_br) {
+        const char *br_base =
+            "https://playback.media-streaming.soundcloud.test/synthetic-fixture/byterange/"
+            "playlist.m3u8?fixture=unsigned";
+        memset(&idx, 0, sizeof(idx));
+        res = parse_hls_str(br_base, raw_br, len, true, true, 25000, &idx);
+        expect(res == SC_HLS_OK && idx.has_init && idx.count == 4 &&
+                   fabs(idx.total_duration_s - 25.0) < 0.000001,
+               "byterange fixture parses");
+        if (res == SC_HLS_OK && idx.count == 4) {
+            expect(idx.parts[0].has_byterange && idx.parts[0].range_offset == 0 &&
+                       idx.parts[0].range_length == 720 &&
+                       !strcmp(idx.parts[0].url,
+                               "https://playback.media-streaming.soundcloud.test/synthetic-"
+                               "fixture/byterange/media/init.mp4?fixture=unsigned"),
+                   "EXT-X-MAP BYTERANGE captured on init part");
+            expect(idx.parts[1].has_byterange && idx.parts[1].range_offset == 720 &&
+                       idx.parts[1].range_length == 1000 && idx.parts[2].range_offset == 1720 &&
+                       idx.parts[2].range_length == 500 && idx.parts[3].range_offset == 5000 &&
+                       idx.parts[3].range_length == 250,
+                   "segment BYTERANGE offsets inherit previous range end");
+        }
+        sc_hls_index_free(&idx);
+        free(raw_br);
+    }
+
+    /* Inline baseline + CRLF handling. */
+    const char *valid_fmp4 =
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:7\n"
+        "#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXT-X-PLAYLIST-TYPE:VOD\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.000000,\n"
+        "data000.m4s?fixture=unsigned\n"
+        "#EXT-X-ENDLIST\n";
+    memset(&idx, 0, sizeof(idx));
+    res = parse_hls_str(HLS_TEST_BASE, valid_fmp4, strlen(valid_fmp4), true, true, 10000,
+                        &idx);
+    expect(res == SC_HLS_OK && idx.has_init && idx.count == 2 &&
+               !strcmp(idx.parts[1].url,
+                       "https://playback.media-streaming.soundcloud.test/synthetic-fixture/"
+                       "test/data000.m4s?fixture=unsigned"),
+           "inline relative fMP4 playlist resolves against the playlist directory");
+    sc_hls_index_free(&idx);
+
+    const char *crlf =
+        "#EXTM3U\r\n#EXT-X-TARGETDURATION:10\r\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\r\n"
+        "#EXTINF:10.000000,\r\ndata000.m4s?fixture=unsigned\r\n"
+        "#EXT-X-ENDLIST\r\n";
+    memset(&idx, 0, sizeof(idx));
+    res = parse_hls_str(HLS_TEST_BASE, crlf, strlen(crlf), true, true, 10000, &idx);
+    expect(res == SC_HLS_OK && idx.count == 2, "CRLF line endings are accepted");
+    sc_hls_index_free(&idx);
+
+    const char *adts_inline =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\nseg.aac?fixture=unsigned\n"
+        "#EXT-X-ENDLIST\n";
+    memset(&idx, 0, sizeof(idx));
+    res = parse_hls_str(HLS_TEST_BASE, adts_inline, strlen(adts_inline), true, true, 5000,
+                        &idx);
+    expect(res == SC_HLS_OK && !idx.has_init && idx.count == 1 && idx.media_count == 1 &&
+               !idx.parts[0].is_init,
+           "inline ADTS playlist has no init part");
+    sc_hls_index_free(&idx);
+
+    /* Structural / policy rejections. */
+    expect_hls_error("missing #EXTM3U header", HLS_TEST_BASE, "#EXT-X-ENDLIST\n",
+                     strlen("#EXT-X-ENDLIST\n"), true, true, 0, SC_HLS_ERR_MISSING_HEADER);
+    expect_hls_error("empty playlist body", HLS_TEST_BASE, "", 0, true, true, 0,
+                     SC_HLS_ERR_MISSING_HEADER);
+    expect_hls_error("embedded NUL", HLS_TEST_BASE, "#EXTM3U\n\0#EXT-X-ENDLIST\n", 21, true,
+                     true, 0, SC_HLS_ERR_SYNTAX);
+
+    const char *no_endlist =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata000.m4s?fixture=unsigned\n";
+    expect_hls_error("truncated list without ENDLIST is live", HLS_TEST_BASE, no_endlist,
+                     strlen(no_endlist), true, true, 10000, SC_HLS_ERR_LIVE);
+
+    const char *key_list =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"https://playback.media-streaming.soundcloud.test/k\"\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata000.m4s?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    expect_hls_error("EXT-X-KEY encryption rejected", HLS_TEST_BASE, key_list,
+                     strlen(key_list), true, true, 10000, SC_HLS_ERR_ENCRYPTED);
+    const char *session_key =
+        "#EXTM3U\n"
+        "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"https://playback.media-streaming."
+        "soundcloud.test/k\"\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS=\"mp4a.40.2\"\nplaylist.m3u8\n";
+    expect_hls_error("EXT-X-SESSION-KEY encryption rejected", HLS_TEST_BASE, session_key,
+                     strlen(session_key), true, true, 0, SC_HLS_ERR_ENCRYPTED);
+
+    const char *discontinuity =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata000.m4s?fixture=unsigned\n"
+        "#EXT-X-DISCONTINUITY\n"
+        "#EXTINF:10.0,\ndata001.m4s?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    expect_hls_error("EXT-X-DISCONTINUITY rejected", HLS_TEST_BASE, discontinuity,
+                     strlen(discontinuity), true, true, 0, SC_HLS_ERR_DISCONTINUITY);
+    const char *id3 =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-ID3:PRIV\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata000.m4s?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    expect_hls_error("EXT-X-ID3 unsupported tag rejected", HLS_TEST_BASE, id3, strlen(id3),
+                     true, true, 0, SC_HLS_ERR_UNSUPPORTED_TAG);
+
+    const char *dup_init =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata000.m4s?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    expect_hls_error("duplicate identical EXT-X-MAP rejected", HLS_TEST_BASE, dup_init,
+                     strlen(dup_init), true, true, 0, SC_HLS_ERR_DUPLICATE_INIT);
+    const char *changed_init =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXT-X-MAP:URI=\"other-init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata000.m4s?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    expect_hls_error("changed EXT-X-MAP rejected", HLS_TEST_BASE, changed_init,
+                     strlen(changed_init), true, true, 0, SC_HLS_ERR_INIT_CHANGED);
+    const char *late_init =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata000.m4s?fixture=unsigned\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata001.m4s?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    expect_hls_error("late EXT-X-MAP after segment rejected", HLS_TEST_BASE, late_init,
+                     strlen(late_init), true, true, 0, SC_HLS_ERR_INIT_CHANGED);
+    const char *missing_init =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXTINF:10.0,\ndata000.m4s?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    expect_hls_error("fMP4 segment without EXT-X-MAP rejected", HLS_TEST_BASE, missing_init,
+                     strlen(missing_init), true, true, 10000, SC_HLS_ERR_MISSING_INIT);
+    const char *codec_mix =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\nseg.aac?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    expect_hls_error("ADTS segment under fMP4 init rejected", HLS_TEST_BASE, codec_mix,
+                     strlen(codec_mix), true, true, 10000, SC_HLS_ERR_CODEC_CHANGED);
+    const char *codec_mix2 =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXTINF:10.0,\nseg.aac?fixture=unsigned\n"
+        "#EXTINF:10.0,\nseg.m4s?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    expect_hls_error("mixed ADTS/fMP4 segment types rejected", HLS_TEST_BASE, codec_mix2,
+                     strlen(codec_mix2), true, true, 0, SC_HLS_ERR_CODEC_CHANGED);
+
+    const char *bad_range_zero =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\n#EXT-X-BYTERANGE:0@0\ndata.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("zero-length BYTERANGE rejected", HLS_TEST_BASE, bad_range_zero,
+                     strlen(bad_range_zero), true, true, 0, SC_HLS_ERR_INVALID_RANGE);
+    const char *bad_range_overflow =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\n#EXT-X-BYTERANGE:10@18446744073709551615\ndata.m4s\n"
+        "#EXT-X-ENDLIST\n";
+    expect_hls_error("BYTERANGE offset overflow rejected", HLS_TEST_BASE, bad_range_overflow,
+                     strlen(bad_range_overflow), true, true, 0, SC_HLS_ERR_INVALID_RANGE);
+    const char *bad_range_no_prev =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\n#EXT-X-BYTERANGE:100\ndata.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("BYTERANGE inherited offset without previous range rejected",
+                     HLS_TEST_BASE, bad_range_no_prev, strlen(bad_range_no_prev), true, true,
+                     0, SC_HLS_ERR_INVALID_RANGE);
+    const char *bad_range_syntax =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\n#EXT-X-BYTERANGE:100@x\ndata.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("non-numeric BYTERANGE rejected", HLS_TEST_BASE, bad_range_syntax,
+                     strlen(bad_range_syntax), true, true, 0, SC_HLS_ERR_INVALID_RANGE);
+    const char *bad_map_range =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\",BYTERANGE=\"10@18446744073709551610\"\n"
+        "#EXTINF:10.0,\ndata000.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("EXT-X-MAP BYTERANGE overflow rejected", HLS_TEST_BASE, bad_map_range,
+                     strlen(bad_map_range), true, true, 0, SC_HLS_ERR_INVALID_RANGE);
+
+    const char *empty_list =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-ENDLIST\n";
+    expect_hls_error("playlist without segments rejected", HLS_TEST_BASE, empty_list,
+                     strlen(empty_list), true, true, 0, SC_HLS_ERR_EMPTY);
+    const char *dangling_extinf =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\n#EXT-X-ENDLIST\n";
+    expect_hls_error("dangling EXTINF rejected", HLS_TEST_BASE, dangling_extinf,
+                     strlen(dangling_extinf), true, true, 0, SC_HLS_ERR_SYNTAX);
+    const char *segment_after_end =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata000.m4s\n#EXT-X-ENDLIST\n"
+        "#EXTINF:10.0,\ndata001.m4s\n";
+    expect_hls_error("segment after ENDLIST rejected", HLS_TEST_BASE, segment_after_end,
+                     strlen(segment_after_end), true, true, 0, SC_HLS_ERR_SYNTAX);
+    const char *bad_extinf =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0\ndata000.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("EXTINF without comma rejected", HLS_TEST_BASE, bad_extinf,
+                     strlen(bad_extinf), true, true, 0, SC_HLS_ERR_SYNTAX);
+    const char *neg_extinf =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:-1.0,\ndata000.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("negative EXTINF rejected", HLS_TEST_BASE, neg_extinf,
+                     strlen(neg_extinf), true, true, 0, SC_HLS_ERR_SYNTAX);
+    const char *dup_extinf =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:5.0,\n#EXTINF:5.0,\ndata000.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("duplicate EXTINF rejected", HLS_TEST_BASE, dup_extinf,
+                     strlen(dup_extinf), true, true, 0, SC_HLS_ERR_SYNTAX);
+    const char *bad_target =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:0\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:5.0,\ndata000.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("zero TARGETDURATION rejected", HLS_TEST_BASE, bad_target,
+                     strlen(bad_target), true, true, 0, SC_HLS_ERR_SYNTAX);
+    const char *bad_seq =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:x\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:5.0,\ndata000.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("malformed MEDIA-SEQUENCE rejected", HLS_TEST_BASE, bad_seq,
+                     strlen(bad_seq), true, true, 0, SC_HLS_ERR_SYNTAX);
+
+    /* URL policy. */
+    const char *evil_seg =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\nhttps://evil.test/data.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("segment URL outside PLAYBACK allowlist rejected", HLS_TEST_BASE,
+                     evil_seg, strlen(evil_seg), true, true, 0, SC_HLS_ERR_FORBIDDEN_URL);
+    const char *http_seg =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\nhttp://playback.media-streaming.soundcloud.test/a.m4s\n"
+        "#EXT-X-ENDLIST\n";
+    expect_hls_error("HTTP segment URL rejected", HLS_TEST_BASE, http_seg, strlen(http_seg),
+                     true, true, 0, SC_HLS_ERR_FORBIDDEN_URL);
+    const char *userinfo_seg =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\nhttps://user@playback.media-streaming.soundcloud.test/a.m4s\n"
+        "#EXT-X-ENDLIST\n";
+    expect_hls_error("segment URL with userinfo rejected", HLS_TEST_BASE, userinfo_seg,
+                     strlen(userinfo_seg), true, true, 0, SC_HLS_ERR_FORBIDDEN_URL);
+    const char *port_seg =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\nhttps://playback.media-streaming.soundcloud.test:8443/a.m4s\n"
+        "#EXT-X-ENDLIST\n";
+    expect_hls_error("segment URL with non-default port rejected", HLS_TEST_BASE, port_seg,
+                     strlen(port_seg), true, true, 0, SC_HLS_ERR_FORBIDDEN_URL);
+    const char *dotdot_seg =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\n../data.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("dot-segment segment URL rejected", HLS_TEST_BASE, dotdot_seg,
+                     strlen(dotdot_seg), true, true, 0, SC_HLS_ERR_INVALID_URL);
+    const char *txt_seg =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata.txt\n#EXT-X-ENDLIST\n";
+    expect_hls_error("non-media extension segment rejected", HLS_TEST_BASE, txt_seg,
+                     strlen(txt_seg), true, true, 0, SC_HLS_ERR_FORBIDDEN_URL);
+    const char *evil_init =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"https://evil.test/init.mp4\"\n"
+        "#EXTINF:10.0,\ndata000.m4s\n#EXT-X-ENDLIST\n";
+    expect_hls_error("init URL outside PLAYBACK allowlist rejected", HLS_TEST_BASE,
+                     evil_init, strlen(evil_init), true, true, 0, SC_HLS_ERR_FORBIDDEN_URL);
+    expect_hls_error("base playlist URL outside allowlist rejected",
+                     "https://evil.test/playlist.m3u8", valid_fmp4, strlen(valid_fmp4), true,
+                     true, 10000, SC_HLS_ERR_FORBIDDEN_URL);
+    expect_hls_error("base playlist URL test host rejected without allow_test_hosts",
+                     HLS_TEST_BASE, valid_fmp4, strlen(valid_fmp4), false, true, 10000,
+                     SC_HLS_ERR_FORBIDDEN_URL);
+    expect_hls_error("base playlist URL must end with .m3u8",
+                     "https://playback.media-streaming.soundcloud.test/a/playlist.mp4",
+                     valid_fmp4, strlen(valid_fmp4), true, true, 10000,
+                     SC_HLS_ERR_INVALID_URL);
+    const char *production_base =
+        "https://playback.media-streaming.soundcloud.cloud/synthetic-fixture/test/playlist.m3u8";
+    const char *prod_seg =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n"
+        "#EXTINF:10.0,\ndata.m4s?fixture=unsigned\n#EXT-X-ENDLIST\n";
+    memset(&idx, 0, sizeof(idx));
+    res = parse_hls_str(production_base, prod_seg, strlen(prod_seg), false, true, 10000,
+                        &idx);
+    expect(res == SC_HLS_OK && idx.count == 2, "production playback host accepted without test flag");
+    sc_hls_index_free(&idx);
+
+    /* Master-specific rejections. */
+    const char *master_no_aac =
+        "#EXTM3U\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp3\"\na.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=320000,CODECS=\"avc1.4d401f,mp4a.40.2\","
+        "RESOLUTION=640x360\nvideo.m3u8\n";
+    expect_hls_error("master without audio-only AAC variant rejected", HLS_TEST_BASE,
+                     master_no_aac, strlen(master_no_aac), true, true, 0,
+                     SC_HLS_ERR_NO_VARIANT);
+    const char *master_evil =
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS=\"mp4a.40.2\"\n"
+        "https://evil.test/playlist.m3u8\n";
+    expect_hls_error("master variant outside allowlist rejected", HLS_TEST_BASE, master_evil,
+                     strlen(master_evil), true, true, 0, SC_HLS_ERR_FORBIDDEN_URL);
+    const char *master_dangling =
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS=\"mp4a.40.2\"\n";
+    expect_hls_error("master STREAM-INF without URI rejected", HLS_TEST_BASE, master_dangling,
+                     strlen(master_dangling), true, true, 0, SC_HLS_ERR_SYNTAX);
+    const char *master_mixed =
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS=\"mp4a.40.2\"\nplaylist.m3u8\n"
+        "#EXTINF:5.0,\ndata.m4s\n";
+    expect_hls_error("mixed master and media playlist rejected", HLS_TEST_BASE, master_mixed,
+                     strlen(master_mixed), true, true, 0, SC_HLS_ERR_SYNTAX);
+
+    /* Limits: oversized body, too-long line, too many segments/variants. */
+    size_t big_len = SC_HLS_MAX_BYTES + 1;
+    char *big = xmalloc(big_len);
+    memset(big, '#', big_len);
+    expect_hls_error("playlist above 1 MiB rejected", HLS_TEST_BASE, big, big_len, true,
+                     true, 0, SC_HLS_ERR_TOO_LARGE);
+    free(big);
+
+    char *long_line = xmalloc(SC_HLS_MAX_LINE + 64);
+    memcpy(long_line, "#EXTM3U\n", 8);
+    memset(long_line + 8, 'a', SC_HLS_MAX_LINE + 20);
+    expect_hls_error("line above 4096 bytes rejected", HLS_TEST_BASE, long_line,
+                     8 + SC_HLS_MAX_LINE + 20, true, true, 0, SC_HLS_ERR_LINE_TOO_LONG);
+    free(long_line);
+
+    char *many = xmalloc(200000);
+    size_t off = 0;
+    off += (size_t)snprintf(many + off, 200000 - off,
+                            "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"
+                            "#EXT-X-MAP:URI=\"init.mp4?fixture=unsigned\"\n");
+    for (size_t i = 0; i < 513 && off < 190000; ++i)
+        off += (size_t)snprintf(many + off, 200000 - off,
+                                "#EXTINF:1.000000,\ndata%03zu.m4s?fixture=unsigned\n", i);
+    off += (size_t)snprintf(many + off, 200000 - off, "#EXT-X-ENDLIST\n");
+    expect_hls_error("playlist with 513 segments rejected", HLS_TEST_BASE, many, off, true,
+                     true, 0, SC_HLS_ERR_TOO_MANY_SEGMENTS);
+    free(many);
+
+    char *many_variants = xmalloc(100000);
+    off = (size_t)snprintf(many_variants, 100000, "#EXTM3U\n");
+    for (size_t i = 0; i < 33 && off < 90000; ++i)
+        off += (size_t)snprintf(many_variants + off, 100000 - off,
+                                "#EXT-X-STREAM-INF:BANDWIDTH=%zu,CODECS=\"mp4a.40.2\"\n"
+                                "v%03zu.m3u8\n",
+                                100000 + i, i);
+    expect_hls_error("master with 33 variants rejected", HLS_TEST_BASE, many_variants, off,
+                     true, true, 0, SC_HLS_ERR_TOO_MANY_VARIANTS);
+    free(many_variants);
+
+    /* Argument validation and result tokens. */
+    memset(&opts, 0, sizeof(opts));
+    opts.expected_duration_ms = 10000;
+    memset(&idx, 0, sizeof(idx));
+    expect(sc_hls_parse_playlist(NULL, valid_fmp4, strlen(valid_fmp4), &opts, &idx) ==
+               SC_HLS_ERR_ARGUMENT &&
+               idx.parts == NULL,
+           "parser rejects NULL playlist URL");
+    expect(sc_hls_parse_playlist(HLS_TEST_BASE, NULL, 0, &opts, &idx) ==
+               SC_HLS_ERR_ARGUMENT,
+           "parser rejects NULL playlist body");
+    expect(sc_hls_parse_playlist(HLS_TEST_BASE, valid_fmp4, strlen(valid_fmp4), NULL,
+                                 &idx) == SC_HLS_ERR_ARGUMENT,
+           "parser rejects NULL options");
+    expect(sc_hls_parse_playlist(HLS_TEST_BASE, valid_fmp4, strlen(valid_fmp4), &opts,
+                                 NULL) == SC_HLS_ERR_ARGUMENT,
+           "parser rejects NULL index");
+    opts.expected_duration_ms = -1;
+    expect(sc_hls_parse_playlist(HLS_TEST_BASE, valid_fmp4, strlen(valid_fmp4), &opts,
+                                 &idx) == SC_HLS_ERR_ARGUMENT,
+           "parser rejects negative expected duration");
+    expect(!strcmp(sc_hls_result_name(SC_HLS_OK), "ok") &&
+               !strcmp(sc_hls_result_name(SC_HLS_NEED_VARIANT), "need_variant") &&
+               !strcmp(sc_hls_result_name(SC_HLS_ERR_LIVE), "live_without_endlist") &&
+               !strcmp(sc_hls_result_name(SC_HLS_ERR_DURATION_SHORT), "duration_short") &&
+               !strcmp(sc_hls_result_name(SC_HLS_ERR_ENCRYPTED), "encrypted"),
+           "HLS result tokens are stable");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -3425,6 +4040,8 @@ int main(int argc, char **argv)
     test_cover();
     printf("== cover custom errors (S5) ==\n");
     test_cover_custom();
+    printf("== HLS playlist parser (S6) ==\n");
+    test_hls_parser();
     printf("PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }

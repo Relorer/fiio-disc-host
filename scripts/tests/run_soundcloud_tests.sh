@@ -22,6 +22,8 @@ for gnu_flag in "" "-D_GNU_SOURCE"; do
             -o "$work/soundcloud_http.o"
         "$CC" "${flags[@]}" -c "$ROOT_DIR/app/src/soundcloud_api.c" \
             -o "$work/soundcloud_api.o"
+        "$CC" "${flags[@]}" -c "$ROOT_DIR/app/src/soundcloud_hls.c" \
+            -o "$work/soundcloud_hls.o"
         echo "  ok   ${gnu_flag:-no -D_GNU_SOURCE} ${curl_flag:-no -DUPDATES_HAVE_CURL}"
     done
 done
@@ -33,6 +35,7 @@ echo "== compile =="
     "$ROOT_DIR/scripts/tests/soundcloud_mock_transport.c" \
     "$ROOT_DIR/app/src/soundcloud_http.c" \
     "$ROOT_DIR/app/src/soundcloud_api.c" \
+    "$ROOT_DIR/app/src/soundcloud_hls.c" \
     "$ROOT_DIR/app/src/json_util.c" \
     -lm -o "$work/test-soundcloud"
 
