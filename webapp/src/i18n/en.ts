@@ -1282,7 +1282,7 @@ export const en = {
   wave_pref_activity_work: 'Work',
   idle_power: 'Power',
   idle_note:
-    'Both timers run only on battery. They restart after external power is disconnected or network activity occurs. Automatic status checks and service messages do not reset them.',
+    'Both timers run only on battery. Touches, buttons, user network requests and audio playback reset the countdown: while music plays the player receives a ping every 20 s, and pings stop on pause. On external power the timers pause and restart from zero after unplug. Background status, library and queue polls do not reset them.',
   idle_wifi: 'Turn off Wi-Fi after (min)',
   idle_off: 'Power off the player after (min)',
   idle_hint: 'Set 0 to disable either timer. To reconnect, tap Enable Wi-Fi on the player.',
