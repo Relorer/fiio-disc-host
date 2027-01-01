@@ -431,6 +431,10 @@ echo "== http: /api/playback/ping =="
 python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H"
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
+echo "== http: /api/wave/index =="
+python3 "$ROOT_DIR/scripts/tests/test_wave_index.py" "$H" "$SHARE"
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
 echo "== auth phase =="
 printf 'http=1\nmdns=0\npin_on=1\npin=4321\n' > "$DATA/link_settings"
 kill "$SERVER_PID" 2>/dev/null
@@ -534,6 +538,22 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-h
 echo "== auth: /api/playback/ping =="
 python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H" --auth pin:4321
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
+
+echo "== auth: wave index after restart =="
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/api/wave/index")
+[ "$CODE" = "401" ] && ok "wave GET 401 without credentials" || bad "wave GET auth (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/api/wave/index")
+[ "$CODE" = "200" ] && ok "wave GET 200 with credentials" || bad "wave GET auth ok (got $CODE)"
+curl -s -u pin:4321 "$H/api/wave/index" | grep -q '"final":true' &&
+    ok "wave index survives a restart" || bad "wave index survives a restart"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary '{"blocked":true}' \
+    -H 'If-Match: "0000000000000000"' "$H/api/wave/index")
+[ "$CODE" = "401" ] && ok "wave PUT 401 without credentials" || bad "wave PUT auth (got $CODE)"
+curl -s -u pin:4321 "$H/api/wave/index" | grep -q '"final":true' &&
+    ok "unauthenticated wave PUT changes nothing" || bad "unauthenticated wave PUT changes file"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-host/wave-index.json")
+{ [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } &&
+    ok "wave index stays closed under /files with auth" || bad "wave under /files (got $CODE)"
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"
