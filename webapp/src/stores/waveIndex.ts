@@ -27,7 +27,6 @@ import type { WaveConfidence } from '../domain/waveFeatures'
 import {
   WAVE_ADAPTERS,
   WAVE_COMPACT_LABELS,
-  waveAdapter,
   type WaveClassifierAdapterId,
   type WaveModelDtype,
 } from '../domain/waveClassifiers'
@@ -244,6 +243,8 @@ export interface WaveLocalResultChange {
   /** Version the result was computed with; defaults to the current adapter descriptor. */
   version?: WaveAdapterVersion
   now?: number
+  /** Extra metadata stored with the result (for example vocal window indexes). */
+  extra?: Record<string, unknown>
 }
 
 export interface WaveLocalLyricsChange {
@@ -253,6 +254,8 @@ export interface WaveLocalLyricsChange {
   state: WaveLyricsState
   at?: number
   now?: number
+  /** Metadata about where the lyrics came from (never lyric text). */
+  extra?: Record<string, unknown>
 }
 
 export interface WaveLocalErrorChange {
@@ -516,8 +519,8 @@ function parseWaveAdapterVersionKey(value: unknown): ParsedAdapterVersionKey | n
 }
 
 function currentDescriptorVersion(adapter: string): WaveAdapterVersion | null {
-  if (adapter !== 'ast-audioset' && adapter !== 'mms-lid' && adapter !== 'voxlingua-lid') return null
-  const descriptor = waveAdapter(adapter)
+  const descriptor = WAVE_ADAPTERS.find((item) => item.id === adapter)
+  if (!descriptor) return null
   return {
     adapterRevision: descriptor.adapterRevision,
     modelRevision: descriptor.modelRevision,
@@ -528,10 +531,8 @@ function currentDescriptorVersion(adapter: string): WaveAdapterVersion | null {
 }
 
 function compactLabelLimit(adapter: string): number {
-  if (adapter === 'ast-audioset' || adapter === 'mms-lid' || adapter === 'voxlingua-lid') {
-    return WAVE_COMPACT_LABELS[adapter]
-  }
-  return WAVE_MAX_UNKNOWN_LABELS
+  const known = (WAVE_COMPACT_LABELS as Readonly<Record<string, number>>)[adapter]
+  return typeof known === 'number' && known > 0 ? known : WAVE_MAX_UNKNOWN_LABELS
 }
 
 function copyVersion(version: WaveAdapterVersion): WaveAdapterVersion {
@@ -1313,6 +1314,7 @@ export function applyWaveLocalResult(state: WaveLocalState, change: WaveLocalRes
     at,
   }
   if (change.windows !== undefined) result.windows = change.windows
+  if (change.extra) result.extra = cloneExtra(change.extra)
   const error = resultValid(result, change.adapter, version.labelCount)
   if (error) throw new Error(`Invalid wave result: ${error}`)
   const errors = errorsFrom(state)
@@ -1348,6 +1350,7 @@ export function applyWaveLocalLyrics(state: WaveLocalState, change: WaveLocalLyr
   if (!isValidWaveSignature(change.sig)) throw new Error('Invalid wave audio signature')
   const now = change.now ?? Date.now()
   const lyrics: WaveLyricsCheck = { fp: change.fp, state: change.state, at: change.at ?? now }
+  if (change.extra) lyrics.extra = cloneExtra(change.extra)
   const error = lyricsValid(lyrics)
   if (error) throw new Error(`Invalid wave lyrics check: ${error}`)
   const errors = errorsFrom(state)
@@ -1420,6 +1423,37 @@ export function lookupWaveResult(
     }
   }
   const error = state.errors.get(path)?.get(adapter)
+  if (error) return { status: 'error', error: { ...error }, ...(track ? { sig: track.sig } : {}) }
+  return { status: 'none', ...(track ? { sig: track.sig } : {}) }
+}
+
+export interface WaveLyricsLookupResult {
+  status: 'none' | 'ok' | 'error'
+  check?: WaveLyricsCheck
+  error?: WaveTemporaryError
+  sig?: string
+}
+
+/**
+ * Look up the lyric check fingerprint/state for one path: missing, a completed
+ * check (`ok`), or a temporary local read error. A read error is never
+ * returned as an absent check.
+ */
+export function lookupWaveLyrics(
+  state: WaveLocalState,
+  path: string,
+  opts: { currentSig?: string } = {},
+): WaveLyricsLookupResult {
+  const track = effectiveTrack(state, path)
+  if (track) {
+    if (opts.currentSig && track.sig !== opts.currentSig) {
+      return { status: 'none', sig: track.sig }
+    }
+    if (track.lyrics) {
+      return { status: 'ok', check: copyLyrics(track.lyrics), sig: track.sig }
+    }
+  }
+  const error = state.errors.get(path)?.get(WAVE_LYRICS_KEY)
   if (error) return { status: 'error', error: { ...error }, ...(track ? { sig: track.sig } : {}) }
   return { status: 'none', ...(track ? { sig: track.sig } : {}) }
 }

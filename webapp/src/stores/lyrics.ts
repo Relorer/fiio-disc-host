@@ -33,6 +33,9 @@ import { run } from './operation'
 import { pairingToken } from './pairing'
 import { nowPlaying, nowPositionMs } from './output'
 import { toast } from './ui'
+import { rememberAvailableLyrics } from './lyricsAvailability'
+
+export { availableLyricsFor, rememberAvailableLyrics, type AvailableLyrics } from './lyricsAvailability'
 
 export type LyricsStatus = 'idle' | 'loading' | 'ready' | 'none' | 'unavailable'
 /** An online lookup for the current track: `missing-synced` and `missing-words` say what the sources lacked. */
@@ -107,6 +110,7 @@ async function load(path: string | null, media: boolean, cue: boolean): Promise<
     const own = cue ? null : await mediaLyrics(http, path)
     if (current !== request) return
     if (own) {
+      rememberAvailableLyrics(path, own.text, own.source)
       settle(own.text, own.source)
       return
     }
@@ -116,6 +120,7 @@ async function load(path: string | null, media: boolean, cue: boolean): Promise<
       const prepared = await currentLyrics(http)
       if (current !== request) return
       if (prepared && prepared.ageSeconds <= (Date.now() - startedAt) / 1000 + 1) {
+        rememberAvailableLyrics(path, prepared.text, 'player')
         settle(prepared.text, 'player')
         return
       }
@@ -263,7 +268,10 @@ export async function saveFoundLyrics(): Promise<void> {
       })
     }).catch(() => 'not-sent' as const)
     if (outcome === 'confirmed') {
-      if (current === request) state.source = 'sidecar'
+      if (current === request) {
+        state.source = 'sidecar'
+        rememberAvailableLyrics(track?.path, text, 'sidecar')
+      }
       toast('lyrics_saved')
     } else if (outcome === 'exists') toast('lyrics_save_exists', true)
     else if (outcome === 'busy') toast('please_wait_for_the_current_request')
@@ -289,6 +297,7 @@ export async function ownLyrics(track: {
   try {
     const own = await mediaLyrics(http, track.path)
     const parsed = own ? parseLyrics(own.text) : null
+    if (own && parsed?.lines.length) rememberAvailableLyrics(track.path, own.text, own.source)
     return own && parsed?.lines.length ? { lyrics: parsed, source: own.source } : null
   } catch {
     return null

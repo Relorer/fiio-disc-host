@@ -33,6 +33,15 @@ import {
   syncClapIndex,
 } from '../stores/clap'
 import { toast } from '../stores/ui'
+import {
+  pauseWaveIndexing,
+  rescanWaveIndexing,
+  restoreWaveIndexing,
+  retryFailedWaveIndexing,
+  setWaveIndexingEnabled,
+  startWaveIndexing,
+  waveIndexingState,
+} from '../stores/waveIndexing'
 import UiIcon from '../ui/UiIcon.vue'
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -41,7 +50,66 @@ const clearing = ref(false)
 
 onMounted(() => {
   void syncClapIndex()
+  void restoreWaveIndexing()
 })
+
+const waveBusy = computed(
+  () => waveIndexingState.status === 'loading-models' || waveIndexingState.status === 'indexing',
+)
+const waveStatusLabel = computed(() => {
+  if (waveIndexingState.waitingFor === 'playback') return t('wave_indexing_status_waiting_playback')
+  if (waveIndexingState.waitingFor === 'clap') return t('wave_indexing_status_waiting_clap')
+  switch (waveIndexingState.status) {
+    case 'loading-models':
+      return t('wave_indexing_status_loading')
+    case 'indexing':
+      return t('wave_indexing_status_indexing')
+    case 'paused':
+      return t('wave_indexing_status_paused')
+    case 'done':
+      return t('wave_indexing_status_done')
+    case 'error':
+      return t('wave_indexing_status_error')
+    default:
+      return t('wave_indexing_status_idle')
+  }
+})
+const wavePrimaryLabel = computed(() =>
+  waveBusy.value
+    ? t('wave_indexing_stop')
+    : waveIndexingState.complete > 0 || waveIndexingState.failed > 0
+      ? t('wave_indexing_resume')
+      : t('wave_indexing_start'),
+)
+const waveDownloadLabel = computed(() =>
+  t('wave_indexing_download', { size: formatBytes(waveIndexingState.downloadBytes) }),
+)
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`
+  if (bytes >= 1_000_000) return `${Math.round(bytes / 1_000_000)} MB`
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`
+  return `${bytes} B`
+}
+
+function onWaveToggle(event: Event): void {
+  setWaveIndexingEnabled((event.target as HTMLInputElement).checked)
+}
+
+function toggleWaveRun(): void {
+  if (!waveIndexingState.enabled) return
+  if (waveBusy.value) pauseWaveIndexing()
+  else void startWaveIndexing()
+}
+
+function onWaveRetry(): void {
+  void retryFailedWaveIndexing()
+}
+
+function onWaveRescan(): void {
+  void rescanWaveIndexing()
+}
 
 const syncPending = computed(() => clapSyncStatus.value.pending)
 const syncTone = computed<'ok' | 'busy' | 'muted' | 'error'>(() => {
@@ -597,6 +665,120 @@ async function onImportFile(event: Event): Promise<void> {
           <span>{{ t('clap_clear') }}</span>
         </button>
       </div>
+    </div>
+  </section>
+
+  <!-- Separate Wave classifier background indexing -->
+  <section class="ui-panel mt-24" data-testid="wave-indexing-panel">
+    <div class="flex flex-wrap items-start justify-between gap-16">
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-10">
+          <h2 class="m-0 text-title3 font-bold tracking-heading">{{ t('wave_indexing_title') }}</h2>
+          <span
+            class="inline-flex items-center gap-7 rounded-full border px-10 py-3 text-caption font-semibold"
+            :class="
+              waveBusy
+                ? 'border-accent/40 bg-accent/10 text-accent'
+                : waveIndexingState.status === 'error'
+                  ? 'border-danger/30 bg-danger/10 text-danger'
+                  : 'border-line bg-soft text-secondary'
+            "
+          >
+            <span
+              class="size-7 rounded-full"
+              :class="
+                waveBusy ? 'animate-pulse bg-accent' : waveIndexingState.status === 'error' ? 'bg-danger' : 'bg-muted'
+              "
+              aria-hidden="true"
+            />
+            {{ waveStatusLabel }}
+          </span>
+          <span
+            class="inline-flex items-center rounded-full border border-line bg-soft px-10 py-3 text-caption text-secondary"
+          >
+            {{ waveDownloadLabel }}
+          </span>
+        </div>
+        <p class="mt-10 mb-0 text-footnote break-words text-muted">{{ t('wave_indexing_description') }}</p>
+        <p class="mt-4 mb-0 text-caption break-words text-muted">{{ t('wave_indexing_text_note') }}</p>
+        <label class="mt-12 flex items-start gap-8 text-footnote text-ink">
+          <input
+            type="checkbox"
+            data-testid="wave-indexing-enabled"
+            :checked="waveIndexingState.enabled"
+            class="mt-3 accent-progress-fill"
+            @change="onWaveToggle"
+          />
+          <span>
+            <strong class="font-medium">{{ t('wave_indexing_enabled') }}</strong>
+            <small class="mt-2 block text-caption text-muted">{{ t('wave_indexing_enabled_note') }}</small>
+          </span>
+        </label>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-8">
+        <button
+          type="button"
+          data-testid="wave-indexing-toggle-run"
+          :disabled="!waveIndexingState.enabled || waveIndexingState.total === 0"
+          class="ui-pill bg-strong text-strong-ink hover:bg-strong-hover disabled:opacity-40"
+          @click="toggleWaveRun"
+        >
+          <UiIcon :name="waveBusy ? 'pause' : 'play'" filled class="size-15" />
+          <span>{{ wavePrimaryLabel }}</span>
+        </button>
+        <button
+          v-if="waveIndexingState.failed > 0"
+          type="button"
+          class="ui-action"
+          :disabled="!waveIndexingState.enabled || waveBusy"
+          @click="onWaveRetry"
+        >
+          <UiIcon name="refresh" class="size-15" />
+          <span>{{ t('wave_indexing_retry', { count: waveIndexingState.failed }) }}</span>
+        </button>
+        <button
+          type="button"
+          class="ui-action"
+          :disabled="!waveIndexingState.enabled || waveBusy"
+          @click="onWaveRescan"
+        >
+          <UiIcon name="refresh" class="size-15" />
+          <span>{{ t('wave_indexing_rescan') }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mt-18">
+      <div class="flex items-baseline justify-between gap-12">
+        <span class="text-title3 font-bold tabular-nums">{{ waveIndexingState.percent }}%</span>
+        <span class="text-footnote text-muted tabular-nums">
+          {{ t('wave_indexing_progress', { complete: waveIndexingState.complete, total: waveIndexingState.total }) }}
+          ·
+          {{
+            t('wave_indexing_remaining', { remaining: waveIndexingState.remaining, failed: waveIndexingState.failed })
+          }}
+        </span>
+      </div>
+      <div class="mt-8 h-10 overflow-hidden rounded-full bg-soft">
+        <div
+          class="h-full rounded-full bg-accent transition-all duration-300"
+          :style="{ width: `${waveIndexingState.percent}%` }"
+        />
+      </div>
+    </div>
+
+    <div
+      v-if="waveIndexingState.currentTitle"
+      class="mt-14 truncate rounded-10 bg-soft px-12 py-8 text-caption text-secondary"
+    >
+      {{ t('wave_indexing_current', { title: waveIndexingState.currentTitle }) }}
+    </div>
+    <div
+      v-if="waveIndexingState.lastError"
+      class="border-danger/30 bg-danger/10 text-danger mt-10 rounded-10 border px-12 py-8 text-caption"
+    >
+      {{ waveIndexingState.lastError }}
     </div>
   </section>
 

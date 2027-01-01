@@ -698,15 +698,37 @@ async function lyricsResponse(path: string, fetchImpl: typeof fetch): Promise<Re
   }
   const sidecar = lyricsSidecarPath(path)
   if (cardPaths.has(sidecar)) {
-    const response = await fileFetch(sidecar, null, fetchImpl)
-    if (response.ok) {
-      const text = decodeLyricsBytes(new Uint8Array(await response.arrayBuffer()))
-      return new Response(text, { status: 200, headers: { ...headers, 'X-Lyrics-Source': 'sidecar' } })
+    let response: Response
+    try {
+      response = await fileFetch(sidecar, null, fetchImpl)
+    } catch {
+      return textResponse(500, 'Could not read the lyrics sidecar\n')
     }
+    if (response.ok) {
+      const raw = new Uint8Array(await response.arrayBuffer())
+      const text = decodeLyricsBytes(raw)
+      const etag = response.headers.get('etag')
+      const metadata: Record<string, string> = {
+        ...headers,
+        'X-Lyrics-Source': 'sidecar',
+        'X-Lyrics-Size': String(raw.length),
+      }
+      if (etag) metadata['X-Lyrics-Etag'] = etag
+      return new Response(text, { status: 200, headers: metadata })
+    }
+    // The index still listed the sidecar: a failed read is an error, not absence.
+    return textResponse(500, 'Could not read the lyrics sidecar\n')
   }
   const file = await cacheGet<ScannedFile>(fileKey(path, track.mtime, track.size))
   if (file && file.lyrics !== null && file.lyrics.trim() !== '') {
-    return new Response(file.lyrics, { status: 200, headers: { ...headers, 'X-Lyrics-Source': 'embedded' } })
+    return new Response(file.lyrics, {
+      status: 200,
+      headers: {
+        ...headers,
+        'X-Lyrics-Source': 'embedded',
+        'X-Lyrics-Size': String(new TextEncoder().encode(file.lyrics).length),
+      },
+    })
   }
   return noContent()
 }

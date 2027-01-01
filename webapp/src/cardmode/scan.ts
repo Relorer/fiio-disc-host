@@ -468,14 +468,39 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
  *  - For OGG/OPUS: reads tail (1 KiB) only when duration wasn't found in head.
  *  - Skips embedded cover payload bytes during indexing (lazy loaded later).
  */
-async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<ScannedFile> {
-  const format = formatFromName(entry.name) ?? 'other'
+interface ParseFileOptions {
+  prefetchedHead?: Uint8Array
+  prefetchedSize?: number
+  cache?: boolean
+}
+
+interface ParsedFileResult {
+  file: ScannedFile
+  error: string | null
+}
+
+async function parseFileDetailed(
+  inputEntry: ManifestEntry,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+  options: ParseFileOptions = {},
+): Promise<ParsedFileResult> {
+  const prefetchedHead = options.prefetchedHead
+  const resolvedEntry =
+    options.prefetchedSize !== undefined ? { ...inputEntry, size: options.prefetchedSize } : inputEntry
+
+  const format = formatFromName(resolvedEntry.name) ?? 'other'
   const file = emptyFile(format)
-  const url = `/files${encodeCardPath(entry.path)}`
+  const url = `/files${encodeCardPath(resolvedEntry.path)}`
   try {
-    const headEnd = Math.min(entry.size > 0 ? entry.size - 1 : 0, INITIAL_BYTES - 1)
-    let head = await fetchRange(url, 0, headEnd, fetchImpl, signal)
-    if (!head) return file
+    let head: Uint8Array | null
+    if (prefetchedHead) {
+      head = prefetchedHead
+    } else {
+      const headEnd = Math.min(resolvedEntry.size > 0 ? resolvedEntry.size - 1 : 0, INITIAL_BYTES - 1)
+      head = await fetchRange(url, 0, headEnd, fetchImpl, signal)
+    }
+    if (!head) return { file, error: `Could not read ${resolvedEntry.path}` }
 
     let tail: Uint8Array | null = null
     let tags = await parseTagsOffThread(format, head, null, { skipCover: true })
@@ -488,7 +513,7 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
         const size = view.getUint32(offset + 4, true)
         offset += 8 + size + (size & 1)
       }
-      if (offset + 8 <= entry.size && view.getUint32(12) === 0x666d7420) {
+      if (offset + 8 <= resolvedEntry.size && view.getUint32(12) === 0x666d7420) {
         const header = await fetchRange(url, offset, offset + 7, fetchImpl, signal)
         if (header && header.length >= 8) {
           const data = new DataView(header.buffer, header.byteOffset, header.length)
@@ -503,9 +528,9 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
       // missing (e.g. a podcast APIC cover sits before TPE1/TALB/TCON), jump to the
       // remainder of the tag when reasonable, or skip past oversized APIC frames.
       const missingCore = !tags.title || !tags.artist || !tags.album || !tags.genre || !tags.hasCover
-      if (id3Size > head.length && missingCore && entry.size > head.length) {
+      if (id3Size > head.length && missingCore && resolvedEntry.size > head.length) {
         if (id3Size <= MAX_EXTENDED_BYTES) {
-          const wantEnd = Math.min(entry.size - 1, id3Size + 4096)
+          const wantEnd = Math.min(resolvedEntry.size - 1, id3Size + 4096)
           const more = await fetchRange(url, head.length, wantEnd, fetchImpl, signal)
           if (more) {
             head = concatBytes(head, more)
@@ -517,7 +542,7 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
           tags.hasCover = true
           // Inspect the tail of the tag (last 16 KiB) where players commonly place text frames.
           const probeStart = Math.max(head.length, id3Size - INITIAL_BYTES)
-          const probeEnd = Math.min(entry.size - 1, id3Size + 4096)
+          const probeEnd = Math.min(resolvedEntry.size - 1, id3Size + 4096)
           if (probeEnd > probeStart) {
             const after = await fetchRange(url, probeStart, probeEnd, fetchImpl, signal)
             if (after) {
@@ -549,8 +574,14 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
         }
       }
       // Only read ID3v1 tail when title or artist is still missing on a larger file.
-      if ((!tags.title || !tags.artist) && entry.size > head.length) {
-        tail = await fetchRange(url, Math.max(0, entry.size - TAIL_BYTES), entry.size - 1, fetchImpl, signal)
+      if ((!tags.title || !tags.artist) && resolvedEntry.size > head.length) {
+        tail = await fetchRange(
+          url,
+          Math.max(0, resolvedEntry.size - TAIL_BYTES),
+          resolvedEntry.size - 1,
+          fetchImpl,
+          signal,
+        )
         if (tail) {
           const withTail = await parseTagsOffThread(format, head, tail, { skipCover: true })
           if (!tags.title && withTail.title) tags.title = withTail.title
@@ -564,12 +595,22 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
       const plan = probeFlacMetadataPlan(head)
       if (plan.hasPicture) tags.hasCover = true
       // Only fetch further metadata blocks if Vorbis comments or STREAMINFO were missing.
-      if ((!tags.title || !tags.durationMs) && plan.nextHeaderOffset !== null && plan.nextHeaderOffset < entry.size) {
+      if (
+        (!tags.title || !tags.durationMs) &&
+        plan.nextHeaderOffset !== null &&
+        plan.nextHeaderOffset < resolvedEntry.size
+      ) {
         let cursor = plan.nextHeaderOffset
         let attempts = 0
-        while (cursor < entry.size && attempts < 4 && (!tags.title || !tags.durationMs)) {
+        while (cursor < resolvedEntry.size && attempts < 4 && (!tags.title || !tags.durationMs)) {
           attempts++
-          const blockHdr = await fetchRange(url, cursor, Math.min(entry.size - 1, cursor + 3), fetchImpl, signal)
+          const blockHdr = await fetchRange(
+            url,
+            cursor,
+            Math.min(resolvedEntry.size - 1, cursor + 3),
+            fetchImpl,
+            signal,
+          )
           if (!blockHdr || blockHdr.length < 4) break
           const isLast = ((blockHdr[0] ?? 0) & 0x80) !== 0
           const type = (blockHdr[0] ?? 0) & 0x7f
@@ -577,7 +618,7 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
           if (type === 6) {
             tags.hasCover = true
           } else if (type === 4 && size > 0 && size <= MAX_EXTENDED_BYTES) {
-            const commentEnd = Math.min(entry.size - 1, cursor + 3 + size)
+            const commentEnd = Math.min(resolvedEntry.size - 1, cursor + 3 + size)
             const body = await fetchRange(url, cursor, commentEnd, fetchImpl, signal)
             if (body) {
               // Build a minimal synthetic FLAC chunk with fLaC + block header/body to reuse parseFlac.
@@ -602,18 +643,18 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
       }
     } else if (format === 'mp4') {
       const moov = probeMp4MoovRange(head)
-      if (moov && moov.offset + moov.size > head.length && entry.size > head.length) {
-        const wantEnd = Math.min(entry.size - 1, moov.offset + Math.min(moov.size, MAX_EXTENDED_BYTES) - 1)
+      if (moov && moov.offset + moov.size > head.length && resolvedEntry.size > head.length) {
+        const wantEnd = Math.min(resolvedEntry.size - 1, moov.offset + Math.min(moov.size, MAX_EXTENDED_BYTES) - 1)
         const moovBytes = await fetchRange(url, moov.offset, wantEnd, fetchImpl, signal)
         if (moovBytes)
           tags = await parseTagsOffThread(format, moovBytes, null, {
             skipCover: true,
           })
-      } else if (!moov && entry.size > head.length) {
+      } else if (!moov && resolvedEntry.size > head.length) {
         // Non-faststart M4A: walk top-level box headers to find moov cheaply.
         let cursor = 0
         let hops = 0
-        while (cursor + 8 <= entry.size && hops < 8) {
+        while (cursor + 8 <= resolvedEntry.size && hops < 8) {
           hops++
           const hdr =
             cursor + 8 <= head.length
@@ -629,7 +670,7 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
             const moovBytes = await fetchRange(
               url,
               cursor,
-              Math.min(entry.size - 1, cursor + readSize - 1),
+              Math.min(resolvedEntry.size - 1, cursor + readSize - 1),
               fetchImpl,
               signal,
             )
@@ -641,9 +682,15 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
           cursor += size
         }
       }
-    } else if ((format === 'ogg' || format === 'opus') && !tags.durationMs && entry.size > head.length) {
+    } else if ((format === 'ogg' || format === 'opus') && !tags.durationMs && resolvedEntry.size > head.length) {
       // Ogg/Opus stores duration in the last page granule position.
-      tail = await fetchRange(url, Math.max(0, entry.size - TAIL_BYTES), entry.size - 1, fetchImpl, signal)
+      tail = await fetchRange(
+        url,
+        Math.max(0, resolvedEntry.size - TAIL_BYTES),
+        resolvedEntry.size - 1,
+        fetchImpl,
+        signal,
+      )
       if (tail) tags = await parseTagsOffThread(format, head, tail, { skipCover: true })
     }
 
@@ -654,9 +701,9 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
     file.track = tags.trackNumber
     file.year = tags.year
     file.durationMs = tags.durationMs
-    if (file.durationMs === null && tags.bitRate && tags.bitRate > 0 && entry.size > 0) {
-      const headerOffset = format === 'mp3' ? Math.min(entry.size, probeId3v2Size(head)) : 0
-      const audioBytes = Math.max(0, entry.size - headerOffset)
+    if (file.durationMs === null && tags.bitRate && tags.bitRate > 0 && resolvedEntry.size > 0) {
+      const headerOffset = format === 'mp3' ? Math.min(resolvedEntry.size, probeId3v2Size(head)) : 0
+      const audioBytes = Math.max(0, resolvedEntry.size - headerOffset)
       if (audioBytes > 0) file.durationMs = Math.round((audioBytes * 8 * 1000) / tags.bitRate)
     }
     file.sampleRate = tags.sampleRate
@@ -665,14 +712,96 @@ async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?:
     file.bitRate = tags.bitRate
     file.lyrics = tags.lyrics
     file.hasCover = Boolean(tags.hasCover || tags.cover)
-  } catch {
+  } catch (error) {
     // A transient failure must not permanently cache an empty tag record.
-    return file
+    return { file, error: error instanceof Error ? error.message : String(error) }
   }
-  if (!signal?.aborted) await cacheSet(fileKey(entry.path, entry.mtime, entry.size), file)
+  if (options.cache !== false && !signal?.aborted) {
+    await cacheSet(fileKey(resolvedEntry.path, resolvedEntry.mtime, resolvedEntry.size), file)
+  }
+  return { file, error: null }
+}
+
+async function parseFile(entry: ManifestEntry, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<ScannedFile> {
+  const { file } = await parseFileDetailed(entry, fetchImpl, signal)
   return file
 }
 
+export type EmbeddedLyricsRead =
+  { status: 'found'; text: string; bytes: number } | { status: 'absent' } | { status: 'error'; message: string }
+
+export interface EmbeddedLyricsInput {
+  path: string
+  /** Full audio file size when already known; discovered from Content-Range otherwise. */
+  size?: number
+  /** File mtime when known; enables the scanner tag cache. */
+  mtime?: number
+  format?: string
+}
+
+/**
+ * Read a track's embedded lyrics through the scanner's adaptive metadata
+ * parser. Unlike `hasEmbeddedLyrics` this actually looks at the tags; a read
+ * or parse failure is reported as `error`, never as `absent`. The body of the
+ * audio file is never read (only the same metadata windows the scan uses).
+ */
+export async function readEmbeddedLyrics(
+  input: EmbeddedLyricsInput,
+  fetchImpl: typeof fetch = (url, init) => fetch(url, init),
+  signal?: AbortSignal,
+): Promise<EmbeddedLyricsRead> {
+  const name = basename(input.path)
+  let size = input.size && input.size > 0 ? input.size : 0
+  let prefetchedHead: Uint8Array | undefined
+  try {
+    if (!size) {
+      const url = `/files${encodeCardPath(input.path)}`
+      const response = await fetchImpl(url, {
+        headers: { Range: `bytes=0-${INITIAL_BYTES - 1}` },
+        signal,
+      })
+      if (!response.ok && response.status !== 206) {
+        return { status: 'error', message: `Could not read ${input.path} (HTTP ${response.status})` }
+      }
+      prefetchedHead = new Uint8Array(await response.arrayBuffer())
+      const range = response.headers.get('content-range')
+      const total = range ? Number(/\/(\d+)$/.exec(range)?.[1] ?? Number.NaN) : Number.NaN
+      if (Number.isFinite(total) && total > 0) size = total
+      else if (response.status === 200 || !range) size = prefetchedHead.length
+      if (!size) return { status: 'error', message: `Could not determine the size of ${input.path}` }
+      if (prefetchedHead.length > size) prefetchedHead = prefetchedHead.subarray(0, size)
+    }
+    const entry: ManifestEntry = {
+      name,
+      path: input.path,
+      is_dir: 0,
+      size,
+      mtime: input.mtime ?? 0,
+    }
+    const cached =
+      input.mtime !== undefined && input.mtime > 0 && !prefetchedHead
+        ? await cacheGet<ScannedFile>(fileKey(input.path, input.mtime, size))
+        : undefined
+    if (cached) {
+      if (cached.lyrics !== null && cached.lyrics.trim() !== '') {
+        return { status: 'found', text: cached.lyrics, bytes: new TextEncoder().encode(cached.lyrics).length }
+      }
+      return { status: 'absent' }
+    }
+    const parsed = await parseFileDetailed(entry, fetchImpl, signal, {
+      ...(prefetchedHead ? { prefetchedHead } : {}),
+      prefetchedSize: size,
+      cache: input.mtime !== undefined && input.mtime > 0,
+    })
+    if (parsed.error) return { status: 'error', message: parsed.error }
+    const text = parsed.file.lyrics
+    if (text === null || text.trim() === '') return { status: 'absent' }
+    return { status: 'found', text, bytes: new TextEncoder().encode(text).length }
+  } catch (error) {
+    if (signal?.aborted) return { status: 'error', message: 'Cancelled' }
+    return { status: 'error', message: error instanceof Error ? error.message : String(error) }
+  }
+}
 export type EmbeddedCoverResult = { state: 'present'; blob: Blob } | { state: 'absent' } | { state: 'unknown' }
 
 /** Range read for cover probing: null means the read failed, not "no cover". */
