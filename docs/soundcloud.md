@@ -828,11 +828,13 @@ reuse the same implementation and own their own job state/progress UI.
 
 Exports:
 
-- `saveSoundCloudTrack(input, { signal?, onProgress? }?)` → `Promise<SoundCloudSaveResult>`.
+- `saveSoundCloudTrack(input, { signal?, onProgress?, onTrack? }?)` → `Promise<SoundCloudSaveResult>`.
   `input` is a full `Track` (from search or resolve), a bare numeric track id,
   or a SoundCloud track URL string (`resolveSoundCloudTrack` is called first
   for a non-id string). A bare id uses the metadata fallbacks below and the
-  prepared session duration.
+  prepared session duration. `onTrack` is an optional internal hook called
+  with the `Track` metadata as soon as it is known (immediately for a `Track`
+  input, after resolve for a URL); it does not alter progress events.
 - `SoundCloudSaveProgress` / `SoundCloudSaveStage`: `resolving` (URL input),
   `preparing`, `downloading` (`partIndex`, `partCount`, `partLoadedBytes`,
   `partTotalBytes` null when chunked, cumulative `loadedBytes`), `assembling`,
@@ -908,6 +910,105 @@ from S9, e.g. `unavailable`, `session_expired`, `rate_limited`, `not_found`);
 `tag_failed` / `upload_failed` / `cancelled`; aborts reject with the signal
 reason (`AbortError` by default). Cover failures are not rejections; they are
 in `result.coverError`.
+
+### Download queue (S12)
+
+`webapp/src/stores/soundcloud.ts` also owns the module-level download queue
+(`soundcloudJobs`, `activeSoundCloudCount`, `failedSoundCloudCount`). The
+state lives in the store module, not in a view, so it survives section/page
+changes; it is not persisted across a full reload. Jobs call the same
+`saveSoundCloudTrack` pipeline from S11 (no duplicated download code).
+
+Exports:
+
+- `soundcloudJobs`: readonly reactive `{ jobs: SoundCloudDownloadJob[], running: boolean }`
+  (`jobs` newest first).
+- `activeSoundCloudCount`: computed count of jobs in
+  `queued | resolving | downloading | packing | uploading | waiting`.
+- `failedSoundCloudCount`: computed count of `error` jobs.
+- `enqueueSoundCloudTrack(input)` → existing active job or a new
+  `SoundCloudDownloadJob`. `input` is `Track | string` (bare numeric id or
+  SoundCloud URL). Starts the pump. Active duplicates are deduplicated by
+  track id (bare id or `Track`; a URL job is deduplicated by trimmed URL
+  before resolve and by resolved track id afterwards) and the existing job is
+  returned. Finished jobs (`done`/`error`/`cancelled`) are not duplicates, so
+  re-enqueueing after completion creates a new job (same as the YouTube
+  queue). Finished history is trimmed to the newest 120 entries.
+- `cancelSoundCloudJob(jobId)`: cancels a queued or active job immediately
+  (aborts its `AbortController`, including any backoff sleep; the current
+  timer is cleared) and moves the queue to the next queued job. If the upload
+  phase had already started, the job is marked `writeUncertain: true`.
+  Cancelling a finished job is a no-op.
+- `retryFailedSoundCloudJobs()` → number of jobs reset to `queued`. Resets
+  `error` jobs whose card upload never started (`writeUncertain === false`),
+  e.g. network/5xx/429 exhausted, `tag_failed`, audio assembly errors.
+  Uncertain upload failures are skipped and stay `error`.
+- `retrySoundCloudJob(jobId, { confirmOverwrite? }?)` → boolean. Explicit
+  single-job retry for an `error` job. A job with `writeUncertain: true`
+  requires `confirmOverwrite: true` (user confirmation); the retry writes the
+  same deterministic `artist - title [id].m4a` path (same id → same file
+  name), so it overwrites rather than creating a duplicate file.
+- `removeSoundCloudJob(jobId)`, `clearFinishedSoundCloudJobs()`,
+  `clearSoundCloudJobs()` (cancels active jobs and empties the queue; all
+  timers are cleared). `SOUNDCLOUD_MAX_CONCURRENT = 1`,
+  `SOUNDCLOUD_MAX_ATTEMPTS = 3`, `SOUNDCLOUD_MAX_BACKOFF_MS = 30000`,
+  `computeSoundCloudBackoffMs(attempt, retryAfterSec?, jitter?)`,
+  `isRetryableSoundCloudError(error)`.
+
+`SoundCloudDownloadJob` fields: `id` (job id, `sc-…`), `input`, `trackId`,
+`sourceUrl`, `title`, `artist`, `permalink`, `durationMs`, `hasCover`,
+`status`, `attempt`, `maxAttempts`, `retryInSec`, `partIndex`, `partCount`,
+`partLoadedBytes`, `partTotalBytes`, `loadedBytes`, `uploadPercent`,
+`folder`, `fileName`, `savedPath`, `error`, `errorCode`, `uploadStarted`,
+`writeUncertain`, `sessionRestarts`, `addedAt`, `finishedAt`.
+
+Statuses (`SoundCloudJobStatus`): `queued`, `resolving`, `downloading`,
+`packing`, `uploading`, `waiting`, `done`, `error`, `cancelled`. S11 progress
+maps as: `resolving`/`preparing` → `resolving`; `downloading` → `downloading`;
+`assembling`/`fetching-cover`/`tagging` → `packing`; `uploading`/
+`saving-cover` → `uploading`; final result → `done`. Part download progress
+(`partIndex`, `partCount`, `partLoadedBytes`, `partTotalBytes`,
+cumulative `loadedBytes`) and `uploadPercent` (0..100) are tracked separately.
+
+Concurrency and failure policy:
+
+- **One active job**: strictly serialized (FIFO by enqueue order); the rest
+  stay `queued`. A cancelled job never starts if it was still queued.
+- **Transient retries**: up to `SOUNDCLOUD_MAX_ATTEMPTS` (3) total attempts
+  for `network_error`, `rate_limited` (429), `upstream_unavailable` (503),
+  `upstream_error` (502), `service_unavailable`, or HTTP 408/425/429/5xx.
+  Backoff is exponential (`2 s`, then `4 s`, cap 30 s) plus up to 0.5 s
+  jitter; a `retryAfterSec` from 429/503 is respected exactly (not capped)
+  and overrides the exponential delay. During the wait the status is
+  `waiting` with `retryInSec` counting down; `attempt` is 1-based.
+- **Expired session (410 `session_expired`, or `session_not_found`)**: one
+  automatic restart of the whole S11 pipeline from `prepare` (all parts are
+  fetched again, `sessionRestarts` increments) per job; a second failure ends
+  in `error` without looping. The restart does not consume a transient retry
+  attempt.
+- **Terminal errors**: `host_unsupported`, `bad_request`, `unsupported_url`,
+  `not_found`, `unavailable`, `invalid_response`, `response_too_large`,
+  `SoundCloudAudioError` and `SoundCloudSaveError` (`tag_failed`) fail
+  immediately with `errorCode` and `error` set; no automatic retries.
+- **No automatic retry after a card write started**: once the `uploading`
+  stage is reached (S11 reports `{stage: 'uploading'}` before calling
+  `uploadFilesToCard`), any failure/cancellation marks the job
+  `writeUncertain: true` and `error` (or `cancelled`) immediately — even for
+  errors that would normally be retryable. `retryFailedSoundCloudJobs` never
+  touches such jobs; only an explicit `retrySoundCloudJob(id, { confirmOverwrite: true })`
+  retries, overwriting the same file name (never a second differently named
+  copy).
+- **Timers**: every backoff sleep is abortable and clears its timer on
+  cancel/clear; no timer remains after `cancelSoundCloudJob`,
+  `clearSoundCloudJobs`, or job completion.
+
+Offline tests: `webapp/tests/unit/soundcloudQueue.test.ts` (fake timers,
+mocked S9/S11 dependencies) covers serialization, dedupe, queued/active/upload
+cancellation, retryFailed, 429 Retry-After, exponential backoff and attempt
+limit, single 410 restart, no auto-retry after uncertain upload, confirmed
+explicit retry reusing the file name, separate part/upload progress,
+clearFinished and timer cleanup; `webapp/tests/unit/soundcloudStore.test.ts`
+continues to cover S11 directly.
 
 ### Confirmed vs assumptions
 
