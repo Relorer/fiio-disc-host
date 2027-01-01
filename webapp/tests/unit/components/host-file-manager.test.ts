@@ -54,11 +54,51 @@ afterEach(() => {
   invalidateHostFolders([], ['/'])
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
 })
 
-it('keeps folder, filter, sort and tabs per pane and switches both split directions', async () => {
+const PANE_RECT = { left: 0, top: 0, width: 200, height: 200, right: 200, bottom: 200, x: 0, y: 0, toJSON: () => ({}) }
+
+function pointerEvent(type: string, x: number, y: number, pointerId = 1, pointerType = 'mouse'): MouseEvent {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })
+  Object.defineProperty(event, 'pointerId', { value: pointerId })
+  Object.defineProperty(event, 'pointerType', { value: pointerType })
+  Object.defineProperty(event, 'isPrimary', { value: true })
+  return event
+}
+
+function mountAttached() {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const wrapper = mount(HostFileManager, { attachTo: host })
+  return {
+    wrapper,
+    cleanup: () => {
+      wrapper.unmount()
+      host.remove()
+    },
+  }
+}
+
+async function beginTabDrag(tab: HTMLElement, pane: HTMLElement, x: number, y: number) {
+  pane.getBoundingClientRect = () => PANE_RECT
+  const hit = vi.spyOn(document, 'elementFromPoint').mockReturnValue(pane)
+  tab.dispatchEvent(pointerEvent('pointerdown', 10, 10))
+  window.dispatchEvent(pointerEvent('pointermove', x, y))
+  await flushPromises()
+  return {
+    async drop() {
+      window.dispatchEvent(pointerEvent('pointerup', x, y))
+      await flushPromises()
+      hit.mockRestore()
+    },
+  }
+}
+
+it('keeps folder, filter, sort and tabs per pane without fixed layout buttons', async () => {
   vi.stubGlobal('fetch', makeFetch())
-  const wrapper = mount(HostFileManager, { global: { stubs: { teleport: true } } })
+  const wrapper = mount(HostFileManager)
   try {
     await flushPromises()
     const tab = wrapper.getComponent(HostFileTab)
@@ -84,19 +124,12 @@ it('keeps folder, filter, sort and tabs per pane and switches both split directi
     expect(tabs[0]?.attributes('aria-selected')).toBe('true')
     expect(wrapper.text()).toContain('song.flac')
 
-    await wrapper.get('[data-testid="host-two-panes"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('side')
-    expect(wrapper.get('[data-testid="host-pane-2"]').attributes('data-active')).toBe('false')
-    await wrapper.get('[data-testid="host-pane-2"]').trigger('pointerdown')
-    expect(wrapper.get('[data-testid="host-pane-2"]').attributes('data-active')).toBe('true')
-    expect(wrapper.get('[data-testid="host-pane-1"]').attributes('data-active')).toBe('false')
-    await wrapper.get('[data-testid="host-split-stacked"]').trigger('click')
-    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('stacked')
-    await wrapper.get('[data-testid="host-split-side"]').trigger('click')
-    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('side')
-    await wrapper.get('[data-testid="host-one-pane"]').trigger('click')
     expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('single')
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('1')
+    expect(wrapper.find('[data-testid="host-one-pane"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="host-two-panes"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="host-split-side"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="host-split-stacked"]').exists()).toBe(false)
   } finally {
     wrapper.unmount()
   }
@@ -233,5 +266,217 @@ it('falls back to the shared manifest on a legacy Host and disables conditional 
     expect(fetchMock).toHaveBeenCalledWith('/files/?list=1', { cache: 'no-store', headers: {} })
   } finally {
     wrapper.unmount()
+  }
+})
+
+it('drags tabs to edges and center, preserves mounted state and collapses empty branches', async () => {
+  vi.stubGlobal('fetch', makeFetch())
+  const { wrapper, cleanup } = mountAttached()
+  try {
+    await flushPromises()
+    await wrapper
+      .get('[data-testid="host-pane-1"] [data-path="/Album"] button[aria-label="Open folder Album"]')
+      .trigger('click')
+    await flushPromises()
+    const richTab = wrapper.get('[data-testid="host-pane-1"] [data-testid="host-file-tab"]').element as HTMLElement
+    const filter = richTab.querySelector('input[type="search"]') as HTMLInputElement
+    filter.value = 'song'
+    filter.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    const list = richTab.querySelector('[role="listbox"]') as HTMLElement
+    list.scrollTop = 120
+    list.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+
+    await wrapper.get('[data-testid="host-pane-1"] [data-testid="host-new-tab"]').trigger('click')
+    await flushPromises()
+    expect(filter.value).toBe('song')
+    expect(list.scrollTop).toBe(120)
+
+    const pane1 = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    const sourceBody = pane1.querySelector('[data-host-pane-body="pane-1"]') as HTMLElement
+    const otherTab = Array.from(pane1.querySelectorAll<HTMLElement>('[data-testid="host-file-tab"]')).find(
+      (element) => element !== richTab,
+    )
+    if (!otherTab) throw new Error('Missing second tab DOM')
+    const albumTab = wrapper.findAll('[data-testid="host-pane-1"] [role="tab"]').find((tab) => tab.text() === 'Album')
+    if (!albumTab) throw new Error('Missing Album tab')
+    const albumTabId = albumTab.attributes('data-tab-id')
+    const ownEdge = await beginTabDrag(albumTab.element as HTMLElement, pane1, 195, 100)
+    expect(wrapper.get('[data-testid="host-drop-preview"]').attributes('data-zone')).toBe('right')
+    expect(wrapper.get('[data-testid="host-tab-ghost"]').text()).toContain('Album')
+    await ownEdge.drop()
+
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('2')
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('side')
+    const splitPane1 = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    const splitPane2 = wrapper.get('[data-testid="host-pane-2"]').element as HTMLElement
+    expect(splitPane1).toBe(pane1)
+    expect(document.contains(splitPane1)).toBe(true)
+    expect(document.contains(splitPane2)).toBe(true)
+    expect(wrapper.get('[data-testid="host-pane-1"] [data-host-pane-body="pane-1"]').element).toBe(sourceBody)
+    expect(sourceBody.contains(otherTab)).toBe(true)
+    expect(sourceBody.contains(richTab)).toBe(false)
+    const destinationBody = splitPane2.querySelector('[data-host-pane-body="pane-2"]') as HTMLElement
+    expect(document.contains(destinationBody)).toBe(true)
+    expect(destinationBody.contains(richTab)).toBe(true)
+    expect(richTab.isConnected).toBe(true)
+    expect(filter.value).toBe('song')
+    expect(list.scrollTop).toBe(120)
+    expect(document.activeElement?.getAttribute('data-tab-id')).toBe(albumTabId)
+    const divider = wrapper.get('[data-testid="host-split-divider-split-1"]')
+    expect(divider.attributes('role')).toBe('separator')
+    expect(divider.attributes('aria-orientation')).toBe('vertical')
+    expect(divider.attributes('aria-valuenow')).toBe('50')
+
+    const pane2Tab = wrapper.get('[data-testid="host-pane-2"] [role="tab"]')
+    const merge = await beginTabDrag(pane2Tab.element as HTMLElement, splitPane1, 100, 100)
+    expect(wrapper.get('[data-testid="host-drop-preview"]').attributes('data-zone')).toBe('center')
+    await merge.drop()
+
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('1')
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('single')
+    expect(wrapper.find('[data-testid="host-pane-2"]').exists()).toBe(false)
+    const mergedPane = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    expect(mergedPane).toBe(pane1)
+    expect(wrapper.get('[data-testid="host-pane-1"] [data-host-pane-body="pane-1"]').element).toBe(sourceBody)
+    expect(sourceBody.contains(richTab)).toBe(true)
+    expect(sourceBody.contains(otherTab)).toBe(true)
+    expect(document.contains(destinationBody)).toBe(false)
+    expect(filter.value).toBe('song')
+    expect(list.scrollTop).toBe(120)
+    expect(document.querySelector('[data-host-pane-body="pane-2"]')).toBeNull()
+
+    const sdTab = wrapper.findAll('[data-testid="host-pane-1"] [role="tab"]').find((tab) => tab.text() === 'SD Card')
+    if (!sdTab) throw new Error('Missing SD Card tab')
+    const bottomSplit = await beginTabDrag(sdTab.element as HTMLElement, mergedPane, 100, 195)
+    expect(wrapper.get('[data-testid="host-drop-preview"]').attributes('data-zone')).toBe('bottom')
+    await bottomSplit.drop()
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('2')
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('stacked')
+    const secondPane = wrapper
+      .findAll('section[data-testid^="host-pane-"]')
+      .find((pane) => pane.attributes('data-testid') !== 'host-pane-1')
+    if (!secondPane) throw new Error('Missing second pane')
+    await secondPane.get('button[aria-label="Close tab"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('1')
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('single')
+    const finalPane = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    expect(finalPane).toBe(pane1)
+    expect(wrapper.get('[data-testid="host-pane-1"] [data-host-pane-body="pane-1"]').element).toBe(sourceBody)
+    expect(sourceBody.contains(richTab)).toBe(true)
+    expect(filter.value).toBe('song')
+    expect(list.scrollTop).toBe(120)
+  } finally {
+    cleanup()
+  }
+})
+
+it('builds nested splits and resizes dividers by keyboard and pointer', async () => {
+  vi.stubGlobal('fetch', makeFetch())
+  const { wrapper, cleanup } = mountAttached()
+  try {
+    await flushPromises()
+    await wrapper.get('[data-testid="host-pane-1"] [data-testid="host-new-tab"]').trigger('click')
+    await flushPromises()
+    const pane1 = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    const tabs = wrapper.findAll('[data-testid="host-pane-1"] [role="tab"]')
+    const newTab = tabs[1]
+    if (!newTab) throw new Error('Missing new tab')
+    const bottom = await beginTabDrag(newTab.element as HTMLElement, pane1, 100, 195)
+    await bottom.drop()
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('stacked')
+    await wrapper.get('[data-testid="host-pane-2"] [data-testid="host-new-tab"]').trigger('click')
+    await flushPromises()
+    const pane2 = wrapper.get('[data-testid="host-pane-2"]').element as HTMLElement
+    const pane2Tabs = wrapper.findAll('[data-testid="host-pane-2"] [role="tab"]')
+    const pane2New = pane2Tabs[1]
+    if (!pane2New) throw new Error('Missing pane two tab')
+    const side = await beginTabDrag(pane2New.element as HTMLElement, pane2, 195, 100)
+    await side.drop()
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('3')
+    expect(wrapper.get('[data-split-id="split-1"]').attributes('data-axis')).toBe('column')
+    expect(wrapper.get('[data-split-id="split-2"]').attributes('data-axis')).toBe('row')
+    expect(wrapper.find('[data-testid="host-pane-3"]').exists()).toBe(true)
+
+    const rootDivider = wrapper.get('[data-testid="host-split-divider-split-1"]')
+    expect(rootDivider.attributes('aria-orientation')).toBe('horizontal')
+    expect(rootDivider.attributes('aria-label')).toBeTruthy()
+    await rootDivider.trigger('keydown', { key: 'ArrowDown' })
+    expect(rootDivider.attributes('aria-valuenow')).toBe('55')
+    await rootDivider.trigger('keydown', { key: 'Home' })
+    expect(rootDivider.attributes('aria-valuenow')).toBe('12')
+    await rootDivider.trigger('keydown', { key: 'End' })
+    expect(rootDivider.attributes('aria-valuenow')).toBe('88')
+    await rootDivider.trigger('dblclick')
+    expect(rootDivider.attributes('aria-valuenow')).toBe('50')
+
+    const rootSplit = rootDivider.element.parentElement as HTMLElement
+    rootSplit.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 200,
+      height: 800,
+      right: 200,
+      bottom: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+    rootDivider.element.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 200,
+      height: 12,
+      right: 200,
+      bottom: 12,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+    rootDivider.element.dispatchEvent(pointerEvent('pointerdown', 100, 300, 3, 'touch'))
+    window.dispatchEvent(pointerEvent('pointermove', 100, 497, 3, 'touch'))
+    await flushPromises()
+    expect(rootDivider.attributes('aria-valuenow')).toBe('75')
+    window.dispatchEvent(pointerEvent('pointerup', 100, 497, 3, 'touch'))
+    await flushPromises()
+
+    const nestedDivider = wrapper.get('[data-testid="host-split-divider-split-2"]')
+    expect(nestedDivider.attributes('aria-orientation')).toBe('vertical')
+    await nestedDivider.trigger('keydown', { key: 'ArrowRight' })
+    expect(nestedDivider.attributes('aria-valuenow')).toBe('55')
+  } finally {
+    cleanup()
+  }
+})
+
+it('previews and creates the stacked split when narrow screens drop on left or right edges', async () => {
+  vi.stubGlobal('fetch', makeFetch())
+  vi.spyOn(window, 'matchMedia').mockReturnValue({
+    matches: true,
+    media: '(max-width: 700px)',
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })
+  const { wrapper, cleanup } = mountAttached()
+  try {
+    await flushPromises()
+    await wrapper.get('[data-testid="host-pane-1"] [data-testid="host-new-tab"]').trigger('click')
+    await flushPromises()
+    const pane1 = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    const albumTab = wrapper.findAll('[data-testid="host-pane-1"] [role="tab"]').find((tab) => tab.text() === 'SD Card')
+    if (!albumTab) throw new Error('Missing new tab')
+    const drag = await beginTabDrag(albumTab.element as HTMLElement, pane1, 195, 100)
+    expect(wrapper.get('[data-testid="host-drop-preview"]').attributes('data-zone')).toBe('bottom')
+    await drag.drop()
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('stacked')
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('2')
+  } finally {
+    cleanup()
   }
 })

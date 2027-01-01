@@ -15,9 +15,16 @@ grid adjusts its column count to the width of the pane. Click once to
 select an item. Double-click, double-tap, press Enter or use the arrow
 to open it.
 
-Use **Two panes** for side-by-side or stacked views and **+** to add tabs.
-Each tab keeps its current directory, history, sort order, selection,
-filter, view and scroll position.
+Use **+** to open another tab. Drag a tab toward the edge of a pane.
+The highlighted area previews the split. Release to place the tab there.
+Split any pane again to build a nested layout. On screens up to 700 px
+wide the panes stack vertically. Drop a tab in the center of another
+pane to group them. Empty panes disappear automatically. Each tab keeps
+its directory, history, sort order, selection, filter, view and scroll
+position.
+
+Drag a divider to resize neighboring panes, or focus it and use the
+arrow keys. Double-click a divider to give both sides equal space.
 
 - Hold Shift to select a range. Ctrl/Cmd-click, press Space or long-press
   on a touch screen to toggle individual items. **Select all** or Ctrl/Cmd+A

@@ -9,7 +9,9 @@
 - [x] **Grid and list.** Open each tab in a virtualized grid and switch
       views independently. Host list and tab tests exercise resizing,
       keyboard navigation, selection and scroll offsets in both views.
-- [ ] Split panes by dragging tabs, resize dividers and merge tabs.
+- [x] **Pane layout.** Drag tabs to split or merge panes and resize each
+      divider by pointer or keyboard. Layout and manager tests cover nested
+      splits, narrow screens and tab state after a move or collapse.
 - [ ] Show blocked file drops on their targets without a text alert.
 - [x] **Trash.** Remove the macOS cleanup section and its extra request.
       Keep older entries restorable by file count. The Card trash component
