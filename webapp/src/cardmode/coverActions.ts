@@ -149,6 +149,7 @@ export async function removeTrackCover(
 
     if (fresh.action === 'forget') {
       markCoverRemoved(track.path)
+      bumpCoverVersions(track.path)
       await forgetCover(track.path)
       forgetCardCover(track.path)
       return { outcome: 'forgotten', plan: fresh }

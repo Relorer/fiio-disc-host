@@ -656,13 +656,72 @@ describe('removeTrackCover', () => {
     mediaLookup.markCoverRemoved(track)
     await enrichment.setCustomCover({ path: track, album: 'Album', artist: 'Artist' }, imageBlob())
     expect(mediaLookup.isCoverRemoved(track)).toBe(false)
+  })
 
+  it('clears removed only for the restored scope after an actual album cover read', async () => {
+    const a = '/Music/Album/01.wav'
+    const b = '/Music/Album/02.wav'
+    await setup({ [a]: wavBytes(), [b]: wavBytes(), '/Music/Album/folder.jpg': JPEG }, true)
+    mediaLookup.markCoverRemoved(a)
+    mediaLookup.markCoverRemoved(b)
+    await enrichment.recheckAlbumCover(
+      { title: 'Album', trackArtists: ['Artist', 'Other'], paths: { Artist: a, Other: b } },
+      'Artist',
+    )
+    expect(mediaLookup.isCoverRemoved(a)).toBe(false)
+    expect(mediaLookup.isCoverRemoved(b)).toBe(true)
+    expect(enrichment.enrichment.covers[a]).toBeDefined()
+    expect(enrichment.enrichment.scopedCovers[JSON.stringify(['Album', 'Artist'])]).toBe(a)
+  })
+
+  it('keeps removed when an album cover restore finds no picture', async () => {
+    const track = '/Music/Album/03.wav'
+    await setup({ [track]: wavBytes() }, true)
     mediaLookup.markCoverRemoved(track)
     await enrichment.recheckAlbumCover(
       { title: 'Album', trackArtists: ['Artist'], paths: { '': track, Artist: track } },
       'Artist',
     )
-    expect(mediaLookup.isCoverRemoved(track)).toBe(false)
+    expect(mediaLookup.isCoverRemoved(track)).toBe(true)
+    expect(enrichment.enrichment.covers[track]).toBeUndefined()
+  })
+
+  it('invalidates a queued album wantCover before forgetCover awaits IndexedDB', async () => {
+    const a = '/Music/Cached/01.wav'
+    await setup({ [a]: wavBytes(), '/Music/Cached/folder.jpg': JPEG }, true)
+    await enrichment.setCustomCover({ path: a, album: 'Other', artist: 'One' }, imageBlob())
+    const missesBefore = enrichment.enrichment.coverMisses
+    const fetchGate = makeGate()
+    host.getGates.set('/Music/Cached/folder.jpg', fetchGate.gate)
+    // The Target album has no association yet, so it queues a media read for a
+    // under the album key (key !== path), held on the shared sidecar fetch.
+    enrichment.albumCover({ title: 'Target', trackArtists: ['One'], paths: { '': a } }, 'One')
+    await fetchGate.started
+    const deleteGate = makeGate()
+    let markDeleteStarted!: () => void
+    const deleteStarted = new Promise<void>((resolve) => {
+      markDeleteStarted = resolve
+    })
+    idbMock.cacheDelete.mockImplementationOnce(async (key: string) => {
+      markDeleteStarted()
+      await deleteGate.gate.wait
+      idbMock.store.delete(key)
+    })
+    const emptyFolder = () => Promise.resolve({ entries: [], legacy: false, etag: null })
+    const removal = coverActions.removeTrackCover(
+      { path: a, album: 'Other', artist: 'One' },
+      { readFolder: emptyFolder },
+    )
+    await deleteStarted
+    fetchGate.release()
+    await flush(30)
+    deleteGate.release()
+    expect((await removal).outcome).toBe('forgotten')
+    expect(enrichment.enrichment.covers[a]).toBeUndefined()
+    expect(enrichment.enrichment.albumCovers.Target).toBeUndefined()
+    expect(enrichment.enrichment.scopedCovers[JSON.stringify(['Target', 'One'])]).toBeUndefined()
+    expect(idbMock.store.has(`cover:v3:${a}`)).toBe(false)
+    expect(enrichment.enrichment.coverMisses).toBe(missesBefore + 1)
   })
 })
 
@@ -689,6 +748,68 @@ describe('removed status and late responses', () => {
     await waitFor(() => Boolean(enrichment.enrichment.covers[neighbour]))
     expect(enrichment.coverFor({ path: neighbour, album: null, artist: null })).not.toBeNull()
     expect(neighbourCover).toBeNull()
+  })
+
+  it('rolls back a late sidecar PUT after a removal and keeps removed', async () => {
+    const track = '/Music/PutLate.wav'
+    await setup({ [track]: wavBytes() })
+    const putGate = makeGate()
+    host.putGates.set('/Music/PutLate.jpg', putGate.gate)
+    externalFetch = (url) => {
+      if (url.includes('musicbrainz.org')) {
+        return Promise.resolve(Response.json({ releases: [{ id: 'rel-1', title: 'Album' }] }))
+      }
+      if (url.includes('coverartarchive.org')) {
+        return Promise.resolve(
+          new Response(new Uint8Array(JPEG), { status: 200, headers: { 'Content-Type': 'image/jpeg' } }),
+        )
+      }
+      return Promise.resolve(new Response('', { status: 404 }))
+    }
+    const onCover = vi.fn()
+    const lookup = mediaSync.lookupTrackMedia(
+      { path: track, title: 'Song', artist: 'Artist', album: null, durationMs: 1000 },
+      { force: true, onCover },
+    )
+    await putGate.started
+    const removed = await coverActions.removeTrackCover({ path: track })
+    expect(removed.outcome).toBe('hidden')
+    expect(mediaLookup.isCoverRemoved(track)).toBe(true)
+    putGate.release()
+    expect(await lookup).toEqual({ coverFound: false, lyricsFound: false })
+    await flush(4)
+    expect(host.puts()).toEqual(['/Music/PutLate.jpg'])
+    expect(host.deletes()).toEqual(['/Music/PutLate.jpg'])
+    expect(host.files.has('/Music/PutLate.jpg')).toBe(false)
+    expect(mediaLookup.isCoverRemoved(track)).toBe(true)
+    expect(mediaLookup.lookupRecord('cover', track)?.status).toBe('removed')
+    expect(enrichment.enrichment.covers[track]).toBeUndefined()
+    expect(onCover).not.toHaveBeenCalled()
+  })
+
+  it('keeps the shared album picture reachable for neighbours when a member path is removed', async () => {
+    const a = '/Music/Album/01.wav'
+    const b = '/Music/Album/02.wav'
+    await setup({ [a]: wavBytes(), [b]: wavBytes(), '/Music/Album/folder.jpg': JPEG }, true)
+    mediaLookup.markCoverRemoved(a)
+    const missesBefore = enrichment.enrichment.coverMisses
+    const album = { title: 'Album', trackArtists: ['Artist'], paths: { '': a } }
+    expect(enrichment.albumCover(album, 'Artist')).toBeNull()
+    await flush(10)
+    expect(enrichment.enrichment.coverMisses).toBe(missesBefore)
+    const noCover = idbMock.store.get('enrichment:no-cover:v4') as Record<string, number> | undefined
+    expect(noCover?.[JSON.stringify(['Album', 'Artist'])]).toBeUndefined()
+    expect(enrichment.enrichment.covers[a]).toBeUndefined()
+
+    expect(enrichment.coverFor({ path: b, album: 'Album', artist: 'Artist' })).toBeNull()
+    await waitFor(() => Boolean(enrichment.enrichment.covers[b]))
+    const blob = enrichment.coverFor({ path: b, album: 'Album', artist: 'Artist' })
+    expect(blob).not.toBeNull()
+    expect(enrichment.albumCover(album, 'Artist')).toBe(blob)
+    expect(enrichment.enrichment.covers[a]).toBeUndefined()
+    expect(client.cardCoverUrl(a)).toBe('')
+    expect(client.cardCoverUrl(b)).not.toBe('')
+    expect((await client.cardFetch(`/api/media/cover${b}`)).status).toBe(200)
   })
 
   it('discards a late online cover search and preserves removed on failed forced restore', async () => {

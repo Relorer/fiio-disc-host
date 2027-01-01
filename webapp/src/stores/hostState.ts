@@ -1247,10 +1247,11 @@ export function coverSidecarPath(trackPath: string, blob: Blob, perTrack = false
 
 /**
  * Writes a cover sidecar, serialized per destination path with cover
- * deletions. `guard` runs inside the lock before the write: a stale online
- * lookup passes its version check there and skips the write instead of
- * bringing a removed cover back. A successful write clears the removed
- * status; a failed one leaves it.
+ * deletions. `guard` runs inside the lock before the write and again after
+ * the PUT: a stale online lookup skips the write, or rolls back the file it
+ * just wrote when the cover was removed while the PUT was in flight (the
+ * removal saw no sidecar and locked the track path, not this target). Only a
+ * still-fresh successful write clears the removed status.
  */
 export async function saveCoverSidecar(
   trackPath: string,
@@ -1269,6 +1270,14 @@ export async function saveCoverSidecar(
         body: blob,
       })
       if (!response.ok) return false
+      if (guard && !guard()) {
+        try {
+          await fetch(`/files${encodeCardPath(target)}`, { method: 'DELETE' })
+        } catch {
+          // Best-effort rollback: a leftover file is reconciled on the next scan.
+        }
+        return false
+      }
       clearCoverRemoved(trackPath)
       return true
     } catch {

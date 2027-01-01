@@ -26,6 +26,8 @@ import type { GatewaySession } from '../gateway/session'
 import { cacheDelete, cacheGet, cacheSet } from '../lib/idb'
 import { bumpCoverVersion, coverVersion } from '../lib/coverCoord'
 import { clearCoverRemoved, isCoverRemoved } from '../lib/mediaLookup'
+import { cardTransport } from '../gateway/address'
+import { restoreCardCover } from '../cardmode/client'
 import { networkScheduler } from '../cardmode/scheduler'
 import { connection, http, onSessionOpened } from './connection'
 import { playerOptions } from './playerOptions'
@@ -165,18 +167,19 @@ const recent = (miss: number | undefined) => miss !== undefined && Date.now() - 
 /** Queues one cover read for an album scope (or a lone track), unless known or recently missing. */
 function wantCover(key: string, path: string, album: { title: string; key: string | null } | null): void {
   if (!connection.media || pendingCovers.has(key) || recent(noCover[key])) return
-  // A cover hidden for this track must not be fetched again; an album scope
-  // may still read its shared picture through another member's route.
-  if (isCoverRemoved(path) && key === path) return
+  // A removed track's route answers 204, so never read it: an album scope
+  // must not turn a hidden member into a miss for the whole album; a
+  // neighbour's own request still reads the shared picture.
+  if (isCoverRemoved(path)) return
   const version = coverVersion(path)
   pendingCovers.add(key)
   coverTasks.push(async () => {
     try {
       if (coverVersion(path) !== version) return
-      if (isCoverRemoved(path) && key === path) return
+      if (isCoverRemoved(path)) return
       const blob = await mediaCover(http, path)
       if (coverVersion(path) !== version) return
-      if (isCoverRemoved(path) && key === path) return
+      if (isCoverRemoved(path)) return
       if (!blob) {
         noCover[key] = Date.now()
         state.coverMisses++
@@ -185,13 +188,19 @@ function wantCover(key: string, path: string, album: { title: string; key: strin
       }
       state.covers[path] = blob
       await cacheSet(coverKey(path), blob)
-      if (album?.key && !state.scopedCovers[album.key]) {
-        state.scopedCovers[album.key] = path
-        await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+      if (album?.key) {
+        const current = state.scopedCovers[album.key]
+        if (!current || !state.covers[current]) {
+          state.scopedCovers[album.key] = path
+          await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+        }
       }
-      if (album && !state.albumCovers[album.title]) {
-        state.albumCovers[album.title] = path
-        await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+      if (album) {
+        const current = state.albumCovers[album.title]
+        if (!current || !state.covers[current]) {
+          state.albumCovers[album.title] = path
+          await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+        }
       }
     } catch {
       // Not remembered as missing: a later page load asks again.
@@ -400,6 +409,15 @@ export function albumYear(
   return null
 }
 
+/** A member path for an album scope that is not hidden in this browser. */
+function albumMemberPath(album: { paths?: Readonly<Record<string, string>> }, artist: string | null): string | null {
+  const paths = album.paths
+  if (!paths) return null
+  const preferred = artist ? paths[artist] : paths['']
+  const candidates = preferred ? [preferred, ...Object.values(paths)] : Object.values(paths)
+  return candidates.find((path) => Boolean(path) && !isCoverRemoved(path)) ?? null
+}
+
 /**
  * The cover of a title group, or of one artist's release in it. A title-only
  * association (kept from earlier sessions) is used for a scope only when the
@@ -414,8 +432,10 @@ export function albumCover(
       (album.trackArtists.length <= 1 ? state.albumCovers[album.title] : undefined))
     : state.albumCovers[album.title]
   const cover = member ? (state.covers[member] ?? null) : null
-  // Media: read the scope's first member's cover (embedded or folder) once.
-  const path = album.paths?.[artist ?? ''] ?? album.paths?.['']
+  // Media: read the scope's first non-hidden member's cover (embedded or
+  // folder) once; a hidden member's route would answer 204 and mark the
+  // whole album missing.
+  const path = albumMemberPath(album, artist)
   if (!cover && path) {
     const key = artist ? scopeKey(album.title, artist) : JSON.stringify([album.title])
     wantCover(key, path, { title: album.title, key: artist ? key : null })
@@ -466,6 +486,9 @@ export function coverCacheInfo(track: Pick<Track, 'path' | 'album' | 'artist'>):
  * left untouched, so the album and neighbours keep their picture.
  */
 export async function forgetCover(path: string): Promise<void> {
+  // Invalidate queued reads before any await so a late album-scope wantCover
+  // cannot write the blob or association back while IndexedDB is busy.
+  bumpCoverVersion(path)
   state.covers = Object.fromEntries(Object.entries(state.covers).filter(([name]) => name !== path))
   await cacheDelete(coverKey(path))
   const missing = new Set<string>([path])
@@ -499,7 +522,6 @@ export async function forgetCover(path: string): Promise<void> {
   await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
   await cacheSet(NO_COVER, { ...noCover })
   state.coverMisses++
-  bumpCoverVersion(path)
 }
 
 /** Immediately store a fetched or uploaded custom cover in memory and IndexedDB. */
@@ -524,14 +546,53 @@ export async function setCustomCover(
   bumpCoverVersion(track.path)
 }
 
-/** Reads a release's cover again (after one was saved beside its tracks), forgetting that it had none. */
+/**
+ * Reads a release's cover again (after one was saved beside its tracks),
+ * forgetting that it had none. Only the member read for this scope loses
+ * its removed status, and only after a picture was actually obtained.
+ */
 export async function recheckAlbumCover(
   album: { title: string; trackArtists: readonly string[]; paths?: Readonly<Record<string, string>> },
   artist: string | null = null,
 ): Promise<void> {
-  for (const path of new Set(Object.values(album.paths ?? {}))) clearCoverRemoved(path)
   const key = artist ? scopeKey(album.title, artist) : JSON.stringify([album.title])
   noCover = Object.fromEntries(Object.entries(noCover).filter(([name]) => name !== key))
+  await cacheSet(NO_COVER, { ...noCover })
+  const paths = album.paths ?? {}
+  const path = paths[artist ?? ''] ?? paths[''] ?? Object.values(paths)[0]
+  if (!path) {
+    albumCover(album, artist)
+    return
+  }
+  bumpCoverVersion(path)
+  let blob: Blob | null = null
+  try {
+    if (cardTransport()) blob = await restoreCardCover(path)
+    else if (connection.media) blob = await mediaCover(http, path)
+  } catch {
+    blob = null
+  }
+  if (!blob) {
+    albumCover(album, artist)
+    return
+  }
+  clearCoverRemoved(path)
+  state.covers[path] = blob
+  await cacheSet(coverKey(path), blob)
+  if (artist) {
+    const scoped = scopeKey(album.title, artist)
+    const current = state.scopedCovers[scoped]
+    if (!current || !state.covers[current]) {
+      state.scopedCovers[scoped] = path
+      await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+    }
+  }
+  const member = state.albumCovers[album.title]
+  if (!member || !state.covers[member]) {
+    state.albumCovers[album.title] = path
+    await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+  }
+  noCover = Object.fromEntries(Object.entries(noCover).filter(([name]) => name !== path && name !== key))
   await cacheSet(NO_COVER, { ...noCover })
   albumCover(album, artist)
 }

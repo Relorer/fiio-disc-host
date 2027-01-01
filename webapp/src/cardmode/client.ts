@@ -640,6 +640,28 @@ export async function resolveCardCover(
   return embeddedUnknown ? { source: 'unknown' } : { source: 'absent' }
 }
 
+/**
+ * Reads a card cover for an explicit restore, ignoring the browser's removed
+ * flag so the caller can clear it only after an image was actually obtained.
+ */
+export async function restoreCardCover(
+  path: string,
+  fetchImpl: typeof fetch = (input, init) => fetch(input, init),
+): Promise<Blob | null> {
+  await ensureCoverIndexReady()
+  const track = library.trackByPath(path)
+  if (!track) return null
+  const resolved = await resolveCardCover(path, { fetchImpl, fresh: true })
+  if (resolved.source === 'embedded') return resolved.blob
+  if (resolved.source !== 'sidecar') return null
+  const response = await fileFetch(resolved.path, null, fetchImpl)
+  if (!response.ok) return null
+  const blob = await response.blob()
+  if (!blob.size) return null
+  coverObjectUrl(path, blob)
+  return blob
+}
+
 async function coverResponse(path: string, fetchImpl: typeof fetch): Promise<Response> {
   await ensureCoverIndexReady()
   const track = library.trackByPath(path)
