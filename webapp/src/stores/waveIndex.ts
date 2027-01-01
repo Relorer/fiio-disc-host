@@ -1186,6 +1186,13 @@ function pendingResultIsActive(state: WaveLocalState, adapter: string, pending: 
   return true
 }
 
+function cardResultIsActive(state: WaveLocalState, adapter: string): boolean {
+  const version = state.card.snapshot.adapters.get(adapter)
+  const current = currentDescriptorVersion(adapter)
+  if (!version || !current) return true
+  return versionEqual(version, current)
+}
+
 function pruneInactivePending(state: WaveLocalState): WaveLocalState {
   const pending = new Map<string, WavePendingTrack>()
   for (const [path, track] of state.pending) {
@@ -1242,6 +1249,11 @@ function effectiveTrack(state: WaveLocalState, path: string): WaveTrackRecord | 
   const track: WaveTrackRecord = cardTrack
     ? copyTrack(cardTrack)
     : { sig: pending?.sig ?? '0:0', at: pending?.at ?? 0, results: new Map() }
+  if (cardTrack) {
+    for (const adapter of track.results.keys()) {
+      if (!cardResultIsActive(state, adapter)) track.results.delete(adapter)
+    }
+  }
   if (pending && pending.sig === track.sig) {
     track.at = Math.max(track.at, pending.at)
     if (pending.lyrics) track.lyrics = copyLyrics(pending.lyrics)
@@ -1445,16 +1457,14 @@ export function lookupWaveLyrics(
   opts: { currentSig?: string } = {},
 ): WaveLyricsLookupResult {
   const track = effectiveTrack(state, path)
-  if (track) {
-    if (opts.currentSig && track.sig !== opts.currentSig) {
-      return { status: 'none', sig: track.sig }
-    }
-    if (track.lyrics) {
-      return { status: 'ok', check: copyLyrics(track.lyrics), sig: track.sig }
-    }
+  if (track && opts.currentSig && track.sig !== opts.currentSig) {
+    return { status: 'none', sig: track.sig }
   }
   const error = state.errors.get(path)?.get(WAVE_LYRICS_KEY)
   if (error) return { status: 'error', error: { ...error }, ...(track ? { sig: track.sig } : {}) }
+  if (track?.lyrics) {
+    return { status: 'ok', check: copyLyrics(track.lyrics), sig: track.sig }
+  }
   return { status: 'none', ...(track ? { sig: track.sig } : {}) }
 }
 

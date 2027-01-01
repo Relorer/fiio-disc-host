@@ -502,6 +502,57 @@ describe('Wave background indexing activation and pass planning', () => {
     expect(result?.source).toBe('audio')
   })
 
+  it.each(['adapterRevision', 'modelRevision'] as const)(
+    're-indexes card snapshot results after a registry %s change with empty pending',
+    async (field) => {
+      const first = await loadStore()
+      setTracks(first.library, makeTracks(1))
+      await enableAndRun(first.waveIndexing)
+      expect(first.waveIndexing.waveIndexingState.complete).toBe(1)
+      expect(h.adapters.get('ast-audioset')?.runs).toHaveLength(3)
+      expect(h.adapters.get('mms-lid')?.runs).toHaveLength(3)
+
+      // Simulate a successful Host sync: results live in the card snapshot and pending is empty.
+      const local = readLocalRecord(first.waveIndex)
+      if (!local) throw new Error('missing local record')
+      const synced = {
+        ...local,
+        card: { ...local.card, snapshot: first.waveIndex.composeWaveWorkingSnapshot(local) },
+        pending: new Map(),
+      }
+      h.idb.set('wave-index-v1', first.waveIndex.encodeWaveLocalRecord(synced))
+      first.waveIndexing.setWaveIndexingEnabled(false)
+      localStorage.setItem('fiio-disc-host.wave-indexing.v1', '1')
+
+      const { waveIndexing, library } = await loadStore()
+      setTracks(library, makeTracks(1))
+      const domain = await import('../../src/domain/waveClassifiers')
+      const astDescriptor = domain.WAVE_ADAPTERS.find((item) => item.id === 'ast-audioset')
+      if (!astDescriptor) throw new Error('missing AST descriptor')
+      const originalRevision = astDescriptor.adapterRevision
+      const originalModel = astDescriptor.modelRevision
+      if (field === 'adapterRevision') {
+        ;(astDescriptor as { adapterRevision: number }).adapterRevision = originalRevision + 1
+      } else {
+        ;(astDescriptor as { modelRevision: string }).modelRevision = `${originalModel}-next`
+      }
+      try {
+        await waveIndexing.hydrateWaveIndexing()
+        await waveIndexing.startWaveIndexing()
+        // Only AST is obsolete after the revision; its old card result stays in
+        // the snapshot and MMS is not recomputed.
+        expect(h.adapters.get('ast-audioset')?.runs).toHaveLength(6)
+        expect(h.adapters.get('mms-lid')?.runs).toHaveLength(3)
+        expect(h.decodeCalls).toBe(2)
+        expect(waveIndexing.waveIndexingState.complete).toBe(1)
+        expect(waveIndexing.waveIndexingState.failed).toBe(0)
+      } finally {
+        ;(astDescriptor as { adapterRevision: number }).adapterRevision = originalRevision
+        ;(astDescriptor as { modelRevision: string }).modelRevision = originalModel
+      }
+    },
+  )
+
   it('re-runs missing work after a registry revision and picks up an updated library automatically', async () => {
     const { waveIndexing, library } = await loadStore()
     const domain = await import('../../src/domain/waveClassifiers')
@@ -598,6 +649,30 @@ describe('lyrics resolution and sidecar updates', () => {
     expect(record?.pending.get('/Music/t1.mp3')?.results.has('mms-lid')).toBe(true)
     expect(h.adapters.get('ast-audioset')?.runs).toHaveLength(3) // AST was not repeated
     expect(h.adapters.get('mms-lid')?.runs).toHaveLength(3)
+  })
+
+  it('reports a lyrics read error on forced rescan while keeping the old lyrics check', async () => {
+    let fail = false
+    h.mediaLyricsImpl = async () => {
+      if (fail) throw new Error('HTTP 500 reading lyrics')
+      return { text: RUSSIAN_TEXT, source: 'sidecar', bytes: 64, etag: '"lrc1"' }
+    }
+    const { waveIndexing, library, waveIndex } = await loadStore()
+    setTracks(library, makeTracks(1))
+    await enableAndRun(waveIndexing)
+    expect(waveIndexing.waveIndexingState.complete).toBe(1)
+    expect(waveIndexing.waveIndexingState.failed).toBe(0)
+    expect(readLocalRecord(waveIndex)?.pending.get('/Music/t1.mp3')?.lyrics?.state).toBe('confident')
+
+    fail = true
+    await waveIndexing.rescanWaveIndexing()
+    expect(waveIndexing.waveIndexingState.complete).toBe(0)
+    expect(waveIndexing.waveIndexingState.failed).toBe(1)
+    const record = readLocalRecord(waveIndex)
+    expect(record?.errors.get('/Music/t1.mp3')?.get('lyrics')?.code).toBe('lyrics-read')
+    // The previous valid check is kept in the background and is not reported as success.
+    expect(record?.pending.get('/Music/t1.mp3')?.lyrics?.state).toBe('confident')
+    expect(waveIndexing.waveIndexingState.status).toBe('done')
   })
 
   it('detects a changed sidecar on rescan and replaces the audio result without decoding audio again', async () => {
