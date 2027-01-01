@@ -34,7 +34,7 @@ import { checkSubscriptions } from './stores/podcastDownloads'
 import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
 import { startStatsTracker } from './stores/stats'
 import { autoResumeInterruptedUploads } from './stores/uploads'
-import { hydrateClapIndex, isClapAutoIndexEnabled } from './stores/clap'
+import { restoreClapIndex } from './stores/clap'
 import { startDurationIndex } from './stores/durations'
 import { loadArtistPictures } from './stores/artistPictures'
 import { loadCollection, loadLibraryFacts, loadSavedCollection } from './stores/library'
@@ -103,9 +103,20 @@ function skipToContent(event: MouseEvent): void {
 function checkVisiblePodcasts() {
   void checkSubscriptions()
 }
+function checkVisibleClap() {
+  if (document.hidden) return
+  void restoreClapIndex()
+}
+function checkOnlineClap() {
+  void restoreClapIndex()
+}
 let subscriptionTimer: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
   document.addEventListener('keydown', handleShortcut)
+  document.addEventListener('visibilitychange', checkVisibleClap)
+  window.addEventListener('online', checkOnlineClap)
+  // Restore the CLAP index from Host regardless of auto-indexing; non-blocking.
+  void restoreClapIndex()
   let lastRefreshPhase: CardScanState['phase'] = 'idle'
   let lastRefreshedRev = ''
   stopScanWatch = onCardScanState((next) => {
@@ -122,13 +133,14 @@ onMounted(async () => {
   void loadHostState()
   startStatsTracker()
   void autoResumeInterruptedUploads()
-  if (isClapAutoIndexEnabled()) void hydrateClapIndex()
   void startDurationIndex()
   void loadEnrichment()
   void loadArtistPictures()
   // Stale-while-revalidate: show saved collection immediately before network probe finishes.
   void loadSavedCollection()
   if (await probeGateway()) {
+    // A reachable Host may have been the first moment the card map is readable.
+    void restoreClapIndex()
     if (connection.mediaServer) {
       // The Host is a pure media server: no control session to resume, and
       // tracks play in this browser straight away.
@@ -162,6 +174,8 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', handleShortcut)
+  document.removeEventListener('visibilitychange', checkVisibleClap)
+  window.removeEventListener('online', checkOnlineClap)
   document.removeEventListener('visibilitychange', checkVisiblePodcasts)
   clearInterval(subscriptionTimer)
   stopScanWatch?.()

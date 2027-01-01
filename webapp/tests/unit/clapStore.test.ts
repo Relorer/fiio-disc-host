@@ -475,4 +475,90 @@ describe('CLAP store on the v3 local store', () => {
     expect(clap.clapStats.value.failed).toBe(0)
     expect(server.putCalls()).toHaveLength(1)
   })
+
+  it('restores the card index on Host with auto-indexing off and skips ready tracks when on', async () => {
+    const { address, clap, library } = await loadStore()
+    const storage = await import('../../src/stores/clapStorage')
+    const key = 'Xenova/clap-htsat-unfused::q8::3x10s'
+    const vector = new Float32Array(512)
+    vector[0] = 1
+    const profile = { model: 'Xenova/clap-htsat-unfused', dtype: 'q8' as const, windows: 3 as const }
+    const bodyFor = (paths: string[]) =>
+      storage.serializeClapIndexMap({
+        activeProfileKey: key,
+        profiles: new Map([
+          [
+            key,
+            {
+              profile,
+              generation: '0',
+              updatedAt: 1,
+              entries: new Map(paths.map((path) => [path, { sig: '1000:1', vector, at: 1 }])),
+            },
+          ],
+        ]),
+      })
+
+    setTracks(library, makeTracks(2))
+    const server = createCardServer()
+    server.setRemote(bodyFor(['/Music/t0.mp3', '/Music/t1.mp3']), '"etag-ready"')
+    installHost(address, server.fetchFn)
+    vi.stubGlobal('fetch', server.fetchFn)
+    await clap.restoreClapIndex()
+    expect(clap.clapStats.value.indexed).toBe(2)
+    expect(clap.getClapVector('/Music/t1.mp3')).not.toBeNull()
+    expect(h.readUSBCalls).toEqual([])
+    h.idb.clear()
+
+    localStorage.setItem('fiio-disc-host.clap-auto-index-new.v1', '1')
+    try {
+      const auto = await loadStore()
+      setTracks(auto.library, makeTracks(2))
+      const autoServer = createCardServer()
+      autoServer.setRemote(bodyFor(['/Music/t0.mp3']), '"etag-one"')
+      installHost(auto.address, autoServer.fetchFn)
+      vi.stubGlobal('fetch', autoServer.fetchFn)
+      auto.clap.clapState.pacingMs = 0
+      auto.clap.clapState.concurrencyMode = 1
+      await auto.clap.hydrateClapIndex()
+      await vi.waitFor(() => expect(auto.clap.clapStats.value.indexed).toBe(2), { timeout: 4000 })
+      expect(h.readUSBCalls).toEqual(['/Music/t1.mp3'])
+      expect(auto.clap.clapState.status).toBe('done')
+    } finally {
+      localStorage.removeItem('fiio-disc-host.clap-auto-index-new.v1')
+    }
+  })
+
+  it('coalesces simultaneous sync requests into one read', async () => {
+    const { address, clap } = await loadStore()
+    const server = createCardServer()
+    installHost(address, server.fetchFn)
+    vi.stubGlobal('fetch', server.fetchFn)
+    await Promise.all([clap.syncClapIndex(), clap.syncClapIndex(), clap.syncClapIndex()])
+    expect(server.calls.filter((call) => call.method === 'GET')).toHaveLength(1)
+  })
+
+  it('retries pending changes after a transient network failure without a restart', async () => {
+    vi.useFakeTimers()
+    const { address, clap, library } = await loadStore()
+    setTracks(library, makeTracks(1))
+    const server = createCardServer()
+    let offline = true
+    const fetchFn = (input: RequestInfo | URL, init?: RequestInit) =>
+      offline ? Promise.reject(new Error('Wi-Fi disabled')) : server.fetchFn(input, init)
+    installHost(address, fetchFn)
+    vi.stubGlobal('fetch', fetchFn)
+    clap.clapState.concurrencyMode = 1
+    clap.clapState.pacingMs = 0
+    await clap.hydrateClapIndex()
+    await clap.startClapIndexing()
+    expect(clap.clapSyncStatus.value.pending).toBe(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(clap.clapSyncStatus.value.phase).toBe('error')
+    offline = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(clap.clapSyncStatus.value.phase).toBe('synced')
+    expect(clap.clapSyncStatus.value.pending).toBe(false)
+    expect(server.putCalls()).toHaveLength(1)
+  })
 })

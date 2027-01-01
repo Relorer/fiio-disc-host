@@ -12,6 +12,7 @@
  * My Wave and k-means playlists.
  */
 import { computed, reactive, shallowRef, watch } from 'vue'
+import { cardTransport } from '../gateway/address'
 import { t } from '../i18n'
 import { ClapAudioReader, ClapConnectionError } from './clapAudio'
 import {
@@ -121,6 +122,12 @@ const LOCAL_PERSIST_DELAY_MS = 1500
 const LOCAL_PERSIST_MAX_WAIT_MS = 6000
 /** During an indexing run, coalesce network sends to at most once per minute. */
 const RUN_NETWORK_SYNC_INTERVAL_MS = 60_000
+/** Automatic revalidation (visibility/online/probe) coalesces into at most one read per window. */
+const AUTO_SYNC_COOLDOWN_MS = 10_000
+/** Local auto-indexing may start without waiting for the card map longer than this. */
+const FIRST_CARD_READ_TIMEOUT_MS = 5_000
+/** Bounded retries after transient sync failures: USB can restore the network without an `online` event. */
+const PENDING_RETRY_DELAYS_MS: readonly number[] = [5_000, 15_000, 30_000]
 const sync = createClapSync({
   currentSignatures: () => {
     const map = new Map<string, string>()
@@ -133,6 +140,7 @@ const sync = createClapSync({
 export const clapSyncStatus = shallowRef<ClapSyncStatus>(sync.getStatus())
 sync.subscribe((status) => {
   clapSyncStatus.value = status
+  handleSyncStatus(status)
 })
 
 export type ClapConcurrencyMode = 0 | 1 | 2 | 3 | 4 | 6
@@ -199,7 +207,15 @@ let localPersistChain: Promise<boolean> = Promise.resolve(true)
 let networkSyncTimer: ReturnType<typeof setTimeout> | null = null
 let networkDirty = false
 let syncInFlight: Promise<void> | null = null
-let syncFollowUp = false
+let localStateRevision = 0
+let autoSyncInFlight: Promise<void> | null = null
+let lastAutoSyncAt = 0
+let firstCardReadSettled = false
+let firstCardReadTimer: ReturnType<typeof setTimeout> | null = null
+let firstCardReadGate: Promise<void> | null = null
+let resolveFirstCardReadGate: (() => void) | null = null
+let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null
+let pendingRetryAttempt = 0
 interface ActiveRun {
   id: number
   profileKey: string
@@ -216,15 +232,29 @@ function clapBusyNow(): boolean {
   return clapState.status === 'loading-model' || clapState.status === 'indexing'
 }
 
+function missingIndexingWanted(): boolean {
+  return clapState.autoIndexNew && !stopRequested && !loopRunning
+}
+
+function hasHostTransport(): boolean {
+  return cardTransport() !== null
+}
+
+function autoIndexAllowed(): boolean {
+  return !hasHostTransport() || firstCardReadSettled
+}
+
 function scheduleAutoIndexCheck(delayMs = 2000): void {
   if (autoIndexTimer) {
     clearTimeout(autoIndexTimer)
     autoIndexTimer = null
   }
-  if (!clapState.autoIndexNew || loopRunning || stopRequested || clapState.status === 'paused') return
+  if (!autoIndexAllowed() || !clapState.autoIndexNew || loopRunning || stopRequested || clapState.status === 'paused')
+    return
   autoIndexTimer = setTimeout(() => {
     autoIndexTimer = null
-    if (!clapState.autoIndexNew || loopRunning || stopRequested || clapState.status === 'paused') return
+    if (!autoIndexAllowed() || !clapState.autoIndexNew || loopRunning || stopRequested || clapState.status === 'paused')
+      return
     if (clapStats.value.remaining > 0) {
       void startClapIndexing('missing')
     }
@@ -245,6 +275,74 @@ function ensureAutoIndexWatcher(): void {
   )
 }
 
+function armAutoIndex(): void {
+  if (!clapState.autoIndexNew || !autoIndexAllowed()) return
+  ensureAutoIndexWatcher()
+  scheduleAutoIndexCheck(500)
+}
+
+function markFirstCardReadSettled(): void {
+  if (firstCardReadSettled) return
+  firstCardReadSettled = true
+  if (firstCardReadTimer) {
+    clearTimeout(firstCardReadTimer)
+    firstCardReadTimer = null
+  }
+  const resolve = resolveFirstCardReadGate
+  resolveFirstCardReadGate = null
+  firstCardReadGate = null
+  resolve?.()
+  armAutoIndex()
+}
+
+function beginFirstCardReadBound(): void {
+  if (firstCardReadSettled || firstCardReadTimer || !hasHostTransport()) return
+  firstCardReadTimer = setTimeout(() => {
+    firstCardReadTimer = null
+    markFirstCardReadSettled()
+  }, FIRST_CARD_READ_TIMEOUT_MS)
+}
+
+function waitForFirstCardRead(): Promise<void> {
+  if (firstCardReadSettled || !hasHostTransport()) return Promise.resolve()
+  if (!firstCardReadGate) {
+    firstCardReadGate = new Promise<void>((resolve) => {
+      resolveFirstCardReadGate = resolve
+    })
+  }
+  return firstCardReadGate
+}
+
+function handleSyncStatus(status: ClapSyncStatus): void {
+  if (status.phase === 'synced') {
+    resetPendingRetry()
+    return
+  }
+  if (status.phase === 'error' && status.retryable && hasHostTransport()) {
+    schedulePendingRetry()
+  }
+}
+
+function resetPendingRetry(): void {
+  if (pendingRetryTimer) {
+    clearTimeout(pendingRetryTimer)
+    pendingRetryTimer = null
+  }
+  pendingRetryAttempt = 0
+}
+
+function schedulePendingRetry(): void {
+  if (pendingRetryTimer || !hasHostTransport()) return
+  if (pendingRetryAttempt >= PENDING_RETRY_DELAYS_MS.length) return
+  const delay = PENDING_RETRY_DELAYS_MS[pendingRetryAttempt] ?? 0
+  pendingRetryAttempt++
+  pendingRetryTimer = setTimeout(() => {
+    pendingRetryTimer = null
+    if (!hasHostTransport()) return
+    void startAutoSync(true, false)
+  }, delay)
+}
+
 export function setClapAutoIndexNew(enabled: boolean): void {
   clapState.autoIndexNew = enabled
   try {
@@ -254,10 +352,9 @@ export function setClapAutoIndexNew(enabled: boolean): void {
   }
   if (enabled) {
     stopRequested = false
-    void hydrateClapIndex().then(() => {
-      ensureAutoIndexWatcher()
-      scheduleAutoIndexCheck(500)
-    })
+    void hydrateClapIndex()
+    if (hasHostTransport()) void restoreClapIndex()
+    armAutoIndex()
   } else if (autoIndexTimer) {
     clearTimeout(autoIndexTimer)
     autoIndexTimer = null
@@ -428,6 +525,7 @@ function applyLocalState(state: ClapLocalState, adoptActive = false): void {
 }
 
 function commitState(state: ClapLocalState, adoptActive = false): void {
+  localStateRevision++
   sync.setState(state)
   applyLocalState(state, adoptActive)
 }
@@ -461,7 +559,13 @@ export function hydrateClapIndex(): Promise<void> {
         if (hydration === attempt) hydration = undefined
         return
       }
-      if (clapState.autoIndexNew) ensureAutoIndexWatcher()
+      if (!hasHostTransport()) {
+        // Outside Host there is no card map to wait for: keep the local scenario.
+        markFirstCardReadSettled()
+      } else if (clapState.autoIndexNew) {
+        // Auto-indexing must not choose `missing` before the first card read attempt.
+        void restoreClapIndex()
+      }
     })
     hydration = attempt
   }
@@ -513,19 +617,12 @@ function applySyncState(state: ClapLocalState | null): void {
   applyLocalState(state, true)
 }
 
-function takeSyncFollowUp(): boolean {
-  const pending = syncFollowUp
-  syncFollowUp = false
-  return pending
-}
-
 function requestSync(): Promise<void> {
-  if (syncInFlight) {
-    syncFollowUp = true
-    return syncInFlight
-  }
+  if (syncInFlight) return syncInFlight
+  beginFirstCardReadBound()
   const run = (async () => {
-    do {
+    for (;;) {
+      const revisionAtStart = localStateRevision
       try {
         const result = await sync.sync()
         // Always read the latest shared state: a local commit may have landed
@@ -535,9 +632,13 @@ function requestSync(): Promise<void> {
         // Network/storage errors stay in sync status; indexing is never failed by them.
         applySyncState(sync.getState())
       }
-    } while (takeSyncFollowUp())
+      // Repeat only when a local write landed during the pass; concurrent
+      // callers share this run instead of scheduling another request.
+      if (localStateRevision === revisionAtStart) break
+    }
   })().finally(() => {
     if (syncInFlight === run) syncInFlight = null
+    markFirstCardReadSettled()
   })
   syncInFlight = run
   return run
@@ -545,8 +646,53 @@ function requestSync(): Promise<void> {
 
 /** Repeatable synchronization with the player's CLAP index; never rejects. */
 export async function syncClapIndex(): Promise<void> {
+  resetPendingRetry()
   await ensureLocalRestored()
   await requestSync()
+}
+
+function startAutoSync(force: boolean, resetRetries = true): Promise<void> {
+  if (!hasHostTransport()) return hydrateClapIndex()
+  if (autoSyncInFlight) return autoSyncInFlight
+  const canRetry = clapSyncStatus.value.phase === 'error' && clapSyncStatus.value.retryable
+  const now = Date.now()
+  if (!force && !canRetry && now - lastAutoSyncAt < AUTO_SYNC_COOLDOWN_MS) {
+    return hydrateClapIndex()
+  }
+  lastAutoSyncAt = now
+  if (resetRetries) resetPendingRetry()
+  const run = (async () => {
+    await hydrateClapIndex()
+    if (!hasHostTransport()) {
+      markFirstCardReadSettled()
+      return
+    }
+    await requestSync()
+  })().finally(() => {
+    if (autoSyncInFlight === run) autoSyncInFlight = null
+  })
+  autoSyncInFlight = run
+  return run
+}
+
+/**
+ * Non-blocking revalidation used by the app shell: reads the card map once in
+ * a while when Host is available and keeps the local-only scenario elsewhere.
+ */
+export function restoreClapIndex(options: { force?: boolean } = {}): Promise<void> {
+  if (!hasHostTransport()) return hydrateClapIndex()
+  return startAutoSync(options.force === true)
+}
+
+/**
+ * Ensure ready vectors are available for early consumers (Wave, generated
+ * mixes) without waiting for the model or full network retries.
+ */
+export async function ensureClapIndexLoaded(): Promise<void> {
+  await hydrateClapIndex()
+  if (!hasHostTransport() || firstCardReadSettled) return
+  void restoreClapIndex()
+  await waitForFirstCardRead()
 }
 
 function flushLocalAndSync(): void {
@@ -796,7 +942,16 @@ function sleep(ms: number): Promise<void> {
 export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh'): Promise<void> {
   await hydrateClapIndex()
   if (loopRunning) return
-  if (mode === 'missing' && (!clapState.autoIndexNew || stopRequested || clapStats.value.remaining === 0)) return
+  if (mode === 'missing') {
+    if (!clapState.autoIndexNew || stopRequested) return
+    if (hasHostTransport() && !firstCardReadSettled) {
+      // Let the first time-bounded card read finish so ready tracks are skipped.
+      void restoreClapIndex()
+      await waitForFirstCardRead()
+      if (!missingIndexingWanted()) return
+    }
+    if (clapStats.value.remaining === 0) return
+  }
   const restored = await ensureLocalRestored()
   const baseState = restored ? sync.getState() : null
   if (!baseState) {

@@ -17,7 +17,6 @@ import {
   clapStats,
   clearClapIndex,
   exportClapIndexJson,
-  hydrateClapIndex,
   importClapIndexJson,
   isClapBusy,
   pauseClapIndexing,
@@ -26,6 +25,7 @@ import {
   setClapAutoIndexNew,
   startClapIndexing,
   storedProfiles,
+  syncClapIndex,
 } from '../stores/clap'
 import { toast } from '../stores/ui'
 import UiIcon from '../ui/UiIcon.vue'
@@ -33,7 +33,7 @@ import UiIcon from '../ui/UiIcon.vue'
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
 onMounted(() => {
-  void hydrateClapIndex()
+  void syncClapIndex()
 })
 
 const statusLabel = computed(() => {
