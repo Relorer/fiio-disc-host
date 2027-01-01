@@ -442,6 +442,7 @@ typedef struct {
     const char *if_match;
     const char *if_none_match;
     const char *vpath;
+    bool skip_manifest;
 } put_guard_t;
 
 /* ---- Safe bidirectional path resolution --------------------------- */

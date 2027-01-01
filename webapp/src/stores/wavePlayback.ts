@@ -13,7 +13,7 @@ import {
   type BrowserTrack,
   type WaveFeedback,
 } from './browser'
-import { clapStats, createWaveScorer, hydrateClapIndex } from './clap'
+import { clapStats, createWaveScorer, ensureClapIndexLoaded } from './clap'
 import { dislikedSet, hostState, likedSet, toggleDislike } from './hostState'
 import { tracks } from './library'
 
@@ -131,7 +131,7 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 let previewRequested = false
 export function prepareWave(): void {
-  void hydrateClapIndex()
+  void ensureClapIndexLoaded()
   previewRequested = true
   if (!previewWave.value.length && playableMusic.value.length) refreshPreview()
 }
@@ -165,7 +165,7 @@ watch(
   [playableMusic, () => browserPlayback.queue],
   ([list]) => {
     if (list.length && browserIsWave()) {
-      void hydrateClapIndex()
+      void ensureClapIndexLoaded()
       installInfiniteProvider()
     }
   },
@@ -223,7 +223,7 @@ function installInfiniteProvider(): void {
 }
 
 export function startWave(): void {
-  void hydrateClapIndex()
+  void ensureClapIndexLoaded()
   const first = previewWave.value[0] ?? pickNext(current.value)
   if (!first) return
   playTrack(first)

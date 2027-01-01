@@ -11,7 +11,7 @@ import { buildGeneratedMixes, mixPeriodKey, type GeneratedMix } from '../domain/
 import { cardTransport } from '../gateway/address'
 import { locale } from '../i18n'
 import { generateMixTitleWithLocalAi, isLocalAiActive, probeLocalAi } from '../lib/localAi'
-import { getClapVector, hydrateClapIndex } from './clap'
+import { ensureClapIndexLoaded, getClapVector } from './clap'
 import { dislikedSet, likedSet, syncGeneratedHostPlaylists } from './hostState'
 import { tracks } from './library'
 import { listeningStats } from './stats'
@@ -155,7 +155,7 @@ export function refreshGeneratedMixes(force = false): void {
     try {
       if (force) seedOffsetRef.value += 1
       await yieldFrame()
-      await hydrateClapIndex()
+      await ensureClapIndexLoaded()
       progressPctRef.value = 40
       progressTextRef.value = isRu ? 'Подбор треков для миксов…' : 'Building personalized mixes…'
       await yieldFrame()
