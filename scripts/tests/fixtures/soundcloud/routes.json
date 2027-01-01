@@ -2,10 +2,37 @@
   "description": "Offline fixture routes for the SoundCloud mock transport. Paths and query values use reserved .test hosts and unsigned placeholders; no live keys or signatures belong here.",
   "routes": [
     {
+      "name": "web_home",
+      "url": "https://soundcloud.com/",
+      "status": 200,
+      "file": "web_home.html",
+      "contentType": "text/html; charset=utf-8"
+    },
+    {
+      "name": "web_player",
+      "url": "https://a-v2.sndcdn.com/assets/0-player-fixture.js",
+      "status": 200,
+      "file": "web_player.js",
+      "contentType": "application/javascript"
+    },
+    {
       "name": "search_page1",
       "url": "https://api-v2.soundcloud.com/search/tracks",
       "query": {
         "q": "daylight",
+        "offset": "0",
+        "limit": "20",
+        "linked_partitioning": "1"
+      },
+      "status": 200,
+      "file": "search_page1.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "search_utf8",
+      "url": "https://api-v2.soundcloud.com/search/tracks",
+      "query": {
+        "q": "тест мир",
         "offset": "0",
         "limit": "20",
         "linked_partitioning": "1"

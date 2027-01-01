@@ -225,12 +225,35 @@ from that check is stored in the repository.
 
 ### Client id
 
-The Host loads `https://soundcloud.com/`, scans its script URLs, downloads the
-JS assets and extracts a 32-character alphanumeric `client_id` from a
-`client_id:"..."` literal (as yt-dlp does). The value is cached in Host memory
-only. If an API request returns 401/403, the Host discards the cached value,
-re-fetches it once and retries the request once. No OAuth, cookies or user
-login are involved.
+The Host loads `https://soundcloud.com/` (`SC_HTTP_PURPOSE_WEB`), scans
+`<script src=...>` tags for `https://a-v2.sndcdn.com/assets/*.js` (or
+protocol-relative `//a-v2.sndcdn.com/assets/*.js`, normalized to `https://`),
+downloads at most 6 player scripts (`SC_CLIENT_ID_MAX_SCRIPTS`) through
+`SC_HTTP_PURPOSE_ASSET` and extracts a 32-character alphanumeric `client_id`
+without executing JavaScript. Recognized literals include
+`client_id:"..."`, `client_id:'...'`, `client_id="..."`, `client_id=...` in a
+query string and quoted object keys `"client_id":"..."`, with optional
+whitespace around `:`/`=`; longer tokens, prefixed identifiers like
+`foo_client_id` and shorter values are ignored. This keeps several known
+web-player bundle shapes working if the page layout changes.
+
+Bootstrap limits: page body 1 MiB, each script 4 MiB, 10 s connect and 30 s
+transfer timeouts, at most 6 scripts. A missing candidate script or missing
+32-character literal returns the clear `client_id_unavailable` error
+(`upstream_error` in the Host error-code map) without crashing.
+
+The value is cached in Host RAM only (never `state.json`, never logged or
+returned in status/error fields). Concurrent callers share one fetch: one
+thread performs the page/script HTTP requests while the others wait for that
+result without races; a failed shared fetch is reported to those waiters, and
+a later call may retry. If an API request returns 401 or 403
+(`soundcloud_api.c`), the Host invalidates only the cache version that request
+used (a concurrent refresh with a newer version is kept), re-fetches the id
+once and retries the request once. A second 401/403 returns
+`service_unavailable` (`upstream_unavailable` contract code) with no further
+attempts; HTTP 429 returns `rate_limited` with `status.retryAfter` copied from
+`Retry-After` when present (0 otherwise). No OAuth, cookies or user login are
+involved, and no request is retried more than once.
 
 ### Search
 
@@ -387,6 +410,7 @@ playlists.
 | File | Purpose |
 | --- | --- |
 | `routes.json` | offline route table for the mock transport: URL path + required query subset, status, fixture file, content type, optional retryAfter |
+| `web_home.html`, `web_player.js` | synthetic public page and player asset for client-id bootstrap tests: an ignored external script, an `a-v2.sndcdn.com/assets/*.js` tag and an explicit non-live 32-character placeholder `fixtureclientid00000000000000000` |
 | `search_page1.json` | upstream search response with tracks `1000001` (cover, `aac_160k`/`aac_96k`/`abr_sq`) and `1000002` (no artwork); `next_href` offset 2 |
 | `search_page2.json` | last page with blocked track `1000003`; `next_href: null` |
 | `resolve_track.json` | upstream `/resolve` result for track `1000001` |
@@ -430,11 +454,20 @@ with the init to a decodable fragmented MP4.
 ## Tests
 
 `bash scripts/tests/run_soundcloud_tests.sh` (SC-C) compiles
-`scripts/tests/test_soundcloud.c` with the mock transport and `json_util.c`
-and runs completely offline. It checks the fixture JSON and HLS shapes, HLS
-sums, contract `expected/*.json` shapes against upstream fixtures, absence
-of live-looking keys/signatures, and all mock transport routes (including
-404/401/429/503 paths). It does not require ffprobe or ffmpeg.
+`scripts/tests/test_soundcloud.c` with the mock transport, `soundcloud_api.c`,
+`soundcloud_http.c` and `json_util.c` and runs completely offline. It also
+compiles `soundcloud_http.c` and `soundcloud_api.c` with `-Wall -Wextra
+-Werror` in all four `-D_GNU_SOURCE` / `-DUPDATES_HAVE_CURL` combinations.
+It checks the fixture JSON and HLS shapes, HLS sums, contract
+`expected/*.json` shapes against upstream fixtures, absence of live-looking
+keys/signatures (the single explicit fixture placeholder is allowed), and all
+mock transport routes (including 404/401/429/503 paths). API tests cover cold
+and cached client_id fetches, extraction variants, bounded script count,
+missing template error, concurrent single-fetch access, UTF-8/reserved
+percent-encoding, 401 invalidation + refresh + success, two 401s ->
+`service_unavailable`, 429 with `Retry-After`, 404/503, timeout and absence of
+`state.json` writes or client_id leakage. It does not require ffprobe or
+ffmpeg.
 
 Audio fixture verification (run once when the fixture was created, with the
 broken system ffprobe bypassed by a standalone build): `ffprobe` reports

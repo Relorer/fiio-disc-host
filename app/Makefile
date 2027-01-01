@@ -74,6 +74,7 @@ OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_s
            build/link_settings.o build/power_manager.o build/manifest_cache.o build/stock_db.o \
            build/theme.o build/app_icon.o build/icon_assets.o \
            build/podcast_dl.o build/podcast_cover.o build/jpeg_stb.o build/soundcloud_http.o \
+           build/soundcloud_api.o \
            build/servers.o build/http_server.o build/ws_server.o \
            build/dlna_server.o build/smb_server.o build/sftp_server.o \
            build/pathutil.o build/web_bundle.o \

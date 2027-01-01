@@ -11,12 +11,28 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/fiio-soundcloud-tests-XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 CC=${CC:-cc}
 
+echo "== compile flag matrix =="
+for gnu_flag in "" "-D_GNU_SOURCE"; do
+    for curl_flag in "" "-DUPDATES_HAVE_CURL"; do
+        flags=(-O1 -g -Wall -Wextra -Werror
+               -I "$ROOT_DIR/app/src" -I "$ROOT_DIR/scripts/tests")
+        [ -n "$gnu_flag" ] && flags+=("$gnu_flag")
+        [ -n "$curl_flag" ] && flags+=("$curl_flag")
+        "$CC" "${flags[@]}" -c "$ROOT_DIR/app/src/soundcloud_http.c" \
+            -o "$work/soundcloud_http.o"
+        "$CC" "${flags[@]}" -c "$ROOT_DIR/app/src/soundcloud_api.c" \
+            -o "$work/soundcloud_api.o"
+        echo "  ok   ${gnu_flag:-no -D_GNU_SOURCE} ${curl_flag:-no -DUPDATES_HAVE_CURL}"
+    done
+done
+
 echo "== compile =="
-"$CC" -O1 -g -Wall -Wextra -Werror \
+"$CC" -O1 -g -Wall -Wextra -Werror -pthread \
     -I "$ROOT_DIR/app/src" -I "$ROOT_DIR/scripts/tests" \
     "$ROOT_DIR/scripts/tests/test_soundcloud.c" \
     "$ROOT_DIR/scripts/tests/soundcloud_mock_transport.c" \
     "$ROOT_DIR/app/src/soundcloud_http.c" \
+    "$ROOT_DIR/app/src/soundcloud_api.c" \
     "$ROOT_DIR/app/src/json_util.c" \
     -lm -o "$work/test-soundcloud"
 

@@ -5,14 +5,22 @@
  * serves files from scripts/tests/fixtures/soundcloud/routes.json. No libcurl
  * or network socket is linked or opened. */
 #include "soundcloud_http.h"
+#include "soundcloud_api.h"
 #include "soundcloud_mock_transport.h"
 #include "json_util.h"
 
 #include <ctype.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+/* Explicitly reserved 32-character placeholder used by web_player.js. */
+#define FIXTURE_CLIENT_ID "fixtureclientid00000000000000000"
+#define TEST_CLIENT_ID_A "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+#define TEST_CLIENT_ID_B "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 static int passed;
 static int failed;
@@ -562,9 +570,15 @@ static bool contains_bytes(const char *haystack, size_t len, const char *needle)
 
 static bool has_long_alnum_token(const char *text, size_t len)
 {
+    const size_t allow_len = strlen(FIXTURE_CLIENT_ID);
     size_t run = 0;
-    for (size_t i = 0; i < len; ++i) {
-        unsigned char c = (unsigned char)text[i];
+    for (size_t i = 0; i < len;) {
+        if (len - i >= allow_len && !memcmp(text + i, FIXTURE_CLIENT_ID, allow_len)) {
+            run = 0;
+            i += allow_len;
+            continue;
+        }
+        unsigned char c = (unsigned char)text[i++];
         if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
             if (++run >= 32)
                 return true;
@@ -603,6 +617,8 @@ static void test_no_live_secrets(void)
 {
     const char *texts[] = {
         "routes.json",
+        "web_home.html",
+        "web_player.js",
         "search_page1.json",
         "search_page2.json",
         "resolve_track.json",
@@ -670,6 +686,15 @@ static void test_mock_transport(void)
     expect(mock != NULL, "mock transport loads routes.json");
     if (!mock)
         return;
+
+    expect_fetch(mock, "https://soundcloud.com/", 200, "web_home.html", "mock web page");
+    expect_fetch(mock, "https://a-v2.sndcdn.com/assets/0-player-fixture.js", 200,
+                 "web_player.js", "mock web player asset");
+    expect_fetch(mock,
+                 "https://api-v2.soundcloud.com/search/tracks?q=%D1%82%D0%B5%D1%81%D1%82%20"
+                 "%D0%BC%D0%B8%D1%80&offset=0&limit=20&linked_partitioning=1"
+                 "&client_id=fixture-placeholder",
+                 200, "search_page1.json", "mock UTF-8 search");
 
     const char *search1 =
         "https://api-v2.soundcloud.com/search/tracks?q=daylight&offset=0&limit=20"
@@ -810,7 +835,7 @@ static void test_mock_transport(void)
 
     /* The calls above cover every route in routes.json exactly once; the
      * unmatched request must not be counted as a served fixture. */
-    expect(sc_mock_transport_requests(mock) == 17, "mock served all 17 routes exactly once");
+    expect(sc_mock_transport_requests(mock) == 20, "mock served all 20 routes exactly once");
     sc_mock_transport_free(mock);
 }
 
@@ -1348,6 +1373,539 @@ static void test_http_transport(void)
     sc_mock_transport_free(mock);
 }
 
+/* ------------------------------------------------------------------ */
+/* SoundCloud API client (offline via injected transports)              */
+/* ------------------------------------------------------------------ */
+
+static const char *const CLIENT_PAGE_HTML =
+    "<!doctype html><html><head>"
+    "<script crossorigin src=\"https://a-v2.sndcdn.com/assets/0-test.js\"></script>"
+    "</head></html>";
+
+static void script_step_set(script_ctx *script, int index, int status,
+                            const char *body, const char *content_type,
+                            long retry_after)
+{
+    script_step *step = &script->steps[index];
+    memset(step, 0, sizeof(*step));
+    step->result = SC_HTTP_OK;
+    step->status = status;
+    step->body = body;
+    step->body_len = body ? strlen(body) : 0;
+    step->content_length = -1;
+    step->content_type = content_type;
+    step->retry_after = retry_after;
+}
+
+static void script_step_fail(script_ctx *script, int index, sc_http_result result)
+{
+    script_step *step = &script->steps[index];
+    memset(step, 0, sizeof(*step));
+    step->result = result;
+    step->content_length = -1;
+}
+
+static sc_http_transport script_transport(script_ctx *script)
+{
+    sc_http_transport transport;
+    memset(&transport, 0, sizeof(transport));
+    transport.perform = script_perform;
+    transport.ctx = script;
+    return transport;
+}
+
+static void expect_client_id_extract(const char *js, const char *expected, const char *label)
+{
+    sc_client_id_cache_reset();
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, CLIENT_PAGE_HTML, "text/html", 0);
+    script_step_set(&script, 1, 200, js, "application/javascript", 0);
+    sc_http_transport transport = script_transport(&script);
+    char id[SC_CLIENT_ID_LEN + 1];
+    memset(id, 0, sizeof(id));
+    sc_api_result res = sc_get_client_id(&transport, NULL, id);
+    if (expected)
+        expect(res == SC_API_OK && !strcmp(id, expected) && script.calls == 2, label);
+    else
+        expect(res == SC_API_ERR_CLIENT_ID && id[0] == '\0' && script.calls == 2, label);
+}
+
+static void sleep_ms(long ms)
+{
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    (void)nanosleep(&ts, NULL);
+}
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    bool go;
+    int perform_calls;
+} parallel_shared;
+
+static sc_http_result parallel_perform(void *ctx, const sc_http_request *request,
+                                       const char *url, const sc_http_sink *sink,
+                                       sc_http_transport_response *out)
+{
+    (void)request;
+    parallel_shared *shared = ctx;
+    memset(out, 0, sizeof(*out));
+    out->content_length = -1;
+    pthread_mutex_lock(&shared->mu);
+    shared->perform_calls++;
+    pthread_mutex_unlock(&shared->mu);
+    sleep_ms(120);
+    const char *body = NULL;
+    const char *content_type = NULL;
+    if (!strcmp(url, "https://soundcloud.com/")) {
+        body = CLIENT_PAGE_HTML;
+        content_type = "text/html";
+    } else if (!strcmp(url, "https://a-v2.sndcdn.com/assets/0-test.js")) {
+        body = "window.__x = {client_id:\"" FIXTURE_CLIENT_ID "\"};";
+        content_type = "application/javascript";
+    } else {
+        return SC_HTTP_ERR_TRANSPORT;
+    }
+    out->status = 200;
+    snprintf(out->content_type, sizeof(out->content_type), "%s", content_type);
+    size_t len = strlen(body);
+    if (sink && sink->write && len) {
+        if (sink->write(sink->userdata, (const unsigned char *)body, len) != 0)
+            return SC_HTTP_ERR_ABORTED;
+        out->bytes = len;
+    }
+    return SC_HTTP_OK;
+}
+
+typedef struct {
+    parallel_shared *shared;
+    sc_http_transport transport;
+    sc_api_result result;
+    char id[SC_CLIENT_ID_LEN + 1];
+} parallel_worker;
+
+static void *parallel_worker_main(void *arg)
+{
+    parallel_worker *worker = arg;
+    pthread_mutex_lock(&worker->shared->mu);
+    while (!worker->shared->go)
+        pthread_cond_wait(&worker->shared->cv, &worker->shared->mu);
+    pthread_mutex_unlock(&worker->shared->mu);
+    worker->result = sc_get_client_id(&worker->transport, NULL, worker->id);
+    return NULL;
+}
+
+static void test_client_id_bootstrap(void)
+{
+    expect(strlen(FIXTURE_CLIENT_ID) == SC_CLIENT_ID_LEN,
+           "fixture client_id placeholder is 32 characters");
+    expect(strlen(TEST_CLIENT_ID_A) == SC_CLIENT_ID_LEN &&
+               strlen(TEST_CLIENT_ID_B) == SC_CLIENT_ID_LEN,
+           "test client_id literals are 32 characters");
+
+    expect_client_id_extract("var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                             TEST_CLIENT_ID_A,
+                             "extract client_id from double-quoted JS literal");
+    expect_client_id_extract("var a = {client_id: '" TEST_CLIENT_ID_A "'};",
+                             TEST_CLIENT_ID_A,
+                             "extract client_id from single-quoted JS literal");
+    expect_client_id_extract("var a = { client_id = \"" TEST_CLIENT_ID_A "\" };",
+                             TEST_CLIENT_ID_A,
+                             "extract client_id from whitespace-separated assignment");
+    expect_client_id_extract("var u = \"?client_id=" TEST_CLIENT_ID_A "&limit=20\";",
+                             TEST_CLIENT_ID_A,
+                             "extract client_id from unquoted query assignment");
+    expect_client_id_extract("var a = {\"client_id\":\"" TEST_CLIENT_ID_A "\"};",
+                             TEST_CLIENT_ID_A,
+                             "extract client_id from quoted object key");
+    expect_client_id_extract("var x = {foo_client_id:\"" TEST_CLIENT_ID_B "\"};"
+                             "var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                             TEST_CLIENT_ID_A,
+                             "skip prefixed client_id-like identifiers");
+    expect_client_id_extract("var a = {client_id:\"" TEST_CLIENT_ID_A "x\"};", NULL,
+                             "reject longer-than-32 client_id tokens");
+    expect_client_id_extract("var a = {client_id:\"short\"};"
+                             "var b = {client_id:\"" TEST_CLIENT_ID_B "\"};",
+                             TEST_CLIENT_ID_B,
+                             "skip malformed literal and keep scanning");
+
+    sc_client_id_cache_reset();
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200,
+                    "<SCRIPT SRC=\"//a-v2.sndcdn.com/assets/0-test.js\"></SCRIPT>",
+                    "text/html", 0);
+    script_step_set(&script, 1, 200, "var a={client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    sc_http_transport transport = script_transport(&script);
+    char id[SC_CLIENT_ID_LEN + 1];
+    memset(id, 0, sizeof(id));
+    sc_api_result res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, TEST_CLIENT_ID_A) && script.calls == 2 &&
+               !strcmp(script.urls[1], "https://a-v2.sndcdn.com/assets/0-test.js"),
+           "protocol-relative player script URL is normalized to https");
+
+    /* Missing template: fetched script but no 32-char client_id. */
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, CLIENT_PAGE_HTML, "text/html", 0);
+    script_step_set(&script, 1, 200, "var a = {client_id:\"short\"};",
+                    "application/javascript", 0);
+    transport = script_transport(&script);
+    res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_ERR_CLIENT_ID && script.calls == 2 &&
+               !strcmp(sc_api_result_name(res), "client_id_unavailable"),
+           "missing client_id template yields clear error without crash");
+
+    /* No candidate scripts on the page. */
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_set(&script, 0, 200, "<html><body>no player scripts</body></html>",
+                    "text/html", 0);
+    transport = script_transport(&script);
+    res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_ERR_CLIENT_ID && script.calls == 1,
+           "page without player scripts yields client_id error");
+
+    /* Script count is bounded: 8 tags, only first SC_CLIENT_ID_MAX_SCRIPTS fetched. */
+    char page[4096];
+    size_t used = 0;
+    page[0] = '\0';
+    for (int i = 0; i < 8 && used + 128 < sizeof(page); ++i)
+        used += (size_t)snprintf(page + used, sizeof(page) - used,
+                                 "<script src=\"https://a-v2.sndcdn.com/assets/%d.js\"></script>",
+                                 i);
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1 + SC_CLIENT_ID_MAX_SCRIPTS;
+    script_step_set(&script, 0, 200, page, "text/html", 0);
+    for (int i = 1; i <= SC_CLIENT_ID_MAX_SCRIPTS; ++i)
+        script_step_set(&script, i, 200, "var a = 1;", "application/javascript", 0);
+    transport = script_transport(&script);
+    res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_ERR_CLIENT_ID && script.calls == 1 + SC_CLIENT_ID_MAX_SCRIPTS,
+           "client_id script fetch count is bounded");
+
+    /* Page transport failure propagates as service unavailable. */
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_fail(&script, 0, SC_HTTP_ERR_TIMEOUT);
+    transport = script_transport(&script);
+    res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE && script.calls == 1,
+           "client_id page timeout maps to service unavailable");
+
+    /* Page and asset fetched via mock fixture transport, then cached. */
+    sc_mock_transport *mock = sc_mock_transport_load(fixture_dir);
+    expect(mock != NULL, "mock transport loads for client_id cache test");
+    if (mock) {
+        mock_http_ctx mctx;
+        memset(&mctx, 0, sizeof(mctx));
+        mctx.mock = mock;
+        mctx.resolver_result = SC_HTTP_OK;
+        sc_http_transport mock_transport = {
+            .perform = mock_http_perform,
+            .ctx = &mctx,
+            .allow_test_hosts = true,
+            .resolve = NULL,
+        };
+        sc_client_id_cache_reset();
+        char cached[SC_CLIENT_ID_LEN + 1];
+        memset(cached, 0, sizeof(cached));
+        res = sc_get_client_id(&mock_transport, NULL, cached);
+        expect(res == SC_API_OK && !strcmp(cached, FIXTURE_CLIENT_ID) && mctx.calls == 2 &&
+                   !strcmp(mctx.last_url, "https://a-v2.sndcdn.com/assets/0-player-fixture.js"),
+               "cold client_id fetch reads public page and player script fixture");
+        int calls_after_cold = mctx.calls;
+        char again[SC_CLIENT_ID_LEN + 1];
+        memset(again, 0, sizeof(again));
+        res = sc_get_client_id(&mock_transport, NULL, again);
+        expect(res == SC_API_OK && !strcmp(again, FIXTURE_CLIENT_ID) &&
+                   mctx.calls == calls_after_cold,
+               "second client_id request is served from RAM without network");
+        sc_mock_transport_free(mock);
+    }
+
+    /* Concurrent callers: one fetch, all wait and receive the same id. */
+    sc_client_id_cache_reset();
+    parallel_shared shared;
+    memset(&shared, 0, sizeof(shared));
+    pthread_mutex_init(&shared.mu, NULL);
+    pthread_cond_init(&shared.cv, NULL);
+    parallel_worker workers[8];
+    pthread_t threads[8];
+    for (int i = 0; i < 8; ++i) {
+        memset(&workers[i], 0, sizeof(workers[i]));
+        workers[i].shared = &shared;
+        workers[i].transport.perform = parallel_perform;
+        workers[i].transport.ctx = &shared;
+        workers[i].transport.allow_test_hosts = false;
+        pthread_create(&threads[i], NULL, parallel_worker_main, &workers[i]);
+    }
+    pthread_mutex_lock(&shared.mu);
+    shared.go = true;
+    pthread_cond_broadcast(&shared.cv);
+    pthread_mutex_unlock(&shared.mu);
+    bool all_ok = true;
+    for (int i = 0; i < 8; ++i) {
+        pthread_join(threads[i], NULL);
+        if (workers[i].result != SC_API_OK ||
+            strcmp(workers[i].id, FIXTURE_CLIENT_ID) != 0)
+            all_ok = false;
+    }
+    pthread_mutex_lock(&shared.mu);
+    int parallel_calls = shared.perform_calls;
+    pthread_mutex_unlock(&shared.mu);
+    expect(all_ok, "parallel client_id callers all receive the cached id");
+    expect(parallel_calls == 2, "parallel client_id callers cause one page+asset fetch");
+    pthread_cond_destroy(&shared.cv);
+    pthread_mutex_destroy(&shared.mu);
+    sc_client_id_cache_reset();
+}
+
+static void test_api_requests(void)
+{
+    sc_mock_transport *mock = sc_mock_transport_load(fixture_dir);
+    expect(mock != NULL, "mock transport loads for API tests");
+    if (!mock)
+        return;
+    mock_http_ctx mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.mock = mock;
+    mctx.resolver_result = SC_HTTP_OK;
+    sc_http_transport transport = {
+        .perform = mock_http_perform,
+        .ctx = &mctx,
+        .allow_test_hosts = true,
+        .resolve = NULL,
+    };
+    sc_client_id_cache_reset();
+    char id[SC_CLIENT_ID_LEN + 1];
+    sc_api_result res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, FIXTURE_CLIENT_ID),
+           "client_id cached before API request tests");
+    int calls_before = mctx.calls;
+
+    sc_api_status st;
+    char *body = NULL;
+    size_t body_len = 0;
+    sc_api_param search_params[] = {
+        {"q", "daylight"},
+        {"offset", "0"},
+        {"limit", "20"},
+        {"linked_partitioning", "1"},
+    };
+    res = sc_api_get(&transport, NULL, "/search/tracks", search_params, 4, 0, &body,
+                     &body_len, &st);
+    expect(res == SC_API_OK && st.result == SC_API_OK && st.status == 200 && body &&
+               file_matches("search_page1.json", body, body_len),
+           "api get returns upstream search body");
+    expect(mctx.calls == calls_before + 1 &&
+               strstr(mctx.last_url, "/search/tracks?q=daylight&offset=0&limit=20"
+                                     "&linked_partitioning=1&client_id=" FIXTURE_CLIENT_ID) != NULL,
+           "api get builds query with client_id appended");
+    expect(body && !strstr(body, FIXTURE_CLIENT_ID),
+           "api response does not include acquired client_id");
+    free(body);
+    body = NULL;
+    body_len = 0;
+
+    /* UTF-8 query values are percent-encoded. */
+    sc_api_param utf8_params[] = {
+        {"q", "\xD1\x82\xD0\xB5\xD1\x81\xD1\x82 \xD0\xBC\xD0\xB8\xD1\x80"},
+        {"offset", "0"},
+        {"limit", "20"},
+        {"linked_partitioning", "1"},
+    };
+    res = sc_api_get(&transport, NULL, "/search/tracks", utf8_params, 4, 0, &body,
+                     &body_len, &st);
+    expect(res == SC_API_OK && st.status == 200 && body &&
+               file_matches("search_page1.json", body, body_len),
+           "api UTF-8 search succeeds via mock route");
+    expect(strstr(mctx.last_url,
+                  "q=%D1%82%D0%B5%D1%81%D1%82%20%D0%BC%D0%B8%D1%80&offset=0&limit=20"
+                  "&linked_partitioning=1&client_id=" FIXTURE_CLIENT_ID) != NULL,
+           "api get percent-encodes UTF-8 query values");
+    bool ascii_url = true;
+    for (const unsigned char *p = (const unsigned char *)mctx.last_url; *p; ++p)
+        if (*p >= 0x7f)
+            ascii_url = false;
+    expect(ascii_url, "api request URL stays ASCII after percent-encoding");
+    free(body);
+    body = NULL;
+    body_len = 0;
+
+    /* Reserved characters in a URL parameter are encoded. */
+    sc_api_param resolve_params[] = {
+        {"url", "https://soundcloud.com/synthetic-artist/daylight-test-tone"},
+    };
+    res = sc_api_get(&transport, NULL, "/resolve", resolve_params, 1, 0, &body, &body_len,
+                     &st);
+    expect(res == SC_API_OK && st.status == 200 && body &&
+               file_matches("resolve_track.json", body, body_len),
+           "api resolve returns fixture body");
+    expect(strstr(mctx.last_url,
+                  "url=https%3A%2F%2Fsoundcloud.com%2Fsynthetic-artist%2Fdaylight-test-tone"
+                  "&client_id=" FIXTURE_CLIENT_ID) != NULL,
+           "api get percent-encodes reserved parameter bytes");
+    free(body);
+    body = NULL;
+    body_len = 0;
+
+    body = (char *)0x1;
+    body_len = 99;
+    res = sc_api_get(&transport, NULL, "/tracks/9999999", NULL, 0, 0, &body, &body_len, &st);
+    expect(res == SC_API_ERR_NOT_FOUND && st.result == SC_API_ERR_NOT_FOUND &&
+               st.status == 404 && body == NULL && body_len == 0 &&
+               !strcmp(sc_api_error_code(res), "not_found"),
+           "api 404 returns not_found without body");
+
+    sc_api_param rate_params[] = {
+        {"q", "ratelimit"},
+        {"offset", "0"},
+        {"limit", "20"},
+        {"linked_partitioning", "1"},
+    };
+    body = (char *)0x1;
+    body_len = 99;
+    res = sc_api_get(&transport, NULL, "/search/tracks", rate_params, 4, 0, &body,
+                     &body_len, &st);
+    expect(res == SC_API_ERR_RATE_LIMITED && st.result == SC_API_ERR_RATE_LIMITED &&
+               st.status == 429 && st.retry_after == 7 && body == NULL && body_len == 0 &&
+               !strcmp(sc_api_error_code(res), "rate_limited"),
+           "api 429 returns rate_limited with Retry-After seconds");
+
+    body = (char *)0x1;
+    body_len = 99;
+    res = sc_api_get(&transport, NULL, "/tracks/1000005", NULL, 0, 0, &body, &body_len, &st);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE &&
+               st.result == SC_API_ERR_SERVICE_UNAVAILABLE && st.status == 503 &&
+               body == NULL && body_len == 0 &&
+               !strcmp(sc_api_error_code(res), "upstream_unavailable"),
+           "api 503 maps to service unavailable");
+
+    /* Argument validation and no file/state writes. */
+    calls_before = mctx.calls;
+    body = (char *)0x1;
+    body_len = 99;
+    res = sc_api_get(&transport, NULL, "/tracks/1000001?client_id=x", NULL, 0, 0, &body,
+                     &body_len, &st);
+    expect(res == SC_API_ERR_ARGUMENT && body == NULL && body_len == 0 &&
+               mctx.calls == calls_before,
+           "api rejects path with embedded query before transport");
+    res = sc_api_get(&transport, NULL, "tracks/1000001", NULL, 0, 0, &body, &body_len, &st);
+    expect(res == SC_API_ERR_ARGUMENT && body == NULL && mctx.calls == calls_before,
+           "api rejects path without leading slash");
+    FILE *state = fopen(".fiio-disc-host/state.json", "rb");
+    expect(state == NULL, "api does not write .fiio-disc-host/state.json");
+    if (state)
+        fclose(state);
+    state = fopen("state.json", "rb");
+    expect(state == NULL, "api does not write state.json");
+    if (state)
+        fclose(state);
+
+    sc_mock_transport_free(mock);
+    sc_client_id_cache_reset();
+}
+
+static void test_api_auth_refresh(void)
+{
+    const char *ok_body = "{\"id\":1000001,\"kind\":\"track\"}";
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 6;
+    script_step_set(&script, 0, 200, CLIENT_PAGE_HTML, "text/html", 0);
+    script_step_set(&script, 1, 200, "var a={client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    script_step_set(&script, 2, 401, NULL, "", 0);
+    script_step_set(&script, 3, 200, CLIENT_PAGE_HTML, "text/html", 0);
+    script_step_set(&script, 4, 200, "var a={client_id:\"" TEST_CLIENT_ID_B "\"};",
+                    "application/javascript", 0);
+    script_step_set(&script, 5, 200, ok_body, "application/json; charset=utf-8", 0);
+    sc_http_transport transport = script_transport(&script);
+    sc_client_id_cache_reset();
+    char *body = NULL;
+    size_t body_len = 0;
+    sc_api_status st;
+    sc_api_result res = sc_api_get(&transport, NULL, "/tracks/1000001", NULL, 0, 0, &body,
+                                   &body_len, &st);
+    expect(res == SC_API_OK && st.result == SC_API_OK && st.status == 200 && body &&
+               !strcmp(body, ok_body) && body_len == strlen(ok_body),
+           "401 invalidates client_id, refreshes once and retries successfully");
+    expect(script.calls == 6 &&
+               strstr(script.urls[2], "client_id=" TEST_CLIENT_ID_A) != NULL &&
+               strstr(script.urls[5], "client_id=" TEST_CLIENT_ID_B) != NULL &&
+               strstr(script.urls[2], TEST_CLIENT_ID_B) == NULL &&
+               strstr(script.urls[5], TEST_CLIENT_ID_A) == NULL,
+           "refresh retries with new client_id and no extra requests");
+    expect(body && !strstr(body, TEST_CLIENT_ID_A) && !strstr(body, TEST_CLIENT_ID_B),
+           "api success response carries no client_id values");
+    free(body);
+    body = NULL;
+    char cached[SC_CLIENT_ID_LEN + 1];
+    memset(cached, 0, sizeof(cached));
+    res = sc_get_client_id(&transport, NULL, cached);
+    expect(res == SC_API_OK && !strcmp(cached, TEST_CLIENT_ID_B) && script.calls == 6,
+           "refreshed client_id is cached in RAM");
+
+    /* Second consecutive 401 returns service_unavailable after bounded attempts. */
+    memset(&script, 0, sizeof(script));
+    script.count = 6;
+    script_step_set(&script, 0, 200, CLIENT_PAGE_HTML, "text/html", 0);
+    script_step_set(&script, 1, 200, "var a={client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    script_step_set(&script, 2, 401, NULL, "", 0);
+    script_step_set(&script, 3, 200, CLIENT_PAGE_HTML, "text/html", 0);
+    script_step_set(&script, 4, 200, "var a={client_id:\"" TEST_CLIENT_ID_B "\"};",
+                    "application/javascript", 0);
+    script_step_set(&script, 5, 401, NULL, "", 0);
+    transport = script_transport(&script);
+    sc_client_id_cache_reset();
+    body = (char *)0x1;
+    body_len = 99;
+    res = sc_api_get(&transport, NULL, "/tracks/1000001", NULL, 0, 0, &body, &body_len,
+                     &st);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE &&
+               st.result == SC_API_ERR_SERVICE_UNAVAILABLE && st.status == 401 &&
+               body == NULL && body_len == 0 && script.calls == 6,
+           "two 401 responses return service_unavailable without loops");
+    expect(!strcmp(sc_api_result_name(res), "service_unavailable") &&
+               !strcmp(sc_api_error_code(res), "upstream_unavailable"),
+           "second 401 maps to service_unavailable contract code");
+    sc_client_id_cache_reset();
+}
+
+static void test_api_transport_errors(void)
+{
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 3;
+    script_step_set(&script, 0, 200, CLIENT_PAGE_HTML, "text/html", 0);
+    script_step_set(&script, 1, 200, "var a={client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    script_step_fail(&script, 2, SC_HTTP_ERR_TIMEOUT);
+    sc_http_transport transport = script_transport(&script);
+    sc_client_id_cache_reset();
+    char *body = (char *)0x1;
+    size_t body_len = 99;
+    sc_api_status st;
+    sc_api_result res = sc_api_get(&transport, NULL, "/tracks/1000001", NULL, 0, 0, &body,
+                                   &body_len, &st);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE && st.status == 0 && body == NULL &&
+               body_len == 0 && script.calls == 3,
+           "api timeout maps to service unavailable without retry");
+    sc_client_id_cache_reset();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -1363,6 +1921,14 @@ int main(int argc, char **argv)
     test_mock_transport();
     printf("== bounded HTTPS transport ==\n");
     test_http_transport();
+    printf("== client_id bootstrap and cache ==\n");
+    test_client_id_bootstrap();
+    printf("== SoundCloud API requests ==\n");
+    test_api_requests();
+    printf("== API auth refresh ==\n");
+    test_api_auth_refresh();
+    printf("== API transport errors ==\n");
+    test_api_transport_errors();
     printf("PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }

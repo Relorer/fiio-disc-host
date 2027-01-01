@@ -8,6 +8,10 @@ reserved `.test` TLD and signatures are replaced by `fixture=unsigned` or
 - `routes.json` is the route table for `../soundcloud_mock_transport.c`
   (URL path + required query subset, HTTP status, response body file,
   content type, optional `retryAfter`).
+- Client-id bootstrap fixtures: `web_home.html` (synthetic page with one
+  ignored script and one `a-v2.sndcdn.com/assets/*.js` tag) and
+  `web_player.js` (contains only the explicitly reserved 32-character
+  placeholder `fixtureclientid00000000000000000`, not a live key).
 - Upstream response fixtures: `search_page1.json`, `search_page2.json`,
   `resolve_track.json`, `resolve_playlist.json`, `track_details.json`,
   `track_details_blocked.json`, `transcoding_aac_160k.json`,
