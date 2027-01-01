@@ -240,6 +240,136 @@ function adtsStreamWithTags(samples: SoundCloudAudioBytes[]): SoundCloudAudioByt
   return concat([id3v2Tag(Uint8Array.from({ length: 40 }, (_, i) => i)), ...frames, id3v1Tag()])
 }
 
+// --- synthetic MPEG-TS helpers ---------------------------------------------
+
+function tsPacket(pid: number, payload: Uint8Array, pusi: boolean, cc: number): SoundCloudAudioBytes {
+  const packet = new Uint8Array(188)
+  packet[0] = 0x47
+  packet[1] = (pusi ? 0x40 : 0) | ((pid >> 8) & 0x1f)
+  packet[2] = pid & 0xff
+  if (payload.byteLength === 184) {
+    packet[3] = 0x10 | (cc & 0x0f)
+    packet.set(payload, 4)
+  } else {
+    packet[3] = 0x30 | (cc & 0x0f)
+    const adaptationLength = 183 - payload.byteLength
+    packet[4] = adaptationLength
+    if (adaptationLength > 0) {
+      packet[5] = 0x00
+      packet.fill(0xff, 6, 5 + adaptationLength)
+    }
+    packet.set(payload, 188 - payload.byteLength)
+  }
+  return packet
+}
+
+function encodePts(pts: number): SoundCloudAudioBytes {
+  return Uint8Array.from([
+    0x21 | (((pts / 2 ** 30) & 0x07) << 1),
+    (pts >>> 22) & 0xff,
+    (((pts >>> 15) & 0x7f) << 1) | 1,
+    (pts >>> 7) & 0xff,
+    ((pts & 0x7f) << 1) | 1,
+  ])
+}
+
+interface TsStreamOptions {
+  framesPerPes?: number
+  includeAac?: boolean
+  backwardsPts?: boolean
+}
+
+function mpegTsStream(samples: SoundCloudAudioBytes[], options: TsStreamOptions = {}): SoundCloudAudioBytes {
+  const pmtPid = 0x1000
+  const audioPid = 0x101
+  const framesPerPes = options.framesPerPes ?? 5
+  const includeAac = options.includeAac !== false
+  const streamType = includeAac ? 0x0f : 0x1b
+  const packets: SoundCloudAudioBytes[] = []
+  const counters = new Map<number, number>()
+  const nextCc = (pid: number): number => {
+    const value = counters.get(pid) ?? 0
+    counters.set(pid, (value + 1) & 0x0f)
+    return value
+  }
+  const sectionPacket = (pid: number, section: Uint8Array): SoundCloudAudioBytes => {
+    const payload = new Uint8Array(1 + section.byteLength)
+    payload[0] = 0 // pointer_field
+    payload.set(section, 1)
+    return tsPacket(pid, payload, true, nextCc(pid))
+  }
+
+  const pat = Uint8Array.from([
+    0x00,
+    0xb0,
+    0x0d,
+    0x00,
+    0x01,
+    0xc1,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0xe0 | ((pmtPid >> 8) & 0x1f),
+    pmtPid & 0xff,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+  ])
+  packets.push(sectionPacket(0, pat))
+
+  const pmt = Uint8Array.from([
+    0x02,
+    0xb0,
+    0x12,
+    0x00,
+    0x01,
+    0xc1,
+    0x00,
+    0x00,
+    0xe0 | ((audioPid >> 8) & 0x1f),
+    audioPid & 0xff,
+    0xf0,
+    0x00,
+    streamType,
+    0xe0 | ((audioPid >> 8) & 0x1f),
+    audioPid & 0xff,
+    0xf0,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+  ])
+  packets.push(sectionPacket(pmtPid, pmt))
+
+  if (includeAac) {
+    const frames = samples.map((sample) => adtsFrame(sample))
+    const ticksPerFrame = Math.round((1024 * 90000) / 44100)
+    let group = 0
+    for (let index = 0; index < frames.length; index += framesPerPes) {
+      const payload = concat(frames.slice(index, index + framesPerPes))
+      const basePts = 10_000_000
+      const pts = options.backwardsPts ? basePts - group * 500_000 : basePts + group * framesPerPes * ticksPerFrame
+      const pesLength = 3 + 5 + payload.byteLength
+      const pes = concat([
+        Uint8Array.from([0x00, 0x00, 0x01, 0xc0, (pesLength >> 8) & 0xff, pesLength & 0xff, 0x80, 0x80, 5]),
+        encodePts(pts),
+        payload,
+      ])
+      let offset = 0
+      while (offset < pes.byteLength) {
+        const chunk = pes.subarray(offset, offset + 184)
+        packets.push(tsPacket(audioPid, chunk, offset === 0, nextCc(audioPid)))
+        offset += 184
+      }
+      group++
+    }
+  }
+  return concat(packets)
+}
+
 describe('assembleSoundCloudM4A fMP4', () => {
   it('assembles the HLS fixture into a complete audio/mp4 M4A', async () => {
     const parts = hlsParts()
@@ -412,7 +542,7 @@ describe('assembleSoundCloudM4A fMP4', () => {
     expect((await errorOf(assemble(garbage))).code).toBe('unsupported_container')
     const ts = new Uint8Array(188 * 3)
     for (let i = 0; i < 3; i++) ts[i * 188] = 0x47
-    expect((await errorOf(assemble([ts]))).code).toBe('unsupported_container')
+    expect((await errorOf(assemble([ts]))).code).toBe('invalid_container')
     expect((await errorOf(assemble(hlsParts(), { hasInit: true, maxBytes: 0 }))).code).toBe('invalid_argument')
     expect((await errorOf(assemble(hlsParts(), { hasInit: true, expectedDurationMs: -1 }))).code).toBe(
       'invalid_argument',
@@ -517,7 +647,93 @@ describe('assembleSoundCloudM4A ADTS', () => {
 
     const ts = new Uint8Array(188 * 3)
     for (let i = 0; i < 3; i++) ts[i * 188] = 0x47
-    expect((await errorOf(assemble([ts], { hasInit: false }))).code).toBe('unsupported_container')
+    expect((await errorOf(assemble([ts], { hasInit: false }))).code).toBe('invalid_container')
+  })
+})
+
+describe('assembleSoundCloudM4A MPEG-TS', () => {
+  it('demuxes PAT/PMT/PES into ADTS AAC frames and assembles a decodable M4A structure', async () => {
+    const samples = fixtureAacSamples()
+    expect(samples).toHaveLength(260)
+    const stream = mpegTsStream(samples, { framesPerPes: 5 })
+    expect(stream.byteLength % 188).toBe(0)
+
+    // Split on awkward boundaries: inside TS packets, PES packets and ADTS headers.
+    const rawCuts = [0, 300, 188 * 4 + 17, 7000, 25_000, 60_000, stream.byteLength]
+    const parts: SoundCloudAudioBytes[] = []
+    let previous = 0
+    for (const cut of rawCuts.slice(1)) {
+      const to = Math.min(cut, stream.byteLength)
+      if (to > previous) {
+        parts.push(stream.slice(previous, to))
+        previous = to
+      }
+    }
+    if (previous < stream.byteLength) parts.push(stream.slice(previous))
+    expect(parts.length).toBeGreaterThan(2)
+
+    const result = await assemble(parts, { expectedDurationMs: (260 * 1024 * 1000) / 44100 })
+    expect(result.mimeType).toBe('audio/mp4')
+    expect(result.blob.type).toBe('audio/mp4')
+    expect(result.container).toBe('ts')
+    expect(result.partCount).toBe(parts.length)
+    expect(result.sampleCount).toBe(260)
+    expect(result.sampleRate).toBe(44100)
+    expect(result.channels).toBe(2)
+    expect(result.durationMs).toBeCloseTo((260 * 1024 * 1000) / 44100, 1)
+
+    const out = await bytesOf(result.blob)
+    expect(extractMdatPayload(out)).toEqual(concat(samples))
+    const top = boxes(out)
+    expect(top.map((item) => item.type)).toEqual(['ftyp', 'moov', 'mdat'])
+    const stbl = child(
+      out,
+      child(out, child(out, child(out, top[1] ?? ({} as TestBox), 'trak'), 'mdia'), 'minf'),
+      'stbl',
+    )
+    const stsd = child(out, stbl, 'stsd')
+    const mp4a = boxes(out, stsd.bodyStart + 8, stsd.end)[0]
+    if (!mp4a) throw new Error('missing mp4a')
+    expect(mp4a.type).toBe('mp4a')
+    const esds = boxes(out, mp4a.bodyStart + 28, mp4a.end)[0]
+    expect(esds?.type).toBe('esds')
+    // DecoderSpecificInfo for AAC-LC 44100 stereo: 0x12 0x10.
+    const esdsBytes = esds ? Array.from(out.subarray(esds.bodyStart, esds.end)) : []
+    const dsi = esdsBytes.indexOf(0x05)
+    expect(esdsBytes.slice(dsi, dsi + 4)).toEqual([0x05, 0x02, 0x12, 0x10])
+
+    const explicit = await assemble(parts, { hasInit: false })
+    expect(explicit.container).toBe('ts')
+    expect(explicit.sampleCount).toBe(260)
+  })
+
+  it('rejects malformed TS, missing AAC stream, continuity/PTS gaps and truncation', async () => {
+    const samples = fixtureAacSamples().slice(0, 20)
+    const good = mpegTsStream(samples, { framesPerPes: 4 })
+
+    expect((await errorOf(assemble([good.slice(0, -1)]))).code).toBe('truncated')
+    // Complete packets ending inside the first audio PES packet.
+    expect((await errorOf(assemble([good.slice(0, 188 * 3)]))).code).toBe('truncated')
+
+    // Continuity counter jump on an audio PID packet.
+    const gap = good.slice()
+    gap[188 * 3 + 3] = ((gap[188 * 3 + 3] ?? 0) & 0xf0) | 7
+    expect((await errorOf(assemble([gap]))).code).toBe('discontinuity')
+
+    const backwardsPts = mpegTsStream(samples, { framesPerPes: 4, backwardsPts: true })
+    expect((await errorOf(assemble([backwardsPts]))).code).toBe('discontinuity')
+
+    const noAac = mpegTsStream([], { includeAac: false })
+    expect((await errorOf(assemble([noAac]))).code).toBe('unsupported_codec')
+
+    const noSync = good.slice()
+    noSync[188 * 5] = 0x00
+    expect((await errorOf(assemble([noSync]))).code).toBe('invalid_container')
+
+    const noPatPmt = new Uint8Array(188 * 2)
+    noPatPmt[0] = 0x47
+    noPatPmt[188] = 0x47
+    expect((await errorOf(assemble([noPatPmt]))).code).toBe('invalid_container')
   })
 })
 
@@ -630,61 +846,78 @@ describe('tagDownload compatibility and ffprobe', () => {
   // files unpacked in a temp folder); the default unit run stays pure Node.
   const ffprobe = process.env.SOUNDCLOUD_FFPROBE
   const ffmpeg = process.env.SOUNDCLOUD_FFMPEG
-  it.skipIf(!ffprobe || !ffmpeg)('produces M4A files that ffprobe reads and ffmpeg decodes', async () => {
-    if (!ffprobe || !ffmpeg) return
-    const dir = mkdtempSync(join(tmpdir(), 'soundcloud-audio-'))
-    try {
-      const fmp4 = await assemble(hlsParts(), { hasInit: true, expectedDurationMs: 6000 })
-      const adtsSamples = fixtureAacSamples()
-      const adts = await assemble([adtsStreamWithTags(adtsSamples)], {
-        hasInit: false,
-        expectedDurationMs: 6000,
-      })
-      const tagged = await tagDownload(new File([fmp4.blob], 'tone.m4a', { type: 'audio/mp4' }), tags)
-      const files: { name: string; blob: Blob; durationMs: number }[] = [
-        { name: 'fmp4.m4a', blob: fmp4.blob, durationMs: manifest.files.hls.joinedDurationMs },
-        { name: 'tagged.m4a', blob: tagged, durationMs: manifest.files.hls.joinedDurationMs },
-        { name: 'adts.m4a', blob: adts.blob, durationMs: (260 * 1024 * 1000) / 44100 },
-      ]
-      for (const file of files) {
-        const path = join(dir, file.name)
-        writeFileSync(path, new Uint8Array(await file.blob.arrayBuffer()))
-        const probe: unknown = JSON.parse(
-          execFileSync(ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], {
-            encoding: 'utf8',
-          }),
-        )
-        if (typeof probe !== 'object' || probe === null) throw new Error('invalid ffprobe output')
-        const streams = (probe as { streams?: unknown }).streams
-        const format = (probe as { format?: unknown }).format
-        if (!Array.isArray(streams) || typeof format !== 'object' || format === null) {
-          throw new Error('ffprobe output has no streams/format')
-        }
-        const stream = streams.find(
-          (item): item is Record<string, unknown> =>
-            typeof item === 'object' && item !== null && (item as { codec_type?: unknown }).codec_type === 'audio',
-        )
-        if (!stream) throw new Error('ffprobe output has no audio stream')
-        const formatInfo = format as Record<string, unknown>
-        expect(stream.codec_name).toBe('aac')
-        expect(stream.profile).toBe('LC')
-        expect(Number(stream.sample_rate)).toBe(44100)
-        expect(stream.channels).toBe(2)
-        expect(String(formatInfo.format_name)).toContain('mp4')
-        expect(Math.abs(Number(formatInfo.duration) * 1000 - file.durationMs)).toBeLessThan(25)
-        execFileSync(ffmpeg, ['-v', 'error', '-i', path, '-f', 'null', '-'], { encoding: 'utf8' })
-        if (file.name === 'tagged.m4a') {
-          const taggedProbe: unknown = JSON.parse(
-            execFileSync(ffprobe, ['-v', 'error', '-show_format', '-of', 'json', path], { encoding: 'utf8' }),
+  it.skipIf(!ffprobe || !ffmpeg)(
+    'produces M4A files that ffprobe reads and ffmpeg decodes',
+    { timeout: 30000 },
+    async () => {
+      if (!ffprobe || !ffmpeg) return
+      const dir = mkdtempSync(join(tmpdir(), 'soundcloud-audio-'))
+      try {
+        const fmp4 = await assemble(hlsParts(), { hasInit: true, expectedDurationMs: 6000 })
+        const adtsSamples = fixtureAacSamples()
+        const adts = await assemble([adtsStreamWithTags(adtsSamples)], {
+          hasInit: false,
+          expectedDurationMs: 6000,
+        })
+        const tagged = await tagDownload(new File([fmp4.blob], 'tone.m4a', { type: 'audio/mp4' }), tags)
+        // Real-world MPEG-TS muxed by ffmpeg from the fixture M4A (ADTS AAC in PES).
+        const sourceM4a = join(dir, 'source.m4a')
+        const sourceTs = join(dir, 'source.ts')
+        writeFileSync(sourceM4a, readFileSync(new URL(manifest.files.m4a.path, FIXTURES)))
+        execFileSync(ffmpeg, ['-y', '-v', 'error', '-i', sourceM4a, '-c', 'copy', '-f', 'mpegts', sourceTs])
+        const tsBytes: SoundCloudAudioBytes = Uint8Array.from(readFileSync(sourceTs))
+        const tsMid = Math.floor(tsBytes.byteLength / 2)
+        const ts = await assemble([tsBytes.slice(0, tsMid), tsBytes.slice(tsMid)], {
+          expectedDurationMs: manifest.files.hls.joinedDurationMs,
+        })
+        expect(ts.container).toBe('ts')
+        expect(ts.sampleCount).toBe(260)
+        const files: { name: string; blob: Blob; durationMs: number }[] = [
+          { name: 'fmp4.m4a', blob: fmp4.blob, durationMs: manifest.files.hls.joinedDurationMs },
+          { name: 'tagged.m4a', blob: tagged, durationMs: manifest.files.hls.joinedDurationMs },
+          { name: 'adts.m4a', blob: adts.blob, durationMs: (260 * 1024 * 1000) / 44100 },
+          { name: 'ts.m4a', blob: ts.blob, durationMs: (260 * 1024 * 1000) / 44100 },
+        ]
+        for (const file of files) {
+          const path = join(dir, file.name)
+          writeFileSync(path, new Uint8Array(await file.blob.arrayBuffer()))
+          const probe: unknown = JSON.parse(
+            execFileSync(ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], {
+              encoding: 'utf8',
+            }),
           )
-          const formatTags = (taggedProbe as { format?: { tags?: Record<string, string> } }).format?.tags
-          expect(formatTags?.title).toBe(tags.title)
-          expect(formatTags?.artist).toBe(tags.artist)
-          expect(formatTags?.album).toBe(tags.album)
+          if (typeof probe !== 'object' || probe === null) throw new Error('invalid ffprobe output')
+          const streams = (probe as { streams?: unknown }).streams
+          const format = (probe as { format?: unknown }).format
+          if (!Array.isArray(streams) || typeof format !== 'object' || format === null) {
+            throw new Error('ffprobe output has no streams/format')
+          }
+          const stream = streams.find(
+            (item): item is Record<string, unknown> =>
+              typeof item === 'object' && item !== null && (item as { codec_type?: unknown }).codec_type === 'audio',
+          )
+          if (!stream) throw new Error('ffprobe output has no audio stream')
+          const formatInfo = format as Record<string, unknown>
+          expect(stream.codec_name).toBe('aac')
+          expect(stream.profile).toBe('LC')
+          expect(Number(stream.sample_rate)).toBe(44100)
+          expect(stream.channels).toBe(2)
+          expect(String(formatInfo.format_name)).toContain('mp4')
+          expect(Math.abs(Number(formatInfo.duration) * 1000 - file.durationMs)).toBeLessThan(25)
+          execFileSync(ffmpeg, ['-v', 'error', '-i', path, '-f', 'null', '-'], { encoding: 'utf8' })
+          if (file.name === 'tagged.m4a') {
+            const taggedProbe: unknown = JSON.parse(
+              execFileSync(ffprobe, ['-v', 'error', '-show_format', '-of', 'json', path], { encoding: 'utf8' }),
+            )
+            const formatTags = (taggedProbe as { format?: { tags?: Record<string, string> } }).format?.tags
+            expect(formatTags?.title).toBe(tags.title)
+            expect(formatTags?.artist).toBe(tags.artist)
+            expect(formatTags?.album).toBe(tags.album)
+          }
         }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
       }
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
+    },
+  )
 })

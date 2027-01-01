@@ -1,13 +1,15 @@
 /**
- * Assemble a SoundCloud partial AAC stream (fMP4 HLS or ADTS) into a regular
- * audio/mp4 (M4A) file without re-encoding.
+ * Assemble a SoundCloud partial AAC stream (fMP4 HLS, ADTS or MPEG-TS) into
+ * a regular audio/mp4 (M4A) file without re-encoding.
  *
  * The module is self-contained (no runtime dependency): a small fMP4
  * demuxer reads the init segment (moov: trak/esds/AudioSpecificConfig/trex)
- * and every moof/mdat fragment (tfhd/tfdt/trun), an ADTS parser strips frame
- * headers (and ID3v2/ID3v1 tags), and a compact MP4 muxer writes
- * ftyp + moov (mvhd, trak/mdia/minf/stbl tables) + mdat. Any malformed or
- * unsupported input rejects with SoundCloudAudioError, never a partial file.
+ * and every moof/mdat fragment (tfhd/tfdt/trun), an MPEG-TS demuxer reads
+ * PAT/PMT, strips PES headers and feeds AAC PES payloads into the ADTS path,
+ * an ADTS parser strips frame headers (and ID3v2/ID3v1 tags), and a compact
+ * MP4 muxer writes ftyp + moov (mvhd, trak/mdia/minf/stbl tables) + mdat.
+ * Any malformed or unsupported input rejects with SoundCloudAudioError, never
+ * a partial file.
  *
  * The output is compatible with tagDownload() in lib/downloadTags.ts: the
  * movie box is followed by a single mdat and stco/co64 offsets are absolute.
@@ -66,7 +68,8 @@ export type SoundCloudAudioPartInput = SoundCloudAudioPart | SoundCloudAudioByte
 export interface AssembleSoundCloudM4AOptions {
   /**
    * `PreparedSession.hasInit`. When omitted the first part is sniffed:
-   * ftyp/moov selects fMP4 with an init part, ADTS sync or ID3 selects ADTS.
+   * ftyp/moov selects fMP4 with an init part, 188-byte 0x47 sync selects
+   * MPEG-TS, ADTS sync or ID3 selects ADTS.
    */
   hasInit?: boolean
   /** Track duration from prepare()/track metadata; checked against samples. */
@@ -85,7 +88,7 @@ export interface AssembledSoundCloudM4A {
   sampleRate: number
   channels: number
   sampleCount: number
-  container: 'fmp4' | 'adts'
+  container: 'fmp4' | 'adts' | 'ts'
   partCount: number
 }
 
@@ -611,7 +614,7 @@ interface AudioChunk {
 }
 
 interface TrackState {
-  kind: 'fmp4' | 'adts'
+  kind: 'fmp4' | 'adts' | 'ts'
   sampleRate: number
   channels: number
   asc: SoundCloudAudioBytes
@@ -881,14 +884,12 @@ function processFmp4Media(
 function isMpegTs(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 188 || byteAt(bytes, 0) !== 0x47) return false
   if (bytes.byteLength > 188 && byteAt(bytes, 188) !== 0x47) return false
-  if (bytes.byteLength >= 376 && byteAt(bytes, 376) !== 0x47) return false
+  if (bytes.byteLength > 376 && byteAt(bytes, 376) !== 0x47) return false
   return true
 }
 
-function sniffFirstPart(bytes: SoundCloudAudioBytes, partIndex: number): 'fmp4-init' | 'fmp4-media' | 'adts' {
-  if (isMpegTs(bytes)) {
-    fail('unsupported_container', 'MPEG-TS input is not supported: SoundCloud AAC HLS is fMP4 or ADTS', { partIndex })
-  }
+function sniffFirstPart(bytes: SoundCloudAudioBytes, partIndex: number): 'fmp4-init' | 'fmp4-media' | 'adts' | 'ts' {
+  if (isMpegTs(bytes)) return 'ts'
   if (bytes.byteLength >= 8) {
     const type = fourcc(bytes, 4)
     if (type === 'ftyp' || type === 'moov' || type === 'free' || type === 'wide' || type === 'udta') {
@@ -903,7 +904,9 @@ function sniffFirstPart(bytes: SoundCloudAudioBytes, partIndex: number): 'fmp4-i
     if (b0 === 0x49 && b1 === 0x44 && bytes.byteLength >= 3 && byteAt(bytes, 2) === 0x33) return 'adts'
     if (b0 === 0x54 && b1 === 0x41 && bytes.byteLength >= 3 && byteAt(bytes, 2) === 0x47) return 'adts'
   }
-  fail('unsupported_container', 'unrecognized container: expected fMP4 init/media or ADTS AAC', { partIndex })
+  fail('unsupported_container', 'unrecognized container: expected fMP4 init/media, MPEG-TS or ADTS AAC', {
+    partIndex,
+  })
 }
 
 function parseId3v2Size(bytes: Uint8Array, pos: number, limit: number, partIndex: number): number {
@@ -928,6 +931,7 @@ function processAdtsPart(
   state: TrackState | undefined,
   maxBytes: number,
   carry: SoundCloudAudioBytes | undefined,
+  kind: 'adts' | 'ts' = 'adts',
 ): { state: TrackState | undefined; carry: SoundCloudAudioBytes | undefined } {
   const combined = carry ? concatBytes([carry, partBytes]) : partBytes
   let pos = 0
@@ -1009,7 +1013,7 @@ function processAdtsPart(
       const asc = encodeAdtsAsc(objectType, sampleIndex, channels)
       const parsed = parseAudioSpecificConfig(asc, partIndex)
       current = {
-        kind: 'adts',
+        kind,
         sampleRate: parsed.sampleRate,
         channels: parsed.channels,
         asc: parsed.asc,
@@ -1020,7 +1024,7 @@ function processAdtsPart(
         sampleCount: 0,
         payloadBytes: 0,
       }
-    } else if (current.sampleRate !== sampleRate || current.channels !== channels || current.kind !== 'adts') {
+    } else if (current.sampleRate !== sampleRate || current.channels !== channels || current.kind !== kind) {
       fail(
         'parameter_mismatch',
         `ADTS parameters changed at frame ${current.sampleCount} (${sampleRate} Hz / ${channels} ch vs ${current.sampleRate} Hz / ${current.channels} ch)`,
@@ -1062,6 +1066,310 @@ function finishAdtsCarry(carry: SoundCloudAudioBytes | undefined, partIndex: num
   if (!carry || carry.byteLength === 0) return
   // Anything left after the final part is a truncated frame/tag.
   fail('truncated', `ADTS stream ends with ${carry.byteLength} incomplete bytes`, { partIndex })
+}
+
+// ---------------------------------------------------------------------------
+// MPEG-TS demuxing (188-byte packets -> PAT/PMT -> PES -> ADTS path)
+
+const TS_PACKET_SIZE = 188
+const TS_SYNC_BYTE = 0x47
+const TS_NULL_PID = 0x1fff
+const TS_STREAM_TYPE_ADTS_AAC = 0x0f
+const TS_MAX_PES_BYTES = 4 * 1024 * 1024
+const PTS_MODULO = 2 ** 33
+
+interface TsPesState {
+  chunks: Uint8Array[]
+  length: number
+  expectedBytes: number | null
+  lengthParsed: boolean
+}
+
+interface TsDemuxState {
+  /** Bytes of a 188-byte packet split across the previous part boundary. */
+  carry: SoundCloudAudioBytes | undefined
+  pmtPids: number[]
+  audioPid: number | null
+  patSeen: boolean
+  pmtSeen: boolean
+  continuity: Map<number, number>
+  pes: TsPesState | null
+  lastPts: number | null
+}
+
+function createTsDemuxState(): TsDemuxState {
+  return {
+    carry: undefined,
+    pmtPids: [],
+    audioPid: null,
+    patSeen: false,
+    pmtSeen: false,
+    continuity: new Map(),
+    pes: null,
+    lastPts: null,
+  }
+}
+
+function pesByte(pes: TsPesState, index: number): number {
+  let offset = 0
+  for (const chunk of pes.chunks) {
+    if (index < offset + chunk.byteLength) return byteAt(chunk, index - offset)
+    offset += chunk.byteLength
+  }
+  return 0
+}
+
+function readPesPts(data: Uint8Array, at: number, partIndex: number): number {
+  const b0 = byteAt(data, at)
+  const b1 = byteAt(data, at + 1)
+  const b2 = byteAt(data, at + 2)
+  const b3 = byteAt(data, at + 3)
+  const b4 = byteAt(data, at + 4)
+  if ((b0 & 0x01) !== 1 || (b2 & 0x01) !== 1 || (b4 & 0x01) !== 1) {
+    fail('invalid_container', 'invalid MPEG-TS PES PTS marker bits', { partIndex })
+  }
+  return ((b0 >> 1) & 0x07) * 2 ** 30 + b1 * 2 ** 22 + ((b2 >> 1) & 0x7f) * 2 ** 15 + b3 * 2 ** 7 + ((b4 >> 1) & 0x7f)
+}
+
+function finishTsPes(ts: TsDemuxState, partIndex: number, audioChunks: Uint8Array[]): void {
+  const pes = ts.pes
+  if (!pes) return
+  ts.pes = null
+  if (!pes.lengthParsed) {
+    fail('truncated', 'MPEG-TS PES packet is truncated before its header', { partIndex })
+  }
+  if (pes.expectedBytes !== null && pes.length !== pes.expectedBytes) {
+    if (pes.length < pes.expectedBytes) {
+      fail('truncated', `MPEG-TS PES packet is truncated (${pes.length} of ${pes.expectedBytes} bytes)`, { partIndex })
+    }
+    fail(
+      'invalid_container',
+      `MPEG-TS PES packet is longer than declared (${pes.length} > ${pes.expectedBytes} bytes)`,
+      { partIndex },
+    )
+  }
+  if (pes.length < 9) fail('truncated', 'MPEG-TS PES header is truncated', { partIndex })
+  const data = concatBytes(pes.chunks)
+  if (byteAt(data, 0) !== 0x00 || byteAt(data, 1) !== 0x00 || byteAt(data, 2) !== 0x01) {
+    fail('invalid_container', 'MPEG-TS PES start code is missing', { partIndex })
+  }
+  const streamId = byteAt(data, 3)
+  if (!(streamId === 0xbd || (streamId >= 0xc0 && streamId <= 0xdf))) {
+    fail('unsupported_codec', `MPEG-TS audio PES has unsupported stream id 0x${streamId.toString(16)}`, {
+      partIndex,
+    })
+  }
+  if ((byteAt(data, 6) & 0xc0) !== 0x80) {
+    fail('invalid_container', 'invalid MPEG-TS PES flags', { partIndex })
+  }
+  const headerDataLength = byteAt(data, 8)
+  const payloadStart = 9 + headerDataLength
+  if (payloadStart > data.byteLength) {
+    fail('truncated', 'MPEG-TS PES optional header is truncated', { partIndex })
+  }
+  const ptsDtsFlags = (byteAt(data, 7) >> 6) & 0x03
+  if (ptsDtsFlags === 1) {
+    fail('invalid_container', 'invalid MPEG-TS PES PTS_DTS flags', { partIndex })
+  }
+  if (ptsDtsFlags >= 2) {
+    if (headerDataLength < 5) fail('truncated', 'MPEG-TS PES PTS is missing', { partIndex })
+    const pts = readPesPts(data, 9, partIndex)
+    if (ts.lastPts !== null) {
+      const delta = (pts - ts.lastPts + PTS_MODULO) % PTS_MODULO
+      if (delta > PTS_MODULO / 2) {
+        fail('discontinuity', `MPEG-TS PTS moved backwards (${ts.lastPts} -> ${pts})`, { partIndex })
+      }
+    }
+    ts.lastPts = pts
+  }
+  if (payloadStart < data.byteLength) audioChunks.push(data.slice(payloadStart))
+}
+
+function appendTsPes(ts: TsDemuxState, payload: Uint8Array, partIndex: number, audioChunks: Uint8Array[]): void {
+  const pes = ts.pes
+  if (!pes) {
+    fail('invalid_container', 'MPEG-TS audio packet does not start with a PES header', { partIndex })
+  }
+  pes.chunks.push(payload.slice())
+  pes.length += payload.byteLength
+  if (!pes.lengthParsed && pes.length >= 6) {
+    const lengthField = (pesByte(pes, 4) << 8) | pesByte(pes, 5)
+    if (lengthField === 0) {
+      pes.expectedBytes = null
+    } else {
+      if (lengthField < 3) {
+        fail('invalid_container', `invalid MPEG-TS PES packet length ${lengthField}`, { partIndex })
+      }
+      pes.expectedBytes = 6 + lengthField
+    }
+    pes.lengthParsed = true
+  }
+  if (pes.length > TS_MAX_PES_BYTES) {
+    fail('invalid_container', `MPEG-TS PES packet exceeds ${TS_MAX_PES_BYTES} bytes`, { partIndex })
+  }
+  if (pes.lengthParsed && pes.expectedBytes !== null) {
+    if (pes.length > pes.expectedBytes) {
+      fail(
+        'invalid_container',
+        `MPEG-TS PES packet is longer than declared (${pes.length} > ${pes.expectedBytes} bytes)`,
+        { partIndex },
+      )
+    }
+    if (pes.length === pes.expectedBytes) finishTsPes(ts, partIndex, audioChunks)
+  }
+}
+
+function parseTsPat(payload: Uint8Array, ts: TsDemuxState, partIndex: number): void {
+  const pointer = byteAt(payload, 0)
+  const start = 1 + pointer
+  if (start >= payload.byteLength) fail('truncated', 'truncated MPEG-TS PAT section', { partIndex })
+  const section = payload.subarray(start)
+  if (section.byteLength < 9) fail('truncated', 'truncated MPEG-TS PAT section', { partIndex })
+  if (byteAt(section, 0) !== 0x00) fail('invalid_container', 'invalid MPEG-TS PAT table id', { partIndex })
+  if ((byteAt(section, 1) & 0x80) === 0) {
+    fail('invalid_container', 'MPEG-TS PAT section syntax indicator is clear', { partIndex })
+  }
+  const sectionLength = ((byteAt(section, 1) & 0x0f) << 8) | byteAt(section, 2)
+  if (sectionLength > 1021 || 3 + sectionLength > section.byteLength) {
+    fail('truncated', 'truncated MPEG-TS PAT section', { partIndex })
+  }
+  const end = 3 + sectionLength - 4
+  if (end < 8) fail('invalid_container', 'invalid MPEG-TS PAT section length', { partIndex })
+  for (let pos = 8; pos + 4 <= end; pos += 4) {
+    const programNumber = (byteAt(section, pos) << 8) | byteAt(section, pos + 1)
+    const pid = ((byteAt(section, pos + 2) & 0x1f) << 8) | byteAt(section, pos + 3)
+    if (programNumber !== 0 && !ts.pmtPids.includes(pid)) ts.pmtPids.push(pid)
+  }
+  ts.patSeen = true
+}
+
+function parseTsPmt(payload: Uint8Array, ts: TsDemuxState, partIndex: number): void {
+  const pointer = byteAt(payload, 0)
+  const start = 1 + pointer
+  if (start >= payload.byteLength) fail('truncated', 'truncated MPEG-TS PMT section', { partIndex })
+  const section = payload.subarray(start)
+  if (section.byteLength < 16) fail('truncated', 'truncated MPEG-TS PMT section', { partIndex })
+  if (byteAt(section, 0) !== 0x02) fail('invalid_container', 'invalid MPEG-TS PMT table id', { partIndex })
+  if ((byteAt(section, 1) & 0x80) === 0) {
+    fail('invalid_container', 'MPEG-TS PMT section syntax indicator is clear', { partIndex })
+  }
+  const sectionLength = ((byteAt(section, 1) & 0x0f) << 8) | byteAt(section, 2)
+  if (sectionLength > 1021 || 3 + sectionLength > section.byteLength) {
+    fail('truncated', 'truncated MPEG-TS PMT section', { partIndex })
+  }
+  const end = 3 + sectionLength - 4
+  if (end < 12) fail('invalid_container', 'invalid MPEG-TS PMT section length', { partIndex })
+  const programInfoLength = ((byteAt(section, 10) & 0x0f) << 8) | byteAt(section, 11)
+  let pos = 12 + programInfoLength
+  if (pos > end) fail('invalid_container', 'invalid MPEG-TS PMT program info length', { partIndex })
+  while (pos + 5 <= end) {
+    const streamType = byteAt(section, pos)
+    const pid = ((byteAt(section, pos + 1) & 0x1f) << 8) | byteAt(section, pos + 2)
+    const esInfoLength = ((byteAt(section, pos + 3) & 0x0f) << 8) | byteAt(section, pos + 4)
+    pos += 5 + esInfoLength
+    if (pos > end) fail('invalid_container', 'invalid MPEG-TS PMT ES info length', { partIndex })
+    if (streamType === TS_STREAM_TYPE_ADTS_AAC && ts.audioPid === null) ts.audioPid = pid
+  }
+  ts.pmtSeen = true
+}
+
+function processTsPacket(packet: Uint8Array, ts: TsDemuxState, partIndex: number, audioChunks: Uint8Array[]): void {
+  if (byteAt(packet, 0) !== TS_SYNC_BYTE) {
+    fail('invalid_container', 'MPEG-TS sync byte 0x47 is missing', { partIndex })
+  }
+  const b1 = byteAt(packet, 1)
+  const b2 = byteAt(packet, 2)
+  const b3 = byteAt(packet, 3)
+  if ((b1 & 0x80) !== 0) fail('invalid_container', 'MPEG-TS transport error indicator is set', { partIndex })
+  const pusi = (b1 & 0x40) !== 0
+  const pid = ((b1 & 0x1f) << 8) | b2
+  if ((b3 & 0xc0) !== 0) fail('unsupported_codec', 'MPEG-TS packet is scrambled', { partIndex })
+  const adaptationFieldControl = (b3 >> 4) & 0x03
+  if (adaptationFieldControl === 0) {
+    fail('invalid_container', 'MPEG-TS adaptation field control is reserved', { partIndex })
+  }
+  const cc = b3 & 0x0f
+  const hasAdaptation = (adaptationFieldControl & 2) !== 0
+  const hasPayload = (adaptationFieldControl & 1) !== 0
+  let payloadStart = 4
+  if (hasAdaptation) {
+    payloadStart = 5 + byteAt(packet, 4)
+    if (payloadStart > TS_PACKET_SIZE) {
+      fail('invalid_container', 'MPEG-TS adaptation field is out of range', { partIndex })
+    }
+  }
+  if (pid === TS_NULL_PID) return
+  if (hasPayload) {
+    const previous = ts.continuity.get(pid)
+    if (previous !== undefined) {
+      if (cc === previous) return // duplicate packet
+      if (cc !== ((previous + 1) & 0x0f)) {
+        fail('discontinuity', `MPEG-TS continuity counter jumped on PID 0x${pid.toString(16)}`, { partIndex })
+      }
+    }
+    ts.continuity.set(pid, cc)
+  }
+  if (!hasPayload || payloadStart >= TS_PACKET_SIZE) return
+  const payload = packet.subarray(payloadStart)
+  if (pid === 0) {
+    if (pusi) parseTsPat(payload, ts, partIndex)
+    return
+  }
+  if (ts.pmtPids.includes(pid)) {
+    if (pusi) parseTsPmt(payload, ts, partIndex)
+    return
+  }
+  if (ts.audioPid === null || pid !== ts.audioPid) return
+  if (pusi) {
+    if (ts.pes) finishTsPes(ts, partIndex, audioChunks)
+    ts.pes = { chunks: [], length: 0, expectedBytes: null, lengthParsed: false }
+  }
+  appendTsPes(ts, payload, partIndex, audioChunks)
+}
+
+function processTsPart(
+  partBytes: SoundCloudAudioBytes,
+  partIndex: number,
+  ts: TsDemuxState,
+  state: TrackState | undefined,
+  maxBytes: number,
+  carry: SoundCloudAudioBytes | undefined,
+): { state: TrackState | undefined; carry: SoundCloudAudioBytes | undefined } {
+  const combined = ts.carry ? concatBytes([ts.carry, partBytes]) : partBytes
+  const audioChunks: Uint8Array[] = []
+  let offset = 0
+  while (offset + TS_PACKET_SIZE <= combined.byteLength) {
+    processTsPacket(combined.subarray(offset, offset + TS_PACKET_SIZE), ts, partIndex, audioChunks)
+    offset += TS_PACKET_SIZE
+  }
+  const remainder = combined.byteLength - offset
+  ts.carry = remainder > 0 ? combined.slice(offset) : undefined
+  if (audioChunks.length === 0) return { state, carry }
+  const adtsBytes = concatBytes(audioChunks)
+  return processAdtsPart(adtsBytes, partIndex, state, maxBytes, carry, 'ts')
+}
+
+function finishTsStream(
+  ts: TsDemuxState,
+  state: TrackState | undefined,
+  maxBytes: number,
+  carry: SoundCloudAudioBytes | undefined,
+  partIndex: number,
+): { state: TrackState | undefined; carry: SoundCloudAudioBytes | undefined } {
+  if (!ts.patSeen || !ts.pmtSeen) {
+    fail('invalid_container', 'MPEG-TS stream has no PAT/PMT', { partIndex })
+  }
+  if (ts.audioPid === null) {
+    fail('unsupported_codec', 'MPEG-TS stream has no ADTS AAC stream (stream_type 0x0F)', { partIndex })
+  }
+  if (ts.carry && ts.carry.byteLength > 0) {
+    fail('truncated', `MPEG-TS stream ends with ${ts.carry.byteLength} incomplete bytes`, { partIndex })
+  }
+  const audioChunks: Uint8Array[] = []
+  if (ts.pes) finishTsPes(ts, partIndex, audioChunks)
+  if (audioChunks.length === 0) return { state, carry }
+  const adtsBytes = concatBytes(audioChunks)
+  return processAdtsPart(adtsBytes, partIndex, state, maxBytes, carry, 'ts')
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,9 +1677,10 @@ function finalize(state: TrackState, options: AssembleSoundCloudM4AOptions, part
  *
  * Parts may be an async iterable (for example fetchPart() driven by the
  * parts of a prepared session) or a plain array. With hasInit true, part 0 is
- * the fMP4 init segment; with hasInit false the stream is ADTS AAC; omitting
- * hasInit sniffs the first part. The result is returned only after all
- * parts passed validation (container, codec, timestamps, duration, size).
+ * the fMP4 init segment; with hasInit false the stream is ADTS AAC or
+ * MPEG-TS; omitting hasInit sniffs the first part. The result is returned only
+ * after all parts passed validation (container, codec, timestamps, duration,
+ * size).
  */
 export async function assembleSoundCloudM4A(
   parts: AsyncIterable<SoundCloudAudioPartInput> | Iterable<SoundCloudAudioPartInput>,
@@ -1397,6 +1706,7 @@ export async function assembleSoundCloudM4A(
   let config: Fmp4Config | undefined
   let hasInitParts: boolean | undefined = options.hasInit
   let carry: SoundCloudAudioBytes | undefined
+  let ts: TsDemuxState | undefined
   let lastIndex = -1
   let sawIndexed = false
   let sawUnindexed = false
@@ -1438,6 +1748,7 @@ export async function assembleSoundCloudM4A(
       } else if (kind === 'fmp4-init') {
         fail('invalid_container', 'hasInit is false but part 0 is an fMP4 init segment', { partIndex })
       }
+      if (kind === 'ts') ts = createTsDemuxState()
     }
 
     if (hasInitParts === true) {
@@ -1469,25 +1780,34 @@ export async function assembleSoundCloudM4A(
       if (bytes.byteLength >= 8 && ['styp', 'sidx', 'moof', 'mdat'].includes(fourcc(bytes, 4))) {
         fail('missing_init', 'fMP4 media part received without init segment', { partIndex })
       }
-      if (isMpegTs(bytes)) {
-        fail('unsupported_container', 'MPEG-TS input is not supported: SoundCloud AAC HLS is fMP4 or ADTS', {
-          partIndex,
-        })
+      if (ts) {
+        const result = processTsPart(bytes, partIndex, ts, state?.kind === 'ts' ? state : undefined, maxBytes, carry)
+        state = result.state
+        carry = result.carry
+      } else {
+        if (isMpegTs(bytes)) {
+          fail('parameter_mismatch', 'MPEG-TS part received after ADTS parts', { partIndex })
+        }
+        const result = processAdtsPart(bytes, partIndex, state?.kind === 'adts' ? state : undefined, maxBytes, carry)
+        state = result.state
+        carry = result.carry
       }
-      const result = processAdtsPart(bytes, partIndex, state?.kind === 'adts' ? state : undefined, maxBytes, carry)
-      state = result.state
-      carry = result.carry
     }
     partCount++
     signal?.throwIfAborted()
   }
   if (partCount === 0) fail('empty_input', 'no parts were provided')
+  if (ts) {
+    const finished = finishTsStream(ts, state?.kind === 'ts' ? state : undefined, maxBytes, carry, partCount - 1)
+    state = finished.state
+    carry = finished.carry
+  }
   if (!state) {
     if (hasInitParts === true) fail('no_samples', 'init segment contains no audio samples')
     if (carry && carry.byteLength > 0) finishAdtsCarry(carry, partCount - 1)
     fail('no_samples', 'no AAC samples were found')
   }
-  if (state.kind === 'adts') finishAdtsCarry(carry, partCount - 1)
+  if (state.kind === 'adts' || state.kind === 'ts') finishAdtsCarry(carry, partCount - 1)
   signal?.throwIfAborted()
   return finalize(state, { ...options, maxBytes }, partCount)
 }

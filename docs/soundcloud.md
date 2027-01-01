@@ -734,8 +734,8 @@ exceeds its byte cap. Status fallbacks map a bare `410` to `session_expired`,
 `webapp/src/lib/soundcloudAudio.ts` turns the parts received from
 `/api/soundcloud/part` into a normal `audio/mp4` file without re-encoding.
 There is no new runtime dependency: the module carries its own compact fMP4
-demuxer, ADTS parser and MP4 muxer. This keeps the webapp bundle and license
-surface unchanged (the repository is MIT; no third-party media library is
+demuxer, MPEG-TS demuxer, ADTS parser and MP4 muxer. This keeps the webapp
+bundle and license surface unchanged (the repository is MIT; no third-party media library is
 vendored) and limits the supported surface to the AAC streams the Host selects
 (`mp4a.40.2`, AAC-LC).
 
@@ -745,14 +745,15 @@ Public API:
   plain iterable of `Uint8Array` or `{ bytes, index }` parts (the shape
   `fetchPart` produces). Indexed parts must start at 0 and increase by one.
 - `options`: `hasInit` (from `PreparedSession.hasInit`; when omitted the first
-  part is sniffed: `ftyp`/`moov` selects fMP4 with init, ADTS sync or ID3
-  selects ADTS), `expectedDurationMs` (track duration from prepare), `maxBytes`
+  part is sniffed: `ftyp`/`moov` selects fMP4 with init, 188-byte `0x47` sync
+  selects MPEG-TS, ADTS sync or ID3 selects ADTS), `expectedDurationMs`
+  (track duration from prepare), `maxBytes`
   (default `SOUNDCLOUD_AUDIO_MAX_BYTES` = 300 MiB) and `signal` (`AbortSignal`
   checked between parts; aborts reject with the original `AbortError`/reason).
 - Result `AssembledSoundCloudM4A`: `{ blob, mimeType: 'audio/mp4', byteLength,
-  durationMs, sampleRate, channels, sampleCount, container: 'fmp4' | 'adts',
-  partCount }`. The Blob is built only after every check passed; callers wrap
-  it in a `File` for `tagDownload`.
+  durationMs, sampleRate, channels, sampleCount, container:
+  'fmp4' | 'adts' | 'ts', partCount }`. The Blob is built only after every
+  check passed; callers wrap it in a `File` for `tagDownload`.
 - `buildM4AMoov(track, chunks, chunkOffsets)` is the exported table builder
   used by tests to verify `stsc`/`stts` coalescing, `stsz` scaling and the
   automatic `stco` → `co64` switch above 4 GiB offsets.
@@ -780,12 +781,21 @@ Containers and validation:
   first frame (`objectType = profile + 1`, 44100 stereo → `12 10`). Frames may
   cross part boundaries; each frame contributes 1024 ticks at the ADTS sample
   rate. Parameter changes are `parameter_mismatch`.
-- **MPEG-TS** is rejected with `unsupported_container` (message names
-  MPEG-TS), not demuxed: Host selection (`mp4a.40.2` + HLS) and the S6 URL
-  allowlist only cover fMP4 (`.m4s`/`.mp4` init) and ADTS (`.aac`) segments;
-  the observed SoundCloud HLS response is fMP4, and no TS transcoding is
-  offered by the contract. A typed error is preferable to silently accepting
-  an unsupported stream.
+- **MPEG-TS** (`hasInit = false`, or auto-detected from 188-byte `0x47`
+  packets; also accepted when TS parts are split mid-packet): PES headers and
+  PAT/PMT are parsed to locate the ADTS AAC stream (`stream_type 0x0F`),
+  packet continuity counters are checked (duplicates are skipped, jumps are
+  `discontinuity`), PES-level PTS must be monotonic across the 33-bit wrap
+  (`discontinuity` on backwards jumps), and PES payloads are concatenated
+  across TS packets, PES packets and part boundaries into ADTS frames that go
+  through the existing ADTS path to M4A. Missing PAT/PMT, invalid sync,
+  scrambled packets, unknown PES stream ids, unsupported PES lengths and
+  non-AAC-only PMTs fail with typed errors (`invalid_container`,
+  `unsupported_codec`, `truncated`, `discontinuity`). The Host's S6 URL
+  allowlist still only covers the HLS segment types observed from SoundCloud
+  (fMP4 `.m4s`/`.mp4` and ADTS `.aac`), so TS support is defensive for
+  TS-delivered AAC segments required by the S10 contract rather than a change
+  to Host selection.
 - Limits: **300 MiB** (`SOUNDCLOUD_AUDIO_MAX_BYTES`) for both the received
   part bytes and the produced M4A (about 4.3 hours at 160 kbps; one bounded
   track in browser memory on a phone), overridable via `maxBytes`. Sample
@@ -803,9 +813,9 @@ Output layout: `ftyp` (major `M4A `, compatible `isom`/`iso2`/`mp41`) +
 `stsc` (consecutive chunks with equal sample counts coalesced into one entry),
 `stsz` full sample-size table and `stco` or `co64` when a chunk offset exceeds
 4 GiB) + `mdat` after the moov (fast-start friendly). One chunk is emitted per
-fMP4 `traf` or per ADTS part; sample bytes are referenced as Blob slices
-without re-encoding. No `edts`/`elst` is written, so the duration is exactly
-the sample sum (`6023.22 ms` for the HLS fixture; the 6.0 s nominal tone
+fMP4 `traf`, per ADTS part or per TS part that yielded complete AAC frames;
+sample bytes are referenced as Blob slices without re-encoding. No
+`edts`/`elst` is written, so the duration is exactly the sample sum (`6023.22 ms` for the HLS fixture; the 6.0 s nominal tone
 differs by its AAC priming/padding). `tagDownload()` sees `ftyp`/`moov`/`mdat`
 with absolute `stco` offsets and rewrites the moov in place; the result keeps
 the same `mdat` and shifted offsets.
@@ -1039,15 +1049,22 @@ equality with the fixture `mdat`s, moov table layout (`stts` runs, `stsc`
 coalescing, `stsz`, `stco` offsets), auto-detection without `hasInit`, missing
 init, truncated fragment, encrypted codec, track-id and timescale mismatches,
 `tfdt` discontinuity, duration mismatch, part ordering/duplicates, size
-limit, empty/unknown/MPEG-TS containers, abort before and between parts,
-ADTS assembly from real AAC frames extracted from the fixture with synthetic
-ADTS headers (including CRC headers, frame splits across part boundaries,
-ID3v2/ID3v1 skipping, parameter change, non-LC profile and truncated tail),
-`tagDownload` compatibility (moov replacement, `stco` shift, tags/cover via
-`parseAudioTags`), and `buildM4AMoov` `stsc`/`stts`/`stsz` tables plus
-`co64` above 4 GiB. An optional test runs standalone `ffprobe`/`ffmpeg` when
-`SOUNDCLOUD_FFPROBE` and `SOUNDCLOUD_FFMPEG` point at working binaries; the
-default run does not need them.
+limit, empty/unknown containers and malformed TS without PAT/PMT, abort before
+and between parts, ADTS assembly from real AAC frames extracted from the
+fixture with synthetic ADTS headers (including CRC headers, frame splits
+across part boundaries, ID3v2/ID3v1 skipping, parameter change, non-LC profile
+and truncated tail), MPEG-TS assembly from a synthetic PAT/PMT/PES stream
+carrying fixture ADTS frames split across TS packets, PES packets and part
+boundaries (exact mdat payload equality, AAC-LC `12 10` ASC, auto-detection and
+`hasInit = false`), malformed TS rejection (missing PAT/PMT, missing AAC
+stream in PMT, continuity counter jump, backwards PTS, truncated packet/PES,
+bad sync), `tagDownload` compatibility (moov replacement, `stco` shift,
+tags/cover via `parseAudioTags`), and `buildM4AMoov` `stsc`/`stts`/`stsz`
+tables plus `co64` above 4 GiB. An optional test (explicit 30 s timeout so the
+first cold launch of standalone binaries does not hit the 5 s default) runs
+`ffprobe`/`ffmpeg` when `SOUNDCLOUD_FFPROBE` and `SOUNDCLOUD_FFMPEG` point at
+working binaries; it also muxes the fixture M4A to real MPEG-TS with `ffmpeg`
+and checks the TS-assembled file. The default run does not need them.
 
 S10 audio verification (standalone ffprobe 4.4 / ffmpeg 6.0 from the npm
 static packages in a temp folder; the system Homebrew ffmpeg/ffprobe on the
@@ -1058,7 +1075,10 @@ authoring machine is broken by a missing `libx265.216.dylib`): assembled
 ffprobe still reports the AAC-LC 44.1 kHz stereo stream (plus the embedded
 MJPEG cover) with tags `title`/`artist`/`album`, and `ffmpeg -v error -i
 file -f null -` exits 0 for both files; the ADTS-built file also passes
-ffprobe/ffmpeg with AAC-LC 44100 stereo and duration 6.037 s.
+ffprobe/ffmpeg with AAC-LC 44100 stereo and duration 6.037 s. The TS path is
+checked against real MPEG-TS muxed by the standalone ffmpeg from the fixture
+and against the synthetic PAT/PMT/PES stream; assembled TS files pass the
+same ffprobe/ffmpeg decode check (`ts.m4a`).
 
 Audio fixture verification (run once when the fixture was created, with the
 broken system ffprobe bypassed by a standalone build): `ffprobe` reports
