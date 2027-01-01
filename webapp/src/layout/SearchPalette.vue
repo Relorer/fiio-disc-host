@@ -100,11 +100,9 @@ const sections = computed<Section[]>(() => {
   const groups = commandsFirst ? [...commandSection, ...collection] : [...collection, ...commandSection]
   const q = query.value.trim()
   if (q) {
+    // Search commands keep their own section after the hits, so Top stays the one best result.
     const addSearch = (command: Command, group: string, title: string) => {
-      const option = { id: command.id, command }
-      const top = collection.find((entry) => entry.id === 'top')
-      if (top) top.options.push(option)
-      else groups.push({ id: group, title, options: [option] })
+      groups.push({ id: group, title, options: [{ id: command.id, command }] })
     }
     if (youtubeConfigured.value) {
       addSearch(
