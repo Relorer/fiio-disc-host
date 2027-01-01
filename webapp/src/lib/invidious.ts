@@ -116,6 +116,46 @@ export function pickThumbnailUrl(mirror: string, thumbs: unknown): string {
   return preferred.url.startsWith('/') ? `${base}${preferred.url}` : `${base}/${preferred.url}`
 }
 
+const MAX_COVER_BYTES = 8 * 1024 * 1024
+const COVER_TIMEOUT_MS = 6_000
+
+/** JPEG or PNG from the leading bytes; the response's own MIME is not trusted. */
+export function coverImageMime(bytes: Uint8Array): 'image/jpeg' | 'image/png' | null {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if ([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => bytes[index] === value)) {
+    return 'image/png'
+  }
+  return null
+}
+
+/**
+ * Download the first usable JPEG/PNG cover from the given URLs in order.
+ * Missing/failed/HTML responses are skipped; duplicates are tried once.
+ * The returned Blob carries the MIME detected from its bytes.
+ */
+export async function fetchCoverImage(
+  urls: readonly (string | null | undefined)[],
+  signal?: AbortSignal,
+): Promise<Blob | null> {
+  const unique = [...new Set(urls.map((url) => url?.trim() ?? '').filter(Boolean))]
+  for (const url of unique) {
+    signal?.throwIfAborted()
+    try {
+      const timeout = AbortSignal.timeout(COVER_TIMEOUT_MS)
+      const response = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+      if (!response.ok) continue
+      const blob = await response.blob()
+      if (!blob.size || blob.size > MAX_COVER_BYTES) continue
+      const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer())
+      const mime = coverImageMime(head)
+      if (mime) return blob.slice(0, blob.size, mime)
+    } catch {
+      signal?.throwIfAborted()
+    }
+  }
+  return null
+}
+
 export function parseYouTubeTarget(raw: string): { kind: 'video' | 'playlist'; id: string } | null {
   const text = raw.trim()
   if (!text) return null
