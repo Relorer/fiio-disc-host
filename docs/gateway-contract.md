@@ -727,6 +727,125 @@ core (search: `docs/architecture.md:89-148`).
 
 ---
 
+## 11. Host Books API and OPDS (fiio-disc-host extension)
+
+The Host app owns a shared, player-side book catalog built from the selected
+HTTP share (the same folder and access rules as `/files`). It is available as
+soon as the Host starts, before any browser opens the web app. The catalog
+scans `.epub`, `.fb2` and `.pdf` files inside the configured book folders
+(`/api/host/state` `settings.bookFolders`, default `["/Books"]`), with bounded
+depth, file count and parser memory. Metadata is read from EPUB and FB2;
+PDF and damaged files fall back to the file stem. Original files are never
+modified.
+
+Catalog edits and manual grouping are stored atomically on the card in
+`<share>/.fiio-disc-host/books.json`, scoped to the share. IDs are independent
+of editable text: book IDs (`bk-<16 hex>`) and file IDs (`bf-<16 hex>`) are
+derived from the canonical share path and survive rescans and restarts.
+
+### 11.1 Books API
+
+All routes require the Host access password when it is set, and only resolve
+IDs present in the current catalog.
+
+- `GET /api/books` (optional `?refresh=1`) → JSON:
+
+```json
+{
+  "root": "/",
+  "folders": ["/Books"],
+  "revision": 1,
+  "truncated": false,
+  "books": [{
+    "id": "bk-0123456789abcdef",
+    "title": "The Quiet Meridian",
+    "authors": ["Ada Examples"],
+    "series": "Meridian",
+    "seriesIndex": 2,
+    "language": "en",
+    "description": "…",
+    "hasCover": true,
+    "coverUrl": "/api/books/book/bk-0123456789abcdef/cover",
+    "updatedAt": 1790000000,
+    "files": [{
+      "id": "bf-0123456789abcdef",
+      "name": "The Quiet Meridian.epub",
+      "path": "/Books/The Quiet Meridian.epub",
+      "format": "epub",
+      "mediaType": "application/epub+zip",
+      "size": 12345,
+      "downloadUrl": "/api/books/files/bf-0123456789abcdef/download"
+    }]
+  }]
+}
+```
+
+  Only files that exist on the card are returned. `updatedAt` is the latest
+  file mtime in seconds. `coverUrl` is present when `hasCover` is true.
+- `GET /api/books/book/<bookId>` → the same book object, or `404`.
+- `PUT /api/books/book/<bookId>` with a JSON object containing any of
+  `title` (non-empty string), `authors` (array of strings), `series`
+  (string or null), `seriesIndex` (number or null), `language` (string or
+  null), `description` (string or null). Missing fields keep their value;
+  `null` clears an optional field. Returns the updated book object. `400`
+  for invalid JSON/values, `404` for an unknown book, `500` if persistence
+  fails.
+- `POST /api/books/book/<bookId>/attach` with `{"fileId":"bf-…"}` moves that
+  catalog file (and its format) under `<bookId>`. Returns the updated target
+  book object; `404` for unknown book or file.
+- `POST /api/books/book/<bookId>/detach` with `{"fileId":"bf-…"}` splits that
+  file into its own book without deleting it. Returns the updated source book
+  object (the detached file is a new book in the next `GET /api/books`).
+  `409` when it is the book's only file.
+- `GET /api/books/book/<bookId>/cover` → cover image bytes (`image/jpeg` or
+  `image/png`) from the book's EPUB/FB2 files, or `404` when there is no
+  usable art.
+- `GET`/`HEAD /api/books/files/<fileId>/download` → the file bytes with
+  byte-range support, `Content-Type` from its format and
+  `Content-Disposition: attachment`. `404` when the file no longer exists.
+
+Default grouping puts matching file stems in the same directory across
+different formats under one book; conflicting parsed metadata (different
+titles/authors) keeps ambiguous editions apart. New files join an existing
+group with the same directory/stem; manual attach/detach assignments are
+honoured on later scans.
+
+### 11.2 OPDS 1.2
+
+Served by the same HTTP server (HTTP mode) under `/opds/`, with the same
+Basic-auth password and selected share. OPDS routes are read-only (`GET`/`HEAD`;
+other methods get `405`). Links are relative (`/opds/…`) so the current host,
+port and custom port work unchanged.
+
+- `GET /opds/` — navigation feed (`application/atom+xml;profile=opds-catalog;kind=navigation`)
+  linking All books (`/opds/all`), Authors (`/opds/authors`) and Series
+  (`/opds/series`).
+- `GET /opds/all?page=N` — acquisition feed (kind=acquisition), 50 books per
+  page, stable `urn:fiio-disc-host:book:<bookId>` IDs, `updated` RFC 3339
+  timestamps, `<author><name>`, `dc:language`, `dc:description`, optional
+  `rel="http://opds-spec.org/image"` and `image/thumbnail` cover links and
+  one `rel="http://opds-spec.org/acquisition"` link per file with its MIME
+  type and byte `length`. `rel="first|last|previous|next|self"` links paginate.
+- `GET /opds/authors?page=N` — navigation feed of authors, each linking to
+  `/opds/author?name=<percent-encoded>&page=N` (acquisition feed, paginated).
+- `GET /opds/series?page=N` — navigation feed of series, each linking to
+  `/opds/series-books?name=<percent-encoded>&page=N` (acquisition feed,
+  paginated).
+- `GET /opds/cover/<bookId>` — cover bytes (only if the book has art).
+- `GET /opds/download/<fileId>` — file bytes via the same streaming/Range
+  path as the API; only IDs in the current catalog resolve.
+
+XML text and attributes are escaped; URL query values percent-encode UTF-8
+(including Cyrillic and XML punctuation). Malformed or missing metadata still
+produces an entry with the filename-derived title.
+
+**Conversion scope:** this iteration serves existing variants only. There is
+no converter on the player. A future converter can register a successful
+output as another file/variant through the attach contract without changing
+book IDs.
+
+---
+
 ## Appendix A — minimum viable pure-media-server surface (summary)
 
 Required for boot + browse + browser playback:
