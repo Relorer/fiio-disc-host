@@ -1,0 +1,35 @@
+{
+  "collection": [
+    {
+      "id": 1000003,
+      "kind": "track",
+      "title": "Blocked Region Track",
+      "permalink": "blocked-region-track",
+      "permalink_url": "https://soundcloud.com/synthetic-artist/blocked-region-track",
+      "duration": 45000,
+      "full_duration": 45000,
+      "artwork_url": null,
+      "user": {
+        "id": 2000001,
+        "kind": "user",
+        "username": "Synthetic Artist",
+        "permalink": "synthetic-artist",
+        "permalink_url": "https://soundcloud.com/synthetic-artist",
+        "avatar_url": "https://i1.sndcdn.com/avatars-synthetic-artist-large.jpg"
+      },
+      "streamable": false,
+      "policy": "BLOCK",
+      "state": "finished",
+      "sharing": "public",
+      "license": "all-rights-reserved",
+      "genre": "Test",
+      "track_authorization": "fixture-not-a-live-token",
+      "media": {
+        "transcodings": []
+      }
+    }
+  ],
+  "total_results": 3,
+  "next_href": null,
+  "query_urn": "soundcloud:search:synthetic-query-urn"
+}

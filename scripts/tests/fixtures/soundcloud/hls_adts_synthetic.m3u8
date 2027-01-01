@@ -1,0 +1,12 @@
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:3
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXTINF:2.000000,
+https://playback.media-streaming.soundcloud.test/synthetic-fixture/adts/44444444-4444-4444-8444-444444444444/segment000.aac?fixture=unsigned
+#EXTINF:2.000000,
+https://playback.media-streaming.soundcloud.test/synthetic-fixture/adts/44444444-4444-4444-8444-444444444444/segment001.aac?fixture=unsigned
+#EXTINF:1.000000,
+https://playback.media-streaming.soundcloud.test/synthetic-fixture/adts/44444444-4444-4444-8444-444444444444/segment002.aac?fixture=unsigned
+#EXT-X-ENDLIST

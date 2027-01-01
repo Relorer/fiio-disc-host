@@ -69,6 +69,7 @@ void key_input_poll(void)
             if (last_power_press_ms != 0 && now - last_power_press_ms < POWER_KEY_DEBOUNCE_MS)
                 continue;
             last_power_press_ms = now;
+            power_manager_notify_input();
             screen_control_toggle();
             continue;
         }

@@ -1,0 +1,50 @@
+{
+  "id": 1000010,
+  "kind": "track",
+  "title": "Ninety-Six Only",
+  "permalink": "ninety-six-only",
+  "permalink_url": "https://soundcloud.com/synthetic-artist/ninety-six-only",
+  "duration": 25000,
+  "full_duration": 25000,
+  "artwork_url": null,
+  "user": {
+    "id": 2000001,
+    "kind": "user",
+    "username": "Synthetic Artist",
+    "permalink": "synthetic-artist",
+    "permalink_url": "https://soundcloud.com/synthetic-artist",
+    "avatar_url": "https://i1.sndcdn.com/avatars-synthetic-artist-large.jpg"
+  },
+  "streamable": true,
+  "policy": "ALLOW",
+  "state": "finished",
+  "sharing": "public",
+  "license": "cc-by",
+  "genre": "Test Tone",
+  "media": {
+    "transcodings": [
+      {
+        "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000010/10101010-1010-4010-8010-101010101010/stream/hls",
+        "preset": "aac_96k",
+        "duration": 25000,
+        "snipped": false,
+        "quality": "lq",
+        "format": {
+          "protocol": "hls",
+          "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""
+        }
+      },
+      {
+        "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000010/10101010-1010-4010-8010-101010101011/stream/hls",
+        "preset": "abr_sq",
+        "duration": 25000,
+        "snipped": false,
+        "quality": "sq",
+        "format": {
+          "protocol": "hls",
+          "mime_type": "audio/mpegurl"
+        }
+      }
+    ]
+  }
+}

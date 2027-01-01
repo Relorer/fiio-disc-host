@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, effectScope, ref, watch } from 'vue'
 import { clapSimilarityToWeight } from '../domain/clap'
 import { extractWaveFeatures, type WaveFeatures } from '../domain/waveFeatures'
 import { DEFAULT_WAVE_PREFERENCES } from '../domain/wavePreferences'
@@ -21,6 +21,10 @@ import { dislikedSet, hostState, likedSet, toggleDislike } from './hostState'
 import { tracks } from './library'
 import { wavePreferences } from './wavePreferences'
 
+// Watchers live in a detached scope so an explicit teardown can stop them; production
+// imports keep them alive for the lifetime of the module.
+const storeScope = effectScope(true)
+
 const recentPaths = ref<string[]>([])
 // Paths that have actually been current in this session (unlike queued-ahead picks in recentPaths).
 const playedPaths = new Set<string>()
@@ -35,6 +39,8 @@ const negativeGenres = ref<Map<string, number>>(new Map())
 const positiveArtists = ref<Map<string, number>>(new Map())
 const negativeArtists = ref<Map<string, number>>(new Map())
 const feedbackRevision = ref(0)
+// Consecutive early skips inside an algorithmic wave session; not persisted.
+let earlySkipStreak = 0
 
 const waveScore = computed(() => {
   const ready = feedbackRevision.value >= 0 && clapStats.value.waveReady
@@ -55,13 +61,15 @@ export const current = computed(() => {
   const path = browserTrack.value?.path
   return path ? (playableMusic.value.find((t) => t.path === path) ?? lastTrack.value) : lastTrack.value
 })
-watch(
-  () => current.value?.path,
-  (path) => {
-    if (path) playedPaths.add(path)
-  },
-  { immediate: true, flush: 'sync' },
-)
+storeScope.run(() => {
+  watch(
+    () => current.value?.path,
+    (path) => {
+      if (path) playedPaths.add(path)
+    },
+    { immediate: true, flush: 'sync' },
+  )
+})
 
 function isNeutralWaveProfile(preferences: typeof wavePreferences.value): boolean {
   return (
@@ -80,7 +88,7 @@ interface CachedWaveFeatures {
 // Features are computed only for candidates that are weighed while a non-neutral profile is active.
 // There is no synchronous per-path lyric access in the app, so lyrics are not passed here.
 const waveFeaturesByPath = new Map<string, CachedWaveFeatures>()
-watch(tracks, () => waveFeaturesByPath.clear())
+storeScope.run(() => watch(tracks, () => waveFeaturesByPath.clear()))
 
 function waveFeaturesFor(track: LibraryTrack): WaveFeatures {
   const key = `${track.path ?? ''}\u0000${track.title}`
@@ -226,27 +234,31 @@ export function refreshPreview(): void {
   append()
 }
 
-watch(
-  playableMusic,
-  (list) => {
-    // Immediately prune any newly disliked track from the preview list.
-    previewWave.value = previewWave.value.filter((t) => t.path && !dislikedSet.value.has(t.path))
-    if (list.length && !previewWave.value.length) refreshPreview()
-  },
-  { immediate: true },
-)
+storeScope.run(() => {
+  watch(
+    playableMusic,
+    (list) => {
+      // Immediately prune any newly disliked track from the preview list.
+      previewWave.value = previewWave.value.filter((t) => t.path && !dislikedSet.value.has(t.path))
+      if (list.length && !previewWave.value.length) refreshPreview()
+    },
+    { immediate: true },
+  )
+})
 
 // Restore the provider once both the saved wave session and its library are available.
-watch(
-  [playableMusic, () => browserPlayback.queue],
-  ([list]) => {
-    if (list.length && browserIsWave()) {
-      void ensureClapIndexLoaded()
-      installInfiniteProvider()
-    }
-  },
-  { immediate: true, flush: 'sync' },
-)
+storeScope.run(() => {
+  watch(
+    [playableMusic, () => browserPlayback.queue],
+    ([list]) => {
+      if (list.length && browserIsWave()) {
+        void ensureClapIndexLoaded()
+        installInfiniteProvider()
+      }
+    },
+    { immediate: true, flush: 'sync' },
+  )
+})
 
 /** Drops the queue penalties of future tracks that a rebuild is about to discard. */
 function unpenalizeDroppedTail(): void {
@@ -270,19 +282,21 @@ function rebuildWave(): void {
 
 // One subscription for the lifetime of the store: a profile replacement retunes the
 // preview before start, or the queued tail while a wave is active or paused.
-watch(
-  () => wavePreferences.value,
-  () => {
-    if (browserIsWave()) {
-      clearTimeout(previewTimer)
-      previewWave.value = []
-      rebuildWave()
-      return
-    }
-    refreshPreview()
-  },
-  { flush: 'sync' },
-)
+storeScope.run(() => {
+  watch(
+    () => wavePreferences.value,
+    () => {
+      if (browserIsWave()) {
+        clearTimeout(previewTimer)
+        previewWave.value = []
+        rebuildWave()
+        return
+      }
+      refreshPreview()
+    },
+    { flush: 'sync' },
+  )
+})
 
 export const upcomingTracks = computed<LibraryTrack[]>(() => {
   // When the browser queue is active on the wave, show the next queued items (excluding disliked).
@@ -308,14 +322,25 @@ function recordWaveSignal(feedback: WaveFeedback): void {
     if (genre) negativeGenres.value.set(genre, (negativeGenres.value.get(genre) ?? 0) + strength)
     if (artist) negativeArtists.value.set(artist, (negativeArtists.value.get(artist) ?? 0) + strength)
     feedbackRevision.value++
-    rebuildWave()
-    refreshPreview()
+    // A skip only rebuilds an algorithmic wave, with a cumulative probability:
+    // one skipped track does not necessarily mean the whole wave is bad.
+    if (!clapStats.value.waveReady) {
+      earlySkipStreak = 0
+      return
+    }
+    earlySkipStreak += 1
+    if (Math.random() < 1 - 0.25 ** earlySkipStreak) {
+      earlySkipStreak = 0
+      rebuildWave()
+      refreshPreview()
+    }
   } else if (feedback.outcome === 'finished') {
     const strength = Math.max(0.6, feedback.ratio || 1)
     positiveSignals.value.set(feedback.path, Math.min(1.5, (positiveSignals.value.get(feedback.path) ?? 0) + strength))
     if (genre) positiveGenres.value.set(genre, (positiveGenres.value.get(genre) ?? 0) + strength)
     if (artist) positiveArtists.value.set(artist, (positiveArtists.value.get(artist) ?? 0) + strength)
     feedbackRevision.value++
+    earlySkipStreak = 0
     rebuildWave()
   }
 }
@@ -336,6 +361,7 @@ function installInfiniteProvider(): void {
 
 export function startWave(): void {
   void ensureClapIndexLoaded()
+  earlySkipStreak = 0
   const first = previewWave.value[0] ?? pickNext(current.value)
   if (!first) return
   playTrack(first)
@@ -357,6 +383,7 @@ export function playTrack(track: LibraryTrack): void {
 }
 
 export function skipNext(): void {
+  earlySkipStreak = 0
   const prev = current.value
   const duration = browserPlayback.lengthMs
   const heard = browserPlayback.position
@@ -392,4 +419,15 @@ export async function dislikeTrack(path: string | null | undefined, isCurrent: b
     if (isCurrent) skipNext()
     else if (previewWave.value.length < 6) refreshPreview()
   }
+}
+
+/** Stops watchers and pending preview work of this store instance. Explicitly test-only teardown. */
+export function disposeWavePlayback(): void {
+  storeScope.stop()
+  clearTimeout(previewTimer)
+  previewTimer = undefined
+  previewRequested = false
+  previewWave.value = []
+  earlySkipStreak = 0
+  waveFeaturesByPath.clear()
 }

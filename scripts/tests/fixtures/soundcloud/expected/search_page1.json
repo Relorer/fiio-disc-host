@@ -1,0 +1,23 @@
+{
+  "items": [
+    {
+      "id": "1000001",
+      "title": "Daylight Test Tone",
+      "artist": "Synthetic Artist",
+      "permalink": "https://soundcloud.com/synthetic-artist/daylight-test-tone",
+      "durationMs": 25000,
+      "hasCover": true,
+      "unavailableReason": null
+    },
+    {
+      "id": "1000002",
+      "title": "Night Ocean (No Cover)",
+      "artist": "Synthetic Composer",
+      "permalink": "https://soundcloud.com/synthetic-composer/night-ocean-no-cover",
+      "durationMs": 180000,
+      "hasCover": false,
+      "unavailableReason": null
+    }
+  ],
+  "nextOffset": 2
+}

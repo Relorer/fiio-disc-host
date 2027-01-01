@@ -1,17 +1,114 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  coverImageMime,
+  fetchCoverImage,
   formatBitrate,
   formatDuration,
   parseYouTubeTarget,
   pickThumbnailUrl,
   sanitizeFilename,
+  searchInvidious,
   youtubePlaylistUrl,
   youtubeVideoUrl,
 } from '../../src/lib/invidious'
 import { normalizeMirrorUrl } from '../../src/stores/hostState'
 import { computeBackoffMs, isRetryableYouTubeError } from '../../src/stores/youtube'
 
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
 describe('invidious helpers', () => {
+  it('detects JPEG and PNG bytes', () => {
+    expect(coverImageMime(JPEG)).toBe('image/jpeg')
+    expect(coverImageMime(PNG)).toBe('image/png')
+    expect(coverImageMime(new TextEncoder().encode('<html>'))).toBeNull()
+    expect(coverImageMime(new Uint8Array([0xff, 0xd8]))).toBeNull()
+  })
+
+  it('downloads the first usable cover in order without duplicates', async () => {
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        if (url.endsWith('/404')) return Promise.resolve(new Response(null, { status: 404 }))
+        if (url.endsWith('/html')) {
+          return Promise.resolve(new Response('<html>blocked</html>', { headers: { 'content-type': 'text/html' } }))
+        }
+        if (url.endsWith('/broken')) return Promise.reject(new TypeError('Failed to fetch'))
+        if (url.endsWith('/png')) {
+          return Promise.resolve(new Response(PNG, { headers: { 'content-type': 'application/octet-stream' } }))
+        }
+        return Promise.resolve(new Response(JPEG, { headers: { 'content-type': 'text/plain' } }))
+      }),
+    )
+
+    const blob = await fetchCoverImage([
+      'https://inv.example/404',
+      'https://inv.example/html',
+      'https://inv.example/broken',
+      'https://inv.example/404',
+      'https://inv.example/png',
+      'https://inv.example/other-jpeg',
+    ])
+    expect(blob?.type).toBe('image/png')
+    if (!blob) throw new Error('expected a cover blob')
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(PNG)
+    expect(asked).toEqual([
+      'https://inv.example/404',
+      'https://inv.example/html',
+      'https://inv.example/broken',
+      'https://inv.example/png',
+    ])
+  })
+
+  it('rethrows cancellation while loading a cover', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(fetchCoverImage(['https://inv.example/cover'], controller.signal)).rejects.toThrow()
+  })
+
+  it('stops mirror failover at abort without starting the next mirror request', async () => {
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(new URL(url).origin)
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+            once: true,
+          })
+        })
+      }),
+    )
+
+    const controller = new AbortController()
+    const search = searchInvidious(
+      ['https://m1.example', 'https://m2.example'],
+      'Northline Night Drive',
+      'video',
+      controller.signal,
+    )
+    await Promise.resolve()
+    expect(asked).toEqual(['https://m1.example'])
+    controller.abort()
+    await expect(search).rejects.toThrow()
+    expect(asked).toEqual(['https://m1.example'])
+
+    const alreadyAborted = new AbortController()
+    alreadyAborted.abort()
+    await expect(
+      searchInvidious(['https://m1.example', 'https://m2.example'], 'query', 'video', alreadyAborted.signal),
+    ).rejects.toThrow()
+    expect(asked).toEqual(['https://m1.example'])
+  })
+
   it('normalizes mirror URLs and rejects invalid schemes', () => {
     expect(normalizeMirrorUrl('http://192.168.1.158:3000/')).toBe('http://192.168.1.158:3000')
     expect(normalizeMirrorUrl('https://inv.example.com///')).toBe('https://inv.example.com')

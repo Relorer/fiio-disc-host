@@ -116,6 +116,77 @@ export function pickThumbnailUrl(mirror: string, thumbs: unknown): string {
   return preferred.url.startsWith('/') ? `${base}${preferred.url}` : `${base}/${preferred.url}`
 }
 
+const MAX_COVER_BYTES = 8 * 1024 * 1024
+const COVER_TIMEOUT_MS = 6_000
+
+/** JPEG or PNG from the leading bytes; the response's own MIME is not trusted. */
+export function coverImageMime(bytes: Uint8Array): 'image/jpeg' | 'image/png' | null {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if ([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => bytes[index] === value)) {
+    return 'image/png'
+  }
+  return null
+}
+
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason
+  if (reason instanceof Error) return reason
+  const error = new Error(typeof reason === 'string' && reason ? reason : 'Aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+/** Reject as soon as the signal aborts, even if a promise ignores the signal itself. */
+function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined)
+    return Promise.reject(abortReason(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      },
+    )
+  })
+}
+
+/**
+ * Download the first usable JPEG/PNG cover from the given URLs in order.
+ * Missing/failed/HTML responses are skipped; duplicates are tried once.
+ * The returned Blob carries the MIME detected from its bytes.
+ */
+export async function fetchCoverImage(
+  urls: readonly (string | null | undefined)[],
+  signal?: AbortSignal,
+): Promise<Blob | null> {
+  const unique = [...new Set(urls.map((url) => url?.trim() ?? '').filter(Boolean))]
+  for (const url of unique) {
+    signal?.throwIfAborted()
+    try {
+      const timeout = AbortSignal.timeout(COVER_TIMEOUT_MS)
+      const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+      const response = await withAbort(fetch(url, { signal: requestSignal }), requestSignal)
+      if (!response.ok) continue
+      const blob = await withAbort(response.blob(), requestSignal)
+      if (!blob.size || blob.size > MAX_COVER_BYTES) continue
+      const head = new Uint8Array(await withAbort(blob.slice(0, 8).arrayBuffer(), requestSignal))
+      const mime = coverImageMime(head)
+      if (mime) return blob.slice(0, blob.size, mime)
+    } catch {
+      signal?.throwIfAborted()
+    }
+  }
+  return null
+}
+
 export function parseYouTubeTarget(raw: string): { kind: 'video' | 'playlist'; id: string } | null {
   const text = raw.trim()
   if (!text) return null
@@ -151,20 +222,24 @@ export function parseYouTubeTarget(raw: string): { kind: 'video' | 'playlist'; i
 }
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   const onParentAbort = () => controller.abort()
   signal?.addEventListener('abort', onParentAbort, { once: true })
   try {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    })
+    const response = await withAbort(
+      fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      }),
+      controller.signal,
+    )
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`)
     }
-    return (await response.json()) as T
+    return await withAbort(response.json() as Promise<T>, controller.signal)
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', onParentAbort)
@@ -202,19 +277,23 @@ export async function probeInvidiousMirror(rawUrl: string): Promise<MirrorProbeR
 async function withMirrorFailover<T>(
   mirrors: readonly string[],
   task: (mirror: string) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<{ mirror: string; data: T }> {
   const clean = mirrors.map(normalizeMirrorUrl).filter(Boolean)
   if (!clean.length) throw new Error('No Invidious mirrors configured')
   const errors: string[] = []
   for (const mirror of clean) {
+    signal?.throwIfAborted()
     try {
       const data = await task(mirror)
       return { mirror, data }
     } catch (err) {
+      signal?.throwIfAborted()
       const msg = err instanceof Error ? err.message : String(err)
       errors.push(`${mirror}: ${msg}`)
     }
   }
+  signal?.throwIfAborted()
   throw new Error(errors.join(' · ') || 'All Invidious mirrors failed')
 }
 
@@ -274,15 +353,19 @@ export async function searchInvidious(
 ): Promise<{ mirror: string; items: InvidiousSearchItem[] }> {
   const q = query.trim()
   if (!q) return { mirror: '', items: [] }
-  const { mirror, data } = await withMirrorFailover(mirrors, (base) => {
-    const params = new URLSearchParams({ q })
-    if (type !== 'all') params.set('type', type)
-    return fetchJsonWithTimeout<(RawSearchItem | null)[]>(
-      `${base}/api/v1/search?${params.toString()}`,
-      REQUEST_TIMEOUT_MS,
-      signal,
-    )
-  })
+  const { mirror, data } = await withMirrorFailover(
+    mirrors,
+    (base) => {
+      const params = new URLSearchParams({ q })
+      if (type !== 'all') params.set('type', type)
+      return fetchJsonWithTimeout<(RawSearchItem | null)[]>(
+        `${base}/api/v1/search?${params.toString()}`,
+        REQUEST_TIMEOUT_MS,
+        signal,
+      )
+    },
+    signal,
+  )
   const items: InvidiousSearchItem[] = []
   if (Array.isArray(data)) {
     for (const raw of data) {
@@ -348,12 +431,15 @@ export async function fetchInvidiousVideo(
   videoId: string,
   signal?: AbortSignal,
 ): Promise<InvidiousVideoDetails> {
-  const { mirror, data } = await withMirrorFailover(mirrors, (base) =>
-    fetchJsonWithTimeout<RawVideoResponse>(
-      `${base}/api/v1/videos/${encodeURIComponent(videoId)}`,
-      REQUEST_TIMEOUT_MS,
-      signal,
-    ),
+  const { mirror, data } = await withMirrorFailover(
+    mirrors,
+    (base) =>
+      fetchJsonWithTimeout<RawVideoResponse>(
+        `${base}/api/v1/videos/${encodeURIComponent(videoId)}`,
+        REQUEST_TIMEOUT_MS,
+        signal,
+      ),
+    signal,
   )
 
   const formats: InvidiousAudioFormat[] = []
@@ -418,12 +504,15 @@ export async function fetchInvidiousPlaylist(
   playlistId: string,
   signal?: AbortSignal,
 ): Promise<InvidiousPlaylistDetails> {
-  const { mirror, data } = await withMirrorFailover(mirrors, (base) =>
-    fetchJsonWithTimeout<RawPlaylistResponse>(
-      `${base}/api/v1/playlists/${encodeURIComponent(playlistId)}`,
-      REQUEST_TIMEOUT_MS,
-      signal,
-    ),
+  const { mirror, data } = await withMirrorFailover(
+    mirrors,
+    (base) =>
+      fetchJsonWithTimeout<RawPlaylistResponse>(
+        `${base}/api/v1/playlists/${encodeURIComponent(playlistId)}`,
+        REQUEST_TIMEOUT_MS,
+        signal,
+      ),
+    signal,
   )
   const videos: InvidiousSearchItem[] = []
   for (const raw of data.videos ?? []) {

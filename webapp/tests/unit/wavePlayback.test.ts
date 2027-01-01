@@ -170,6 +170,8 @@ interface SetupOptions {
   similarity?: (path: string, seed: string | null) => number
 }
 
+const createdWaves: { disposeWavePlayback: () => void }[] = []
+
 async function setup(libTracks: LibraryTrack[], options: SetupOptions = {}) {
   vi.resetModules()
   ctl.provider = null
@@ -218,6 +220,7 @@ async function setup(libTracks: LibraryTrack[], options: SetupOptions = {}) {
     ctl.wave = true
   }
   const wave = await import('../../src/stores/wavePlayback')
+  createdWaves.push(wave)
   return { wave, library, host, preferences }
 }
 
@@ -242,6 +245,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  while (createdWaves.length) createdWaves.pop()?.disposeWavePlayback()
+  vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
   localStorage.removeItem(KEY)
@@ -574,7 +579,7 @@ describe('live wave retune on profile changes', () => {
   it('handles Next and auto-transition feedback after a retune with early_skip and finished', async () => {
     deterministicTaste()
     const tracks = mixedLibrary()
-    const { wave, preferences } = await setup(tracks)
+    const { wave, preferences } = await setup(tracks, { clapReady: true })
     wave.playTrack(tracks[1] as LibraryTrack)
     preferences.setWavePreference('mood', 'energetic')
     vi.runAllTimers()
@@ -672,6 +677,121 @@ describe('live wave retune on profile changes', () => {
     const next = ctl.provider?.({ path: pathOf(2) }, new Set([pathOf(1), pathOf(2)]))
     expect(next?.path).toBe(pathOf(3))
     expect(wave.current.value?.path).toBe(pathOf(1))
+  })
+})
+
+describe('wave skip rebuild policy', () => {
+  const tracks = () => [track(1), track(2), track(3)]
+
+  it('classic early_skip records taste signals without rebuilding or refreshing the preview', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const list = tracks()
+    const { wave } = await setup(list)
+    randomSequence(previewRandom([3, 2, 1]))
+    wave.prepareWave()
+    vi.runAllTimers()
+    wave.playTrack(list[0] as LibraryTrack)
+
+    const noRandom = randomSequence([])
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(0)
+    expect(noRandom).not.toHaveBeenCalled()
+    expect(ctl.playback?.queue.map((item) => item.path)).toEqual(['/music/1.mp3', '/music/2.mp3', '/music/3.mp3'])
+    expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual(['/music/2.mp3', '/music/3.mp3'])
+
+    // The negative signal still steers the next pick away from the skipped track.
+    const provider = ctl.provider
+    if (!provider) throw new Error('wave provider was not installed')
+    randomSequence([0.5, 0.5, 0.5])
+    const next = provider({ path: '/music/2.mp3' }, new Set(['/music/2.mp3']))
+    expect(next?.path).toBe('/music/3.mp3')
+  })
+
+  it('classic skipNext never rebuilds the wave', async () => {
+    const list = tracks()
+    const { wave } = await setup(list)
+    wave.playTrack(list[0] as LibraryTrack)
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    wave.skipNext()
+    expect(ctl.rebuilds).toBe(0)
+    expect(ctl.played.at(-1)?.[0]).not.toBe('/music/1.mp3')
+  })
+
+  it('algorithmic wave softens the first skip and escalates the rebuild chance cumulatively', async () => {
+    const list = tracks()
+    const { wave } = await setup(list, { clapReady: true })
+    wave.playTrack(list[0] as LibraryTrack)
+    vi.spyOn(Math, 'random').mockReturnValue(0.9)
+
+    // p(1) = 0.75: 0.9 does not rebuild.
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(0)
+    // p(2) = 0.9375: 0.9 does rebuild.
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(1)
+    // After a rebuild the streak resets: p(1) = 0.75 again, so 0.9 does not rebuild.
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(1)
+  })
+
+  it('algorithmic wave rebuilds on the first early_skip when the roll is below p(1)', async () => {
+    const list = tracks()
+    const { wave } = await setup(list, { clapReady: true })
+    wave.playTrack(list[0] as LibraryTrack)
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(1)
+  })
+
+  it('finished resets the algorithmic skip streak', async () => {
+    const list = tracks()
+    const { wave } = await setup(list, { clapReady: true })
+    wave.playTrack(list[0] as LibraryTrack)
+    vi.spyOn(Math, 'random').mockReturnValue(0.9)
+
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(0)
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'finished', ratio: 1 })
+    expect(ctl.rebuilds).toBe(1)
+    // The streak was reset, so the next skip has the p(1) = 0.75 threshold again.
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(1)
+  })
+
+  it('classic skips do not accumulate a streak for a later algorithmic wave', async () => {
+    const list = tracks()
+    const { wave } = await setup(list)
+    wave.playTrack(list[0] as LibraryTrack)
+    vi.spyOn(Math, 'random').mockReturnValue(0.9)
+
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(0)
+    const clap = (await import('../../src/stores/clap')) as unknown as {
+      clapStats: { value: { waveReady: boolean } }
+    }
+    clap.clapStats.value = { waveReady: true }
+
+    // First algorithmic skip still has p(1) = 0.75: 0.9 does not rebuild.
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(0)
+    // Then the streak builds: p(2) = 0.9375: 0.9 rebuilds.
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(1)
+  })
+
+  it('skipNext resets the algorithmic skip streak', async () => {
+    const list = tracks()
+    const { wave } = await setup(list, { clapReady: true })
+    wave.playTrack(list[0] as LibraryTrack)
+    vi.spyOn(Math, 'random').mockReturnValue(0.9)
+
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(0)
+    wave.skipNext()
+    expect(ctl.rebuilds).toBe(0)
+    // Without the reset this skip would have p(2) = 0.9375 and rebuild at 0.9.
+    ctl.feedback?.({ path: '/music/1.mp3', outcome: 'early_skip', ratio: 0.1 })
+    expect(ctl.rebuilds).toBe(0)
   })
 })
 

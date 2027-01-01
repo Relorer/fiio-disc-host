@@ -182,6 +182,8 @@ const player = {
   treeReads: 0,
   /** Plays this page reported from a browser (/__mock/browser-plays). */
   browserPlays: [],
+  /** Playback keep-alive pings the page sent to the Host (/__mock/playback-pings). */
+  playbackPings: [],
   /** The card's store catalog predates the rotation periods, the service `since` (/__mock/store-old). */
   storeOld: false,
   /** The card's store catalog predates the outside sources (/__mock/sources-missing). */
@@ -382,6 +384,18 @@ const server = createServer((request, response) => {
   if (url.pathname === '/api/board') return boardSignal(request, response, url)
   if (url.pathname.startsWith('/api/') && url.search && !/^\/api\/(data|store)\//.test(url.pathname)) {
     return send(response, 405, 'Query strings are not accepted\n')
+  }
+  if (url.pathname === '/api/playback/ping') {
+    if (request.method !== 'POST') return send(response, 405, 'Use POST.\n')
+    void readBody(request).then((body) => {
+      player.playbackPings.push({
+        method: request.method,
+        body: body || null,
+        origin: request.headers.origin ?? null,
+      })
+      send(response, 204, '')
+    })
+    return
   }
   if (url.pathname === '/api/health') {
     const health = {
@@ -955,6 +969,13 @@ const server = createServer((request, response) => {
   }
   if (url.pathname === '/__mock/browser-plays' && request.method === 'GET') {
     return send(response, 200, JSON.stringify(player.browserPlays), 'application/json')
+  }
+  if (url.pathname === '/__mock/playback-pings' && request.method === 'GET') {
+    return send(response, 200, JSON.stringify(player.playbackPings), 'application/json')
+  }
+  if (url.pathname === '/__mock/playback-pings' && request.method === 'DELETE') {
+    player.playbackPings = []
+    return send(response, 204, '')
   }
   if (url.pathname === '/__mock/store-old' && request.method === 'POST') {
     player.storeOld = url.searchParams.get('on') === '1'

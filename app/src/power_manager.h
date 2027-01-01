@@ -47,6 +47,24 @@ static inline network_policy network_deadlines(unsigned wifi, unsigned off, uint
     return policy;
 }
 
+typedef bool (*network_idle_wifi_raise_fn)(void);
+
+/* Raises only an interface suspended by idle. USB suspension and the paired
+ * USB auto-off setting block restoration; the idle flag is cleared only
+ * after a successful raise so a failed attempt is retried on the next tick. */
+static inline bool network_idle_wifi_restore(bool *idle_suspended, bool usb_suspended,
+                                             bool usb_paired, bool usb_wifi_off,
+                                             network_idle_wifi_raise_fn raise)
+{
+    if (!idle_suspended || !*idle_suspended || usb_suspended ||
+        (usb_paired && usb_wifi_off))
+        return false;
+    if (!raise || !raise())
+        return false;
+    *idle_suspended = false;
+    return true;
+}
+
 network_policy power_network_policy(void);
 bool power_network_save(unsigned wifi, unsigned off);
 void power_network_activity(void);

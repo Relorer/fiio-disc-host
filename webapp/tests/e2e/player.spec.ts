@@ -3591,18 +3591,18 @@ test('Music groups collection links and keeps their direct routes', async ({ pag
   const music = page.locator('aside').getByRole('link', { name: 'Music', exact: true })
   await music.click()
   const tabs = page.getByRole('navigation', { name: 'Music', exact: true })
-  await expect(tabs.getByRole('link')).toHaveCount(5)
+  await expect(tabs.getByRole('link')).toHaveCount(6)
   const heading = await page.getByRole('heading', { name: 'Albums', level: 1 }).boundingBox()
   const bar = await tabs.boundingBox()
   expect(heading && bar && heading.y + heading.height <= bar.y).toBe(true)
-  for (const name of ['albums', 'artists', 'genres', 'tracks', 'playlists']) {
+  for (const name of ['albums', 'artists', 'genres', 'tracks', 'soundcloud', 'playlists']) {
     const tab = tabs.locator(`[href="#/${name}"]`)
     await tab.click()
     await expect(tab).toHaveAttribute('aria-current', 'page')
     await expect(music).toHaveAttribute('aria-current', 'page')
   }
   await page.goBack()
-  await expect(page).toHaveURL(/#\/tracks$/)
+  await expect(page).toHaveURL(/#\/soundcloud$/)
 })
 
 test('Favorites only filters Tracks and survives reload', async ({ page }) => {

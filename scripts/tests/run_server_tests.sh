@@ -9,6 +9,7 @@ cd "$(dirname "$0")/../.."
 ROOT_DIR="$PWD"
 
 HTTP_PORT=${HTTP_PORT:-18080}
+SC_FIXTURES="$ROOT_DIR/scripts/tests/fixtures/soundcloud"
 SHARE=$(mktemp -d /tmp/fiio-share-XXXXXX)
 WEB=/tmp/sdcard/apps/fiio-disc-host/web
 DATA=/tmp/sdcard/apps/fiio-disc-host/data
@@ -31,8 +32,9 @@ trap cleanup EXIT
 echo "== compile =="
 mkdir -p "$ROOT_DIR/build"
 gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
-    -I "$ROOT_DIR/app/src" \
+    -I "$ROOT_DIR/app/src" -I "$ROOT_DIR/scripts/tests" \
     "$ROOT_DIR/scripts/tests/test_servers.c" \
+    "$ROOT_DIR/scripts/tests/soundcloud_mock_transport.c" \
     "$ROOT_DIR/app/src/http_server.c" \
     "$ROOT_DIR/app/src/ws_server.c" \
     "$ROOT_DIR/app/src/pathutil.c" \
@@ -47,7 +49,11 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
     "$ROOT_DIR/app/src/stock_db.c" \
     "$ROOT_DIR/app/src/podcast_dl.c" \
     "$ROOT_DIR/app/src/link_settings.c" \
-    -ldl \
+    "$ROOT_DIR/app/src/soundcloud_http.c" \
+    "$ROOT_DIR/app/src/soundcloud_api.c" \
+    "$ROOT_DIR/app/src/soundcloud_hls.c" \
+    "$ROOT_DIR/app/src/soundcloud_session.c" \
+    -ldl -lm \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
 echo "== fixtures =="
@@ -66,7 +72,7 @@ printf 'sub file\n'                   > "$SHARE/Music/Sub/track.txt"
 printf 'hidden\n'                     > "$SHARE/.hidden-file"
 
 echo "== start server =="
-"$BIN" "$SHARE" "$HTTP_PORT" > "$LOG" 2>&1 &
+"$BIN" "$SHARE" "$HTTP_PORT" "$SC_FIXTURES" > "$LOG" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 50); do
     grep -q READY "$LOG" && break
@@ -403,15 +409,23 @@ echo "== http: file API =="
 python3 "$ROOT_DIR/scripts/tests/test_host_files.py" "$H" "$SHARE"
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
+echo "== soundcloud HTTP API (authorized, mock transport) =="
+python3 "$ROOT_DIR/scripts/tests/test_soundcloud_http.py" main "$H" "$SHARE" "$SC_FIXTURES"
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
 echo "== http: /api/clap/index =="
 python3 "$ROOT_DIR/scripts/tests/test_clap_index.py" "$H" "$SHARE"
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
+echo "== http: /api/playback/ping =="
+python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H"
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
 echo "== auth phase =="
 printf 'http=1\nmdns=0\npin_on=1\npin=4321\n' > "$DATA/link_settings"
 kill "$SERVER_PID" 2>/dev/null
 wait "$SERVER_PID" 2>/dev/null
-"$BIN" "$SHARE" "$HTTP_PORT" > "$LOG" 2>&1 &
+"$BIN" "$SHARE" "$HTTP_PORT" "$SC_FIXTURES" > "$LOG" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 50); do
     grep -q READY "$LOG" && break
@@ -435,6 +449,9 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary "blocked" "$H
 [ "$CODE" = "401" ] && [ ! -e "$SHARE/auth-blocked.txt" ] && ok "guarded PUT requires auth" || bad "PUT auth (got $CODE)"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -X COPY "$H/files/hello.txt" -H "Destination: /files/copy-blocked.txt" -H "Overwrite: F")
 [ "$CODE" = "401" ] && [ ! -e "$SHARE/copy-blocked.txt" ] && ok "COPY requires auth" || bad "COPY auth (got $CODE)"
+echo "== soundcloud HTTP API (PIN-protected) =="
+python3 "$ROOT_DIR/scripts/tests/test_soundcloud_http.py" auth "$H" "$SHARE" "$SC_FIXTURES"
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
 python3 - "$HTTP_PORT" <<'PYEOF'
 import socket, sys
 port = int(sys.argv[1])
@@ -503,6 +520,10 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-h
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-host/")
 { [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } &&
     ok "hidden host folder stays closed under /files" || bad "hidden host folder under /files (got $CODE)"
+
+echo "== auth: /api/playback/ping =="
+python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H" --auth pin:4321
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"

@@ -98,18 +98,34 @@ const sections = computed<Section[]>(() => {
   // A command named by the query comes before weaker matches in the collection.
   const commandsFirst = found[0] && found[0].score > (results.top?.score ?? 0)
   const groups = commandsFirst ? [...commandSection, ...collection] : [...collection, ...commandSection]
-  if (youtubeConfigured.value) {
-    const q = query.value.trim()
-    const command: Command = {
-      id: 'search-youtube',
-      icon: 'youtube',
-      label: t('search_youtube', { query: q }),
-      run: (router) => void router.push({ name: 'youtube', query: { q } }),
+  const q = query.value.trim()
+  if (q) {
+    // Search commands keep their own section after the hits, so Top stays the one best result.
+    const addSearch = (command: Command, group: string, title: string) => {
+      groups.push({ id: group, title, options: [{ id: command.id, command }] })
     }
-    const option = { id: command.id, command }
-    const top = collection.find((group) => group.id === 'top')
-    if (top) top.options.push(option)
-    else groups.push({ id: 'youtube', title: t('youtube'), options: [option] })
+    if (youtubeConfigured.value) {
+      addSearch(
+        {
+          id: 'search-youtube',
+          icon: 'youtube',
+          label: t('search_youtube', { query: q }),
+          run: (router) => void router.push({ name: 'youtube', query: { q } }),
+        },
+        'youtube',
+        t('youtube'),
+      )
+    }
+    addSearch(
+      {
+        id: 'search-soundcloud',
+        icon: 'soundcloud',
+        label: t('search_soundcloud', { query: q }),
+        run: (router) => void router.push({ name: 'soundcloud', query: { q } }),
+      },
+      'soundcloud',
+      t('soundcloud'),
+    )
   }
   return groups
 })

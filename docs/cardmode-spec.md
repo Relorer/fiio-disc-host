@@ -18,6 +18,11 @@ the audio. No pairing, no control session, no Service Worker.
   stream existing files/art or 404. OPDS 1.2 lives under `/opds/` on the same
   HTTP server and reuses Basic auth and the selected share; OPDS routes are
   read-only.
+- `POST /api/playback/ping` → `204 No Content` with no body (a non-empty body
+  → `400`, any other method → `405` without activity). Standard Basic/USB
+  authorization applies; a rejected request changes nothing. A successful ping
+  counts once as user network activity for the idle timers; the route does not
+  change the physical-input timestamp. Only this exact path is the ping route.
 - `GET /api/manifest` → recursive JSON listing of the share:
   `{"root":"/","truncated":bool,"entries":[{"name":str,"path":"/abs/vpath",
   "is_dir":0|1,"size":int,"mtime":epoch_secs}, ...]}` — depth-first, dot files
@@ -218,6 +223,38 @@ untouched.
 queue play straight from `/files/<path>` with byte-range seeking. There is no
 control session and no pairing; the disc-side controls are never taken by the
 firmware socket.
+
+### Playback keep-alive and idle timers
+
+The Host counts two idle deadlines from one shared activity timestamp: turning
+Wi-Fi off and powering off. Both run only on battery; while external power is
+connected the timers are held, and after unplug both intervals start fresh.
+Setting a timer to `0` disables it. Physical input (touch, buttons) and user
+network activity reset the shared countdown; physical input also resets the
+screen idle timer. Background read-only polls (`/api/library/status`,
+`/api/library/index`, `/api/host/state`, `/api/stock-db/*`, `/api/usb`,
+`/api/debug/power`, `/api/manifest` and similar queue/status GET and HEAD
+requests), unauthorized requests and `/api/media/*` 404s do not reset it.
+
+While this browser plays audio, `src/stores/browser.ts` sends
+`POST /api/playback/ping` to the Host once at the start of playback and then
+every 20 s. `timeupdate` checks the same 20 s window for background tabs whose
+timers are throttled. At most one ping is in flight, with an 8 s timeout
+shorter than the interval; a failed or hung ping is retried on the next tick.
+Crossfade keeps a single stream and ignores late events from the old deck.
+Pause, final `ended`, `stopInBrowser`, an output-side change, a final load
+error and `pagehide` clear the timer and abort the request; `pageshow`
+re-checks actual playback, and `hidden` alone does not stop pings. There is no
+`sendBeacon`, and a failed ping (for example, an older Host answering 404/405)
+never stops the music. After a pause no further pings are sent and the idle
+countdown runs from the last ping or other accepted activity.
+
+In card mode `cardFetch` passes the exact `/api/playback/ping` pathname through
+to the Host transport untouched, so the request keeps the selected Host's
+origin, HTTPS, credentials and USB route; neighbouring `/api/playback/*` paths
+and other POSTs are still answered `404` locally. The Playwright test
+`tests/e2e/host-connection.spec.ts` exercises this real path with a buffered
+long track and a pause.
 
 Not provided, and answered in the page from the scan when it is missing:
 `/api/data/card/space` (the C server reads no filesystem statistics). The page
