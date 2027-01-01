@@ -6,6 +6,7 @@
  * the shown cover/status, and neighbours and lyrics keep working.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { computed } from 'vue'
 
 const idbMock = vi.hoisted(() => {
   const store = new Map<string, unknown>()
@@ -722,6 +723,33 @@ describe('removeTrackCover', () => {
     expect(enrichment.enrichment.scopedCovers[JSON.stringify(['Target', 'One'])]).toBeUndefined()
     expect(idbMock.store.has(`cover:v3:${a}`)).toBe(false)
     expect(enrichment.enrichment.coverMisses).toBe(missesBefore + 1)
+  })
+})
+
+describe('cover removal reactivity', () => {
+  it('updates coverFor dependents immediately when a cover is hidden and restored', async () => {
+    const a = '/Music/React/01.wav'
+    const b = '/Music/React/02.wav'
+    await setup({ [a]: wavBytes(), [b]: wavBytes(), '/Music/React/folder.jpg': JPEG }, true)
+    await enrichment.loadEnrichment()
+    const trackA = { path: a, album: 'React', artist: 'Artist' }
+    const trackB = { path: b, album: 'React', artist: 'Artist' }
+    enrichment.coverFor(trackA)
+    await waitFor(() => Boolean(enrichment.enrichment.covers[a]))
+    const shownA = computed(() => enrichment.coverFor(trackA))
+    const shownB = computed(() => enrichment.coverFor(trackB))
+    expect(shownA.value).not.toBeNull()
+    expect(shownB.value).not.toBeNull()
+
+    const plan = await coverActions.planCoverRemoval(trackA)
+    expect(plan.action).toBe('hide')
+    expect((await coverActions.removeTrackCover(trackA, { expected: plan })).outcome).toBe('hidden')
+    expect(shownA.value).toBeNull()
+    expect(shownB.value).not.toBeNull()
+
+    await enrichment.setCustomCover(trackA, imageBlob())
+    expect(shownA.value).not.toBeNull()
+    expect(shownB.value).not.toBeNull()
   })
 })
 

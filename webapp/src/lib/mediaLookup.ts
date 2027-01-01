@@ -8,6 +8,8 @@
  * `removed` hides the cover in this browser with no expiry until a manual
  * upload or a successful restore clears it. Lyrics only use `ok`/`miss`.
  */
+import { shallowRef } from 'vue'
+
 export type MediaLookupKind = 'cover' | 'lyrics'
 export type MediaLookupStatus = 'ok' | 'miss' | 'removed'
 
@@ -22,6 +24,15 @@ export const LOOKUP_CACHE_KEY = 'fiio-disc-host.media-lookup.v1'
 export const RETRY_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000
 
 const lookupKey = (kind: MediaLookupKind, path: string): string => `${kind}:${path}`
+
+/**
+ * Bumped whenever a track enters or leaves the removed cover status, so
+ * views reading the flag in a render or computed effect follow it.
+ */
+const coverRemovalRevision = shallowRef(0)
+const bumpCoverRemoval = (): void => {
+  coverRemovalRevision.value++
+}
 
 export function readLookupCache(): Record<string, LookupRecord> {
   try {
@@ -46,8 +57,11 @@ export function lookupRecord(kind: MediaLookupKind, path: string): LookupRecord 
 
 export function recordLookup(kind: MediaLookupKind, path: string, status: MediaLookupStatus): void {
   const cache = readLookupCache()
-  cache[lookupKey(kind, path)] = { status, at: Date.now() }
+  const key = lookupKey(kind, path)
+  const wasRemoved = kind === 'cover' && cache[key]?.status === 'removed'
+  cache[key] = { status, at: Date.now() }
   writeLookupCache(cache)
+  if (kind === 'cover' && wasRemoved !== (status === 'removed')) bumpCoverRemoval()
 }
 
 export function shouldLookupMedia(kind: MediaLookupKind, path: string | null, force = false): boolean {
@@ -61,7 +75,9 @@ export function shouldLookupMedia(kind: MediaLookupKind, path: string | null, fo
 
 /** The owner hid this track's cover in this browser (no expiry until cleared). */
 export function isCoverRemoved(path: string | null | undefined): boolean {
-  if (!path) return false
+  // Read the revision so views that show a cover re-render when it is hidden or restored.
+  const revision = coverRemovalRevision.value
+  if (revision < 0 || !path) return false
   return lookupRecord('cover', path)?.status === 'removed'
 }
 
@@ -79,6 +95,7 @@ export function clearCoverRemoved(path: string | null | undefined): void {
   const next: Record<string, LookupRecord> = {}
   for (const [name, entry] of Object.entries(cache)) if (name !== key) next[name] = entry
   writeLookupCache(next)
+  bumpCoverRemoval()
 }
 
 /**

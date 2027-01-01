@@ -144,8 +144,11 @@ const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1)
  * title-only association from the same folder (never a homonymous album's).
  */
 export function coverFor(track: Pick<Track, 'path' | 'album' | 'artist'>): Blob | null {
+  // Read the cached blob and the removed revision before the early return, so
+  // hiding or restoring a cover re-renders every row and player showing it.
+  const own = track.path ? state.covers[track.path] : undefined
   if (track.path && isCoverRemoved(track.path)) return null
-  if (track.path && state.covers[track.path]) return state.covers[track.path] ?? null
+  if (track.path && own) return own
   if (!track.album) {
     if (track.path) wantCover(track.path, track.path, null)
     return null

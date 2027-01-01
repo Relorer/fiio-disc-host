@@ -472,12 +472,35 @@ test.describe('Host cover fallback and removal', () => {
     expect(setup.host.nodes.has('/Music/Night Drive.png')).toBe(false)
 
     // After a reload and a new play the cover stays empty and nothing is refetched.
+    // Let the automatic lookup run its lyrics branch again, so the recorded
+    // miss proves it finished without searching for the removed cover.
+    await page.evaluate((key) => {
+      const raw = localStorage.getItem(key)
+      const cache = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+      const kept: Record<string, unknown> = {}
+      for (const [name, entry] of Object.entries(cache)) if (!name.startsWith('lyrics:')) kept[name] = entry
+      localStorage.setItem(key, JSON.stringify(kept))
+    }, LOOKUP_KEY)
+    const searchesBefore = setup.counts.invidious
+    const lyricsBefore = setup.counts.lrclib
     await openTracksAfterReload(page)
     const emptyRow = trackRow(page, 'Night Drive')
     await expectCoverColor(emptyRow, null)
-    const searchesBefore = setup.counts.invidious
+    await expect
+      .poll(() =>
+        page.evaluate(
+          ({ key, trackPath }) => {
+            const raw = localStorage.getItem(key)
+            if (!raw) return null
+            const cache = JSON.parse(raw) as Record<string, { status?: string } | undefined>
+            return cache[`lyrics:${trackPath}`]?.status ?? null
+          },
+          { key: LOOKUP_KEY, trackPath: '/Music/Night Drive.wav' },
+        ),
+      )
+      .toBe('miss')
+    expect(setup.counts.lrclib).toBeGreaterThan(lyricsBefore)
     await playTrack(page, 'Night Drive')
-    await page.waitForTimeout(400)
     await expectCoverColor(emptyRow, null)
     expect(setup.counts.invidious).toBe(searchesBefore)
     expect(puts(setup)).toHaveLength(1)
@@ -674,10 +697,9 @@ test.describe('Host cover fallback and removal', () => {
   })
 
   test('hiding a shared cover updates the row immediately', async ({ page, baseURL }) => {
-    test.fail(true, 'BUG: hiding a shared cover updates the row only after a reload or another render')
     test.setTimeout(60_000)
     const shared = solidPng([200, 120, 40])
-    await setupHostCover(page, baseURL, {
+    const setup = await setupHostCover(page, baseURL, {
       files: {
         '/Music/Shared/First.wav': audioFile('First Song', 'Northline'),
         '/Music/Shared/Second.wav': audioFile('Second Song', 'Northline'),
@@ -686,7 +708,9 @@ test.describe('Host cover fallback and removal', () => {
     })
     await openTracks(page)
     const first = trackRow(page, 'First Song')
+    const second = trackRow(page, 'Second Song')
     await expectCoverColor(first, [200, 120, 40])
+    await expectCoverColor(second, [200, 120, 40])
     const menu = await openTrackMenu(page, 'First Song')
     const hideItem = menu.getByRole('menuitem', { name: 'Hide cover for this track', exact: true })
     await expect(hideItem).toBeEnabled()
@@ -697,10 +721,13 @@ test.describe('Host cover fallback and removal', () => {
     await expect(confirm).toHaveCount(0)
     await expect(page.getByTestId('toast')).toContainText('Cover removed.')
     await expectCoverColor(first, null)
+    await expectCoverColor(second, [200, 120, 40])
+    expect(deletes(setup)).toHaveLength(0)
+    expect(puts(setup)).toHaveLength(0)
+    expect(setup.unexpectedExternal).toEqual([])
   })
 
   test('manual restore shows the found cover immediately', async ({ page, baseURL }) => {
-    test.fail(true, 'BUG: a manual restore of a removed cover updates the row only after a reload or another render')
     test.setTimeout(60_000)
     const path = '/Music/Restore Me/Restore Me.wav'
     const thumb = solidPng([34, 102, 238])
@@ -724,7 +751,12 @@ test.describe('Host cover fallback and removal', () => {
     await expectCoverColor(row, null)
     await chooseMenuItem(page, 'Restore Me', 'Find cover & lyrics')
     await expect.poll(() => puts(setup).length).toBe(1)
+    expect(puts(setup)[0]?.path).toBe('/Music/Restore Me/Restore Me.png')
+    expect(puts(setup)[0]?.body?.equals(thumb)).toBe(true)
     await expect(page.getByTestId('toast')).toContainText('Cover saved beside the track.')
     await expectCoverColor(row, [34, 102, 238])
+    expect(puts(setup)).toHaveLength(1)
+    expect(deletes(setup)).toHaveLength(0)
+    expect(setup.unexpectedExternal).toEqual([])
   })
 })
