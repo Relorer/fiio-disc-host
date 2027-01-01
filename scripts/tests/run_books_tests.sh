@@ -10,6 +10,38 @@ ROOT_DIR="$PWD"
 BIN="$ROOT_DIR/build/test_books_servers"
 mkdir -p "$ROOT_DIR/build"
 
+echo "== make dry-run: Books objects =="
+DRY_RUN=$(make -C "$ROOT_DIR/app" -B -n \
+    build/book_inflate.o build/book_archive.o build/book_meta.o build/books.o 2>&1) || {
+    printf '%s\n' "$DRY_RUN"
+    echo "make dry-run failed"
+    exit 1
+}
+if printf '%s\n' "$DRY_RUN" | grep -qF 'src/%.c'; then
+    echo "  FAIL make dry-run kept the literal src/%.c prerequisite"
+    printf '%s\n' "$DRY_RUN"
+    exit 1
+fi
+for obj in book_inflate book_archive book_meta books; do
+    line=$(printf '%s\n' "$DRY_RUN" | grep -F -- "-c src/$obj.c -o build/$obj.o" | head -1)
+    if [ -z "$line" ]; then
+        echo "  FAIL make did not resolve src/$obj.c -> build/$obj.o"
+        printf '%s\n' "$DRY_RUN"
+        exit 1
+    fi
+    flags_ok=1
+    case "$line" in *"-D_FILE_OFFSET_BITS=64"*) ;; *) flags_ok=0 ;; esac
+    case "$line" in *"-O2"*) ;; *) flags_ok=0 ;; esac
+    case "$line" in *"-Wall"*) ;; *) flags_ok=0 ;; esac
+    case "$line" in *"-Wextra"*) ;; *) flags_ok=0 ;; esac
+    case "$line" in *"-Werror"*) ;; *) flags_ok=0 ;; esac
+    if [ "$flags_ok" != 1 ]; then
+        echo "  FAIL make flags missing for $obj: $line"
+        exit 1
+    fi
+    echo "  ok   make resolves src/$obj.c -> build/$obj.o with offset and warning flags"
+done
+
 gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
     -I "$ROOT_DIR/app/src" \
     "$ROOT_DIR/scripts/tests/test_servers.c" \

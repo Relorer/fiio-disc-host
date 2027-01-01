@@ -781,7 +781,10 @@ IDs present in the current catalog.
 ```
 
   Only files that exist on the card are returned. `updatedAt` is the latest
-  file mtime in seconds. `coverUrl` is present when `hasCover` is true.
+  file mtime in seconds. `coverUrl` is present when `hasCover` is true. A scan
+  indexes at most 1000 book files (`BOOKS_MAX_FILES`); when more are found,
+  `truncated` is `true`, extra files are omitted, and the web UI shows a
+  notice that books are missing from the list and OPDS catalog.
 - `GET /api/books/book/<bookId>` → the same book object, or `404`.
 - `PUT /api/books/book/<bookId>` with a JSON object containing any of
   `title` (non-empty string), `authors` (array of strings), `series`

@@ -1353,6 +1353,8 @@ export const en = {
   books_search: 'Search by title, author or series',
   books_refresh: 'Refresh books',
   books_loading: 'Loading books…',
+  books_truncated:
+    'Only the first 1000 book files are indexed. Additional books in the configured folders are missing from this list and the OPDS catalog.',
   books_load_error: 'Could not load the book catalog.',
   books_retry: 'Retry',
   books_empty: 'No books found',

@@ -166,6 +166,14 @@ onBeforeUnmount(() => {
     >
       {{ t('books_load_error') }} {{ booksState.error }}
     </p>
+    <p
+      v-if="booksState.truncated"
+      role="status"
+      class="mb-14 rounded-8 bg-soft px-12 py-9 text-footnote text-secondary"
+      data-testid="books-truncated"
+    >
+      {{ t('books_truncated') }}
+    </p>
 
     <template v-if="selectedId">
       <RouterLink

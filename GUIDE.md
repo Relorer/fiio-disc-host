@@ -178,6 +178,11 @@ startup and after share changes, and exposes:
   `<share>/.fiio-disc-host/books.json`, scoped to the share; original book
   files are never changed. Missing files are omitted and downloads resolve
   only IDs in the authorized catalog.
+- **Limits:** one scan indexes at most 1000 book files (`BOOKS_MAX_FILES`);
+  when more are found the catalog response sets `truncated: true` and the
+  Books section shows a notice that additional books are missing from the web
+  list and OPDS catalog. The scanner also bounds directory depth, visited
+  entries, metadata size and cover size.
 - **Conversion:** not part of this iteration; a future converter can register
   its output as another variant through the contract after a successful
   write.

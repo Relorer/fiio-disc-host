@@ -348,6 +348,7 @@ def main():
     server = Server(share, port, logpath)
     empty_share = None
     paged_share = None
+    trunc_share = None
     servers = []
     try:
         server.start()
@@ -650,10 +651,25 @@ def main():
         status, headers, body = request(paged_port, "/opds/authors")
         check("empty authors on unnamed books feed valid", status == 200 and len(parse_xml(body).findall(ATOM + "entry")) == 0)
 
+        trunc_share = tempfile.mkdtemp(prefix="fiio-books-truncated-")
+        os.makedirs(os.path.join(trunc_share, "Books"))
+        os.makedirs(os.path.join(trunc_share, ".fiio-disc-host"))
+        with open(os.path.join(trunc_share, ".fiio-disc-host", "state.json"), "w") as f:
+            json.dump({"version": 1, "settings": {"bookFolders": ["/Books"]}}, f)
+        for i in range(1001):
+            with open(os.path.join(trunc_share, "Books", "Limit %04d.pdf" % i), "wb") as f:
+                f.write(b"%PDF-1.4\n")
+        trunc_port = port + 3
+        trunc_server = Server(trunc_share, trunc_port, logpath + ".truncated")
+        trunc_server.start()
+        servers.append(trunc_server)
+        truncated_catalog = json_get(trunc_port, "/api/books")
+        check("scan caps at 1000 book files and reports truncation", len(truncated_catalog["books"]) == 1000 and truncated_catalog["truncated"] is True, (len(truncated_catalog["books"]), truncated_catalog["truncated"]))
+
     finally:
         for srv in servers:
             srv.stop()
-        for path in (share, empty_share, paged_share):
+        for path in (share, empty_share, paged_share, trunc_share):
             if path and os.path.exists(path):
                 shutil.rmtree(path, ignore_errors=True)
         if original_settings is not None:

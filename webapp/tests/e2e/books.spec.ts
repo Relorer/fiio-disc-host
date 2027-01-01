@@ -39,9 +39,10 @@ function bookFile(id: string, name: string, format: string, mediaType: string, s
   }
 }
 
-function initialState(): { books: Book[]; failWrite: boolean } {
+function initialState(): { books: Book[]; failWrite: boolean; truncated: boolean } {
   return {
     failWrite: false,
+    truncated: false,
     books: [
       {
         id: 'bk-1',
@@ -86,7 +87,7 @@ async function installCatalogMock(page: Page): Promise<{ state: ReturnType<typeo
       root: '/',
       folders: ['/Books'],
       revision: 1,
-      truncated: false,
+      truncated: state.truncated,
       books: state.books,
     })
     const json = (body: unknown, status = 200) =>
@@ -239,6 +240,15 @@ test('book details edit metadata, read it back, show exact sizes and manage vari
   await expect(page.getByTestId('book-file').filter({ hasText: 'Quiet Meridian.pdf' })).toHaveCount(0)
   await page.goto('/#/books')
   await expect(page.getByTestId('book-card').filter({ hasText: 'Quiet Meridian' })).toHaveCount(1)
+})
+
+test('warns when the catalog scan reached the 1000-file limit', async ({ page }) => {
+  const { state } = await installCatalogMock(page)
+  state.truncated = true
+  await page.goto('/#/books')
+  await expect(page.getByTestId('books-truncated')).toBeVisible()
+  await expect(page.getByTestId('books-truncated')).toContainText('Only the first 1000 book files are indexed')
+  await expect(page.getByTestId('book-card')).toHaveCount(2)
 })
 
 test('book write errors are visible and can be retried', async ({ page }) => {

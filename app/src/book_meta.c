@@ -482,7 +482,13 @@ static void copy_text(char *dst, size_t dst_size, const char *src)
 {
     if (!dst_size)
         return;
-    snprintf(dst, dst_size, "%s", src ? src : "");
+    if (!src)
+        src = "";
+    size_t len = strlen(src);
+    if (len >= dst_size)
+        len = dst_size - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
     trim_in_place(dst);
     utf8_clean(dst);
 }

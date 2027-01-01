@@ -249,6 +249,34 @@ describe('books gateway and store', () => {
     expect(booksState.books[0]?.title).toBe(book.title)
   })
 
+  it('reports catalog truncation from the Host response', async () => {
+    globalThis.fetch = () =>
+      Promise.resolve(
+        jsonResponse({
+          root: '/',
+          folders: ['/Books'],
+          revision: 3,
+          truncated: true,
+          books: [book],
+        }),
+      )
+    await loadBooks()
+    expect(booksState.truncated).toBe(true)
+    expect(booksState.books).toHaveLength(1)
+    globalThis.fetch = () =>
+      Promise.resolve(
+        jsonResponse({
+          root: '/',
+          folders: ['/Books'],
+          revision: 4,
+          truncated: false,
+          books: [book],
+        }),
+      )
+    await loadBooks()
+    expect(booksState.truncated).toBe(false)
+  })
+
   it('shows an error when the catalog cannot be loaded', async () => {
     globalThis.fetch = () => Promise.resolve(new Response('No book catalog', { status: 500 }))
     await loadBooks()

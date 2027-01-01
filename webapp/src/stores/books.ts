@@ -7,6 +7,7 @@ const state = reactive({
   books: [] as Book[],
   folders: [] as string[],
   revision: 0,
+  truncated: false,
   loaded: false,
   loading: false,
   error: '',
@@ -37,10 +38,12 @@ export async function loadBooks(force = false): Promise<void> {
     state.books = catalog.books
     state.folders = catalog.folders
     state.revision = catalog.revision
+    state.truncated = catalog.truncated
     state.loaded = true
   } catch (error) {
     state.error = describeError(error)
     state.loaded = false
+    state.truncated = false
     state.books = []
   } finally {
     state.loading = false
@@ -79,6 +82,7 @@ export async function attachVariant(bookId: string, fileId: string): Promise<boo
     const catalog = await fetchBooks(false)
     state.books = catalog.books
     state.revision = catalog.revision
+    state.truncated = catalog.truncated
     return true
   } catch (error) {
     state.writeError = describeError(error)
@@ -96,6 +100,7 @@ export async function detachVariant(bookId: string, fileId: string): Promise<boo
     const catalog = await fetchBooks(false)
     state.books = catalog.books
     state.revision = catalog.revision
+    state.truncated = catalog.truncated
     return true
   } catch (error) {
     state.writeError = describeError(error)

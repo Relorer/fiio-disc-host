@@ -172,12 +172,11 @@ build/manifest_cache.o: src/manifest_cache.c | build
 build/http_server.o: src/http_server.c | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
-build/book_archive.o build/book_meta.o build/books.o: src/%.c | build
+build/book_archive.o build/book_meta.o build/books.o: build/%.o: src/%.c | build
 	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
-# stb_image's public-domain zlib decoder is not -Wextra/-Werror clean.
 build/book_inflate.o: src/book_inflate.c src/book_inflate.h src/stb_image.h | build
-	$(CC) $(CPPFLAGS) $(filter-out -Wextra -Werror,$(CFLAGS)) -std=gnu11 -c $< -o $@
+	$(CC) $(CPPFLAGS) -D_FILE_OFFSET_BITS=64 $(CFLAGS) -std=gnu11 -c $< -o $@
 
 build/ui.o: src/ui_round.inc src/podcasts_screen.inc src/podcast_antenna.inc src/theme.h src/localization_strings.inc
 build/podcast_cover.o: src/jpeg_stb.h src/podcast_cover.h src/stb_image.h

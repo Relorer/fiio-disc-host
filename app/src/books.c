@@ -165,7 +165,11 @@ static void copy_trunc(char *dst, size_t dst_size, const char *src)
         return;
     if (!src)
         src = "";
-    snprintf(dst, dst_size, "%s", src);
+    size_t len = strlen(src);
+    if (len >= dst_size)
+        len = dst_size - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
 }
 
 static void trim_whitespace(char *text)
