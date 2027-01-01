@@ -6,15 +6,16 @@
 import {
   ACTIVITIES,
   FAMILIARITIES,
-  LANGUAGES,
+  LANGUAGE_MODES,
   MOODS,
   type WaveActivity,
   type WaveFamiliarity,
   type WaveLanguage,
+  type WaveLanguageMode,
   type WaveMood,
 } from '../domain/wavePreferences'
 import { t, type MessageKey } from '../i18n'
-import { resetWavePreferences, setWavePreference, wavePreferences } from '../stores/wavePreferences'
+import { autoWaveLanguage, resetWavePreferences, setWavePreference, wavePreferences } from '../stores/wavePreferences'
 import UiIcon from '../ui/UiIcon.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 
@@ -46,7 +47,13 @@ const ACTIVITY_KEYS: Record<WaveActivity, MessageKey> = {
 function chooseMood(value: WaveMood): void {
   setWavePreference('mood', value)
 }
-function chooseLanguage(value: WaveLanguage): void {
+function languageLabel(value: WaveLanguageMode): string {
+  if (value === 'auto') {
+    return t('wave_pref_language_auto', { language: t(LANGUAGE_KEYS[autoWaveLanguage.value]) })
+  }
+  return t(LANGUAGE_KEYS[value])
+}
+function chooseLanguage(value: WaveLanguageMode): void {
   setWavePreference('language', value)
 }
 function chooseFamiliarity(value: WaveFamiliarity): void {
@@ -104,7 +111,7 @@ function chooseActivity(value: WaveActivity): void {
         <legend class="mb-6 p-0 text-footnote font-medium text-secondary">{{ t('wave_pref_language') }}</legend>
         <div class="flex flex-wrap gap-6">
           <label
-            v-for="value in LANGUAGES"
+            v-for="value in LANGUAGE_MODES"
             :key="value"
             class="wave-pref-chip inline-flex min-h-(--ui-control) cursor-pointer items-center justify-center rounded-full border px-14 py-6 text-footnote font-medium transition-colors duration-150 motion-reduce:transition-none"
             :class="
@@ -121,7 +128,7 @@ function chooseActivity(value: WaveActivity): void {
               :checked="wavePreferences.language === value"
               @change="chooseLanguage(value)"
             />
-            {{ t(LANGUAGE_KEYS[value]) }}
+            {{ languageLabel(value) }}
           </label>
         </div>
       </fieldset>

@@ -132,7 +132,8 @@ vi.mock('../../src/stores/clap', async () => {
   }
 })
 
-const KEY = 'fiio-disc-host.wave-preferences.v1'
+const KEY = 'fiio-disc-host.wave-preferences.v2'
+const LEGACY_KEY = 'fiio-disc-host.wave-preferences.v1'
 const NOW = 1_800_000_000_000
 
 const track = (id: number, overrides: Partial<LibraryTrack> = {}): LibraryTrack => ({
@@ -181,6 +182,7 @@ async function setup(libTracks: LibraryTrack[], options: SetupOptions = {}) {
   ctl.rebuilds = 0
   ctl.similarity = options.similarity ?? (() => 0)
   localStorage.removeItem(KEY)
+  localStorage.removeItem(LEGACY_KEY)
   if (options.savedPrefs) localStorage.setItem(KEY, JSON.stringify(options.savedPrefs))
 
   const library = (await import('../../src/stores/library')) as unknown as { tracks: { value: LibraryTrack[] } }
@@ -250,6 +252,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   localStorage.removeItem(KEY)
+  localStorage.removeItem(LEGACY_KEY)
 })
 
 describe('wave pickNext with a neutral profile', () => {
@@ -852,5 +855,62 @@ describe('wave caches and invalidation', () => {
     wave.refreshPreview()
     vi.runAllTimers()
     expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual(['/music/2.mp3', '/music/1.mp3'])
+  })
+})
+
+describe('wave effective language profile', () => {
+  it('follows the interface locale while automatic and retunes the preview by effective profile', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    localStorage.setItem('disc-player.language', 'en')
+    const russian = track(1, { title: 'Песня' })
+    const english = track(2, { title: 'Song' })
+    const { wave, preferences } = await setup([russian, english])
+    const i18n = await import('../../src/i18n')
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+
+    expect(preferences.effectiveWavePreferences.value.language).toBe('foreign')
+    wave.prepareWave()
+    vi.runAllTimers()
+    expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual(['/music/2.mp3', '/music/1.mp3'])
+
+    // Switching the interface while automatic updates the preview for the new effective profile.
+    i18n.chooseLocale('ru')
+    vi.runAllTimers()
+    expect(preferences.effectiveWavePreferences.value.language).toBe('ru')
+    expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual(['/music/1.mp3', '/music/2.mp3'])
+
+    // Pinning a manual language stops following the interface.
+    preferences.setWavePreference('language', 'foreign')
+    vi.runAllTimers()
+    expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual(['/music/2.mp3', '/music/1.mp3'])
+    i18n.chooseLocale('en')
+    vi.runAllTimers()
+    expect(preferences.effectiveWavePreferences.value.language).toBe('foreign')
+    expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual(['/music/2.mp3', '/music/1.mp3'])
+
+    // Only an explicit `any` is neutral in tuning; automatic is never neutral.
+    preferences.setWavePreference('language', 'any')
+    vi.runAllTimers()
+    expect(preferences.effectiveWavePreferences.value.language).toBe('any')
+    expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual(['/music/1.mp3', '/music/2.mp3'])
+    localStorage.removeItem('disc-player.language')
+  })
+
+  it('rebuilds an active wave when automatic language changes with the interface', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    localStorage.setItem('disc-player.language', 'en')
+    const russian = track(1, { title: 'Песня' })
+    const english = track(2, { title: 'Song' })
+    const { wave } = await setup([russian, english])
+    const i18n = await import('../../src/i18n')
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    wave.playTrack(english)
+    expect(ctl.rebuilds).toBe(0)
+
+    i18n.chooseLocale('ru')
+    expect(ctl.rebuilds).toBe(1)
+    expect(ctl.playback?.queue[0]?.path).toBe('/music/2.mp3')
+    vi.runAllTimers()
+    localStorage.removeItem('disc-player.language')
   })
 })

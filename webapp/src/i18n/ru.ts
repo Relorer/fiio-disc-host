@@ -1382,6 +1382,7 @@ export const ru: Messages = {
   wave_pref_mood_happy: 'Весёлое',
   wave_pref_mood_calm: 'Спокойное',
   wave_pref_mood_sad: 'Грустное',
+  wave_pref_language_auto: 'Авто ({language})',
   wave_pref_language_any: 'Любой',
   wave_pref_language_ru: 'Русскоязычные',
   wave_pref_language_foreign: 'Иностранные',

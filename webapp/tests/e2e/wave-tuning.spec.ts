@@ -234,9 +234,9 @@ const PROFILE_B: Profile = [
   ['Familiar & new', 'Discovery'],
   ['Activity', 'Workout'],
 ]
-const NEUTRAL: Profile = [
+const DEFAULTS: Profile = [
   ['Mood', 'Any'],
-  ['Language', 'Any'],
+  ['Language', 'Auto (Foreign)'],
   ['Familiar & new', 'Balanced'],
   ['Activity', 'Any'],
 ]
@@ -340,13 +340,13 @@ test('tunes My Wave across all four axes, retunes a paused wave, plays Next and 
   await expect(feature(page).locator('h2')).toHaveText('Afterglow')
   expect((await audioProbe(page)).paused).toBe(true)
 
-  // Reset restores the defaults and the neutral preview choice.
+  // Reset restores the defaults: automatic language follows the English interface (foreign).
   await panel(page).getByRole('button', { name: 'Reset', exact: true }).click()
-  await expectProfile(page, NEUTRAL)
+  await expectProfile(page, DEFAULTS)
   await expect(feature(page).locator('h2')).toHaveText(TRACK.windowSeat.title)
   await expect
     .poll(() => queueTitles(page))
-    .toEqual(['Golden', 'Blue Hours', 'Лето внутри', 'Волны', 'Вишнёвый сад', 'На другом берегу', 'Там, где свет'])
+    .toEqual(['Golden', 'Blue Hours', 'First Light', 'Patterns', 'Afterglow', 'Side by Side', 'Soft Focus'])
   expect(errors).toEqual([])
 })
 
@@ -411,4 +411,125 @@ test('switching the interface to English translates the Wave settings labels and
   await expectChecked(page, 'Mood', 'Calm')
   await expect(panel(page).getByText('Energetic', { exact: true })).toBeVisible()
   await expect(panel(page).getByText('Balanced', { exact: true })).toBeVisible()
+})
+
+test('automatic language follows the interface until chosen; manual any and reload persist', async ({ page }) => {
+  const errors = watchErrors(page)
+  await openFixture(page)
+  await page.goto('/#/wave')
+  await expect(panel(page)).toBeVisible()
+  await expectChecked(page, 'Language', 'Auto (Foreign)')
+  expect(await page.evaluate(() => localStorage.getItem('fiio-disc-host.wave-preferences.v2'))).toBeNull()
+
+  // Switching the interface before any choice moves the automatic value.
+  await openSettings(page)
+  await page.getByTestId('settings-appearance').getByRole('button', { name: 'Русский', exact: true }).click()
+  await page.goto('/#/wave')
+  await expect(panel(page)).toBeVisible()
+  await expect(panel(page).getByText('Настройки волны', { exact: true })).toBeVisible()
+  await expectChecked(page, 'Язык', 'Авто (Русскоязычные)')
+  expect(await page.evaluate(() => localStorage.getItem('fiio-disc-host.wave-preferences.v2'))).toBeNull()
+
+  // Clicking the manual option for the current computed language pins it.
+  await choose(page, 'Язык', 'Русскоязычные')
+  expect(
+    JSON.parse((await page.evaluate(() => localStorage.getItem('fiio-disc-host.wave-preferences.v2'))) ?? 'null'),
+  ).toMatchObject({ language: 'ru' })
+
+  // After the choice the interface no longer changes the language.
+  await openSettings(page)
+  await page.getByTestId('settings-appearance').getByRole('button', { name: 'English', exact: true }).click()
+  await page.goto('/#/wave')
+  await expect(panel(page)).toBeVisible()
+  await expectChecked(page, 'Language', 'Russian')
+  await expect(panel(page).getByText('Auto (Foreign)', { exact: true })).toBeVisible()
+  expect(await page.locator('input[name="wave-language"][value="auto"]').isChecked()).toBe(false)
+  expect(await page.locator('input[name="wave-language"][value="foreign"]').isChecked()).toBe(false)
+
+  // Reload keeps the pinned choice.
+  await page.reload()
+  await expectChecked(page, 'Language', 'Russian')
+
+  // Manual Any is neutral, persists and ignores the interface language.
+  await choose(page, 'Language', 'Any')
+  expect(
+    JSON.parse((await page.evaluate(() => localStorage.getItem('fiio-disc-host.wave-preferences.v2'))) ?? 'null'),
+  ).toMatchObject({ language: 'any' })
+  await page.reload()
+  await expectChecked(page, 'Language', 'Any')
+  await openSettings(page)
+  await page.getByTestId('settings-appearance').getByRole('button', { name: 'Русский', exact: true }).click()
+  await page.goto('/#/wave')
+  await expectChecked(page, 'Язык', 'Любой')
+  await expect(panel(page).getByText('Авто (Русскоязычные)', { exact: true })).toBeVisible()
+  expect(await page.locator('input[name="wave-language"][value="auto"]').isChecked()).toBe(false)
+  expect(errors).toEqual([])
+})
+
+test('migrates v1 preferences and Reset does not bring the old key back', async ({ page }) => {
+  const errors = watchErrors(page)
+  await openFixture(page)
+  await page.evaluate(() => {
+    localStorage.removeItem('fiio-disc-host.wave-preferences.v2')
+    localStorage.setItem(
+      'fiio-disc-host.wave-preferences.v1',
+      JSON.stringify({ mood: 'calm', language: 'ru', familiarity: 'favorites', activity: 'sleep' }),
+    )
+  })
+  await page.reload()
+  await page.goto('/#/wave')
+  await expect(panel(page)).toBeVisible()
+  await expectChecked(page, 'Mood', 'Calm')
+  await expectChecked(page, 'Language', 'Russian')
+  await expectChecked(page, 'Familiar & new', 'Favorites')
+  await expectChecked(page, 'Activity', 'Sleep')
+  const migrated = await page.evaluate(() => ({
+    v2: localStorage.getItem('fiio-disc-host.wave-preferences.v2'),
+    v1: localStorage.getItem('fiio-disc-host.wave-preferences.v1'),
+  }))
+  expect(JSON.parse(migrated.v2 ?? 'null')).toEqual({
+    mood: 'calm',
+    language: 'ru',
+    familiarity: 'favorites',
+    activity: 'sleep',
+  })
+  expect(migrated.v1).not.toBeNull()
+
+  // Reset clears both keys, returns automatic language and does not resurrect v1 on reload.
+  await panel(page).getByRole('button', { name: 'Reset', exact: true }).click()
+  await expectChecked(page, 'Language', 'Auto (Foreign)')
+  await expectChecked(page, 'Mood', 'Any')
+  expect(
+    await page.evaluate(() => ({
+      v2: localStorage.getItem('fiio-disc-host.wave-preferences.v2'),
+      v1: localStorage.getItem('fiio-disc-host.wave-preferences.v1'),
+    })),
+  ).toEqual({ v2: null, v1: null })
+  await page.reload()
+  await expect(panel(page)).toBeVisible()
+  await expectChecked(page, 'Language', 'Auto (Foreign)')
+  await expectChecked(page, 'Mood', 'Any')
+  expect(errors).toEqual([])
+})
+
+test('recovers from damaged Wave storage and still saves a new choice', async ({ page }) => {
+  const errors = watchErrors(page)
+  await openFixture(page)
+  await page.evaluate(() => {
+    localStorage.setItem('fiio-disc-host.wave-preferences.v2', '{broken')
+    localStorage.setItem('fiio-disc-host.wave-preferences.v1', JSON.stringify({ mood: 'calm', language: 'ru' }))
+  })
+  await page.reload()
+  await page.goto('/#/wave')
+  await expect(panel(page)).toBeVisible()
+  await expectChecked(page, 'Mood', 'Any')
+  await expectChecked(page, 'Language', 'Auto (Foreign)')
+  await choose(page, 'Mood', 'Happy')
+  expect(
+    JSON.parse((await page.evaluate(() => localStorage.getItem('fiio-disc-host.wave-preferences.v2'))) ?? 'null'),
+  ).toMatchObject({ mood: 'happy', language: 'auto' })
+  await page.reload()
+  await expectChecked(page, 'Mood', 'Happy')
+  await expectChecked(page, 'Language', 'Auto (Foreign)')
+  expect(errors).toEqual([])
 })

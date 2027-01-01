@@ -1314,6 +1314,7 @@ export const en = {
   wave_pref_mood_happy: 'Happy',
   wave_pref_mood_calm: 'Calm',
   wave_pref_mood_sad: 'Sad',
+  wave_pref_language_auto: 'Auto ({language})',
   wave_pref_language_any: 'Any',
   wave_pref_language_ru: 'Russian',
   wave_pref_language_foreign: 'Foreign',

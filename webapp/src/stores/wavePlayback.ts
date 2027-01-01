@@ -19,7 +19,7 @@ import {
 import { clapStats, createWaveScorer, ensureClapIndexLoaded } from './clap'
 import { dislikedSet, hostState, likedSet, toggleDislike } from './hostState'
 import { tracks } from './library'
-import { wavePreferences } from './wavePreferences'
+import { effectiveWavePreferences } from './wavePreferences'
 
 // Watchers live in a detached scope so an explicit teardown can stop them; production
 // imports keep them alive for the lifetime of the module.
@@ -71,7 +71,7 @@ storeScope.run(() => {
   )
 })
 
-function isNeutralWaveProfile(preferences: typeof wavePreferences.value): boolean {
+function isNeutralWaveProfile(preferences: typeof effectiveWavePreferences.value): boolean {
   return (
     preferences.mood === DEFAULT_WAVE_PREFERENCES.mood &&
     preferences.language === DEFAULT_WAVE_PREFERENCES.language &&
@@ -136,7 +136,7 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
   const statsByPath = hostState.listeningStats?.byPath
   const nowMs = Date.now()
   const HOUR_MS = 3_600_000
-  const preferences = wavePreferences.value
+  const preferences = effectiveWavePreferences.value
   const tuning = !isNeutralWaveProfile(preferences)
   const aggregates =
     tuning && preferences.familiarity !== DEFAULT_WAVE_PREFERENCES.familiarity ? waveArtistAggregates.value : null
@@ -280,11 +280,15 @@ function rebuildWave(): void {
   rebuildWaveAhead()
 }
 
-// One subscription for the lifetime of the store: a profile replacement retunes the
-// preview before start, or the queued tail while a wave is active or paused.
+// One subscription for the lifetime of the store: an effective profile change
+// (including automatic language following the interface) retunes the preview
+// before start, or the queued tail while a wave is active or paused.
 storeScope.run(() => {
   watch(
-    () => wavePreferences.value,
+    () => {
+      const preferences = effectiveWavePreferences.value
+      return `${preferences.mood}\u0000${preferences.language}\u0000${preferences.familiarity}\u0000${preferences.activity}`
+    },
     () => {
       if (browserIsWave()) {
         clearTimeout(previewTimer)
