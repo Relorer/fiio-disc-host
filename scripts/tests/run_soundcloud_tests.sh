@@ -16,6 +16,7 @@ echo "== compile =="
     -I "$ROOT_DIR/app/src" -I "$ROOT_DIR/scripts/tests" \
     "$ROOT_DIR/scripts/tests/test_soundcloud.c" \
     "$ROOT_DIR/scripts/tests/soundcloud_mock_transport.c" \
+    "$ROOT_DIR/app/src/soundcloud_http.c" \
     "$ROOT_DIR/app/src/json_util.c" \
     -lm -o "$work/test-soundcloud"
 

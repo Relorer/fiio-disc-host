@@ -4,6 +4,7 @@
  * Every upstream request in this test goes through sc_mock_transport, which
  * serves files from scripts/tests/fixtures/soundcloud/routes.json. No libcurl
  * or network socket is linked or opened. */
+#include "soundcloud_http.h"
 #include "soundcloud_mock_transport.h"
 #include "json_util.h"
 
@@ -813,6 +814,540 @@ static void test_mock_transport(void)
     sc_mock_transport_free(mock);
 }
 
+/* ------------------------------------------------------------------ */
+/* Bounded HTTPS transport (offline via injected transports)            */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    sc_mock_transport *mock;
+    int calls;
+    char last_url[SC_HTTP_MAX_URL];
+    char resolved_ip[64];
+    long long resolver_result;
+    bool hide_content_length;
+    size_t chunk_size;
+} mock_http_ctx;
+
+static sc_http_result mock_http_perform(void *ctx, const sc_http_request *request,
+                                        const char *url, const sc_http_sink *sink,
+                                        sc_http_transport_response *out)
+{
+    (void)request;
+    mock_http_ctx *m = ctx;
+    memset(out, 0, sizeof(*out));
+    out->content_length = -1;
+    m->calls++;
+    snprintf(m->last_url, sizeof(m->last_url), "%s", url);
+    sc_mock_response resp;
+    int got = sc_mock_transport_get(m->mock, url, &resp);
+    if (got == SC_MOCK_UNMATCHED) {
+        sc_mock_response_free(&resp);
+        return SC_HTTP_ERR_TRANSPORT;
+    }
+    out->status = resp.status;
+    out->retry_after = resp.retry_after;
+    snprintf(out->content_type, sizeof(out->content_type), "%s", resp.content_type);
+    if (!m->hide_content_length)
+        out->content_length = (long long)resp.body_len;
+    if (resp.status >= 200 && resp.status < 300 && sink && sink->write) {
+        size_t chunk = m->chunk_size ? m->chunk_size : (resp.body_len ? resp.body_len : 1);
+        size_t offset = 0;
+        while (offset < resp.body_len) {
+            size_t take = resp.body_len - offset;
+            if (take > chunk)
+                take = chunk;
+            if (sink->write(sink->userdata, (const unsigned char *)resp.body + offset, take) != 0) {
+                sc_mock_response_free(&resp);
+                return SC_HTTP_ERR_ABORTED;
+            }
+            out->bytes += take;
+            offset += take;
+        }
+    }
+    sc_mock_response_free(&resp);
+    return SC_HTTP_OK;
+}
+
+static sc_http_result mock_http_resolve(void *ctx, const char *host, char *ip, size_t ip_size)
+{
+    mock_http_ctx *m = ctx;
+    (void)host;
+    if (m->resolver_result != SC_HTTP_OK)
+        return (sc_http_result)m->resolver_result;
+    snprintf(ip, ip_size, "%s", m->resolved_ip);
+    return SC_HTTP_OK;
+}
+
+typedef struct {
+    char data[4096];
+    size_t len;
+    int calls;
+    int fail_on_call;
+} collect_sink;
+
+static int collect_write(void *userdata, const unsigned char *data, size_t len)
+{
+    collect_sink *collect = userdata;
+    collect->calls++;
+    if (collect->fail_on_call > 0 && collect->calls >= collect->fail_on_call)
+        return 1;
+    if (collect->len + len >= sizeof(collect->data))
+        return 1;
+    memcpy(collect->data + collect->len, data, len);
+    collect->len += len;
+    collect->data[collect->len] = '\0';
+    return 0;
+}
+
+typedef struct {
+    sc_http_result result;
+    int status;
+    const char *location;
+    const char *body;
+    size_t body_len;
+    long long content_length; /* -2 means body_len, -1 means absent */
+    const char *content_type;
+    long retry_after;
+} script_step;
+
+typedef struct {
+    script_step steps[8];
+    int count;
+    int calls;
+    char urls[8][SC_HTTP_MAX_URL];
+} script_ctx;
+
+static sc_http_result script_perform(void *ctx, const sc_http_request *request, const char *url,
+                                     const sc_http_sink *sink, sc_http_transport_response *out)
+{
+    (void)request;
+    script_ctx *script = ctx;
+    memset(out, 0, sizeof(*out));
+    out->content_length = -1;
+    if (script->calls < 8)
+        snprintf(script->urls[script->calls], sizeof(script->urls[0]), "%s", url);
+    if (script->calls >= script->count) {
+        script->calls++;
+        return SC_HTTP_ERR_TRANSPORT;
+    }
+    const script_step *step = &script->steps[script->calls++];
+    if (step->result != SC_HTTP_OK)
+        return step->result;
+    out->status = step->status;
+    out->content_length =
+        step->content_length == -2 ? (long long)step->body_len : step->content_length;
+    out->retry_after = step->retry_after;
+    if (step->content_type)
+        snprintf(out->content_type, sizeof(out->content_type), "%s", step->content_type);
+    if (step->location)
+        snprintf(out->location, sizeof(out->location), "%s", step->location);
+    if (step->status >= 200 && step->status < 300 && step->body_len && sink && sink->write) {
+        if (sink->write(sink->userdata, (const unsigned char *)step->body, step->body_len) != 0)
+            return SC_HTTP_ERR_ABORTED;
+        out->bytes = step->body_len;
+    }
+    return SC_HTTP_OK;
+}
+
+static sc_http_request make_request(const char *url, sc_http_purpose purpose, size_t max_bytes)
+{
+    sc_http_request request;
+    memset(&request, 0, sizeof(request));
+    request.url = url;
+    request.purpose = purpose;
+    request.max_bytes = max_bytes;
+    return request;
+}
+
+static bool file_matches(const char *name, const char *data, size_t len)
+{
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/%s", fixture_dir, name);
+    size_t expected_len = 0;
+    char *expected = read_file(path, &expected_len);
+    if (!expected)
+        return false;
+    bool same = data && len == expected_len && (len == 0 || memcmp(data, expected, len) == 0);
+    free(expected);
+    return same;
+}
+
+static void test_http_transport(void)
+{
+    sc_mock_transport *mock = sc_mock_transport_load(fixture_dir);
+    expect(mock != NULL, "transport mock loads routes.json");
+    if (!mock)
+        return;
+
+    mock_http_ctx mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.mock = mock;
+    mctx.resolver_result = SC_HTTP_OK;
+    sc_http_transport mock_transport = {
+        .perform = mock_http_perform,
+        .ctx = &mctx,
+        .allow_test_hosts = true,
+        .resolve = NULL,
+    };
+
+    /* Success: bounded text buffer. */
+    const char *search_url =
+        "https://api-v2.soundcloud.com/search/tracks?q=daylight&offset=0&limit=20"
+        "&linked_partitioning=1&client_id=fixture-placeholder";
+    sc_http_request request = make_request(search_url, SC_HTTP_PURPOSE_API, 1024 * 1024);
+    char *body = NULL;
+    size_t body_len = 0;
+    sc_http_response response;
+    sc_http_result res =
+        sc_http_get_text(&mock_transport, &request, &body, &body_len, &response);
+    expect(res == SC_HTTP_OK, "http text fetch succeeds");
+    expect(response.status == 200 && response.bytes == body_len &&
+               file_matches("search_page1.json", body, body_len),
+           "http text fetch returns fixture body and status");
+    expect(strstr(response.content_type, "application/json") != NULL,
+           "http text fetch reports content type");
+    expect(mctx.calls == 1 && !strcmp(mctx.last_url, search_url),
+           "http transport receives validated URL");
+    free(body);
+    body = NULL;
+
+    /* Success: streaming callback on the cover fixture. */
+    collect_sink collect;
+    memset(&collect, 0, sizeof(collect));
+    sc_http_sink sink = {.userdata = &collect, .write = collect_write};
+    request = make_request("https://i1.sndcdn.com/artworks-synthetic-daylight-large.jpg",
+                           SC_HTTP_PURPOSE_COVER, 4096);
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_OK && response.status == 200 &&
+               file_matches("cover.jpg", collect.data, collect.len),
+           "http streaming callback receives cover bytes");
+    expect(strstr(response.content_type, "image/jpeg") != NULL && response.bytes == collect.len,
+           "http streaming reports content type and byte count");
+
+    /* Streaming in chunks exercises callback boundaries. */
+    memset(&collect, 0, sizeof(collect));
+    mctx.chunk_size = 32;
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_OK && file_matches("cover.jpg", collect.data, collect.len),
+           "http streaming callback handles chunked delivery");
+    mctx.chunk_size = 0;
+
+    /* Test fixture playback host is only allowed in test mode. */
+    const char *test_playback =
+        "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_160k/"
+        "11111111-1111-4111-8111-111111111111/playlist.m3u8?fixture=unsigned";
+    request = make_request(test_playback, SC_HTTP_PURPOSE_PLAYBACK, 4096);
+    memset(&collect, 0, sizeof(collect));
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_OK && response.status == 200 &&
+               file_matches("hls_aac_160k.m3u8", collect.data, collect.len),
+           "fixture playback host allowed with test host flag");
+    int calls_before = mctx.calls;
+    sc_http_transport production_policy = mock_transport;
+    production_policy.allow_test_hosts = false;
+    res = sc_http_get(&production_policy, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_FORBIDDEN_URL && mctx.calls == calls_before,
+           "fixture playback host rejected without test host flag");
+
+    /* Non-2xx responses expose status but never deliver a body. */
+    request = make_request(
+        "https://api-v2.soundcloud.com/tracks/9999999?client_id=fixture-placeholder",
+        SC_HTTP_PURPOSE_API, 4096);
+    body = (char *)0x1;
+    body_len = 99;
+    res = sc_http_get_text(&mock_transport, &request, &body, &body_len, &response);
+    expect(res == SC_HTTP_ERR_STATUS && response.status == 404 && body == NULL && body_len == 0,
+           "http 404 returns status error without body");
+    request = make_request(
+        "https://api-v2.soundcloud.com/search/tracks?q=ratelimit&offset=0&limit=20"
+        "&linked_partitioning=1&client_id=fixture-placeholder",
+        SC_HTTP_PURPOSE_API, 4096);
+    memset(&collect, 0, sizeof(collect));
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_STATUS && response.status == 429 && response.retry_after == 7 &&
+               collect.calls == 0 && response.bytes == 0,
+           "http 429 returns retryAfter without delivering body");
+    request = make_request(
+        "https://api-v2.soundcloud.com/tracks/1000005?client_id=fixture-placeholder",
+        SC_HTTP_PURPOSE_API, 4096);
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_STATUS && response.status == 503 && response.bytes == 0,
+           "http 503 maps to status error");
+
+    /* Allowlist, scheme, port, userinfo and path checks. */
+    struct {
+        const char *url;
+        sc_http_purpose purpose;
+        sc_http_result expected;
+    } url_cases[] = {
+        {"https://evil.example/search/tracks", SC_HTTP_PURPOSE_API, SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://api-v2.soundcloud.com.evil.example/tracks/1000001", SC_HTTP_PURPOSE_API,
+         SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://soundcloud.com/search/tracks", SC_HTTP_PURPOSE_API, SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://api-v2.soundcloud.com/search/tracks", SC_HTTP_PURPOSE_WEB,
+         SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://user:pass@api-v2.soundcloud.com/tracks/1000001", SC_HTTP_PURPOSE_API,
+         SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://api-v2.soundcloud.com:8443/tracks/1000001", SC_HTTP_PURPOSE_API,
+         SC_HTTP_ERR_FORBIDDEN_URL},
+        {"http://api-v2.soundcloud.com/tracks/1000001", SC_HTTP_PURPOSE_API,
+         SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://api-v2.soundcloud.com/tracks/abc", SC_HTTP_PURPOSE_API,
+         SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://api-v2.soundcloud.com/tracks/1/../2", SC_HTTP_PURPOSE_API,
+         SC_HTTP_ERR_INVALID_URL},
+        {"https://api-v2.soundcloud.com/", SC_HTTP_PURPOSE_API, SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://soundcloud.com/foo", SC_HTTP_PURPOSE_WEB, SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://i1.sndcdn.com/favicon.ico", SC_HTTP_PURPOSE_COVER, SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://a-v2.sndcdn.com/evil.js", SC_HTTP_PURPOSE_ASSET, SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://playback.media-streaming.soundcloud.cloud/x/file.txt",
+         SC_HTTP_PURPOSE_PLAYBACK, SC_HTTP_ERR_FORBIDDEN_URL},
+        {"https://soundcloud.com/", SC_HTTP_PURPOSE_WEB, SC_HTTP_OK},
+        {"https://www.soundcloud.com/", SC_HTTP_PURPOSE_WEB, SC_HTTP_OK},
+        {"https://a-v2.sndcdn.com/assets/app.js", SC_HTTP_PURPOSE_ASSET, SC_HTTP_OK},
+    };
+    int forbidden_ok = 1;
+    for (size_t i = 0; i < sizeof(url_cases) / sizeof(url_cases[0]); ++i) {
+        request = make_request(url_cases[i].url, url_cases[i].purpose, 4096);
+        memset(&collect, 0, sizeof(collect));
+        res = sc_http_get(&mock_transport, &request, &sink, &response);
+        if (url_cases[i].expected == SC_HTTP_OK) {
+            /* Valid allowed URLs reach the (offline) mock only if routed. */
+            if (res == SC_HTTP_ERR_FORBIDDEN_URL || res == SC_HTTP_ERR_INVALID_URL)
+                forbidden_ok = 0;
+        } else if (res != url_cases[i].expected) {
+            printf("    url case failed: %s got %s\n", url_cases[i].url,
+                   sc_http_result_name(res));
+            forbidden_ok = 0;
+        }
+    }
+    expect(forbidden_ok, "http URL allowlist and syntax checks");
+    /* Allowed-but-unrouted cases may hit the mock; rejected cases must not. */
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.mock = mock;
+    mctx.resolver_result = SC_HTTP_OK;
+    request = make_request("https://evil.example/search/tracks", SC_HTTP_PURPOSE_API, 4096);
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_FORBIDDEN_URL && mctx.calls == 0,
+           "wrong domain rejected before transport");
+
+    /* Address policy and pre-connect resolve hook. */
+    expect(sc_http_ip_is_public("8.8.8.8") && sc_http_ip_is_public("93.184.216.34") &&
+               sc_http_ip_is_public("2606:2800:220:1:248:1893:25c8:1946"),
+           "public IPv4/IPv6 addresses accepted");
+    const char *private_ips[] = {
+        "127.0.0.1",        "127.1.2.3",       "10.0.0.1",         "172.16.0.1",
+        "172.31.255.255",   "192.168.1.1",     "169.254.1.1",      "100.64.0.1",
+        "0.0.0.0",          "224.0.0.1",       "255.255.255.255",  "198.18.0.1",
+        "192.0.2.1",        "::1",             "::",               "fe80::1",
+        "fc00::1",          "fd12::1",         "ff02::1",          "::ffff:127.0.0.1",
+        "2001:db8::1",      "",                "not-an-ip",
+    };
+    bool private_rejected = true;
+    for (size_t i = 0; i < sizeof(private_ips) / sizeof(private_ips[0]); ++i)
+        if (sc_http_ip_is_public(private_ips[i]))
+            private_rejected = false;
+    expect(private_rejected, "private/local/non-global IP addresses rejected");
+
+    request = make_request("https://127.0.0.1/tracks/1000001", SC_HTTP_PURPOSE_API, 4096);
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_FORBIDDEN_ADDR && mctx.calls == 0,
+           "private IP literal rejected before transport");
+    request = make_request("https://[::1]/tracks/1000001", SC_HTTP_PURPOSE_API, 4096);
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_FORBIDDEN_ADDR && mctx.calls == 0,
+           "IPv6 loopback literal rejected before transport");
+    request = make_request("https://8.8.8.8/tracks/1000001", SC_HTTP_PURPOSE_API, 4096);
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_FORBIDDEN_URL && mctx.calls == 0,
+           "public IP literal rejected as non-allowlisted host");
+
+    sc_http_transport resolved_transport = mock_transport;
+    resolved_transport.resolve = mock_http_resolve;
+    snprintf(mctx.resolved_ip, sizeof(mctx.resolved_ip), "127.0.0.1");
+    request = make_request(
+        "https://api-v2.soundcloud.com/tracks/1000001?client_id=fixture-placeholder",
+        SC_HTTP_PURPOSE_API, 4096);
+    res = sc_http_get(&resolved_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_FORBIDDEN_ADDR && mctx.calls == 0,
+           "private resolved peer address rejected before request");
+    snprintf(mctx.resolved_ip, sizeof(mctx.resolved_ip), "10.0.0.5");
+    res = sc_http_get(&resolved_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_FORBIDDEN_ADDR && mctx.calls == 0,
+           "RFC1918 resolved peer address rejected before request");
+    snprintf(mctx.resolved_ip, sizeof(mctx.resolved_ip), "93.184.216.34");
+    res = sc_http_get(&resolved_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_OK && response.status == 200 && mctx.calls == 1,
+           "public resolved peer address reaches transport");
+
+    /* Redirects: every hop is revalidated, capped at three. */
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    sc_http_transport script_transport = {
+        .perform = script_perform,
+        .ctx = &script,
+        .allow_test_hosts = false,
+        .resolve = NULL,
+    };
+    request = make_request("https://api-v2.soundcloud.com/tracks/1000001",
+                           SC_HTTP_PURPOSE_API, 4096);
+    script.count = 1;
+    script.steps[0].result = SC_HTTP_OK;
+    script.steps[0].status = 302;
+    script.steps[0].location = "https://evil.example/tracks/1000001";
+    script.steps[0].content_length = -1;
+    memset(&collect, 0, sizeof(collect));
+    res = sc_http_get(&script_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_FORBIDDEN_URL && script.calls == 1 && collect.calls == 0,
+           "redirect outside allowlist rejected");
+
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 1;
+    script.steps[0].result = SC_HTTP_OK;
+    script.steps[0].status = 301;
+    script.steps[0].location = "https://192.168.1.5/tracks/1000001";
+    script.steps[0].content_length = -1;
+    res = sc_http_get(&script_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_FORBIDDEN_ADDR && script.calls == 1 && collect.calls == 0,
+           "redirect to private IP rejected");
+
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 2;
+    script.steps[0].result = SC_HTTP_OK;
+    script.steps[0].status = 302;
+    script.steps[0].location = "/resolve";
+    script.steps[0].content_length = -1;
+    script.steps[1].result = SC_HTTP_OK;
+    script.steps[1].status = 200;
+    script.steps[1].body = "{\"ok\":true}";
+    script.steps[1].body_len = strlen("{\"ok\":true}");
+    script.steps[1].content_length = -2;
+    script.steps[1].content_type = "application/json";
+    body = NULL;
+    body_len = 0;
+    res = sc_http_get_text(&script_transport, &request, &body, &body_len, &response);
+    expect(res == SC_HTTP_OK && body && !strcmp(body, "{\"ok\":true}") && script.calls == 2 &&
+               !strcmp(script.urls[1], "https://api-v2.soundcloud.com/resolve"),
+           "redirect within allowlist followed and revalidated");
+    free(body);
+    body = NULL;
+
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 8;
+    for (int i = 0; i < 8; ++i) {
+        script.steps[i].result = SC_HTTP_OK;
+        script.steps[i].status = 302;
+        script.steps[i].location = "https://api-v2.soundcloud.com/tracks/1000001";
+        script.steps[i].content_length = -1;
+    }
+    memset(&collect, 0, sizeof(collect));
+    res = sc_http_get(&script_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_TOO_MANY_REDIRECTS && script.calls == 4 && collect.calls == 0,
+           "redirect limit rejects the fourth redirect");
+
+    /* Timeout and TLS errors propagate; body is not delivered. */
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 1;
+    script.steps[0].result = SC_HTTP_ERR_TIMEOUT;
+    res = sc_http_get(&script_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_TIMEOUT && script.calls == 1 && collect.calls == 0,
+           "transfer timeout propagates");
+
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 1;
+    script.steps[0].result = SC_HTTP_ERR_TLS;
+    res = sc_http_get(&script_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_TLS && script.calls == 1 && collect.calls == 0,
+           "TLS verification failure propagates");
+
+    /* Byte count mismatch is rejected. */
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 1;
+    script.steps[0].result = SC_HTTP_OK;
+    script.steps[0].status = 200;
+    script.steps[0].body = "abc";
+    script.steps[0].body_len = 3;
+    script.steps[0].content_length = 10;
+    body = (char *)0x1;
+    body_len = 99;
+    res = sc_http_get_text(&script_transport, &request, &body, &body_len, &response);
+    expect(res == SC_HTTP_ERR_TRANSPORT && body == NULL && body_len == 0,
+           "Content-Length mismatch rejected");
+
+    /* Limit overflow without Content-Length. */
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 1;
+    script.steps[0].result = SC_HTTP_OK;
+    script.steps[0].status = 200;
+    script.steps[0].body = "0123456789";
+    script.steps[0].body_len = 10;
+    script.steps[0].content_length = -1;
+    request = make_request("https://api-v2.soundcloud.com/tracks/1000001",
+                           SC_HTTP_PURPOSE_API, 5);
+    memset(&collect, 0, sizeof(collect));
+    res = sc_http_get(&script_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_TOO_LARGE && collect.calls == 0,
+           "limit overflow without Content-Length rejected before callback");
+
+    /* Chunked overflow without Content-Length via the mock transport. */
+    size_t cover_len = 0;
+    char cover_path[1200];
+    snprintf(cover_path, sizeof(cover_path), "%s/cover.jpg", fixture_dir);
+    char *cover_raw = read_file(cover_path, &cover_len);
+    expect(cover_raw != NULL && cover_len > 32, "cover fixture readable for limit tests");
+    if (cover_raw && cover_len > 32) {
+        memset(&mctx, 0, sizeof(mctx));
+        mctx.mock = mock;
+        mctx.resolver_result = SC_HTTP_OK;
+        mctx.hide_content_length = true;
+        mctx.chunk_size = 16;
+        request = make_request("https://i1.sndcdn.com/artworks-synthetic-daylight-large.jpg",
+                               SC_HTTP_PURPOSE_COVER, cover_len - 1);
+        body = (char *)0x1;
+        body_len = 99;
+        res = sc_http_get_text(&mock_transport, &request, &body, &body_len, &response);
+        expect(res == SC_HTTP_ERR_TOO_LARGE && body == NULL && body_len == 0,
+               "chunked body over limit without Content-Length rejected");
+        request.max_bytes = cover_len;
+        res = sc_http_get_text(&mock_transport, &request, &body, &body_len, &response);
+        expect(res == SC_HTTP_OK && body && body_len == cover_len,
+               "body at exact limit accepted");
+        free(body);
+        body = NULL;
+    }
+    free(cover_raw);
+
+    /* Callback abort stops the transfer and frees the text buffer. */
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.mock = mock;
+    mctx.resolver_result = SC_HTTP_OK;
+    mctx.chunk_size = 16;
+    request = make_request("https://i1.sndcdn.com/artworks-synthetic-daylight-large.jpg",
+                           SC_HTTP_PURPOSE_COVER, 4096);
+    memset(&collect, 0, sizeof(collect));
+    collect.fail_on_call = 2;
+    res = sc_http_get(&mock_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_ABORTED && collect.calls == 2 && collect.len == 16,
+           "streaming callback abort stops transfer");
+    request = make_request("https://api-v2.soundcloud.com/search/tracks?q=daylight&offset=0"
+                           "&limit=20&linked_partitioning=1&client_id=fixture-placeholder",
+                           SC_HTTP_PURPOSE_API, 1024 * 1024);
+    body = (char *)0x1;
+    body_len = 99;
+    res = sc_http_get_text(&mock_transport, &request, &body, &body_len, &response);
+    expect(res == SC_HTTP_OK && body != NULL, "buffer recovers after aborted transfer");
+    free(body);
+
+    sc_mock_transport_free(mock);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -826,6 +1361,8 @@ int main(int argc, char **argv)
     test_no_live_secrets();
     printf("== offline mock transport ==\n");
     test_mock_transport();
+    printf("== bounded HTTPS transport ==\n");
+    test_http_transport();
     printf("PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }
