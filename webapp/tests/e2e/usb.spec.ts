@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { test } from './fixtures'
 import { readFile } from 'node:fs/promises'
 
 test('USB certificate download survives TLS worker failure and retry clears the notice', async ({ page, baseURL }) => {

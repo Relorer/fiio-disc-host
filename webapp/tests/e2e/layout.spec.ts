@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
+import { test } from './fixtures'
 import { taggedWav } from './fixtures/synthetic'
 
 /** Synthetic Host media for the sidebar motion matrix: populated Home, Series, Photos and Podcasts. */

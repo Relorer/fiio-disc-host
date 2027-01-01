@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { test } from './fixtures'
 import { external, openSettings, watchErrors } from './helpers'
 
 test.skip(() => external, 'Wave tuning uses the mock gateway library')

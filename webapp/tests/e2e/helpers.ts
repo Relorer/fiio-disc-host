@@ -32,13 +32,35 @@ export async function openSettings(page: Page): Promise<void> {
   await expect(page.getByTestId('settings-appearance')).toBeVisible()
 }
 
-export async function english(page: Page): Promise<void> {
-  await page.goto('/')
+async function switchToEnglish(page: Page): Promise<void> {
   await openSettings(page)
   await page.getByTestId('settings-appearance').getByRole('button', { name: 'English', exact: true }).click()
   await page.goto('/')
   // The app has mounted (its shortcuts and views are live) before the test goes on.
   await expect(page.locator('#main')).toBeAttached()
+}
+
+export async function english(page: Page): Promise<void> {
+  // A real gateway keeps its own saved preferences: switch in Settings there.
+  if (external) {
+    await page.goto('/')
+    await switchToEnglish(page)
+    return
+  }
+  // The mock serves Russian as the player's language; the preference before the first navigation
+  // starts the app in English without a pass through Settings, unless the test saved one already.
+  await page.addInitScript(() => {
+    if (window !== window.top || !location.protocol.startsWith('http')) return
+    try {
+      if (localStorage.getItem('disc-player.language') === null) localStorage.setItem('disc-player.language', 'en')
+    } catch {
+      // Storage is unavailable: the app still starts in its default language.
+    }
+  })
+  await page.goto('/')
+  await expect(page.locator('#main')).toBeAttached()
+  // A saved language other than English is switched the way the user would.
+  if ((await page.locator('html').getAttribute('lang')) !== 'en') await switchToEnglish(page)
 }
 
 /** The outside sources of the page (2026-10-01). */

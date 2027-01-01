@@ -1,4 +1,5 @@
-import { expect, test, type BrowserContext, type Route } from '@playwright/test'
+import { expect, type BrowserContext, type Route } from '@playwright/test'
+import { test } from './fixtures'
 import { taggedWav } from './fixtures/synthetic'
 
 const MODEL = 'Xenova/clap-htsat-unfused'
