@@ -11,7 +11,7 @@ const children = [
   }),
   spawn('npx', ['vite', ...process.argv.slice(2)], {
     stdio: 'inherit',
-    env: { ...process.env, DISC_GATEWAY: `http://127.0.0.1:${port}` },
+    env: { ...process.env, DISC_MOCK_FILES: '1', DISC_GATEWAY: `http://127.0.0.1:${port}` },
   }),
 ]
 const stop = () => children.forEach((child) => child.kill('SIGTERM'))

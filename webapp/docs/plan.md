@@ -7,6 +7,233 @@
 - [x] Books Makefile packaging fix and native build checks: the explicit multi-target rule became a static pattern rule (`build/%.o: src/%.c`) retaining `-D_FILE_OFFSET_BITS=64`; `scripts/tests/run_books_tests.sh` dry-runs all four Books objects and checks resolved sources/flags; all four compile cleanly through the Makefile with Linux gcc at `-O2 -Wall -Wextra -Werror`. The real firmware flow (`scripts/ci/restore_env.sh` verified snapshots + `scripts/build_v273.sh`) completed in an isolated Linux x86_64 temporary container and produced the MIPS NaN2008 release package (binary verified, GLIBC ≤ 2.28), without touching a physical card.
 - [ ] Hardware-only checks left for the physical player: on-device memory/CPU timing of large book scans/covers, and validation with physical e-readers over the LAN. Native tests ran in Ubuntu Linux (aarch64 container) and web unit/build/e2e ran on macOS; no push/publication or physical card writes were done.
 
+## Card workspace (2027-01-01)
+
+- [x] **Selection.** Highlight selected entries without checkboxes. Keep range
+      selection, support a long press on touch screens and select visible
+      entries with Ctrl/Cmd+A. Covered by the Host list and tab selection
+      component tests.
+- [x] **Grid and list.** Open each tab in a virtualized grid and switch
+      views independently. Host list and tab tests exercise resizing,
+      keyboard navigation and selection. In a Chromium check with 5,000
+      synthetic entries, the selected item at index 2,000 remained visible
+      through list and grid switches, a window resize and a pane split.
+- [x] **Pane layout.** Drag tabs to split or merge panes and resize each
+      divider by pointer or keyboard. Layout and manager tests cover nested
+      splits, narrow screens and tab state after a move or collapse.
+      Chromium checks at 1,280 and 390 px confirmed visible filenames
+      in three panes and constant workspace height during divider drags.
+- [x] **File drops.** Mark allowed and blocked folder, pane and tab
+      targets during the drag. Domain and component tests cover invalid
+      destinations, cancellation, valid moves, copies and uploads. In a
+      four-pane browser check, the blocked drop badge appeared over the
+      file area and kept the selection controls visible.
+- [x] **Trash.** Remove the macOS cleanup section and its extra request.
+      Keep older entries restorable by file count. The Card trash component
+      test and the desktop and phone service tests cover this change.
+      The phone layout test checks the loaded Trash region, including
+      the empty state where no actions are available.
+- [x] **Integrated workspace.** All 16 Host Files Playwright cases passed
+      on desktop and phone. They cover both themes, nested panes, keyboard
+      and pointer resizing, retained tab state, transfers and blocked drops.
+      The same cases also passed with the original inline mock fixture.
+      The production bundle check and 589 unit tests passed. Select all
+      and the view switch fit a 280 px pane. All 20 browser cases for Host
+      files, the phone layout and trash operations passed together.
+
+## Host files workspace iteration 2 (2027-01-01)
+
+- [x] **Full-surface marquee.** The marquee starts and follows the pointer over
+      the whole grey file surface, including blank space below short listings,
+      right-hand space, the empty-folder placeholder and the no-results state.
+      Its overlay is bounded to the larger of the scrollable content height and
+      the visible viewport, so it follows the pointer without growing
+      `scrollHeight` or crossing pane edges. Empty and no-results states stay
+      inside the same `HostFileList` surface with their centered accessible
+      messages. Component tests and the Playwright marquee test assert actual
+      rectangle coordinates in short grid, list, empty and filtered states.
+- [x] **Single-line pane toolbar.** `HostFileTab` presents back, up, path,
+      refresh, filter, sort key/direction and grid/list controls in one compact
+      horizontal row under the draggable tab strip. Wide panes show the inline
+      filter and sort select; panes up to 500 px use an expandable full-row
+      filter and a compact sort menu with checked key and direction options.
+      Component and Playwright tests cover full, split and narrow (~280 px) widths
+      in English and Russian, including light and dark themes, with no horizontal
+      toolbar scroll, second row or clipped controls. The compact 28 px search
+      field keeps its 2 px focus-visible outline fully inside the pill using a
+      -2 px scoped outline offset in both wide and narrow expanded states, with
+      Playwright assertions checking the outline stays inside field, toolbar
+      and pane bounds. The per-pane Select all button, toggle state and paired
+      `host_select_all` strings are removed.
+- [x] **Implicit pane select-all.** `HostFileManager` handles the platform
+      default select-all (Cmd+A on macOS, Ctrl+A elsewhere) and physical
+      `KeyA` for Russian layouts from an implicit active pane. Pointer clicks
+      and marquee focus on grey space, pane pointer/focus tracking, and tab
+      changes keep the target pane/current tab current; clicking blank space
+      also leaves a focused search field. Select-all unions matching files and
+      folders in the active tab, including virtualized entries and the current
+      filter, and repeated presses keep them selected. Editable fields, search
+      inputs, open dialogs, previews and inactive/hidden workspaces keep native
+      behavior. Component tests and Playwright tests cover pane and tab
+      switching, keyboard focus, blank-space focus changes, filter text
+      selection, Russian `KeyA`, modal/preview guards and inactive routes.
+
+Verification: `npm run check` passed 600 unit tests plus formatting, lint, type
+checks, origins and bundle checks. The complete Host files Playwright suite on
+the built dist passed all 32 desktop and phone cases using an alternate mock
+on port 4882, including the new full-surface marquee, single-line toolbar and
+implicit select-all regressions. Screenshots: `/tmp/hostfiles-iter3-desktop-split.png`
+(desktop split light, showing both compact toolbars and the lower blank marquee)
+and `/tmp/hostfiles-iter3-phone.png` (phone dark Russian, showing the compact
+toolbar and lower marquee). Focused search outline screenshots after the
+clipping fix: `/tmp/hostfiles-focus-wide.png` and
+`/tmp/hostfiles-focus-narrow.png`.
+
+## Host files workspace polish (2027-01-01)
+
+- [x] **Compact pane chrome.** Folder rows open by double click, Enter or
+      touch double tap without arrow buttons in grid or list. Pane headers
+      omit visible pane numbers, active badges and the permanent active-pane
+      outline while keeping active-pane actions and accessible names. Component
+      tests and the Host files Playwright suite cover these changes.
+- [x] **Remaining-height workspace.** The Host layout measures the visible
+      viewport remaining below the toolbar, page chrome, player bar and phone
+      navigation, updates on resize and player state changes, and keeps each
+      pane's usable minimum size with internal scrolling when a nested split
+      exceeds the available space. Empty-folder placeholders and drop surfaces
+      fill the pane content and center their message and badge. Playwright
+      checks at desktop and phone widths cover height fit, player and viewport
+      resizing, empty folders and split panes in light and dark themes.
+- [x] **Stable drop and marquee feedback.** Folder previews, pane drop outlines
+      and pane/tab split previews use rounded, even, unclipped insets; pane,
+      tab and folder targets keep valid and forbidden indicators without
+      flickering over descendants, icons and gaps, and clear on leave, drop,
+      drag end or cancel. Grid and list folder drags supply an explicit rounded
+      theme-aware drag image with the folder glyph and name via
+      `DataTransfer.setDragImage`, with clipped transparent corners and
+      dragend/unmount cleanup. Mouse marquee selection from blank space, grid
+      gaps, the filled-list side gutter and the bottom strip intersects
+      virtualized entries live in every direction, clamps its overlay inside
+      the list content, supports Ctrl/Cmd additive selection, clears the old
+      selection on the first live empty drag, and restores selection on cancel
+      while preserving item drag, click, modifier selection, touch scrolling
+      and keyboard controls. Domain, component and Playwright tests cover the
+      interactions, including filled lists and both views.
+
+Verification: `npm run check` passed (597 unit tests, format, lint, type
+checks, origins and bundle check). Following review fixes, the built-dist Host
+files Playwright suite passed all 24 desktop and phone cases on an isolated
+built-dist mock on port 4881, so the concurrent full run on 4896 was not
+disturbed; it covers light and dark themes, marquee selection, side-gutter
+clearing and clamping, folder drag images, item drag, hover stability,
+remaining-height and empty/split layouts. The concurrent full mock Playwright
+run on 4896 completed with 307 passed, 4 failed, 125 skipped and 82 did not
+run in 20.6 minutes; its four failures were board video previews needing
+ffmpeg on desktop and phone, the player volume mute/restore test, and the
+service disc visualizer test, while all 22 Host files cases it ran passed.
+The earlier `npm run e2e` attempt failed to start because another session's dev
+mock was listening on 127.0.0.1:4870; prior to the review fixes the Host files
+suite also passed all 22 cases on 127.0.0.1:4880.
+
+## Host card file manager (2026-12-31)
+
+The previous Host view cloned the recursive manifest and filtered the whole
+card on navigation. Writes forced another full walk. This work separates
+folder latency from library convergence and keeps the stock gateway flow.
+
+- [x] **Directory store.** Use the [Host file contract](../../docs/host-files.md)
+      to read one level. Share up to 24 listings across tabs and panes,
+      deduplicate simultaneous reads, and discard stale replies after writes.
+      See tests/unit/hostFolders.test.ts for conditional requests, navigation
+      races, scoped invalidation and legacy fallback.
+- [x] **Directory integration.** Keep the last listing visible during refresh. Load the destination
+      picker the same way. Refresh only affected folders after a batch.
+      The picker searches across the full list and renders 100 destinations
+      at a time. A component test finds the last of 1,200 folders. The cached
+      stock Files view also reloads after restoring a folder from Trash.
+- [x] **File operations.** Extend the existing Host HTTP implementation with
+      guarded rename, server-side copy and explicit recursive deletion. Add
+      conditional create and edit. Test conflicts, reserved paths, partial
+      failures and names containing non-ASCII text and URL delimiters.
+      Linux run_server_tests.sh passed 131 file checks and 53 other checks
+      with undefined behavior sanitization in the shared working tree.
+- [x] **Workspace.** Give each tab its own folder, history, selection,
+      scroll position, filter and sort. Support one pane or two side by side
+      or stacked. Allow drop onto a pane, folder or tab and provide equivalent
+      buttons and keyboard actions. Limit rendered rows in large directories.
+      The Host files Playwright suite covers retained tabs, both layouts,
+      drag targets, modifier copy, the compact Russian toolbar and double
+      click stability. File list tests cover edge scrolling and lazy icons.
+- [x] **Content.** Keep background uploads of files and directory trees,
+      progress and downloads. Preview images, audio, video and small UTF-8
+      documents. Save plain text only with a matching version. Confirm
+      permanent removal including nested contents and keep failed items selected.
+      Component and transport tests cover conflicts, the 256 KiB UTF-8 limit,
+      reload guards and conditional saves. Single downloads use the player
+      download flow. Multiple files and directories use a cancellable TAR.
+      See [controls and limits](../../docs/host-files.md#using-the-workspace).
+- [x] **Native index.** Coalesce changed paths and update a warm manifest
+      without scanning unrelated directories. Preserve immutable snapshots,
+      revision and ETag semantics. Fall back to a walk on a cold cache, a
+      card change, an unknown change, overflow or an explicit full refresh.
+      run_manifest_cache_tests.sh passed 374 checks on each of macOS and
+      Linux ARM64. The deep tree test used a 64 KiB stack on macOS and the
+      128 KiB pthread minimum on Linux ARM64. Warm and forced entries matched.
+
+      With 5,000 synthetic files in 252 directories, 30 warm single-file
+      edits read one directory each. Five forced walks read 252 each.
+      Mean times were 0.759 ms versus 9.960 ms on Linux (13.1×) and
+      1.923 ms versus 37.415 ms on macOS (19.5×). A flat folder of 19,951
+      entries still took 54.879 ms on Linux to refresh. These are development
+      machine results excluding network and UI time.
+
+- [x] **Browser index.** Decouple mutations from background library work.
+      Coalesce changes across overlapping batches, reuse metadata for unchanged
+      tracks and moves, and handle USB writes. Keep sidecars, playlists and
+      open media views in sync. No forced walk on ordinary HTTP changes.
+      The 12 hostIndex tests include a stalled directory request, concurrent
+      edits, a nested copy, a same-size audio replacement, confirmed removals
+      and USB conflict handling. Moving an album read its two parents and
+      zero audio headers. Metadata reads and directory reads run in bounded
+      batches. Text-only edits reuse the track table.
+- [x] **File manager acceptance.** Use temporary shares and fictional data. Compare a warm
+      single-file update with a full walk on a large tree. Count folder and
+      manifest requests, bytes and audio header reads. Verify a stalled index
+      never blocks browsing. Exercise both split directions, tab state, drag
+      and drop, conflict handling and keyboard/touch controls in Playwright.
+      Check desktop and phone, light and dark, English and Russian. Run native
+      tests, npm run check and npm run e2e.
+
+      The production UI on a disposable Linux C server created a folder and
+      a file, saved it twice with changing ETags, refused a duplicate upload
+      with 412, moved the file both ways, downloaded a readable TAR and
+      removed the test tree. The trace contained one startup manifest and
+      no forced refresh. A seven-entry root response was 556 bytes versus
+      510,849 for the manifest. The 5,000-file folder was 510,013 bytes
+      on first load and zero body bytes on conditional refresh (304).
+      Chromium initially rendered 18 rows, reached file 5,000 on scroll
+      and showed the first file in 105 ms including the double click.
+
+      npm run check passed 557 tests, formatting, lint, type checks, origins
+      and the production bundle check. All eight Host file browser cases
+      passed against the final bundle. Two existing suite checks now wait
+      for visible headings before measuring them and return from Settings
+      to Home before checking history recovery. The focused run passed 14
+      cases on desktop and phone with two stock-only skips. On 2027-01-01
+      all eight file manager cases passed again in a separate run.
+
+      Across both Playwright projects and retries, 376 cases passed, 127
+      were skipped and one unrelated desktop visualizer test failed. The
+      same failure reproduced on the pre-change build at `2e2baab`. The
+      test expects a dialog named Visualizer while the current dialog uses
+      the track title. Hardware acceptance and deployment remain separate.
+
+## Previous work
+
+- [x] Keep page geometry continuous while the desktop sidebar moves: switch Home, media libraries, Podcasts, Photos, Transfers, Stats, Board, Settings and Card to the live workspace transition so text, controls, cards and images reflow without snapshot scaling; clip the sidebar cross-fade to the animated width and wait for the CSS margin transition before cleanup. Keep shared tabs/toolbars, Photos timeline, Board and Transfers at the expanded layout width; make Home's banner dimensions fluid with viewport thresholds and generated-mix card ratios viewport-based. Detail routes keep the snapshot transition with the pinned heading aligned. See tests/e2e/layout.spec.ts: live element checks at before, 0/40/80/120/160 ms and cleanup for 15 routes at 950/1280 px in four theme/direction passes, 1100/1101 px breakpoints, 810 px Photos toolbar, 850/851 and 1119/1120 px Home thresholds, 1920 px Home/top bar, real-time playback, Photos row/sticky/scroll checks, Home podcast and album actions, remaining snapshot routes, scrolled detail pinned heading, reduced motion, fallback and phone tests.
+
+- [x] Keep captured page blocks fully visible while the desktop sidebar moves: hide old snapshot layers and show the live layers without crossfade so Home, media libraries, Podcasts, Photos, Transfers, Stats, Whiteboard, Settings and Card do not blink. The sidebar keeps its label/icon crossfade. See tests/e2e/layout.spec.ts: 14 routes at 950 and 1280 px in all four theme/direction passes, populated Series/Photos/Podcasts fixtures, the 1100 px open-width breakpoint, reduced motion and the no-View-Transitions fallback. The 2026-12-31 audit also compared frames with HEAD 0260955 across 184 synthetic-gateway cases with no hidden-layer or opacity failures.
+
 - [x] Keep list dividers straight and inset from rounded row highlights. Align media headers with the artwork and leave space around the action buttons on phones and desktops. See tests/e2e/media-layout.spec.ts.
 
 - [x] Align Stats and My Wave with library headings and controls in both languages and themes. Split listening rankings into tabs, make daily totals accessible on touch and keyboard, and use the shared track list on My Wave. Keep the queue populated after playing the last suggestion or skipping. See tests/e2e/layout.spec.ts, tests/e2e/media-layout.spec.ts, tests/e2e/usb.spec.ts and tests/unit/components/shell.test.ts.

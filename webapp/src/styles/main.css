@@ -538,6 +538,14 @@
 :root.sidebar-transition {
   --sidebar-slide-duration: 160ms;
   --sidebar-slide-easing: cubic-bezier(0.55, 0.06, 0.7, 0.98);
+  /* Expand from the rail (the target has no data-sidebar='rail'). */
+  --sidebar-from-width: 74px;
+  --sidebar-to-width: var(--sidebar-open-width);
+}
+:root.sidebar-transition[data-sidebar='rail'] {
+  /* Collapse to the rail. */
+  --sidebar-from-width: var(--sidebar-open-width);
+  --sidebar-to-width: 74px;
 }
 
 .sidebar-transition .app-navigation {
@@ -584,9 +592,31 @@
   animation-timing-function: var(--sidebar-slide-easing);
 }
 
+/* Keep captured layers fully visible while they move; crossfading identical
+ * snapshots makes text, cards and controls blink during the sidebar slide. */
+:root.sidebar-transition::view-transition-old(*) {
+  display: none;
+}
+
+:root.sidebar-transition::view-transition-new(*) {
+  animation-name: none;
+  mix-blend-mode: normal;
+}
+
 /* Reflow the live flex and grid layout as the workspace resizes. */
 .sidebar-live-workspace #workspace {
   transition: margin-left var(--sidebar-slide-duration) var(--sidebar-slide-easing);
+}
+
+/* Photos keeps its justified row arrangement across both sidebar states: the
+ * timeline uses the expanded layout width in either state. */
+@media (width > 800px) {
+  #main .sidebar-stable-width,
+  #main .photo-timeline,
+  #main .whiteboard:not(.board-expanded),
+  #main .task {
+    max-inline-size: var(--expanded-content-width);
+  }
 }
 
 :root.sidebar-live-workspace::view-transition-group(root),
@@ -594,17 +624,24 @@
   animation-name: none;
 }
 
-:root.sidebar-live-workspace::view-transition-new(root) {
-  mix-blend-mode: normal;
-}
-
-:root.sidebar-live-workspace::view-transition-old(root) {
-  display: none;
-}
-
 :root.sidebar-transition::view-transition-group(sidebar) {
-  width: var(--sidebar-open-width);
-  animation-name: none;
+  width: var(--sidebar-to-width);
+  animation-name: sidebar-group-width;
+}
+
+/* Clip the fanned-out snapshots to the current sidebar width so neither layer
+ * paints over the moving workspace outside the panel. */
+:root.sidebar-transition::view-transition-image-pair(sidebar) {
+  overflow: hidden;
+}
+
+@keyframes sidebar-group-width {
+  from {
+    width: var(--sidebar-from-width);
+  }
+  to {
+    width: var(--sidebar-to-width);
+  }
 }
 
 :root.sidebar-transition::view-transition-group(sidebar-workspace) {
@@ -630,39 +667,48 @@
   z-index: 5;
 }
 
-/* Keep the controls at full opacity as the group moves. */
-:root.sidebar-transition::view-transition-old(sidebar-actions) {
-  display: none;
-}
-
-:root.sidebar-transition::view-transition-new(sidebar-actions) {
-  animation-name: none;
-  mix-blend-mode: normal;
-}
-
 /* Keep the live canvas above the moving panels without a cross-fade. */
 :root.sidebar-transition::view-transition-group(sidebar-snow) {
   z-index: 60;
   animation-name: none;
 }
 
-:root.sidebar-transition::view-transition-old(sidebar-snow) {
-  display: none;
+/* The sidebar keeps its old snapshot to cross-fade labels and icons. */
+:root.sidebar-transition::view-transition-old(sidebar) {
+  display: block;
+  width: 74px;
+  animation-name: sidebar-fade-out;
 }
 
-:root.sidebar-transition::view-transition-new(sidebar-snow) {
-  animation-name: none;
-  mix-blend-mode: normal;
+:root.sidebar-transition::view-transition-new(sidebar) {
+  width: var(--sidebar-open-width);
+  animation-name: sidebar-fade-in;
 }
 
-:root.sidebar-transition::view-transition-old(sidebar),
+:root.sidebar-transition[data-sidebar='rail']::view-transition-old(sidebar) {
+  width: var(--sidebar-open-width);
+}
+
 :root.sidebar-transition[data-sidebar='rail']::view-transition-new(sidebar) {
   width: 74px;
 }
 
-:root.sidebar-transition::view-transition-new(sidebar),
-:root.sidebar-transition[data-sidebar='rail']::view-transition-old(sidebar) {
-  width: var(--sidebar-open-width);
+@keyframes sidebar-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes sidebar-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* A collapsed sidebar takes the rail's width; phones keep the bottom navigation. */

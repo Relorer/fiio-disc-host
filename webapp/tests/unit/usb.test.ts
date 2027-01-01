@@ -84,7 +84,11 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
     // A worker registration failure must leave the paired bulk endpoints usable.
     const register = vi.fn().mockRejectedValueOnce(new Error('worker registration failed')).mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'serviceWorker', {
-      value: { addEventListener: vi.fn(), register, controller: {} },
+      value: {
+        addEventListener: (name: string, handler: (e: unknown) => void) => events.set(name, handler),
+        register,
+        controller: {},
+      },
     })
     events.get('connect')?.({ device })
     await vi.waitFor(() => expect(usbWebError.value).toBe(true))
@@ -123,6 +127,31 @@ it('uploads aligned USB batches, checks ACKs and does not replay a failed transf
     expect((await import('../../src/stores/usb')).usbLastError.value).toBe('')
     expect(usbWebError.value).toBe(false)
     expect(register).toHaveBeenCalledTimes(2)
+    // Text editing must receive the validator from the same HTTP read as
+    // the bytes. A separate metadata request can race another editor.
+    const textReply = new TextEncoder().encode('HTTP/1.1 200 OK\r\nETag: "edit-1"\r\n\r\nhello')
+    device.transferIn
+      .mockReturnValueOnce(ack(8, textReply.length))
+      .mockReturnValueOnce({ status: 'ok', data: new DataView(textReply.buffer) })
+    const port = {
+      onmessage: undefined as ((event: unknown) => void) | undefined,
+      postMessage: vi.fn(),
+      close: vi.fn(),
+    }
+    events.get('message')?.({ data: 'disc-usb-request', ports: [port], source: navigator.serviceWorker.controller })
+    expect(port.postMessage).toHaveBeenCalledWith('ready')
+    port.onmessage?.({
+      data: {
+        url: location.origin + '/files/notes.txt',
+        method: 'GET',
+        headers: [['accept', 'text/plain']],
+        body: new ArrayBuffer(0),
+      },
+    })
+    await vi.waitFor(() => expect(port.close).toHaveBeenCalled())
+    const response = port.postMessage.mock.calls.at(-1)?.[0] as { status: number; headers: string[][] }
+    expect(response.status).toBe(200)
+    expect(response.headers).toContainEqual(['etag', '"edit-1"'])
     // A failed bulk IN mid-stream must recover the same authorized device
     // without an unplug, a device chooser, or replaying the interrupted read.
     device.open.mockClear()

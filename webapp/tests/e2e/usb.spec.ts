@@ -262,10 +262,14 @@ test('My Wave starts and skips with only the worker audio stream available', asy
   const body = page.locator('body')
   await expect(body).toHaveAttribute('data-sounding', /media\/audio/)
   const first = await body.getAttribute('data-sounding')
-  await expect.poll(() => page.evaluate(() => {
-    const saved = localStorage.getItem('fiio-disc-host.browser-session.v1')
-    return saved ? (JSON.parse(saved) as { queue: unknown[] }).queue.length : 0
-  })).toBe(9)
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const saved = localStorage.getItem('fiio-disc-host.browser-session.v1')
+        return saved ? (JSON.parse(saved) as { queue: unknown[] }).queue.length : 0
+      }),
+    )
+    .toBe(9)
   await page.getByRole('button', { name: 'Next', exact: true }).first().click()
   await expect(body).not.toHaveAttribute('data-sounding', first ?? '')
 })

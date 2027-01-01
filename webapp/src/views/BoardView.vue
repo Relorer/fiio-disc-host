@@ -85,7 +85,7 @@ const selection = ref<Area>()
 const canvasSelection = computed(() => {
   const area = selection.value
   const rect = canvas.value?.getBoundingClientRect()
-  if (area && rect) return { ...area, x: area.x - rect.left, y: area.y - rect.top }
+  return area && rect ? { ...area, x: area.x - rect.left, y: area.y - rect.top } : undefined
 })
 let drag:
   { erase?: boolean; x: number; y: number; id: number; resize?: { w: number; h: number }; item?: Item } | undefined

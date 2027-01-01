@@ -1,8 +1,8 @@
 /**
  * The service's own features on the mock gateway (combined-008): disliked
- * tracks and pins on the store, the trash with macOS leftovers, playback in
- * the browser and the diagnostics disclosure. Each test leaves the shared
- * mock as it found it, so both projects run against the same server.
+ * tracks and pins on the store, the trash, playback in the browser and the
+ * diagnostics disclosure. Each test leaves the shared mock as it found it, so
+ * both projects run against the same server.
  */
 import { expect, test, type Page } from '@playwright/test'
 import {
@@ -104,9 +104,7 @@ test('pins an album and an artist, which lead Home and the lists', async ({ page
   await disconnect(page)
 })
 
-test('moves a folder to the trash, restores it, clears macOS leftovers and empties the trash', async ({
-  page,
-}, info) => {
+test('moves a folder to the trash, restores it and empties the trash', async ({ page }, info) => {
   await english(page)
   await connectAndPair(page)
   await page.goto('/#/card/files')
@@ -129,28 +127,19 @@ test('moves a folder to the trash, restores it, clears macOS leftovers and empti
   await moveToTrash()
   await expect(page.getByTestId('trash-rescan')).toBeVisible()
 
-  await page.getByRole('navigation', { name: 'Card views' }).getByRole('link', { name: 'Trash' }).click()
+  // The Space tab counts the trash and links to it while it holds an item; no macOS cleanup section remains.
+  await page.getByRole('navigation', { name: 'Card views' }).getByRole('link', { name: 'Space' }).click()
+  await expect(page.getByTestId('space-trash')).toContainText('In the trash')
+  await page.getByTestId('space-trash').click()
+  await expect(page).toHaveURL(/#\/card\/trash$/)
+  await expect(page.getByTestId('leftovers')).toHaveCount(0)
+
   const entries = page.getByTestId('trash-list')
   const entry = entries.getByRole('listitem').filter({ hasText: name })
   await expect(entry).toContainText('From the card')
   await entry.getByRole('button', { name: 'Restore' }).click()
   await expect(status(page, 'Restored.')).toBeVisible()
   await expect(entry).toHaveCount(0)
-
-  // What macOS left moves as one entry and comes back from it.
-  const leftovers = page.getByTestId('leftovers')
-  await expect(leftovers).toContainText('4 files')
-  await leftovers.getByRole('button', { name: 'Move to trash' }).click()
-  await expect(status(page, 'macOS leftovers moved to the trash.')).toBeVisible()
-  await expect(leftovers).toContainText('None on the card.')
-  // The Space tab counts the trash and links to it.
-  await page.getByRole('navigation', { name: 'Card views' }).getByRole('link', { name: 'Space' }).click()
-  await expect(page.getByTestId('space-trash')).toContainText('In the trash')
-  await page.getByTestId('space-trash').click()
-  await expect(page).toHaveURL(/#\/card\/trash$/)
-  const mac = entries.getByRole('listitem').filter({ hasText: 'macOS leftovers' })
-  await mac.getByRole('button', { name: 'Restore' }).click()
-  await expect(leftovers).toContainText('4 files')
 
   await page.getByRole('navigation', { name: 'Card views' }).getByRole('link', { name: 'Files' }).click()
   await expect(row).toBeVisible()
@@ -323,11 +312,12 @@ test('says when the service cannot write plays, and why', async ({ page, request
     const diagnostics = (await openConnection(page)).getByTestId('diagnostics')
     await diagnostics.getByText('Diagnostics', { exact: true }).click()
     await expect(diagnostics.getByTestId('about-writes')).toHaveText('2 plays not written: the card is full')
-    await page.keyboard.press('Escape')
   } finally {
     await request.post('/__mock/history-failing?on=0')
   }
-  await page.reload()
+  // Diagnostics now lives on the Settings route. Reload Home to check
+  // the warning where we first saw it.
+  await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Recently played' })).toBeVisible()
   await expect(page.getByTestId('history-failing')).toBeHidden()
 })

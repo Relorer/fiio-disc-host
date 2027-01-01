@@ -63,20 +63,11 @@ function runUpload(files: FileList | null): void {
       class="hidden"
       @change="runUpload(($event.target as HTMLInputElement).files)"
     />
-    <button
-      type="button"
-      class="ui-action"
-      @click="fileInput?.click()"
-    >
+    <button type="button" class="ui-action" @click="fileInput?.click()">
       <UiIcon name="upload" class="size-14" />
       <span>{{ label }}</span>
     </button>
-    <button
-      v-if="allowFolder"
-      type="button"
-      class="ui-action"
-      @click="dirInput?.click()"
-    >
+    <button v-if="allowFolder" type="button" class="ui-action" @click="dirInput?.click()">
       <UiIcon name="folder" class="size-14" />
       <span>{{ t('fact_folder') }}</span>
     </button>

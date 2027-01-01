@@ -371,6 +371,38 @@ sys.exit(1 if failed else 0)
 PYEOF
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
+echo "== http: slow HTTP clients leave room for new requests =="
+python3 - "$HTTP_PORT" <<'PYEOF'
+import socket, sys
+
+port = int(sys.argv[1])
+held = []
+try:
+    # Clients that stall mid-request must not fill every HTTP worker slot:
+    # media streams and idle browser connections can do the same in practice.
+    for _ in range(16):
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        sock.sendall(b"GET /files/hello.txt HTTP/1.1\r\nHost: localhost\r\n")
+        held.append(sock)
+
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as http:
+        http.sendall(b"GET /files/hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        with http.makefile("rb") as response:
+            status = response.readline()
+            body = response.read()
+            ok = status.split()[1:2] == [b"200"] and body.endswith(b"hello fiio disc\n")
+            print(("  ok   " if ok else "  FAIL ") + "request served while 16 HTTP clients are stalled")
+            sys.exit(0 if ok else 1)
+finally:
+    for sock in held:
+        sock.close()
+PYEOF
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
+echo "== http: file API =="
+python3 "$ROOT_DIR/scripts/tests/test_host_files.py" "$H" "$SHARE"
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
 echo "== auth phase =="
 printf 'http=1\nmdns=0\npin_on=1\npin=4321\n' > "$DATA/link_settings"
 kill "$SERVER_PID" 2>/dev/null
@@ -391,6 +423,41 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/api/manifest")
 [ "$CODE" = "401" ] && ok "manifest 401 without credentials" || bad "manifest auth (got $CODE)"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/api/manifest")
 [ "$CODE" = "200" ] && ok "manifest 200 with credentials" || bad "manifest auth (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/files/?list=1")
+[ "$CODE" = "401" ] && ok "file listing 401 without credentials" || bad "file listing auth (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/?list=1")
+[ "$CODE" = "200" ] && ok "file listing 200 with credentials" || bad "file listing auth (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary "blocked" "$H/files/auth-blocked.txt")
+[ "$CODE" = "401" ] && [ ! -e "$SHARE/auth-blocked.txt" ] && ok "guarded PUT requires auth" || bad "PUT auth (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X COPY "$H/files/hello.txt" -H "Destination: /files/copy-blocked.txt" -H "Overwrite: F")
+[ "$CODE" = "401" ] && [ ! -e "$SHARE/copy-blocked.txt" ] && ok "COPY requires auth" || bad "COPY auth (got $CODE)"
+python3 - "$HTTP_PORT" <<'PYEOF'
+import socket, sys
+port = int(sys.argv[1])
+sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+body = b"blocked"
+sock.sendall(
+    (f"PUT /files/auth-body.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+     f"Connection: keep-alive\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body)
+received = b""
+closed = False
+sock.settimeout(2)
+try:
+    while True:
+        chunk = sock.recv(4096)
+        if not chunk:
+            closed = True
+            break
+        received += chunk
+except socket.timeout:
+    pass
+sock.close()
+head = received.split(b"\r\n\r\n", 1)[0].decode("latin1")
+ok = "HTTP/1.1 401 " in head and "connection: close" in head.lower() and closed
+print(("  ok   " if ok else "  FAIL ") + "unauthenticated PUT with unread body closes keep-alive")
+sys.exit(0 if ok else 1)
+PYEOF
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
 # The gateway socket cannot carry Basic auth (browsers never attach it to
 # WebSocket handshakes), so it stays open even with a password set; it only
 # answers the connect handshake and exposes no card data.

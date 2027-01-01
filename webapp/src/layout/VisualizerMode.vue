@@ -79,7 +79,9 @@ watch(() => playing.value && hasLyrics.value, syncClock, { immediate: true })
 const stopVisibility = onPageVisibilityChange(syncClock)
 
 const position = computed(
-  () => livePosition(browserPlayback.position, browserPlayback.positionAt, now.value, playing.value) ?? browserPlayback.position,
+  () =>
+    livePosition(browserPlayback.position, browserPlayback.positionAt, now.value, playing.value) ??
+    browserPlayback.position,
 )
 const progressPercent = computed(() => {
   if (!durationMs.value) return 0
@@ -397,9 +399,7 @@ onBeforeUnmount(() => {
               v-if="hasLyrics"
               type="button"
               class="grid size-34 place-items-center rounded-full transition-colors"
-              :class="
-                showLyrics ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/12 hover:text-white'
-              "
+              :class="showLyrics ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/12 hover:text-white'"
               aria-label="Toggle lyrics"
               @click="showLyrics = !showLyrics"
             >
@@ -438,7 +438,7 @@ onBeforeUnmount(() => {
       <div
         v-if="lyricsVisible"
         ref="lyricsBox"
-        class="relative h-[80vh] overflow-y-auto pr-16 [mask-image:linear-gradient(to_bottom,transparent_0%,black_12%,black_84%,transparent_100%)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden phone:h-auto phone:max-h-[55vh] phone:[mask-image:none]"
+        class="relative h-[80vh] [scrollbar-width:none] overflow-y-auto [mask-image:linear-gradient(to_bottom,transparent_0%,black_12%,black_84%,transparent_100%)] pr-16 phone:h-auto phone:max-h-[55vh] phone:[mask-image:none] [&::-webkit-scrollbar]:hidden"
         data-testid="fullscreen-lyrics"
       >
         <div class="py-[24vh] phone:py-16">

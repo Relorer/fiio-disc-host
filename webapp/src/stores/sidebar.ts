@@ -74,7 +74,33 @@ export function toggleSidebar(liveWorkspace: boolean): void {
       block.classList.remove('sidebar-transition-block')
     }
   }
-  void transition.finished.then(cleanup, cleanup)
+  // The live workspace margin transition and the view transition start on the
+  // same update, but a later style frame can finish the CSS transition after
+  // the snapshots. Wait for it before removing the transition classes so the
+  // margin never snaps to its endpoint.
+  const settle = () => {
+    if (!liveWorkspace) {
+      cleanup()
+      return
+    }
+    const workspace = document.getElementById('workspace')
+    const running = workspace
+      ? workspace
+          .getAnimations()
+          .filter(
+            (animation) =>
+              animation instanceof CSSTransition &&
+              animation.transitionProperty === 'margin-left' &&
+              animation.playState === 'running',
+          )
+      : []
+    if (!running.length) {
+      cleanup()
+      return
+    }
+    void Promise.all(running.map((animation) => animation.finished.catch(() => undefined))).then(cleanup)
+  }
+  void transition.finished.then(settle, settle)
 }
 
 onPreferencesSynced(() => {

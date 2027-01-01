@@ -116,11 +116,11 @@ each change. Reads work without pairing.
   at most ten times in a row.
 - **Pins** (`pinned_artists`, `pinned_albums`) lead the Albums and Artists
   lists and have a Home section.
-- **The trash**: the file manager moves a file or folder after a
-  confirmation naming it (never what is playing); the Card page's Trash tab
-  restores, deletes for good or empties, and moves macOS leftovers as one
-  entry. After music moves either way the page offers a scan, since stock
-  finds or drops tracks only then.
+- **The trash** accepts a file or folder after confirmation. The file
+  manager protects the playing track. The Card page's Trash tab restores
+  entries, deletes them permanently or empties the trash. Older cleanup
+  entries remain available by file count. After music moves either way
+  the page offers a scan, since stock finds or drops tracks only then.
 - **Stock's folder listing** (`/dir`) keeps the folder it listed last and
   answers the same listing again from memory (V2.57, emulator, 2026-09-28);
   its own changes (a new folder, an upload) refresh it, the service's do not.

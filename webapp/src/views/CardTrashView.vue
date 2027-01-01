@@ -2,8 +2,8 @@
 /**
  * The Card page's third view (combined-008): the service's trash in
  * `.disc/trash`, with each entry's origin, size and time, Restore and Delete
- * permanently, Empty trash, and what macOS left on the card, which moves to
- * the trash as one entry.
+ * permanently, and Empty trash. Entries left by older cleanup runs stay
+ * visible with a neutral name and can still be restored or deleted.
  */
 import { computed, onMounted } from 'vue'
 import CardTabs from '../components/card/CardTabs.vue'
@@ -13,7 +13,7 @@ import { formatBytes } from '../domain/device'
 import { entryFolder, entryName, type TrashEntry } from '../domain/trash'
 import { locale, t } from '../i18n'
 import { connection } from '../stores/connection'
-import { emptyAll, loadTrash, moveLeftovers, purgeEntry, restoreEntry, trash } from '../stores/trash'
+import { emptyAll, loadTrash, purgeEntry, restoreEntry, trash } from '../stores/trash'
 import UiIcon from '../ui/UiIcon.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 import UiTextButton from '../ui/UiTextButton.vue'
@@ -27,7 +27,7 @@ const meta = computed(() =>
   trash.listing ? t('trash_total', { count: trash.listing.count, size: bytes(trash.listing.bytes) }) : null,
 )
 const root = CARD_ROOT.replace(/\/$/, '')
-const name = (entry: TrashEntry) => entryName(entry) ?? t('leftovers_entry')
+const name = (entry: TrashEntry) => entryName(entry) ?? t('file_count', { count: entry.files })
 const from = (entry: TrashEntry) => {
   const folder = entry.kind === 'leftovers' ? '' : entryFolder(entry, root)
   return t('trash_from', { folder: folder || t('trash_card_root') })
@@ -71,12 +71,7 @@ async function empty(): Promise<void> {
         {{ t('trash_nothing') }}
       </p>
       <ul v-else class="m-0 list-none p-0" data-testid="trash-list">
-        <li
-          v-for="entry in entries"
-          :key="entry.id"
-          class="ui-line ui-media-row flex flex-wrap"
-          :class="CARD_ROW"
-        >
+        <li v-for="entry in entries" :key="entry.id" class="ui-line ui-media-row flex flex-wrap" :class="CARD_ROW">
           <span class="grid size-36 shrink-0 place-items-center rounded-6 bg-soft text-secondary">
             <UiIcon :name="entry.kind === 'file' ? 'music' : 'folder'" class="size-16" />
           </span>
@@ -98,24 +93,6 @@ async function empty(): Promise<void> {
           }}</UiTextButton>
         </li>
       </ul>
-    </section>
-    <section :aria-label="t('leftovers_title')" data-testid="leftovers">
-      <h2 class="m-0 mb-6 text-title3 font-semibold">{{ t('leftovers_title') }}</h2>
-      <p class="m-0 mb-12 max-w-640 text-footnote leading-[1.55] text-muted">{{ t('leftovers_hint') }}</p>
-      <div v-if="trash.leftovers && trash.leftovers.files" class="flex flex-wrap items-center gap-12">
-        <span class="text-body">{{
-          t('leftovers_found', { count: trash.leftovers.files, size: bytes(trash.leftovers.bytes) })
-        }}</span>
-        <UiPillButton
-          icon="trash"
-          variant="secondary"
-          :disabled="trash.busy"
-          data-testid="leftovers-move"
-          @click="moveLeftovers"
-          >{{ t('move_to_trash') }}</UiPillButton
-        >
-      </div>
-      <p v-else class="m-0 text-footnote text-muted">{{ t('leftovers_none') }}</p>
     </section>
   </template>
 </template>

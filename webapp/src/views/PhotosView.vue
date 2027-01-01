@@ -792,26 +792,27 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <CollectionHeading
-    :title="selectedAlbum ?? t('photos')"
-    :meta="`${items.length} items`"
-  >
-    <div class="ui-toolbar">
-      <MediaImportButton
-        :target-folder="importFolder"
-        accept="image/*,video/*,.json"
-        label="Import photos"
-      />
+  <CollectionHeading :title="selectedAlbum ?? t('photos')" :meta="`${items.length} items`">
+    <div class="ui-toolbar photos-toolbar">
+      <MediaImportButton :target-folder="importFolder" accept="image/*,video/*,.json" label="Import photos" />
       <nav class="ui-tabs">
         <button
-          v-for="id in (['timeline', 'albums', 'favorites', 'trash'] as Tab[])"
+          v-for="id in ['timeline', 'albums', 'favorites', 'trash'] as Tab[]"
           :key="id"
           type="button"
           class="ui-chip capitalize"
           :aria-pressed="tab === id && !selectedAlbum"
           @click="selectTab(id)"
         >
-          {{ id === 'timeline' ? 'Photos' : id === 'albums' ? 'Albums' : id === 'favorites' ? 'Favorites' : 'Archive / Bin' }}
+          {{
+            id === 'timeline'
+              ? 'Photos'
+              : id === 'albums'
+                ? 'Albums'
+                : id === 'favorites'
+                  ? 'Favorites'
+                  : 'Archive / Bin'
+          }}
         </button>
       </nav>
     </div>
@@ -828,19 +829,14 @@ onBeforeUnmount(() => {
   </button>
 
   <p v-if="loading" class="text-body text-muted">Loading photos…</p>
-  <div
-    v-else-if="!items.length"
-    class="ui-empty"
-  >
-    No photos found in <code>{{ folders.join(', ') }}</code>. Copy your <strong>Google Photos</strong> Takeout folder
-    to the card or use <strong>Import photos</strong>. Folder paths can be changed in <strong>Settings → Media</strong>.
+  <div v-else-if="!items.length" class="ui-empty">
+    No photos found in <code>{{ folders.join(', ') }}</code
+    >. Copy your <strong>Google Photos</strong> Takeout folder to the card or use <strong>Import photos</strong>. Folder
+    paths can be changed in <strong>Settings → Media</strong>.
   </div>
 
   <!-- Albums grid -->
-  <div
-    v-else-if="tab === 'albums' && !selectedAlbum"
-    class="library-tiles"
-  >
+  <div v-else-if="tab === 'albums' && !selectedAlbum" class="library-tiles">
     <button
       v-for="album in albums"
       :key="album.name"
@@ -869,7 +865,7 @@ onBeforeUnmount(() => {
   </div>
 
   <!-- Timeline / Filtered dense grid -->
-  <div v-else class="grid gap-26 pr-20 phone:pr-0">
+  <div v-else class="photo-timeline grid gap-26 pr-20 phone:pr-0">
     <button
       v-if="renderStart"
       type="button"
@@ -879,7 +875,9 @@ onBeforeUnmount(() => {
       {{ t('photo_previous') }}
     </button>
     <section v-for="group in groupedTimeline" :id="`photo-month-${group.key}`" :key="group.key">
-      <h2 class="sticky top-(--ui-topbar) z-9 m-0 mb-10 bg-paper/90 py-6 text-callout font-semibold capitalize text-ink backdrop-blur-sm">
+      <h2
+        class="sticky top-(--ui-topbar) z-9 m-0 mb-10 bg-paper/90 py-6 text-callout font-semibold text-ink capitalize backdrop-blur-sm"
+      >
         {{ group.label }}
       </h2>
       <div class="flex flex-wrap gap-4 after:grow-[999999999] after:content-['']">
@@ -890,7 +888,7 @@ onBeforeUnmount(() => {
           :data-thumb-key="item.thumbKey"
           :aria-label="item.name"
           type="button"
-          class="group relative h-210 min-w-90 grow overflow-hidden rounded-2 bg-soft compact:h-160 phone:h-120"
+          class="group rounded-2 relative h-210 min-w-90 grow overflow-hidden bg-soft compact:h-160 phone:h-120"
           :style="
             item.aspect
               ? { flexGrow: item.aspect, flexBasis: `${Math.round(item.aspect * 190)}px` }
@@ -927,7 +925,7 @@ onBeforeUnmount(() => {
   <div
     v-if="timelineTicks.length > 1 && (tab !== 'albums' || selectedAlbum) && !activeItem"
     ref="scrubberRail"
-    class="fixed top-96 right-8 bottom-[calc(var(--player)+8px)] z-30 w-56 cursor-row-resize select-none touch-none transition-opacity duration-300 ease-in-out phone:hidden"
+    class="fixed top-96 right-8 bottom-[calc(var(--player)+8px)] z-30 w-56 cursor-row-resize touch-none transition-opacity duration-300 ease-in-out select-none phone:hidden"
     :class="scrubberVisible ? 'opacity-100' : 'opacity-0'"
     aria-label="Timeline scrubber"
     @pointerenter="scrubberHover = true"
@@ -938,7 +936,7 @@ onBeforeUnmount(() => {
     @pointercancel="onScrubPointerUp"
   >
     <div class="relative h-full w-full">
-      <div class="absolute inset-x-0 top-24 bottom-24 right-10">
+      <div class="absolute inset-x-0 top-24 right-10 bottom-24">
         <div
           v-for="tick in timelineTicks"
           :key="tick.key"
@@ -947,14 +945,11 @@ onBeforeUnmount(() => {
         >
           <span
             v-if="tick.showYear"
-            class="block translate-x-8 rounded-[10px] border border-neutral-200/90 bg-white/85 px-8 text-[12px] leading-[16px] font-medium whitespace-nowrap tracking-[0.008em] text-neutral-800 dark:border-white/10 dark:bg-[#131314]/70 dark:text-[#e3e3e3]"
+            class="block translate-x-8 rounded-[10px] border border-neutral-200/90 bg-white/85 px-8 text-[12px] leading-[16px] font-medium tracking-[0.008em] whitespace-nowrap text-neutral-800 dark:border-white/10 dark:bg-[#131314]/70 dark:text-[#e3e3e3]"
           >
             {{ tick.year }}
           </span>
-          <span
-            v-else
-            class="block translate-x-2 rounded-[3px] bg-white/60 p-[1px] dark:bg-[#131314]/45"
-          >
+          <span v-else class="block translate-x-2 rounded-[3px] bg-white/60 p-[1px] dark:bg-[#131314]/45">
             <span class="block size-4 rounded-full bg-neutral-400/90 dark:bg-neutral-400/80" />
           </span>
         </div>
@@ -1012,7 +1007,15 @@ onBeforeUnmount(() => {
             title="Back (Esc)"
             @click="closeViewer"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-24">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              class="size-24"
+            >
               <path d="M19 12H5" />
               <path d="m12 19-7-7 7-7" />
             </svg>
@@ -1026,7 +1029,15 @@ onBeforeUnmount(() => {
               title="Zoom (scroll / double-click)"
               @click="toggleZoom"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-20">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="size-20"
+              >
                 <circle cx="11" cy="11" r="7" />
                 <path d="m21 21-4.3-4.3" />
                 <path d="M8 11h6" />
@@ -1041,7 +1052,15 @@ onBeforeUnmount(() => {
               title="Info (I)"
               @click.stop="showInfo = !showInfo"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-20">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="size-20"
+              >
                 <circle cx="12" cy="12" r="9" />
                 <path d="M12 16v-4" />
                 <path d="M12 8h.01" />
@@ -1149,17 +1168,25 @@ onBeforeUnmount(() => {
               <UiIcon name="clock" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
               <div class="min-w-0">
                 <div class="text-[16px] leading-[24px] text-[#e3e3e3]">
-                  {{ new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric' }).format(activeItem.takenAt) }}
+                  {{
+                    new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric' }).format(
+                      activeItem.takenAt,
+                    )
+                  }}
                 </div>
                 <div class="text-[14px] leading-[20px] text-[#c4c7c5]">
-                  {{ new Intl.DateTimeFormat(locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(activeItem.takenAt) }}
+                  {{
+                    new Intl.DateTimeFormat(locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(
+                      activeItem.takenAt,
+                    )
+                  }}
                 </div>
               </div>
             </div>
             <div class="flex gap-16 px-24 py-14">
               <UiIcon name="image" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
               <div class="min-w-0">
-                <div class="break-all text-[16px] leading-[24px] text-[#e3e3e3]">{{ activeItem.name }}</div>
+                <div class="text-[16px] leading-[24px] break-all text-[#e3e3e3]">{{ activeItem.name }}</div>
                 <div class="text-[14px] leading-[20px] text-[#c4c7c5]">{{ formatBytes(activeItem.size) }}</div>
               </div>
             </div>
@@ -1167,10 +1194,15 @@ onBeforeUnmount(() => {
               <UiIcon name="folder" class="mt-2 size-24 shrink-0 text-[#c4c7c5]" />
               <div class="min-w-0">
                 <div class="text-[16px] leading-[24px] text-[#e3e3e3]">{{ activeItem.album }}</div>
-                <div v-if="activeItem.metaPath" class="text-[14px] leading-[20px] text-[#c4c7c5]">Google Photos JSON</div>
+                <div v-if="activeItem.metaPath" class="text-[14px] leading-[20px] text-[#c4c7c5]">
+                  Google Photos JSON
+                </div>
               </div>
             </div>
-            <div v-if="activeItem.description" class="px-24 py-14 text-[14px] leading-[20px] whitespace-pre-wrap text-[#e3e3e3]">
+            <div
+              v-if="activeItem.description"
+              class="px-24 py-14 text-[14px] leading-[20px] whitespace-pre-wrap text-[#e3e3e3]"
+            >
               {{ activeItem.description }}
             </div>
             <div v-if="activeItem.lat || activeItem.lng" class="flex gap-16 px-24 py-14">

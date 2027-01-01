@@ -9,6 +9,8 @@
  */
 import { readPreference, writePreference } from '../lib/storage'
 
+// Only Vite's synthetic gateway serves a separate in-memory file tree.
+export const mockHostFiles = import.meta.env.DEV && import.meta.env.VITE_MOCK_FILES === '1'
 export const hosted = import.meta.env.VITE_HOSTED === '1'
 export const DEFAULT_GATEWAY = 'http://ingenic.local:7870'
 const KEY = 'disc-player.gateway'

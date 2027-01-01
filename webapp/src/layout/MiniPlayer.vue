@@ -44,14 +44,12 @@ const quality = computed<AudioQuality>(() => ({
   <Teleport v-if="miniPlayerBody" :to="miniPlayerBody">
     <section
       :aria-label="t('mini_player')"
-      class="flex min-h-dvh flex-col overflow-y-auto px-20 pt-18 pb-18 text-ink [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      class="flex min-h-dvh [scrollbar-width:none] flex-col overflow-y-auto px-20 pt-18 pb-18 text-ink [&::-webkit-scrollbar]:hidden"
       :class="nowColourStyle ? 'on-cover' : 'bg-raised'"
       :style="nowColourStyle ?? undefined"
       data-testid="mini-player"
     >
-      <div
-        class="mx-auto mb-16 aspect-square w-[min(100%,46dvh)] overflow-hidden rounded-14"
-      >
+      <div class="mx-auto mb-16 aspect-square w-[min(100%,46dvh)] overflow-hidden rounded-14">
         <Artwork :title="track?.title ?? null" :cover="cover" />
       </div>
       <p class="m-0 flex items-center justify-between gap-10 text-footnote text-muted">

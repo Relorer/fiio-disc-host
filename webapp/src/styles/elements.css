@@ -41,11 +41,21 @@
     gap: 24px var(--library-tile-gap);
   }
   @media (width > 800px) {
-    #main .library-tiles {
+    #main {
+      /* Width available with the sidebar expanded: stable layouts keep their
+       * row and wrap decisions in both sidebar states. */
       --expanded-content-width: calc(
         min(var(--workspace-max-width), 100vw - var(--sidebar-open-width) - var(--workspace-panel)) - 2 *
           var(--workspace-gutter)
       );
+    }
+    #main .library-tiles {
+      max-inline-size: var(--expanded-content-width);
+    }
+    /* Keep the shared tab and toolbar wrap decisions identical in both sidebar
+     * states so a live resize never moves a chip or button to another row. */
+    #main .ui-tabs,
+    #main .ui-toolbar {
       max-inline-size: var(--expanded-content-width);
     }
 

@@ -85,8 +85,13 @@ async function serveUsbRequest(
     const headers = new Headers(request.headers)
     const method = request.method
     if (url.origin !== location.origin) throw Error('Invalid origin')
+    // The text editor needs the HTTP ETag for a conditional save. Raw USB
+    // reads only expose bytes and are still used for streaming media.
     const response =
-      method === 'GET' && url.pathname.startsWith('/files/') && !url.pathname.endsWith('/')
+      method === 'GET' &&
+      url.pathname.startsWith('/files/') &&
+      !url.pathname.endsWith('/') &&
+      headers.get('accept') !== 'text/plain'
         ? await readUSB(decodeURIComponent(url.pathname.slice(6)), headers.get('range'))
         : await fetchUSB(url, { method, headers, body: request.body.byteLength ? request.body : undefined })
     if (!response) throw Error('USB request failed')

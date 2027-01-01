@@ -8,12 +8,83 @@
 #include "transfer_stats.h"
 #include "pathutil.h"
 #include "power_manager.h"
+#include "screen_control.h"
 #include "secure_usb.h"
+#include "disc_hw.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
 #define EXPORT __declspec(dllexport)
 enum { SIDE = 360 };
+
+/* ---- disc_hw stub: fake backlight/panel state for the preview ---- */
+static unsigned int stub_brightness = 60;
+static int stub_backlight_get_error;
+static int stub_backlight_set_error;
+
+int disc_hw_backlight_get(unsigned int *percent)
+{
+    if (stub_backlight_get_error)
+        return stub_backlight_get_error;
+    if (!percent)
+        return -EINVAL;
+    *percent = stub_brightness;
+    return 0;
+}
+
+int disc_hw_backlight_set(unsigned int percent)
+{
+    if (percent > 100)
+        return -EINVAL;
+    if (stub_backlight_set_error)
+        return stub_backlight_set_error;
+    stub_brightness = percent;
+    return 0;
+}
+
+int disc_hw_screen_set(unsigned int brightness_percent)
+{
+    if (brightness_percent > 100)
+        return -EINVAL;
+    if (stub_backlight_set_error)
+        return stub_backlight_set_error;
+    stub_brightness = brightness_percent;
+    return 0;
+}
+
+int disc_hw_touch_set_awake(int awake)
+{
+    (void)awake;
+    return 0;
+}
+
+EXPORT void preview_set_brightness(int percent)
+{
+    if (percent >= 0 && percent <= 100)
+        stub_brightness = (unsigned int)percent;
+}
+
+EXPORT int preview_brightness(void)
+{
+    return (int)stub_brightness;
+}
+
+EXPORT void preview_brightness_error(int get_error, int set_error)
+{
+    stub_backlight_get_error = get_error;
+    stub_backlight_set_error = set_error;
+}
+
+EXPORT int preview_screen_off(void)
+{
+    return screen_control_is_off() ? 1 : 0;
+}
+
+EXPORT void preview_screen_toggle(void)
+{
+    screen_control_toggle();
+}
 static lv_color_t pixels[SIDE * SIDE], buffer[SIDE * SIDE];
 static lv_indev_data_t mouse;
 static bool dirty;
@@ -128,6 +199,7 @@ EXPORT void preview_init(void)
     lv_indev_drv_register(&input);
     ui_configure_pointer(lcd, &input);
     ui_create();
+    screen_control_init();
     status_bar_update();
     lv_refr_now(NULL);
 }
@@ -209,6 +281,7 @@ EXPORT void preview_theme(int id)
 #endif
 /* Match the device API without opening network listeners or changing power state. */
 void power_manager_notify_input(void) {}
+void power_manager_set_screen(bool enabled) { (void)enabled; }
 void power_network_activity(void) {}
 void servers_sync_usb(void) {}
 void secure_usb_display(const char *ip, char *out, size_t size) { if (size) out[0] = 0; }

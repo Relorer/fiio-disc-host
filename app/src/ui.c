@@ -19,6 +19,7 @@
 #include "podcast_dl.h"
 #include "qr.h"
 #include "radio_ui.h"
+#include "screen_control.h"
 #include "servers.h"
 #include "status_bar.h"
 #include "text_keyboard.h"
@@ -1013,6 +1014,89 @@ static bool drawer_shown;
 static int drawer_view = DRAWER_VIEW_MAIN;
 static int drawer_offset;
 
+/* Brightness arc on the free right edge of the main drawer page. Angles use
+ * LVGL's clockwise convention (0 right, 90 bottom): the track runs from the
+ * top-right end (300 deg, 100%) to the bottom-right end (60 deg, 1%). */
+enum {
+    BRIGHTNESS_ARC_DIAMETER = 346,
+    BRIGHTNESS_ARC_WIDTH = 5,
+    BRIGHTNESS_ARC_TOP_ANGLE = 300,
+    BRIGHTNESS_ARC_BOTTOM_ANGLE = 60,
+    BRIGHTNESS_ARC_SPAN = 120,
+    BRIGHTNESS_ARC_MIN_ANGLE = -60,
+    BRIGHTNESS_ARC_MAX_ANGLE = 60,
+    BRIGHTNESS_ARC_RADIUS = 170,
+    BRIGHTNESS_ARC_TOUCH_TOLERANCE = 18,
+    BRIGHTNESS_ARC_ANGLE_SLOP = 8,
+};
+static lv_obj_t *drawer_brightness_arc, *drawer_brightness_box;
+static lv_obj_t *drawer_brightness_label, *drawer_brightness_value;
+static bool drawer_brightness_available;
+static bool brightness_dragging;
+static unsigned int drawer_brightness;
+static int brightness_drag_angle, brightness_drag_theta;
+
+static uint16_t brightness_indicator_angle(unsigned int percent)
+{
+    if (percent < SCREEN_BRIGHTNESS_MIN)
+        percent = SCREEN_BRIGHTNESS_MIN;
+    if (percent > SCREEN_BRIGHTNESS_MAX)
+        percent = SCREEN_BRIGHTNESS_MAX;
+    int steps = SCREEN_BRIGHTNESS_MAX - SCREEN_BRIGHTNESS_MIN;
+    /* Round to nearest degree so the track matches the value smoothly. */
+    int numerator = (int)(percent - SCREEN_BRIGHTNESS_MIN) * BRIGHTNESS_ARC_SPAN;
+    int angle = BRIGHTNESS_ARC_MAX_ANGLE - (numerator + steps / 2) / steps;
+    return (uint16_t)(angle < 0 ? angle + 360 : angle);
+}
+
+static unsigned int brightness_value_for_angle(int angle)
+{
+    if (angle < BRIGHTNESS_ARC_MIN_ANGLE)
+        angle = BRIGHTNESS_ARC_MIN_ANGLE;
+    if (angle > BRIGHTNESS_ARC_MAX_ANGLE)
+        angle = BRIGHTNESS_ARC_MAX_ANGLE;
+    int steps = SCREEN_BRIGHTNESS_MAX - SCREEN_BRIGHTNESS_MIN;
+    int range = BRIGHTNESS_ARC_MAX_ANGLE - BRIGHTNESS_ARC_MIN_ANGLE;
+    int value = (int)SCREEN_BRIGHTNESS_MIN +
+                ((BRIGHTNESS_ARC_MAX_ANGLE - angle) * steps + range / 2) / range;
+    if (value > (int)SCREEN_BRIGHTNESS_MAX)
+        value = (int)SCREEN_BRIGHTNESS_MAX;
+    return (unsigned int)value;
+}
+
+static void drawer_brightness_render(void)
+{
+    if (!drawer_brightness_arc || !drawer_brightness_box)
+        return;
+    if (!drawer_brightness_available) {
+        lv_obj_add_flag(drawer_brightness_arc, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(drawer_brightness_box, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_clear_flag(drawer_brightness_arc, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(drawer_brightness_box, LV_OBJ_FLAG_HIDDEN);
+    char text[8];
+    snprintf(text, sizeof(text), "%u%%", drawer_brightness);
+    if (strcmp(lv_label_get_text(drawer_brightness_value), text))
+        lv_label_set_text(drawer_brightness_value, text);
+    lv_arc_set_angles(drawer_brightness_arc,
+                      brightness_indicator_angle(drawer_brightness),
+                      BRIGHTNESS_ARC_BOTTOM_ANGLE);
+}
+
+static void drawer_brightness_refresh(void)
+{
+    unsigned int percent = 0;
+    if (screen_control_get_brightness(&percent)) {
+        drawer_brightness_available = true;
+        drawer_brightness = percent;
+    } else {
+        drawer_brightness_available = false;
+        brightness_dragging = false;
+    }
+    drawer_brightness_render();
+}
+
 static void drawer_set_offset_value(int offset)
 {
     if (offset < 0)
@@ -1043,6 +1127,11 @@ static void drawer_animate(bool open, bool instant)
 {
     if (!drawer_built)
         return;
+    if (open) {
+        drawer_brightness_refresh();
+    } else {
+        brightness_dragging = false;
+    }
     if (instant) {
         lv_anim_del(drawer_panel, drawer_anim_exec);
         drawer_shown = open;
@@ -1465,6 +1554,8 @@ static void drawer_refresh_language(void)
         fit_label_font(drawer_theme_label, T(THEME), font_body, font_small, 166);
     if (drawer_custom_label)
         fit_label_font(drawer_custom_label, T(CUSTOM_COLOR), font_body, font_small, 166);
+    if (drawer_brightness_label)
+        lv_label_set_text(drawer_brightness_label, T(BRIGHTNESS));
     if (drawer_require_label)
         lv_label_set_text(drawer_require_label, T(REQUIRE_PASSWORD));
     if (drawer_pin_title_label)
@@ -1550,6 +1641,7 @@ static void drawer_update_title(void)
 
 static void drawer_set_view(int view)
 {
+    bool entering_main = view == DRAWER_VIEW_MAIN && drawer_view != DRAWER_VIEW_MAIN;
     drawer_view = view;
     if (view == DRAWER_VIEW_ACCESS) update_drawer_access();
     if (view == DRAWER_VIEW_LINKS) update_drawer_links();
@@ -1588,6 +1680,8 @@ static void drawer_set_view(int view)
     else
         lv_obj_clear_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
     drawer_update_title();
+    if (entering_main && drawer_shown)
+        drawer_brightness_refresh();
 }
 
 static void drawer_begin_pull(void)
@@ -1609,6 +1703,7 @@ static void drawer_begin_pull(void)
     lv_obj_clear_flag(drawer_main, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(drawer_back_btn, LV_OBJ_FLAG_HIDDEN);
     drawer_refresh_language();
+    drawer_brightness_refresh();
 }
 
 static bool drawer_drag_should_open(bool opening, int dy, uint32_t elapsed)
@@ -1910,6 +2005,71 @@ static void build_drawer(void)
     lv_obj_add_flag(version, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(version, 24);
     lv_obj_add_event_cb(version, updates_open_event, LV_EVENT_CLICKED, NULL);
+
+    drawer_brightness_arc = lv_arc_create(drawer_main);
+    lv_obj_remove_style_all(drawer_brightness_arc);
+    lv_obj_clear_flag(drawer_brightness_arc,
+                      LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(drawer_brightness_arc, BRIGHTNESS_ARC_DIAMETER,
+                    BRIGHTNESS_ARC_DIAMETER);
+    lv_obj_center(drawer_brightness_arc);
+    lv_arc_set_bg_angles(drawer_brightness_arc, BRIGHTNESS_ARC_TOP_ANGLE,
+                         BRIGHTNESS_ARC_BOTTOM_ANGLE);
+    lv_obj_set_style_arc_color(drawer_brightness_arc, lv_color_hex(COL_STROKE),
+                               LV_PART_MAIN);
+    lv_obj_set_style_arc_width(drawer_brightness_arc, BRIGHTNESS_ARC_WIDTH,
+                               LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(drawer_brightness_arc, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(drawer_brightness_arc, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(drawer_brightness_arc, lv_color_hex(COL_ACCENT),
+                               LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(drawer_brightness_arc, BRIGHTNESS_ARC_WIDTH,
+                               LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(drawer_brightness_arc, true, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(drawer_brightness_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_add_flag(drawer_brightness_arc, LV_OBJ_FLAG_HIDDEN);
+
+    drawer_brightness_box = lv_obj_create(drawer_main);
+    lv_obj_remove_style_all(drawer_brightness_box);
+    lv_obj_clear_flag(drawer_brightness_box,
+                      LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(drawer_brightness_box, 180, 18);
+    lv_obj_align(drawer_brightness_box, LV_ALIGN_TOP_MID, 0, 20);
+    lv_obj_set_flex_flow(drawer_brightness_box, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(drawer_brightness_box, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(drawer_brightness_box, 5, 0);
+
+    lv_obj_t *sun = lv_obj_create(drawer_brightness_box);
+    lv_obj_remove_style_all(sun);
+    lv_obj_clear_flag(sun, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(sun, 16, 16);
+    static const lv_coord_t sun_parts[][2] = {
+        {5, 5}, {7, 0}, {7, 14}, {0, 7}, {14, 7}, {1, 1}, {13, 1}, {1, 13}, {13, 13},
+    };
+    for (size_t i = 0; i < sizeof(sun_parts) / sizeof(sun_parts[0]); ++i) {
+        lv_obj_t *part = lv_obj_create(sun);
+        lv_obj_remove_style_all(part);
+        lv_obj_clear_flag(part, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_coord_t size = i ? 2 : 6;
+        lv_obj_set_size(part, size, size);
+        lv_obj_set_pos(part, sun_parts[i][0], sun_parts[i][1]);
+        lv_obj_set_style_radius(part, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(part, lv_color_hex(COL_ACCENT), 0);
+        lv_obj_set_style_bg_opa(part, LV_OPA_COVER, 0);
+    }
+
+    drawer_brightness_label = lv_label_create(drawer_brightness_box);
+    lv_label_set_text(drawer_brightness_label, T(BRIGHTNESS));
+    lv_obj_set_style_text_font(drawer_brightness_label, font_small, 0);
+    lv_obj_set_style_text_color(drawer_brightness_label, lv_color_hex(COL_MUTED), 0);
+
+    drawer_brightness_value = lv_label_create(drawer_brightness_box);
+    lv_label_set_text(drawer_brightness_value, "");
+    lv_obj_set_style_text_font(drawer_brightness_value, font_small, 0);
+    lv_obj_set_style_text_color(drawer_brightness_value, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_add_flag(drawer_brightness_box, LV_OBJ_FLAG_HIDDEN);
+
     drawer_language_label = drawer_row(drawer_main, 88, drawer_language_row_clicked, LV_SYMBOL_LIST);
     drawer_layouts_label = drawer_row(drawer_main, 134, drawer_layouts_row_clicked, LV_SYMBOL_KEYBOARD);
     drawer_links_label = drawer_row(drawer_main, 180, drawer_links_row_clicked, LV_SYMBOL_WIFI);
@@ -2772,6 +2932,71 @@ static bool starts_on_list(lv_point_t point)
     return false;
 }
 
+/* Touch interaction for the brightness arc. It is hit-tested here rather
+ * than through the LVGL arc widget so only the thin edge strip is grabbed and
+ * the drawer's close/back gestures stay untouched everywhere else. */
+static bool brightness_arc_can_touch(void)
+{
+    return drawer_built && drawer_brightness_available && drawer_shown &&
+           drawer_view == DRAWER_VIEW_MAIN && drawer_offset == DRAWER_HEIGHT &&
+           !theme_picker && lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void brightness_arc_apply_angle(int angle)
+{
+    unsigned int value = brightness_value_for_angle(angle);
+    if (value == drawer_brightness)
+        return;
+    if (screen_control_set_brightness(value) != 0)
+        return; /* Keep the last confirmed value and arc on hardware errors. */
+    drawer_brightness = value;
+    drawer_brightness_render();
+}
+
+static bool brightness_arc_begin(const lv_point_t *point)
+{
+    if (!brightness_arc_can_touch())
+        return false;
+    int dx = point->x - 180;
+    int dy = point->y - 180;
+    if (!dx && !dy)
+        return false;
+    int inner = BRIGHTNESS_ARC_RADIUS - BRIGHTNESS_ARC_TOUCH_TOLERANCE;
+    int outer = BRIGHTNESS_ARC_RADIUS + BRIGHTNESS_ARC_TOUCH_TOLERANCE;
+    int r2 = dx * dx + dy * dy;
+    if (r2 < inner * inner || r2 > outer * outer)
+        return false;
+    int theta = (int)lv_atan2(dy, dx);
+    int angle = theta > 180 ? theta - 360 : theta;
+    if (angle < BRIGHTNESS_ARC_MIN_ANGLE - BRIGHTNESS_ARC_ANGLE_SLOP ||
+        angle > BRIGHTNESS_ARC_MAX_ANGLE + BRIGHTNESS_ARC_ANGLE_SLOP)
+        return false;
+    brightness_dragging = true;
+    brightness_drag_theta = theta;
+    brightness_drag_angle = angle;
+    brightness_arc_apply_angle(angle);
+    return true;
+}
+
+static void brightness_arc_move(const lv_point_t *point)
+{
+    if (!brightness_dragging)
+        return;
+    int dx = point->x - 180;
+    int dy = point->y - 180;
+    if (!dx && !dy)
+        return;
+    int theta = (int)lv_atan2(dy, dx);
+    int delta = theta - brightness_drag_theta;
+    if (delta > 180)
+        delta -= 360;
+    else if (delta < -180)
+        delta += 360;
+    brightness_drag_theta = theta;
+    brightness_drag_angle += delta;
+    brightness_arc_apply_angle(brightness_drag_angle);
+}
+
 // evdev coalesces events. Smooth the vertical coordinate in fixed point,
 // preserving the drag threshold and bounding lag during fast flicks.
 static int smooth_drag_y(int previous, int raw, uint32_t elapsed)
@@ -2818,6 +3043,7 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
     if (data->state == LV_INDEV_STATE_PRESSED) {
         uint32_t elapsed = lv_tick_elaps(last_touch);
         last_touch = lv_tick_get();
+        bool arc_touch = false;
         if (!pressed) {
             start = point;
             press_tick = last_touch;
@@ -2833,61 +3059,82 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
                         x * x + y * y >= inner_radius * inner_radius;
             from_top = !round_panel && !pod_overlay && !drawer_shown && lv_obj_has_flag(exit_shade, LV_OBJ_FLAG_HIDDEN) &&
                        point.y <= TOP_ZONE && abs(point.x - screen_size / 2) <= 125;
+            if (brightness_arc_begin(&point)) {
+                lv_indev_wait_release(lv_indev_get_act());
+                from_edge = false;
+                from_top = false;
+                on_list = false;
+                dragging = false;
+                drawer_drag = DRAWER_DRAG_NONE;
+                arc_touch = true;
+            }
+        } else if (brightness_dragging) {
+            brightness_arc_move(&point);
+            from_edge = false;
+            from_top = false;
+            on_list = false;
+            dragging = false;
+            drawer_drag = DRAWER_DRAG_NONE;
+            arc_touch = true;
         } else if (abs(point.y - start.y) > MAX_VERTICAL_DRIFT) {
             from_edge = false;
         }
-        int distance = point.x - start.x;
-        int dy = point.y - start.y;
-        if (drawer_drag == DRAWER_DRAG_OPEN) {
-            drawer_set_offset_value(dy);
-        } else if (drawer_drag == DRAWER_DRAG_CLOSE) {
-            drawer_set_offset_value(drawer_drag_origin + dy);
-        } else if (drawer_shown && !theme_picker) {
-            if (start.y < DRAWER_HEIGHT && dy <= -DRAG_THRESHOLD &&
-                abs(dy) > abs(distance)) {
-                lv_indev_wait_release(lv_indev_get_act());
-                drawer_drag = DRAWER_DRAG_CLOSE;
-                drawer_drag_origin = drawer_offset;
-                drawer_set_offset_value(drawer_drag_origin + dy);
-            }
-        } else if (from_top && !consumed) {
-            if (dy >= DRAG_THRESHOLD && dy > abs(distance)) {
-                lv_indev_wait_release(lv_indev_get_act());
-                drawer_drag = DRAWER_DRAG_OPEN;
-                drawer_drag_origin = 0;
-                on_list = false;
-                from_edge = false;
-                drawer_begin_pull();
+        if (!arc_touch) {
+            int distance = point.x - start.x;
+            int dy = point.y - start.y;
+            if (drawer_drag == DRAWER_DRAG_OPEN) {
                 drawer_set_offset_value(dy);
+            } else if (drawer_drag == DRAWER_DRAG_CLOSE) {
+                drawer_set_offset_value(drawer_drag_origin + dy);
+            } else if (drawer_shown && !theme_picker) {
+                if (start.y < DRAWER_HEIGHT && dy <= -DRAG_THRESHOLD &&
+                    abs(dy) > abs(distance)) {
+                    lv_indev_wait_release(lv_indev_get_act());
+                    drawer_drag = DRAWER_DRAG_CLOSE;
+                    drawer_drag_origin = drawer_offset;
+                    drawer_set_offset_value(drawer_drag_origin + dy);
+                }
+            } else if (from_top && !consumed) {
+                if (dy >= DRAG_THRESHOLD && dy > abs(distance)) {
+                    lv_indev_wait_release(lv_indev_get_act());
+                    drawer_drag = DRAWER_DRAG_OPEN;
+                    drawer_drag_origin = 0;
+                    on_list = false;
+                    from_edge = false;
+                    drawer_begin_pull();
+                    drawer_set_offset_value(dy);
+                }
             }
-        }
-        if (drawer_drag == DRAWER_DRAG_NONE) {
-            if (on_list && !consumed &&
-                (dragging ||
-                 (abs(dy) >= DRAG_THRESHOLD && abs(dy) > abs(distance)))) {
-                from_edge = false;
-                filtered_y = smooth_drag_y(filtered_y, point.y, elapsed);
-                if (!dragging && abs(filtered_y - start.y * 256) < DRAG_THRESHOLD * 256)
-                    filtered_y = (start.y + (dy > 0 ? DRAG_THRESHOLD : -DRAG_THRESHOLD)) * 256;
-                dragging = true;
-                int y = (filtered_y + 128) / 256;
-                data->point.y =
-                    driver->disp->driver->rotated == LV_DISP_ROT_180 ? screen_size - 1 - y : y;
-            }
-            if (from_edge && !consumed && distance > 8)
-                lv_indev_wait_release(lv_indev_get_act());
-            if (!consumed && from_edge && distance >= BACK_SWIPE && ui_back_on_swipe()) {
-                consumed = true;
-            } else if (!consumed && from_edge && distance > 0) {
-                ui_edge_swipe_progress((unsigned)distance);
-            } else if (pressed && !consumed) {
-                ui_edge_swipe_progress(0);
+            if (drawer_drag == DRAWER_DRAG_NONE) {
+                if (on_list && !consumed &&
+                    (dragging ||
+                     (abs(dy) >= DRAG_THRESHOLD && abs(dy) > abs(distance)))) {
+                    from_edge = false;
+                    filtered_y = smooth_drag_y(filtered_y, point.y, elapsed);
+                    if (!dragging && abs(filtered_y - start.y * 256) < DRAG_THRESHOLD * 256)
+                        filtered_y = (start.y + (dy > 0 ? DRAG_THRESHOLD : -DRAG_THRESHOLD)) * 256;
+                    dragging = true;
+                    int y = (filtered_y + 128) / 256;
+                    data->point.y =
+                        driver->disp->driver->rotated == LV_DISP_ROT_180 ? screen_size - 1 - y : y;
+                }
+                if (from_edge && !consumed && distance > 8)
+                    lv_indev_wait_release(lv_indev_get_act());
+                if (!consumed && from_edge && distance >= BACK_SWIPE && ui_back_on_swipe()) {
+                    consumed = true;
+                } else if (!consumed && from_edge && distance > 0) {
+                    ui_edge_swipe_progress((unsigned)distance);
+                } else if (pressed && !consumed) {
+                    ui_edge_swipe_progress(0);
+                }
             }
         }
         pressed = true;
     } else {
         uint32_t gesture_elapsed = lv_tick_elaps(press_tick);
-        if (drawer_drag == DRAWER_DRAG_OPEN || drawer_drag == DRAWER_DRAG_CLOSE) {
+        if (brightness_dragging) {
+            brightness_dragging = false;
+        } else if (drawer_drag == DRAWER_DRAG_OPEN || drawer_drag == DRAWER_DRAG_CLOSE) {
             int dy = point.y - start.y;
             bool opening = drawer_drag == DRAWER_DRAG_OPEN;
             drawer_set_offset_value(opening ? dy : drawer_drag_origin + dy);
@@ -2921,9 +3168,10 @@ void ui_handle_touch(lv_indev_drv_t *driver, lv_indev_data_t *data)
         pressed = false;
         from_edge = false;
         from_top = false;
+        brightness_dragging = false;
         drawer_drag = DRAWER_DRAG_NONE;
     }
-    touch_active = pressed || drawer_drag != DRAWER_DRAG_NONE;
+    touch_active = pressed || drawer_drag != DRAWER_DRAG_NONE || brightness_dragging;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3036,6 +3284,8 @@ void ui_on_wake(void)
 {
     ui_connection_at = 0;
     ui_speed_at = 0;
+    if (drawer_shown)
+        drawer_brightness_refresh();
     update_connection();
     update_speed();
     if (on_updates_screen)

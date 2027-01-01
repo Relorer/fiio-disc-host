@@ -80,9 +80,9 @@ watch([sleeve, () => props.cover], async ([canvas, blob], _, cleanup) => {
   grid-area: 1 / 1;
   align-self: center;
   justify-self: end;
-  width: min(28cqw, 360px);
-  margin-block: min(4.5cqw, 58px);
-  margin-right: 20cqw;
+  width: min(27cqw, 360px);
+  margin-block: clamp(36px, 4.5cqw, 58px);
+  margin-right: 19.5cqw;
   pointer-events: none;
 }
 .home-backdrop::before,
@@ -197,14 +197,7 @@ watch([sleeve, () => props.cover], async ([canvas, blob], _, cleanup) => {
     0 0 0 4px #fff2,
     0 0 0 9px #08080bb3;
 }
-@container (max-width: 720px) {
-  .home-backdrop {
-    width: 26cqw;
-    margin-right: 19cqw;
-    margin-block: 36px;
-  }
-}
-@container (max-width: 590px) {
+@media (max-width: 850px) {
   .home-backdrop {
     width: min(56cqw, 250px);
     justify-self: center;

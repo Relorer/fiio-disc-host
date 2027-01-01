@@ -10,7 +10,7 @@ defineProps<{ tab: 'uploads' | 'torrents' | 'podcasts' }>()
 
 <template>
   <CollectionHeading :title="t('transfers')" />
-  <div class="grid min-w-0 gap-32">
+  <div class="sidebar-stable-width grid min-w-0 gap-32">
     <UploadsView v-if="tab === 'uploads'" />
     <PodcastDownloads v-else-if="tab === 'podcasts'" />
     <TorrentsView v-else />

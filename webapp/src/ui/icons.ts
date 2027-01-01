@@ -57,6 +57,9 @@ export const ICON_PATHS = {
   more: 'M4.8 12a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0Z M10.8 12a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0Z M16.8 12a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0Z',
   check: 'M5 12.5 10 17.5 19 7',
   pencil: 'M4 20h4L19 9l-4-4L4 16Z M13.5 6.5l4 4',
+  /* File explorer views: four squares for grid tiles and three plain lines for a list. */
+  grid: 'M4 4h7v7H4Z M13 4h7v7h-7Z M4 13h7v7H4Z M13 13h7v7h-7Z',
+  list: 'M4 6h16M4 12h16M4 18h16',
   /* The switch between the player (device) and this browser (2026-09-30): a browser window. */
   // Settings (2026-09-30): an eight-toothed gear; the sun for the light theme command.
   settings:

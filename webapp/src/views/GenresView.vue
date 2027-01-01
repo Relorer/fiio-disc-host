@@ -19,10 +19,7 @@ const items = computed(() => sortGenres(genres.value, locale.value))
 <template>
   <CollectionGate :count="items.length">
     <template #heading="{ loading }">
-      <CollectionHeading
-        :title="t('genres')"
-        :meta="loading ? null : countLine(false, items.length)"
-      />
+      <CollectionHeading :title="t('genres')" :meta="loading ? null : countLine(false, items.length)" />
     </template>
     <template #skeleton>
       <GenreGrid><UiSkeleton v-for="n in 8" :key="n" class="aspect-[16/10] rounded-14" /></GenreGrid>

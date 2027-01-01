@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv, type ProxyOptions } from 'vite'
+import { defineConfig, loadEnv, type ProxyOptions, type UserConfig } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -47,11 +47,23 @@ function gatewayProxy(gateway: string, agent?: Agent): Record<string, ProxyOptio
   }
 }
 
+// Vite can also be started separately against an already-running local mock.
+async function isMockGateway(gateway: string) {
+  try {
+    const res = await fetch(gateway + '/__mock/tree-reads', { redirect: 'error', signal: AbortSignal.timeout(750) })
+    if (!res.ok) return false
+    const data = (await res.json()) as { reads?: number }
+    return Number.isInteger(data.reads)
+  } catch {
+    return false
+  }
+}
+
 // The build is an app (combined-009): a folder copied into Apps/Disc Player on
 // the card, served at / and at /apps/Disc%20Player/ with a strict CSP ('self'
 // only): relative references, no inlined assets (data: URLs are blocked), no
 // module-preload polyfill.
-export default defineConfig(({ mode }) => {
+export default defineConfig(async ({ mode, command }): Promise<UserConfig> => {
   const { DISC_GATEWAY, DISC_CARD_HOST, DISC_GATEWAY_IP } = loadEnv(mode, process.cwd(), 'DISC_')
   const debug = mode === 'debug'
   const gateway = debug ? new URL(DISC_GATEWAY || 'http://fiio-host.local').origin : DISC_GATEWAY
@@ -76,12 +88,29 @@ export default defineConfig(({ mode }) => {
   }
   // The Host serves card files directly and identifies its HTML shell to registerCardMode.
   const cardHost = (debug || DISC_CARD_HOST === '1') && !!proxy
+  const mockFiles =
+    command === 'serve' &&
+    mode === 'development' &&
+    !cardHost &&
+    gateway &&
+    /^http:\/\/127\.0\.0\.1:\d+$/.test(gateway) &&
+    (process.env.DISC_MOCK_FILES === '1' || (await isMockGateway(gateway)))
   if (cardHost) proxy['/files/'] = { ...proxy['/api'], ws: false }
   return {
     base: './',
+    define: { 'import.meta.env.VITE_MOCK_FILES': JSON.stringify(mockFiles ? '1' : '0') },
     plugins: [
       vue(),
       tailwindcss(),
+      {
+        name: 'demo-card-files',
+        apply: 'serve',
+        async configureServer(server) {
+          if (!mockFiles) return
+          const { demoFiles } = await import('./tests/e2e/fixtures/demoFiles')
+          server.middlewares.use(demoFiles())
+        },
+      },
       {
         name: 'local-podcast-feeds',
         apply: 'serve',

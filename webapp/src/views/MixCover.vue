@@ -70,7 +70,9 @@ const bgGradient = computed(() => {
 
     <!-- Combined mode: abstract mesh + angled floating album cards -->
     <template v-else-if="effectiveStyle === 'combined'">
-      <div class="pointer-events-none absolute -top-[18cqw] -right-[14cqw] size-[66cqw] rounded-full border border-white/15" />
+      <div
+        class="pointer-events-none absolute -top-[18cqw] -right-[14cqw] size-[66cqw] rounded-full border border-white/15"
+      />
       <div
         v-if="coverItems[1]"
         class="pointer-events-none absolute top-[18cqw] right-[10cqw] size-[48cqw] rotate-8 overflow-hidden rounded-[6cqw] border border-white/25 opacity-82"
@@ -88,10 +90,16 @@ const bgGradient = computed(() => {
 
     <!-- Abstract mode: bold editorial title on mesh gradient -->
     <template v-else>
-      <div class="pointer-events-none absolute -top-[22cqw] -right-[18cqw] size-[78cqw] rounded-full border border-white/18" />
-      <div class="pointer-events-none absolute -bottom-[28cqw] -left-[20cqw] size-[84cqw] rounded-full border border-white/14" />
+      <div
+        class="pointer-events-none absolute -top-[22cqw] -right-[18cqw] size-[78cqw] rounded-full border border-white/18"
+      />
+      <div
+        class="pointer-events-none absolute -bottom-[28cqw] -left-[20cqw] size-[84cqw] rounded-full border border-white/14"
+      />
       <div class="pointer-events-none absolute inset-0 grid place-items-center p-[10cqw] text-center">
-        <p class="m-0 overflow-visible pb-[0.12em] text-[13.5cqw] leading-[1.2] font-bold tracking-[-0.03em] text-balance">
+        <p
+          class="m-0 overflow-visible pb-[0.12em] text-[13.5cqw] leading-[1.2] font-bold tracking-[-0.03em] text-balance"
+        >
           {{ title }}
         </p>
       </div>

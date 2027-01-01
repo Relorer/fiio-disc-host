@@ -7,8 +7,17 @@
  *  - Optional CLAP audio embeddings
  *  - Deterministic daily / weekly seeds so shelves stay stable until refresh
  */
-import type { TrackStat } from '../stores/stats'
 import type { LibraryTrack } from './track'
+
+/** Listening statistics needed for taste scoring, kept domain-local. */
+interface MixTrackStat {
+  path: string
+  artist?: string
+  genre?: string
+  plays: number
+  totalMs: number
+  lastPlayedAt: number
+}
 
 export type MixKind = 'for_you' | 'daily' | 'weekly' | 'new_releases' | 'weekday' | 'forgotten'
 export type MixCoverStyle = 'abstract' | 'collage' | 'combined'
@@ -30,7 +39,7 @@ export interface GeneratedMix {
 
 export interface MixBuildContext {
   tracks: readonly LibraryTrack[]
-  stats: Readonly<Record<string, TrackStat>>
+  stats: Readonly<Record<string, MixTrackStat>>
   likes: ReadonlySet<string>
   dislikes: ReadonlySet<string>
   getVector?: (path: string) => Float32Array | null
@@ -39,8 +48,9 @@ export interface MixBuildContext {
   seedOffset?: number
 }
 
+const FALLBACK_PALETTE = ['#4f46e5', '#a855f7', '#ec4899', '#38bdf8'] as const
 const PALETTES: readonly (readonly [string, string, string, string])[] = [
-  ['#4f46e5', '#a855f7', '#ec4899', '#38bdf8'],
+  FALLBACK_PALETTE,
   ['#ea580c', '#f59e0b', '#e11d48', '#fde047'],
   ['#0d9488', '#14b8a6', '#2563eb', '#6ee7b7'],
   ['#7c3aed', '#c026d3', '#3b82f6', '#f472b6'],
@@ -78,7 +88,7 @@ export function weekKey(d = new Date()): string {
 
 export function playlistCover(name: string) {
   const seed = hashString(name)
-  return { seed, palette: PALETTES[seed % PALETTES.length] ?? PALETTES[0]! }
+  return { seed, palette: PALETTES[seed % PALETTES.length] ?? FALLBACK_PALETTE }
 }
 
 function hashString(input: string): number {
@@ -146,7 +156,6 @@ function pickDiverse(
   const window = ranked.slice(0, poolSize)
 
   while (chosen.length < limit && window.length) {
-    let pickedIdx = -1
     const topScore = window[0]?.score ?? 0
     const scan = Math.min(window.length, 6)
     const eligible: number[] = []
@@ -158,7 +167,7 @@ function pickDiverse(
       const count = artist ? (artistCounts.get(artist) ?? 0) : 0
       if (!artist || count < maxPerArtist) eligible.push(k)
     }
-    pickedIdx = eligible.length ? (eligible[Math.floor(rng() * eligible.length)] ?? 0) : 0
+    const pickedIdx = eligible.length ? (eligible[Math.floor(rng() * eligible.length)] ?? 0) : 0
     const item = window.splice(pickedIdx, 1)[0]
     if (!item?.track.path || used.has(item.track.path)) continue
     used.add(item.track.path)
@@ -252,7 +261,8 @@ export function buildGeneratedMixes(ctx: MixBuildContext): GeneratedMix[] {
   const results: GeneratedMix[] = []
 
   for (let i = 0; i < kinds.length; i++) {
-    const kind = kinds[i]!
+    const kind = kinds[i]
+    if (!kind) continue
     const periodKey = mixPeriodKey(kind, now)
     const seed = hashString(`${kind}:${periodKey}:${offset}`)
     const rng = seededRng(seed)
@@ -311,7 +321,7 @@ export function buildGeneratedMixes(ctx: MixBuildContext): GeneratedMix[] {
 
     const { title, subtitle } = defaultMeta(kind, ctx.lang, weekday)
     const coverStyle = pickCoverStyle(kind, seed)
-    const palette = PALETTES[(i + (seed % PALETTES.length)) % PALETTES.length] ?? PALETTES[0]!
+    const palette = PALETTES[(i + (seed % PALETTES.length)) % PALETTES.length] ?? FALLBACK_PALETTE
     results.push({
       id: `mix:${kind}`,
       kind,

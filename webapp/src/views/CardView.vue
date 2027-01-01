@@ -385,12 +385,7 @@ watch(
         :subtitle="playsShown && since ? t('space_plays_since', { date: since }) : undefined"
       />
       <ol class="m-0 list-none p-0" data-testid="space-albums">
-        <li
-          v-for="entry in shownAlbums"
-          :key="entry.album.key"
-          class="ui-line ui-media-row flex"
-          :class="CARD_ROW"
-        >
+        <li v-for="entry in shownAlbums" :key="entry.album.key" class="ui-line ui-media-row flex" :class="CARD_ROW">
           <RouterLink
             :to="albumCardRoute(entry.album)"
             tabindex="-1"
@@ -439,12 +434,7 @@ watch(
 
       <SectionHeading :title="t('space_artists')" />
       <ol class="m-0 list-none p-0" data-testid="space-artists">
-        <li
-          v-for="artist in shownArtists"
-          :key="artist.name ?? ''"
-          class="ui-line ui-media-row flex"
-          :class="CARD_ROW"
-        >
+        <li v-for="artist in shownArtists" :key="artist.name ?? ''" class="ui-line ui-media-row flex" :class="CARD_ROW">
           <RouterLink
             v-if="artist.name"
             :to="artistRoute(artist.name)"

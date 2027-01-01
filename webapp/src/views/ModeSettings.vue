@@ -70,7 +70,7 @@ onMounted(() => void request())
             : 'Card-relative paths. / shares the entire card including subfolders.'
         }}
       </p>
-      <div v-for="(mode, i) in modes" :key="mode" class="grid gap-10 ui-panel">
+      <div v-for="(mode, i) in modes" :key="mode" class="ui-panel grid gap-10">
         <strong class="text-body text-ink">{{ mode }}</strong>
         <button
           v-if="i === 0 && isUsbConnected()"
@@ -103,13 +103,7 @@ onMounted(() => void request())
         <div class="flex flex-wrap items-end gap-10">
           <label class="grid grow gap-4 text-caption text-muted"
             >{{ ru ? 'Папка на карте' : 'Card folder' }}
-            <input
-              v-model="config.folders[i]"
-              required
-              pattern="/.*"
-              maxlength="255"
-              class="min-w-0 ui-field"
-            />
+            <input v-model="config.folders[i]" required pattern="/.*" maxlength="255" class="ui-field min-w-0" />
           </label>
           <UiPillButton v-if="config.folders[0] === '/'" type="button" @click="picker = i">{{
             ru ? 'Выбрать' : 'Browse'
@@ -122,7 +116,7 @@ onMounted(() => void request())
               min="1"
               max="65535"
               type="number"
-              class="w-96 ui-field"
+              class="ui-field w-96"
             />
           </label>
         </div>

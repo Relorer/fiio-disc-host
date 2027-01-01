@@ -158,7 +158,7 @@ function playMix(mix: GeneratedMix): void {
 
     <div
       ref="scroller"
-      class="-m-4 flex snap-x snap-mandatory scroll-px-4 [scrollbar-width:none] gap-16 overflow-x-auto overscroll-x-contain p-4 select-none @max-[605px]:gap-10"
+      class="-m-4 flex snap-x snap-mandatory scroll-px-4 [scrollbar-width:none] gap-16 overflow-x-auto overscroll-x-contain p-4 select-none max-[850px]:gap-10"
       @scroll="updateArrows"
       @click.capture="preventDragClick"
       @pointerdown="onPointerDown"
@@ -173,7 +173,7 @@ function playMix(mix: GeneratedMix): void {
         :title="displayTitle(mix)"
         :artists="mixArtists(mix)"
         :to="{ name: 'mix', params: { id: mix.id } }"
-        class="w-[calc((100%-48px)/4)] shrink-0 snap-start @max-[605px]:w-[calc((100%-10px)/2)]"
+        class="w-[calc((100%-48px)/4)] shrink-0 snap-start max-[850px]:w-[calc((100%-10px)/2)]"
         @play="playMix(mix)"
       />
     </div>

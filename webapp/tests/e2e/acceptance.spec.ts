@@ -792,7 +792,7 @@ test('pins an album and an artist on the store, kept after a reload, on stock', 
   await disconnect(page)
 })
 
-test('moves a folder to the trash and back, and macOS leftovers too, on stock', async ({ page }) => {
+test('moves a folder to the trash and back on stock', async ({ page }) => {
   await english(page)
   await connectAndPair(page)
   await page.goto('/#/card/files?folder=Player%20Acceptance')
@@ -810,17 +810,9 @@ test('moves a folder to the trash and back, and macOS leftovers too, on stock', 
   expect(await outcome(page, () => entry.getByRole('button', { name: 'Restore' }).click())).toBe('Restored.')
   await expect(entry).toHaveCount(0)
 
-  // media.sh left an AppleDouble twin and a .DS_Store.
-  const leftovers = page.getByTestId('leftovers')
-  await expect(leftovers).toContainText(/\d+ files?, /)
-  expect(await outcome(page, () => leftovers.getByRole('button', { name: 'Move to trash' }).click())).toBe(
-    'macOS leftovers moved to the trash.',
-  )
-  await expect(leftovers).toContainText('None on the card.')
-  const mac = entries.getByRole('listitem').filter({ hasText: 'macOS leftovers' })
-  expect(await outcome(page, () => mac.getByRole('button', { name: 'Restore' }).click())).toBe('Restored.')
-  await expect(leftovers).toContainText(/\d+ files?, /)
-
+  // Files the stock guest left on the card are not offered as a cleanup section,
+  // and the ordinary trash restores the folder as before.
+  await expect(page.getByTestId('leftovers')).toHaveCount(0)
   await page.goto('/#/card/files?folder=Player%20Acceptance')
   await expect(row).toBeVisible()
   await disconnect(page)

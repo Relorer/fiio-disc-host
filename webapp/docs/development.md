@@ -78,7 +78,7 @@ favorite, queue, playlist editing, sound and EQ (restored afterwards), card
 covers, file durations, sidecar and embedded lyrics, favorite removal from a
 row, pairing with the emulator's all-zero SN, the service's own state
 (disliked tracks with the page's skip rule and a CUE track alone, pins read
-back after a reload, the trash with a folder and macOS leftovers, card files
+back after a reload, moving a folder to the trash and restoring it, card files
 and a CUE track played in the browser with the visualizer hearing them, the
 diagnostics, lyrics found on LRCLIB and a cover found on Cover Art Archive
 (both stubbed in the browser) saved beside a track and into an album folder,

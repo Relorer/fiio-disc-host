@@ -15,6 +15,7 @@
  *  - Emits immediate filename-based tracks plus throttled progress batches.
  */
 import { cacheGet, cacheSet } from '../lib/idb'
+import { readHostFolder, type HostListing } from '../lib/hostFolderRead'
 import { networkScheduler, RequestPriority } from './scheduler'
 import { loadLibrarySnapshot, saveLibrarySnapshot, SNAPSHOT_SCHEMA_VERSION } from './snapshot'
 import {
@@ -88,6 +89,9 @@ export interface ScannedLibrary {
   cardId?: string
   revision?: string
   etag?: string | null
+  signature?: string
+  /** All manifest entries when known, retained for incremental updates. */
+  entries?: ManifestEntry[]
 }
 
 export interface ScanProgress {
@@ -782,6 +786,8 @@ export async function scanLibrary(
       cardId: snapshot.cardId,
       revision: snapshot.revision,
       etag: snapshot.etag,
+      signature: snapshot.signature,
+      entries: snapshot.entries,
     }
   }
 
@@ -799,6 +805,8 @@ export async function scanLibrary(
       cardId: snapshot.cardId,
       revision: snapshot.revision,
       etag: snapshot.etag,
+      signature: snapshot.signature,
+      entries: snapshot.entries,
     }
   }
   if (response && !response.ok) throw new Error(`Manifest read failed: HTTP ${String(response.status)}`)
@@ -822,7 +830,6 @@ export async function scanLibrary(
   if (
     !forceRefresh &&
     snapshot &&
-    snapshot.signature === signature &&
     snapshot.cardId === cardId &&
     snapshot.deviceId === deviceId &&
     matches(snapshot.tracks)
@@ -834,9 +841,10 @@ export async function scanLibrary(
       cardId,
       revision,
       etag,
+      entries: manifest.entries,
       updatedAt: Date.now(),
     })
-    return { tracks: snapshot.tracks, paths, deviceId, cardId, revision, etag }
+    return { tracks: snapshot.tracks, paths, deviceId, cardId, revision, etag, signature, entries: manifest.entries }
   }
   if (!forceRefresh && !snapshot) {
     const legacy = await cacheGet<CachedScan>(LEGACY_SIGNATURE_KEY)
@@ -851,8 +859,9 @@ export async function scanLibrary(
         updatedAt: Date.now(),
         tracks: legacy.tracks,
         paths: [...paths],
+        entries: manifest.entries,
       })
-      return { tracks: legacy.tracks, paths, deviceId, cardId, revision, etag }
+      return { tracks: legacy.tracks, paths, deviceId, cardId, revision, etag, signature, entries: manifest.entries }
     }
   }
 
@@ -870,8 +879,9 @@ export async function scanLibrary(
         updatedAt: Date.now(),
         tracks: shared,
         paths: [...paths],
+        entries: manifest.entries,
       })
-      return { tracks: shared, paths, deviceId, cardId, revision, etag }
+      return { tracks: shared, paths, deviceId, cardId, revision, etag, signature, entries: manifest.entries }
     }
   }
 
@@ -921,7 +931,7 @@ export async function scanLibrary(
 
   await Promise.all(Array.from({ length: workerCount }, worker))
   if (signal?.aborted) {
-    return { tracks, paths, deviceId, cardId, revision, etag }
+    return { tracks, paths, deviceId, cardId, revision, etag, signature, entries: manifest.entries }
   }
 
   await saveLibrarySnapshot({
@@ -934,6 +944,7 @@ export async function scanLibrary(
     updatedAt: Date.now(),
     tracks,
     paths: [...paths],
+    entries: manifest.entries,
   })
   await cacheSet(LEGACY_SIGNATURE_KEY, { signature, tracks })
 
@@ -942,5 +953,353 @@ export async function scanLibrary(
     void trySaveSharedIndex(cardId, revision, tracks, fetchImpl)
   }
 
-  return { tracks, paths, deviceId, cardId, revision, etag }
+  return { tracks, paths, deviceId, cardId, revision, etag, signature, entries: manifest.entries }
+}
+
+/* ------------------------------------------------- Incremental index update */
+
+export interface ReconcileLibraryOptions {
+  changed: ReadonlySet<string>
+  moves?: ReadonlyMap<string, string>
+  tracks: readonly TrackRecord[]
+  paths: readonly string[] | ReadonlySet<string>
+  entries?: readonly ManifestEntry[]
+  fetchImpl?: typeof fetch
+  /** Injectable folder reader for tests; production shares readHostFolder. */
+  readFolder?: (path: string) => Promise<HostListing>
+  signal?: AbortSignal
+}
+
+export interface ReconcileLibraryResult {
+  tracks: TrackRecord[]
+  paths: Set<string>
+  entries?: ManifestEntry[]
+  signature: string
+  /** Number of audio files whose metadata was actually read. */
+  scanned: number
+  /** True when the changed paths could not be reconciled from directory listings. */
+  fallback: boolean
+}
+
+export function normalizeCardPath(path: string): string {
+  let clean = path.trim().replace(/\\/g, '/')
+  if (!clean) return ''
+  if (!clean.startsWith('/')) clean = `/${clean}`
+  clean = clean.replace(/\/+/g, '/')
+  if (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1)
+  return clean
+}
+
+function parentFolder(path: string): string {
+  if (path === '/') return '/'
+  const slash = path.lastIndexOf('/')
+  return slash <= 0 ? '/' : path.slice(0, slash)
+}
+
+async function mapConcurrent<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    for (;;) {
+      const index = next++
+      if (index >= items.length) return
+      results[index] = await fn(items[index] as T)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+function trackAtMovedPath(track: TrackRecord, path: string): TrackRecord {
+  const name = basename(path)
+  if (name === track.name) return { ...track, path }
+  const oldStem = cleanTagText(fileStem(track.name))
+  const title = track.title === oldStem ? cleanTagText(fileStem(name)) : track.title
+  return { ...track, path, name, title }
+}
+
+/**
+ * Reconcile a warm library snapshot with changed paths without walking the
+ * whole card. Only affected parent folders are listed, moved subtrees reuse
+ * their existing track metadata, and only genuinely new/changed playable
+ * files are read. Any unsupported or inconsistent response falls back.
+ */
+export async function reconcileLibraryChanges(options: ReconcileLibraryOptions): Promise<ReconcileLibraryResult> {
+  const fetchImpl: typeof fetch = options.fetchImpl ?? ((input, init) => fetch(input, init))
+  const signal = options.signal
+  const fallback = (): ReconcileLibraryResult => ({
+    tracks: [...options.tracks],
+    paths: new Set(options.paths),
+    entries: options.entries ? options.entries.map((entry) => ({ ...entry })) : undefined,
+    signature: '',
+    scanned: 0,
+    fallback: true,
+  })
+
+  const changed = new Set<string>()
+  for (const raw of options.changed) {
+    const path = normalizeCardPath(raw)
+    if (path) changed.add(path)
+  }
+  const moves = new Map<string, string>()
+  if (options.moves) {
+    for (const [rawOld, rawNew] of options.moves) {
+      const oldPath = normalizeCardPath(rawOld)
+      const newPath = normalizeCardPath(rawNew)
+      if (!oldPath || !newPath || oldPath === newPath) continue
+      moves.set(oldPath, newPath)
+      changed.add(oldPath)
+      changed.add(newPath)
+    }
+  }
+  if (!changed.size && !moves.size) {
+    const tracks = [...options.tracks]
+    const paths = new Set(options.paths)
+    return {
+      tracks,
+      paths,
+      entries: options.entries ? options.entries.map((entry) => ({ ...entry })) : undefined,
+      signature: options.entries ? manifestSignature(options.entries) : `${paths.size}:0`,
+      scanned: 0,
+      fallback: false,
+    }
+  }
+
+  // Look up moved ancestors by path segment. Remap the index once for a
+  // whole batch instead of copying the card once per selected item.
+  const destinations = new Set(moves.values())
+  const mapPath = (path: string) => {
+    if (!moves.size) return path
+    let current = path
+    const seen = new Set<string>()
+    let part = current
+    while (part !== '/' && part) {
+      const target = moves.get(part)
+      if (!target) {
+        part = parentFolder(part)
+        continue
+      }
+      if (seen.has(part)) break
+      seen.add(part)
+      current = target + current.slice(part.length)
+      part = current
+    }
+    return current
+  }
+  const tracksByPath = new Map<string, TrackRecord>()
+  for (const track of options.tracks) {
+    const mapped = mapPath(track.path)
+    tracksByPath.set(mapped, mapped === track.path ? track : trackAtMovedPath(track, mapped))
+  }
+  const paths = new Set<string>()
+  for (const path of options.paths) paths.add(mapPath(path))
+  const entryMap = options.entries ? new Map<string, ManifestEntry>() : undefined
+  if (entryMap && options.entries) {
+    for (const entry of options.entries) {
+      const mapped = mapPath(entry.path)
+      entryMap.set(mapped, mapped === entry.path ? entry : { ...entry, path: mapped, name: basename(mapped) })
+    }
+  }
+  const affectedParents = new Set<string>()
+  for (const path of changed) affectedParents.add(parentFolder(path))
+
+  const listingCache = new Map<string, Promise<{ entries: ManifestEntry[]; legacy: boolean; missing: boolean }>>()
+  const loadListing = (folder: string) => {
+    let pending = listingCache.get(folder)
+    if (!pending) {
+      pending = (async () => {
+        try {
+          const listing = options.readFolder ? await options.readFolder(folder) : await readHostFolder(folder)
+          return { entries: [...listing.entries], legacy: listing.legacy, missing: false }
+        } catch (error: unknown) {
+          if (error instanceof Error && error.message === '404') {
+            return { entries: [], legacy: false, missing: true }
+          }
+          throw error
+        }
+      })()
+      listingCache.set(folder, pending)
+    }
+    return pending
+  }
+
+  const missingFolders = new Set<string>()
+  const loadedListings: [string, { entries: ManifestEntry[]; legacy: boolean; missing: boolean }][] = []
+  try {
+    const folders = [...affectedParents].sort()
+    const loaded = await mapConcurrent(folders, 4, async (folder) => [folder, await loadListing(folder)] as const)
+    for (const [folder, result] of loaded) {
+      if (result.legacy) return fallback()
+      if (result.missing) {
+        const underChanged = [...changed].some((path) => folder === path || folder.startsWith(`${path}/`))
+        if (folder !== '/' && underChanged) {
+          missingFolders.add(folder)
+          loadedListings.push([folder, result])
+          continue
+        }
+        return fallback()
+      }
+      loadedListings.push([folder, result])
+    }
+  } catch {
+    return fallback()
+  }
+
+  const pendingEntries = new Map<string, ManifestEntry>()
+  const appliedFolders = new Set<string>()
+  const pathsByParent = new Map<string, Set<string>>()
+  const indexPath = (path: string) => {
+    const parent = parentFolder(path)
+    let children = pathsByParent.get(parent)
+    if (!children) {
+      children = new Set()
+      pathsByParent.set(parent, children)
+    }
+    children.add(path)
+  }
+  for (const path of paths) indexPath(path)
+  const addPath = (path: string) => {
+    if (paths.has(path)) return false
+    paths.add(path)
+    indexPath(path)
+    return true
+  }
+  const removeSubtree = (path: string) => {
+    const stack = [path]
+    while (stack.length) {
+      const current = stack.pop() as string
+      const children = pathsByParent.get(current)
+      if (children) {
+        for (const child of children) stack.push(child)
+        pathsByParent.delete(current)
+      }
+      if (paths.delete(current)) {
+        const parent = parentFolder(current)
+        const set = pathsByParent.get(parent)
+        if (set) {
+          set.delete(current)
+          if (!set.size) pathsByParent.delete(parent)
+        }
+      }
+      tracksByPath.delete(current)
+      pendingEntries.delete(current)
+      entryMap?.delete(current)
+    }
+  }
+  for (const folder of missingFolders) removeSubtree(folder)
+  let discoveredEntries = 0
+  const MAX_DISCOVERED_ENTRIES = 20_000
+  const directoryQueue: string[] = []
+  const queuedDirs = new Set<string>()
+  const enqueueDirectory = (path: string) => {
+    if (appliedFolders.has(path) || queuedDirs.has(path)) return
+    queuedDirs.add(path)
+    directoryQueue.push(path)
+  }
+
+  const applyListing = (folder: string, entries: ManifestEntry[]) => {
+    if (appliedFolders.has(folder)) return
+    appliedFolders.add(folder)
+    const listed = new Map(entries.map((entry) => [entry.path, entry]))
+    for (const path of [...(pathsByParent.get(folder) ?? [])]) {
+      if (!listed.has(path)) removeSubtree(path)
+    }
+    for (const entry of entries) {
+      discoveredEntries++
+      const path = entry.path
+      const existed = !addPath(path)
+      if (entryMap) entryMap.set(path, { ...entry })
+      if (entry.is_dir) {
+        tracksByPath.delete(path)
+        pendingEntries.delete(path)
+        if (!existed) enqueueDirectory(path)
+        continue
+      }
+      const format = formatFromName(entry.name)
+      if (format && PLAYABLE.has(format)) {
+        const existing = changed.has(path) && !destinations.has(path) ? undefined : tracksByPath.get(path)
+        if (existing && existing.mtime === entry.mtime && existing.size === entry.size) {
+          pendingEntries.delete(path)
+        } else {
+          tracksByPath.delete(path)
+          pendingEntries.set(path, entry)
+        }
+      } else {
+        tracksByPath.delete(path)
+        pendingEntries.delete(path)
+      }
+    }
+  }
+
+  for (const [folder, result] of loadedListings.sort(([a], [b]) => a.localeCompare(b))) {
+    if (result.missing) continue
+    applyListing(folder, result.entries)
+  }
+
+  // Newly added folders (MKCOL/COPY) have no prior metadata to reuse; read
+  // their trees lazily. Existing folders only have their changed children.
+  let cursor = 0
+  while (cursor < directoryQueue.length) {
+    if (signal?.aborted || discoveredEntries > MAX_DISCOVERED_ENTRIES || listingCache.size > 4096) return fallback()
+    const folders = directoryQueue.slice(cursor, cursor + 4)
+    // New descendants are appended as we apply the batch. Advance past
+    // exactly the number requested, even when the first level is narrow.
+    cursor += folders.length
+    try {
+      const results = await Promise.all(folders.map(async (folder) => ({ folder, ...(await loadListing(folder)) })))
+      for (const result of results) {
+        if (result.legacy || result.missing) return fallback()
+        applyListing(result.folder, result.entries)
+      }
+    } catch {
+      return fallback()
+    }
+  }
+  if (signal?.aborted) return fallback()
+  if (discoveredEntries > MAX_DISCOVERED_ENTRIES) return fallback()
+
+  const pendingList = [...pendingEntries.values()]
+  let scanned = 0
+  let next = 0
+  const scanWorker = async (): Promise<void> => {
+    for (;;) {
+      if (signal?.aborted) return
+      const entry = pendingList[next++]
+      if (!entry) return
+      // FAT timestamps can be identical after a same-size overwrite.
+      const track =
+        changed.has(entry.path) && !destinations.has(entry.path)
+          ? trackFromScan(
+              entry,
+              await networkScheduler.schedule(
+                RequestPriority.BackgroundScan,
+                () => parseFile(entry, fetchImpl, signal),
+                signal,
+              ),
+            )
+          : await scanFile(entry, fetchImpl, signal)
+      if (signal?.aborted) return
+      tracksByPath.set(entry.path, track)
+      scanned++
+    }
+  }
+  const workerCount = Math.max(1, Math.min(networkScheduler.concurrency || 2, pendingList.length || 1))
+  await Promise.all(Array.from({ length: workerCount }, scanWorker))
+  if (signal?.aborted) return fallback()
+
+  // A text, image or sidecar edit normally leaves the complete track table
+  // intact. Reuse those records and avoid sorting and cleaning all tags again.
+  const sameTracks =
+    tracksByPath.size === options.tracks.length &&
+    options.tracks.every((track) => tracksByPath.get(track.path) === track)
+  const tracks = sameTracks
+    ? [...options.tracks]
+    : [...tracksByPath.values()]
+        .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+        .map((track, index) => ({ ...track, id: index + 1 }))
+  const entries = entryMap ? [...entryMap.values()] : undefined
+  const signature = entries
+    ? manifestSignature(entries)
+    : `${paths.size}:${tracks.reduce((max, track) => Math.max(max, track.mtime), 0)}`
+  return { tracks, paths, entries, signature, scanned, fallback: false }
 }

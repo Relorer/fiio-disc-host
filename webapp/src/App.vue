@@ -100,7 +100,7 @@ function skipToContent(event: MouseEvent): void {
   document.getElementById('main')?.focus()
 }
 
-function checkVisiblePodcasts(){
+function checkVisiblePodcasts() {
   void checkSubscriptions()
 }
 let subscriptionTimer: ReturnType<typeof setInterval> | undefined
