@@ -1252,12 +1252,18 @@ function onTabDrop(tabId: string, event: DragEvent): void {
 .host-pane-body :deep([data-testid='host-file-tab'] > div:has(> label)) {
   flex-wrap: nowrap;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
 .host-pane-body :deep([data-testid='host-file-tab'] > div:has(> label)::-webkit-scrollbar) {
   display: none;
 }
-.host-pane-body :deep([data-testid='host-file-tab'] > div:has(> label) > *) {
+.host-pane-body :deep([data-testid='host-file-tab'] > div:has(> label) > label) {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.host-pane-body :deep([data-testid='host-file-tab'] > div:has(> label) > :not(label)) {
   flex-shrink: 0;
 }
 .host-pane-body :deep([role='listbox']) {

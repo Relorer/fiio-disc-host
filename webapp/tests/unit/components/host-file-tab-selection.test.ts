@@ -240,6 +240,36 @@ it('defaults each tab to the grid and switches grid/list via accessible controls
   }
 })
 
+it('keeps Select all and the view switch in compact single-line header rows', async () => {
+  const wrapper = mountTab()
+  try {
+    await flushPromises()
+    const selectAll = wrapper.get('[data-testid="host-select-all"]')
+    const refresh = wrapper.get('button[aria-label="Refresh"]')
+    const breadcrumbs = wrapper.get('nav[aria-label="Folder path"]')
+    const crumbRow = breadcrumbs.element.parentElement
+    expect(crumbRow?.contains(selectAll.element)).toBe(true)
+    expect(crumbRow?.contains(refresh.element)).toBe(true)
+    expect(crumbRow?.className).toContain('flex-nowrap')
+    expect(breadcrumbs.classes()).toEqual(expect.arrayContaining(['flex-nowrap', 'overflow-x-auto', 'min-w-0']))
+
+    const search = wrapper.get('input[type="search"]')
+    const searchField = search.element.closest('label')
+    const controlsRow = searchField?.parentElement
+    expect(searchField?.className).toContain('min-w-0')
+    expect(controlsRow?.contains(selectAll.element)).toBe(false)
+    expect(controlsRow?.contains(wrapper.get('[data-testid="host-view-grid"]').element)).toBe(true)
+    expect(controlsRow?.contains(wrapper.get('[data-testid="host-view-list"]').element)).toBe(true)
+    expect(controlsRow?.className).toContain('flex-nowrap')
+
+    expect(breadcrumbs.text()).toContain('SD Card')
+    expect(selectAll.text()).toBe('Select all')
+    expect(selectAll.attributes('aria-pressed')).toBe('false')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('anchors the first visible file after switching views in a long folder', async () => {
   const many: ManifestEntry[] = Array.from({ length: 120 }, (_, index) => ({
     name: `note-${String(index).padStart(3, '0')}.txt`,

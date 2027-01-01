@@ -28,7 +28,9 @@
       on desktop and phone. They cover both themes, nested panes, keyboard
       and pointer resizing, retained tab state, transfers and blocked drops.
       The same cases also passed with the original inline mock fixture.
-      The production bundle check and 588 unit tests passed.
+      The production bundle check and 589 unit tests passed. Select all
+      and the view switch fit a 280 px pane. All 20 browser cases for Host
+      files, the phone layout and trash operations passed together.
 
 ## Host card file manager (2026-12-31)
 

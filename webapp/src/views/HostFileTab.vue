@@ -4,7 +4,7 @@
  * sort and scroll position. Both panes and all tabs share useHostFolder's
  * bounded listing cache; no whole-manifest read or filter happens here.
  */
-import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { encodeCardPath, type ManifestEntry } from '../cardmode/scan'
 import HostFileList from '../components/host/HostFileList.vue'
 import {
@@ -67,6 +67,7 @@ const sortDir = ref<HostSortDirection>('asc')
 const rootDropState = ref<HostDropState | null>(null)
 const view = ref<'grid' | 'list'>('grid')
 const list = ref<ListApi | null>(null)
+const crumbNav = ref<HTMLElement | null>(null)
 
 const crumbs = computed(() => hostBreadcrumbs(folder.value))
 const listEntries = computed(() =>
@@ -100,7 +101,25 @@ function emitUpdate(): void {
 }
 
 watch([folder, selected, entries, legacy, loading, failed], emitUpdate, { immediate: true })
-onMounted(emitUpdate)
+function revealCurrentCrumb(): void {
+  const nav = crumbNav.value
+  if (nav) nav.scrollLeft = nav.scrollWidth
+}
+
+let crumbObserver: ResizeObserver | null = null
+onMounted(() => {
+  emitUpdate()
+  void nextTick(revealCurrentCrumb)
+  if (crumbNav.value && typeof ResizeObserver === 'function') {
+    crumbObserver = new ResizeObserver(() => revealCurrentCrumb())
+    crumbObserver.observe(crumbNav.value)
+  }
+})
+onBeforeUnmount(() => {
+  crumbObserver?.disconnect()
+  crumbObserver = null
+})
+watch(crumbs, () => revealCurrentCrumb(), { flush: 'post' })
 
 // KeepAlive preserves each tab when the user leaves Card. Verify the
 // visible directories on return without discarding scroll or selection.
@@ -111,7 +130,10 @@ onDeactivated(() => {
 onActivated(() => {
   if (returning && props.active) void refresh()
   returning = false
-  void nextTick(() => list.value?.restoreScroll())
+  void nextTick(() => {
+    list.value?.restoreScroll()
+    revealCurrentCrumb()
+  })
 })
 
 watch([entries, loading], () => {
@@ -129,7 +151,10 @@ watch(
   () => props.active,
   (active) => {
     if (!active) return
-    void nextTick(() => list.value?.restoreScroll())
+    void nextTick(() => {
+      list.value?.restoreScroll()
+      revealCurrentCrumb()
+    })
   },
 )
 
@@ -402,7 +427,7 @@ defineExpose(api)
     >
       <UiIcon :name="rootDropState === 'invalid' ? 'ban' : 'check'" class="size-14" />
     </div>
-    <div class="flex min-w-0 flex-wrap items-center gap-4">
+    <div class="flex min-w-0 flex-nowrap items-center gap-2">
       <button
         type="button"
         class="grid size-(--ui-compact) shrink-0 place-items-center rounded-full border border-line bg-surface text-secondary hover:bg-hover hover:text-ink disabled:opacity-40"
@@ -423,18 +448,26 @@ defineExpose(api)
       >
         <UiIcon name="arrow" class="size-14 -rotate-90" />
       </button>
-      <nav :aria-label="t('files_breadcrumbs')" class="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-footnote">
+      <nav
+        ref="crumbNav"
+        :aria-label="t('files_breadcrumbs')"
+        class="flex min-w-0 flex-1 [scrollbar-width:none] flex-nowrap items-center gap-2 overflow-x-auto overflow-y-hidden text-footnote whitespace-nowrap [&::-webkit-scrollbar]:hidden"
+      >
         <template v-for="(crumb, index) in crumbs" :key="crumb.path">
-          <span v-if="index" aria-hidden="true" class="text-muted">/</span>
+          <span v-if="index" aria-hidden="true" class="shrink-0 text-muted">/</span>
           <button
             v-if="crumb.path !== folder"
             type="button"
-            class="max-w-[min(160px,100%)] truncate rounded-6 px-5 py-2 text-secondary hover:bg-hover hover:text-ink"
+            class="max-w-[min(160px,100%)] shrink-0 truncate rounded-6 px-5 py-2 text-secondary hover:bg-hover hover:text-ink"
             @click="navigate(crumb.path)"
           >
             {{ crumb.name ?? t('host_root') }}
           </button>
-          <strong v-else class="max-w-[min(200px,100%)] truncate px-5 py-2 font-semibold text-ink" aria-current="page">
+          <strong
+            v-else
+            class="max-w-[min(200px,100%)] shrink-0 truncate px-5 py-2 font-semibold text-ink"
+            aria-current="page"
+          >
             {{ crumb.name ?? t('host_root') }}
           </strong>
         </template>
@@ -448,16 +481,22 @@ defineExpose(api)
       >
         <UiIcon name="refresh" class="size-14" />
       </button>
+      <button
+        v-if="entries.length"
+        type="button"
+        class="ui-chip min-h-(--ui-compact) max-w-full shrink-0 truncate px-4 py-4 text-caption disabled:opacity-40"
+        :disabled="!listEntries.length"
+        :aria-pressed="allVisibleSelected"
+        data-testid="host-select-all"
+        @click="toggleSelectAll"
+      >
+        {{ t('host_select_all') }}
+      </button>
     </div>
 
-    <div class="flex min-w-0 flex-wrap items-center gap-6">
-      <UiTextField
-        v-model="filter"
-        :label="t('host_filter_placeholder')"
-        variant="search"
-        class="min-w-[min(130px,100%)] flex-1"
-      />
-      <UiSelect size="sm" class="max-w-full">
+    <div class="flex min-w-0 flex-nowrap items-center gap-6">
+      <UiTextField v-model="filter" :label="t('host_filter_placeholder')" variant="search" class="min-w-0 flex-1" />
+      <UiSelect size="sm" class="max-w-full shrink-0">
         <select
           v-model="sortKey"
           :aria-label="t('host_sort')"
@@ -497,17 +536,6 @@ defineExpose(api)
           @click="setView('list')"
         />
       </div>
-      <button
-        v-if="entries.length"
-        type="button"
-        class="ui-chip max-w-full shrink-0 truncate px-8 text-caption disabled:opacity-40"
-        :disabled="!listEntries.length"
-        :aria-pressed="allVisibleSelected"
-        data-testid="host-select-all"
-        @click="toggleSelectAll"
-      >
-        {{ t('host_select_all') }}
-      </button>
     </div>
 
     <div v-if="failed && !entries.length" role="alert" class="ui-empty flex flex-col items-center gap-8">
