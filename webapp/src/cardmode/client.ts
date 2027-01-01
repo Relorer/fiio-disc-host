@@ -640,6 +640,9 @@ export function cardFetch(input: RequestInfo | URL, init: RequestInit = {}): Pro
   const raw = input instanceof Request ? input.url : input instanceof URL ? input.href : input
   const url = new URL(raw, 'http://card.local')
   if (!url.pathname.startsWith('/api/')) return fetchImpl(input, init)
+  // The player-owned Books API and OPDS live in the Host firmware, not in the
+  // page-local music scan: reads and edits go straight to the server.
+  if (url.pathname === '/api/books' || url.pathname.startsWith('/api/books/')) return fetchImpl(input, init)
   const request = input instanceof Request ? input : new Request(url.href, init)
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return Promise.resolve(textResponse(404, 'Unknown route\n'))

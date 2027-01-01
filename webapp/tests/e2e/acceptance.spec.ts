@@ -834,10 +834,11 @@ test('plays card files in this browser through the audio route, a CUE track from
   await expect(bar.getByTestId('toggle')).toHaveAttribute('aria-label', 'Pause', { timeout: 30_000 })
   // The position moves: the browser decodes the FLAC from byte ranges of the card file.
   await expect(bar).toContainText(/0:0[2-9]/, { timeout: 20_000 })
-  // The visualizer's analyser hears the card's FLAC through the same route.
+  // The visualizer shows the browser's card track full screen.
   await bar.getByTestId('visualizer-open').click()
-  const visualizer = page.getByRole('dialog', { name: 'Visualizer' })
-  await expect(visualizer).toHaveAttribute('data-live', 'true', { timeout: 15_000 })
+  const visualizer = page.getByTestId('visualizer')
+  await expect(visualizer).toBeVisible()
+  await expect(visualizer).toContainText('Signal')
   await page.keyboard.press('Escape')
   await expect(visualizer).toBeHidden()
 

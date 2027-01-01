@@ -30,6 +30,15 @@ typedef struct {
     bool wifi_due, off_due;
 } network_policy;
 
+/* Start timestamp for the network idle countdown. While running on external
+ * power (or on the first sample after it is removed) the countdown starts
+ * fresh from now; otherwise it counts from the last network activity. */
+static inline uint64_t network_anchor_ms(uint64_t now, uint64_t last_network_ms,
+                                         bool was_external, bool external)
+{
+    return (external || was_external) ? now : last_network_ms;
+}
+
 /* Both deadlines are measured from the same last activity timestamp. */
 static inline network_policy network_deadlines(unsigned wifi, unsigned off, uint64_t elapsed_ms)
 {

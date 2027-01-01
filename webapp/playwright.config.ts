@@ -18,7 +18,12 @@ export default defineConfig({
     // No audio device: playback in the browser (and the analyser hearing it) runs on Chromium's own clock,
     // as on CI, instead of the machine's output device, which once stalled it with the time stuck at 0.06 s
     // (macOS, 2026-10-21).
-    launchOptions: { args: ['--disable-audio-output'] },
+    // Overlay scrollbars keep the viewport geometry the same on Linux headless as on macOS: the layout
+    // tests measure live transitions against the full viewport width, which a classic 15px scrollbar
+    // otherwise shrinks only on Linux.
+    launchOptions: {
+      args: ['--disable-audio-output', '--enable-features=ShowNonMacOverlayScrollbars,OverlayScrollbar'],
+    },
   },
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'] } },

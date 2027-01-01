@@ -2,33 +2,16 @@
  * The README's pictures, taken from the mock gateway's fictional collection with the reference demo's original
  * covers (fixtures/demo-covers). Each picture is written to docs/images (SCREENSHOTS_DIR overrides it).
  */
-import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { chooseSources, connectAndPair, english } from '../e2e/helpers'
-import { COVERS } from './playwright.config'
+import { prepareDemoCovers } from './demo-covers'
 
 const OUT = process.env.SCREENSHOTS_DIR ?? 'docs/images'
-const SOURCES = 'tests/e2e/fixtures/demo-covers'
 
 test.beforeAll(async ({ browser }) => {
-  mkdirSync(COVERS, { recursive: true })
   mkdirSync(OUT, { recursive: true })
-  // Drawn the same for every project: one CSS pixel a pixel, no phone viewport.
-  const page = await browser.newPage({
-    viewport: { width: 600, height: 600 },
-    deviceScaleFactor: 1,
-    isMobile: false,
-    hasTouch: false,
-  })
-  for (const name of readdirSync(SOURCES).filter((file) => file.endsWith('.svg'))) {
-    const svg = readFileSync(`${SOURCES}/${name}`, 'utf8').replace('<svg ', '<svg width="600" height="600" ')
-    await page.setContent(`<body style="margin:0">${svg}</body>`)
-    await page.screenshot({
-      path: `${COVERS}/${name.replace('.svg', '.png')}`,
-      clip: { x: 0, y: 0, width: 600, height: 600 },
-    })
-  }
-  await page.close()
+  await prepareDemoCovers(browser)
 })
 
 async function shoot(page: Page, name: string, part?: Locator): Promise<void> {

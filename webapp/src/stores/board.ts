@@ -1,6 +1,6 @@
 import { boardStorage, type CardInfo } from '../lib/boardStorage'
 import { onUnmounted, ref, shallowReactive } from 'vue'
-import { boardChannel } from '../lib/boardChannel'
+import { boardChannel, boardHandshake } from '../lib/boardChannel'
 import { boardReplica } from '../domain/board'
 import { boardInviteUrl, isBoardId as valid, newBoardId as newId } from '../lib/boardAddress'
 import { useBoardFiles } from './boardFiles'
@@ -172,7 +172,29 @@ export function useBoard(
         channel = link
         const records = boardChannel(link)
         link.binaryType = 'arraybuffer'
-        link.onopen = () => send(link, 'hello:' + self)
+        const receivedHello = boardHandshake(link, self, answering, () => {
+          if (stopped) return
+          const old = links.get(remote)
+          if (old && old.label <= link.label) {
+            close()
+            return
+          }
+          old?.close()
+          established = true
+          finish()
+          for (const [other, existing] of links) {
+            if (other === remote) continue
+            send(link, 'mesh:' + JSON.stringify({ op: 'meet', target: other }))
+            send(existing, 'mesh:' + JSON.stringify({ op: 'meet', target: remote }))
+          }
+          peers.add(link)
+          links.set(remote, link)
+          send(link, 'pointer:' + JSON.stringify({ name }))
+          count.value = peers.size
+          attachments.sync(link)
+          channels.set(link, records)
+          for (const raw of replica.snapshot()) records.send(raw)
+        })
         link.onclose = fail
         link.onmessage = ({ data }: MessageEvent<unknown>) => {
           if (stopped) return
@@ -181,32 +203,13 @@ export function useBoard(
             return
           }
           if (!established) {
-            if (typeof data !== 'string' || !data.startsWith('hello:')) return
+            if (remote || typeof data !== 'string' || !data.startsWith('hello:')) return
             remote = data.slice(6)
             if (!valid(remote) || remote === self || (bridge && remote !== bridge.target)) {
               fail()
               return
             }
-            const old = links.get(remote)
-            if (old && old.label <= link.label) {
-              close()
-              return
-            }
-            old?.close()
-            established = true
-            finish()
-            for (const [other, existing] of links) {
-              if (other === remote) continue
-              send(link, 'mesh:' + JSON.stringify({ op: 'meet', target: other }))
-              send(existing, 'mesh:' + JSON.stringify({ op: 'meet', target: remote }))
-            }
-            peers.add(link)
-            links.set(remote, link)
-            send(link, 'pointer:' + JSON.stringify({ name }))
-            count.value = peers.size
-            attachments.sync(link)
-            channels.set(link, records)
-            for (const raw of replica.snapshot()) records.send(raw)
+            receivedHello()
             return
           }
           if (attachments.message(link, data) || typeof data !== 'string' || data.length > 32000) return

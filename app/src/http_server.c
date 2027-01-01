@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "app.h"
+#include "books.h"
 #include "link_settings.h"
 #include "manifest_cache.h"
 #include "net_info.h"
@@ -56,6 +57,9 @@ static pthread_mutex_t publish_lock = PTHREAD_MUTEX_INITIALIZER;
 #define LIBRARY_INDEX_MAX_BYTES (16 * 1024 * 1024)
 #define LIBRARY_INDEX_DIR ".fiio-disc-host"
 #define LIBRARY_INDEX_FILE ".fiio-disc-host/library.json"
+#define CLAP_INDEX_MAX_BYTES (16 * 1024 * 1024)
+#define CLAP_INDEX_VPATH "/.fiio-disc-host/clap-index.json"
+#define CLAP_INDEX_FILE ".fiio-disc-host/clap-index.json"
 #define HOST_STATE_FILE ".fiio-disc-host/state.json"
 #define HOST_STATE_MAX_BYTES (4 * 1024 * 1024)
 
@@ -312,6 +316,8 @@ static const char *content_type(const char *path)
         {".avi", "video/x-msvideo"},
         {".mov", "video/quicktime"},
         {".pdf", "application/pdf"},
+        {".epub", "application/epub+zip"},
+        {".fb2", "application/fb2+xml"},
         {".zip", "application/zip"},
     };
     const char *dot = strrchr(path, '.');
@@ -1824,7 +1830,7 @@ static bool handle_put(int fd, const char *full_path, long long body_length,
             make_card_file_etag(&target_info, guard->vpath, etag, sizeof(etag));
             snprintf(validator, sizeof(validator), "ETag: %s\r\n", etag);
         }
-        if (!file_vpath_is_internal(guard->vpath))
+        if (!guard->skip_manifest && !file_vpath_is_internal(guard->vpath))
             manifest_cache_changed(guard->vpath, NULL);
     }
     pthread_mutex_unlock(&publish_lock);
@@ -2380,6 +2386,204 @@ static bool handle_library_index_put(int fd, const char *root, long long body_le
                       consumed_from_buffered, keep_alive, NULL);
 }
 
+static int clap_index_error_status(int error)
+{
+    if (error == EACCES || error == EPERM || error == EROFS || error == ELOOP)
+        return 403;
+    if (error == ENOENT || error == ENOTDIR)
+        return 409;
+    return 500;
+}
+
+static void clap_index_send_error(int fd, int status, bool keep_alive)
+{
+    const char *reason = status == 403 ? "Forbidden" :
+                         status == 409 ? "Conflict" : "Internal Server Error";
+    const char *message = status == 403 ? "Cannot access the CLAP index." :
+                          status == 409 ? "The CLAP index path is invalid." :
+                          "Cannot inspect the CLAP index.";
+    send_simple_conn(fd, status, reason, message, keep_alive);
+}
+
+/* Resolves the fixed hidden clap-index path without following symlinks in
+ * its directory or leaf. Returns 200 when a regular file exists, 204 when
+ * the file is absent (ENOENT only), or an error status. */
+static int clap_index_inspect(const char *dir_path, const char *full_path)
+{
+    struct stat info;
+    if (lstat(dir_path, &info) != 0)
+        return errno == ENOENT ? 204 : clap_index_error_status(errno);
+    if (S_ISLNK(info.st_mode))
+        return 403;
+    if (!S_ISDIR(info.st_mode))
+        return 409;
+    if (lstat(full_path, &info) != 0)
+        return errno == ENOENT ? 204 : clap_index_error_status(errno);
+    if (S_ISLNK(info.st_mode))
+        return 403;
+    if (S_ISDIR(info.st_mode))
+        return 409;
+    if (!S_ISREG(info.st_mode))
+        return 403;
+    return 200;
+}
+
+static int clap_index_content_length(const char *headers, long long *length_out)
+{
+    char raw[32];
+    int found = file_header_exact(headers, "Content-Length", raw, sizeof(raw));
+    if (found == 0)
+        return 411;
+    if (found < 0 || !raw[0])
+        return 400;
+    uint64_t value = 0;
+    for (const char *p = raw; *p; ++p) {
+        if (!isdigit((unsigned char)*p))
+            return 400;
+        if (value <= CLAP_INDEX_MAX_BYTES)
+            value = value * 10 + (unsigned)(*p - '0');
+    }
+    if (value == 0)
+        return 400;
+    if (value > CLAP_INDEX_MAX_BYTES)
+        return 413;
+    *length_out = (long long)value;
+    return 0;
+}
+
+/* Accepts one concrete strong entity-tag; reject weak, wildcard and lists. */
+static bool clap_index_strong_etag(const char *value)
+{
+    if (!value || value[0] != '"')
+        return false;
+    size_t length = strlen(value);
+    if (length < 3 || value[length - 1] != '"')
+        return false;
+    for (size_t i = 1; i + 1 < length; ++i) {
+        unsigned char c = (unsigned char)value[i];
+        if (c == '"' || c == ',' || c < 0x21 || c == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+static bool handle_clap_index_put(int fd, const char *root, const char *request_headers,
+                                  const char *buffered, size_t buffered_length,
+                                  size_t *consumed_from_buffered, bool keep_alive)
+{
+    if (consumed_from_buffered)
+        *consumed_from_buffered = 0;
+    long long body_length = -1;
+    int length_status = clap_index_content_length(request_headers, &body_length);
+    if (length_status != 0) {
+        const char *reason = length_status == 411 ? "Length Required" :
+                             length_status == 413 ? "Payload Too Large" : "Bad Request";
+        const char *message = length_status == 411 ? "Send a Content-Length header." :
+                              length_status == 413 ? "CLAP index exceeds 16 MiB." :
+                              "Send a non-empty valid Content-Length.";
+        send_simple_conn(fd, length_status, reason, message, false);
+        return false;
+    }
+
+    char if_match[128] = {0};
+    char if_none_match[128] = {0};
+    int match_found = file_header_exact(request_headers, "If-Match", if_match, sizeof(if_match));
+    int none_found = file_header_exact(request_headers, "If-None-Match", if_none_match,
+                                       sizeof(if_none_match));
+    if (match_found < 0 || none_found < 0) {
+        send_simple_conn(fd, 400, "Bad Request", "Condition header is too long.", false);
+        return false;
+    }
+    match_found = match_found == 1;
+    none_found = none_found == 1;
+    if (!match_found && !none_found) {
+        send_simple_conn(fd, 428, "Precondition Required",
+                         "Send If-None-Match: * or If-Match with an ETag.", false);
+        return false;
+    }
+    if (match_found && none_found) {
+        send_simple_conn(fd, 400, "Bad Request", "Send exactly one condition.", false);
+        return false;
+    }
+    if (none_found && !etag_header_is_star(if_none_match)) {
+        send_simple_conn(fd, 400, "Bad Request", "Use If-None-Match: * to create.", false);
+        return false;
+    }
+    if (match_found && !clap_index_strong_etag(if_match)) {
+        send_simple_conn(fd, 400, "Bad Request", "If-Match needs one strong ETag.", false);
+        return false;
+    }
+
+    char dir_path[PATH_MAX];
+    char full_path[PATH_MAX];
+    if (snprintf(dir_path, sizeof(dir_path), "%s/%s", root, LIBRARY_INDEX_DIR)
+            >= (int)sizeof(dir_path) ||
+        snprintf(full_path, sizeof(full_path), "%s/%s", root, CLAP_INDEX_FILE)
+            >= (int)sizeof(full_path)) {
+        send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", false);
+        return false;
+    }
+
+    struct stat dir_info;
+    if (lstat(dir_path, &dir_info) == 0) {
+        if (S_ISLNK(dir_info.st_mode)) {
+            clap_index_send_error(fd, 403, false);
+            return false;
+        }
+        if (!S_ISDIR(dir_info.st_mode)) {
+            clap_index_send_error(fd, 409, false);
+            return false;
+        }
+    } else if (errno == ENOENT) {
+        if (none_found) {
+            if (mkdir(dir_path, 0755) != 0 && errno != EEXIST) {
+                clap_index_send_error(fd, clap_index_error_status(errno), false);
+                return false;
+            }
+            struct stat created;
+            if (lstat(dir_path, &created) != 0) {
+                clap_index_send_error(fd, clap_index_error_status(errno), false);
+                return false;
+            }
+            if (S_ISLNK(created.st_mode) || !S_ISDIR(created.st_mode)) {
+                clap_index_send_error(fd, S_ISLNK(created.st_mode) ? 403 : 409, false);
+                return false;
+            }
+        }
+    } else {
+        clap_index_send_error(fd, clap_index_error_status(errno), false);
+        return false;
+    }
+
+    struct stat target_info;
+    if (lstat(full_path, &target_info) == 0) {
+        if (S_ISLNK(target_info.st_mode)) {
+            clap_index_send_error(fd, 403, false);
+            return false;
+        }
+        if (S_ISDIR(target_info.st_mode)) {
+            clap_index_send_error(fd, 409, false);
+            return false;
+        }
+        if (!S_ISREG(target_info.st_mode)) {
+            clap_index_send_error(fd, 403, false);
+            return false;
+        }
+    } else if (errno != ENOENT) {
+        clap_index_send_error(fd, clap_index_error_status(errno), false);
+        return false;
+    }
+
+    put_guard_t guard = {
+        .if_match = match_found ? if_match : NULL,
+        .if_none_match = none_found ? if_none_match : NULL,
+        .vpath = CLAP_INDEX_VPATH,
+        .skip_manifest = true,
+    };
+    return handle_put(fd, full_path, body_length, buffered, buffered_length,
+                      consumed_from_buffered, keep_alive, &guard);
+}
+
 /* Caller must hold publish_lock: publication and its condition check must be
  * one step on kernels without RENAME_NOREPLACE. */
 static int move_without_replace(const char *from, const char *to)
@@ -2680,10 +2884,13 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return send_json_buf(fd, 200, "OK", snapshot, !strcmp(method, "HEAD"), keep_alive);
     }
     bool is_get_or_head = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
+    bool is_books_api = !strcmp(vpath, "/api/books") || !strncmp(vpath, "/api/books/", 11);
+    bool is_opds_route = !strcmp(vpath, "/opds") || !strncmp(vpath, "/opds/", 6);
     /* Read-only queue, library, USB and status polls run unattended.
      * The torrent worker reports mutations and peer payload separately. */
     bool user_request = strcmp(vpath, "/api/torrents") &&
-        (strncmp(vpath, "/api/", 5) || !is_get_or_head || !strcmp(vpath, "/api/podcasts/proxy") ||
+        (strncmp(vpath, "/api/", 5) || !is_get_or_head || is_books_api || is_opds_route ||
+         !strcmp(vpath, "/api/podcasts/proxy") ||
          (!strcmp(vpath, "/api/manifest") && query && !strcmp(query, "refresh=1")));
     /* Idle WebSockets and dashboard polls must not pin wlan0 awake. */
     if (user_request || !is_get_or_head) {
@@ -2691,6 +2898,65 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         *transfer_started = true;
     }
     if (user_request) power_network_activity();
+
+    if (is_books_api || is_opds_route) {
+        books_response_t br;
+        memset(&br, 0, sizeof(br));
+        bool books_head = strcmp(method, "HEAD") == 0;
+        if (is_books_api) {
+            long long body_len = content_length[0] ? strtoll(content_length, NULL, 10) : 0;
+            const char *body_ptr = NULL;
+            size_t body_size = 0;
+            char *body_buf = NULL;
+            if (body_len < 0 || body_len > 65536) {
+                send_simple(fd, 413, "Payload Too Large", "Book edit body exceeds 64 KiB.");
+                return false;
+            }
+            if (body_len > 0) {
+                body_buf = malloc((size_t)body_len + 1);
+                if (!body_buf) {
+                    send_simple(fd, 500, "Internal Server Error", "Out of memory.");
+                    return false;
+                }
+                if (!read_request_body_buf(fd, body_len, buffered_body, buffered_body_length,
+                                           consumed_body, body_buf, (size_t)body_len + 1)) {
+                    free(body_buf);
+                    send_simple(fd, 400, "Bad Request", "Incomplete request body.");
+                    return false;
+                }
+                body_ptr = body_buf;
+                body_size = (size_t)body_len;
+            }
+            books_handle_api(root, method, vpath, query, body_ptr, body_size, books_head, &br);
+            free(body_buf);
+        } else {
+            books_handle_opds(root, method, vpath, query, books_head, &br);
+        }
+        bool result = keep_alive;
+        if (br.kind == BOOKS_RESPONSE_FILE) {
+            serve_opts_t opts = {
+                .range = range,
+                .if_none_match = if_none_match,
+                .extra_headers = br.extra_headers,
+                .cache_control = "no-store",
+                .head_only = books_head,
+                .keep_alive = keep_alive,
+                .allow_gzip = false,
+                .client_accepts_gzip = false,
+            };
+            result = serve_file_ex(server, fd, br.file_path, &opts);
+        } else if (br.kind == BOOKS_RESPONSE_BUFFER) {
+            send_status_conn(fd, br.status, br.reason, br.content_type,
+                             (long long)br.length, br.extra_headers, keep_alive);
+            if (!books_head && br.length > 0 && br.data &&
+                send_all(fd, br.data, br.length) < 0)
+                result = false;
+            else
+                note_response(server, (uint64_t)br.length, false, false, false, false);
+        }
+        books_response_free(&br);
+        return result;
+    }
 
     if (!strcmp(vpath, "/api/board")) {
         board_signal(fd, method, query, request_headers, strtoll(content_length, NULL, 10),
@@ -2833,6 +3099,47 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return reject_keep_alive;
     }
 
+    if (strcmp(vpath, "/api/clap/index") == 0) {
+        if (is_get_or_head) {
+            char dir_path[PATH_MAX];
+            char idx_path[PATH_MAX];
+            if (snprintf(dir_path, sizeof(dir_path), "%s/%s", root, LIBRARY_INDEX_DIR)
+                    >= (int)sizeof(dir_path) ||
+                snprintf(idx_path, sizeof(idx_path), "%s/%s", root, CLAP_INDEX_FILE)
+                    >= (int)sizeof(idx_path)) {
+                send_simple_conn(fd, 500, "Internal Server Error", "Path too long.", reject_keep_alive);
+                return reject_keep_alive;
+            }
+            int status = clap_index_inspect(dir_path, idx_path);
+            if (status == 204) {
+                send_status_conn(fd, 204, "No Content", NULL, 0,
+                                 "Cache-Control: no-cache\r\n", keep_alive);
+                return keep_alive;
+            }
+            if (status != 200) {
+                clap_index_send_error(fd, status, keep_alive);
+                return keep_alive;
+            }
+            serve_opts_t opts = {
+                .background = true,
+                .range = range,
+                .if_none_match = if_none_match,
+                .cache_control = "no-cache",
+                .etag_path = CLAP_INDEX_VPATH,
+                .head_only = head_only,
+                .keep_alive = keep_alive,
+                .allow_gzip = false,
+                .client_accepts_gzip = false,
+            };
+            return serve_file_ex(server, fd, idx_path, &opts);
+        }
+        if (strcmp(method, "PUT") == 0)
+            return handle_clap_index_put(fd, root, request_headers, buffered_body,
+                                         buffered_body_length, consumed_body, keep_alive);
+        send_simple_conn(fd, 405, "Method Not Allowed", "Use GET, HEAD or PUT.", reject_keep_alive);
+        return reject_keep_alive;
+    }
+
     if (strcmp(vpath, "/api/host/state") == 0) {
         if (is_get_or_head) {
             char state_path[PATH_MAX];
@@ -2869,8 +3176,10 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                 return false;
             }
             mkdir(dir_path, 0755);
-            return handle_put(fd, state_path, body, buffered_body, buffered_body_length,
-                              consumed_body, keep_alive, NULL);
+            bool result = handle_put(fd, state_path, body, buffered_body, buffered_body_length,
+                                     consumed_body, keep_alive, NULL);
+            books_catalog_invalidate();
+            return result;
         }
         send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", reject_keep_alive);
         return reject_keep_alive;

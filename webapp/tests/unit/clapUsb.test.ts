@@ -14,7 +14,13 @@ vi.mock('../../src/stores/library', () => ({
     ],
   },
 }))
-vi.mock('../../src/lib/idb', () => ({ cacheGet: vi.fn(), cacheSet: vi.fn() }))
+vi.mock('../../src/lib/idb', () => ({
+  cacheGet: vi.fn(() => Promise.resolve(undefined)),
+  cacheSet: vi.fn(() => Promise.resolve()),
+  cacheSetChecked: vi.fn(() => Promise.resolve(true)),
+  cacheDeleteChecked: vi.fn(() => Promise.resolve(true)),
+  cacheDelete: vi.fn(() => Promise.resolve()),
+}))
 vi.mock('../../src/i18n', () => ({ t: (key: string) => key }))
 vi.mock('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.2', () => ({
   env: {},

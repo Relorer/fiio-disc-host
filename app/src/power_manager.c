@@ -2,6 +2,9 @@
 #include "app.h"
 #ifdef DISC_USB
 #include "secure_usb.h"
+#if defined(__linux__)
+#include "external_power.h"
+#endif
 #endif
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -252,6 +255,7 @@ static power_state_t compute_state_locked(uint64_t now)
  * polls keep a worker busy briefly but must not hold the radio awake. */
 #define IDLE_FILE APP_DATA_ROOT "/network_idle"
 static uint64_t last_network_ms;
+static bool was_external;
 static unsigned wifi_minutes = 10, off_minutes = 60;
 #ifdef __linux__
 static int activity_pipe[2] = {-1, -1};
@@ -307,6 +311,10 @@ bool power_network_save(unsigned wifi, unsigned off)
 network_policy power_network_policy(void)
 {
     pthread_mutex_lock(&lock);
+    bool external = false;
+#if defined(DISC_USB) && defined(__linux__)
+    external = external_power_detect("/sys/class/power_supply");
+#endif
     uint64_t now = monotonic_ms64();
 #ifdef __linux__
     char data[256];
@@ -321,6 +329,8 @@ network_policy power_network_policy(void)
         last_network_ms = now;
     }
 #endif
+    last_network_ms = network_anchor_ms(now, last_network_ms, was_external, external);
+    was_external = external;
     network_policy policy = network_deadlines(wifi_minutes, off_minutes, now - last_network_ms);
     pthread_mutex_unlock(&lock);
     return policy;
@@ -331,6 +341,7 @@ void power_manager_init(void)
     uint64_t now = monotonic_ms64();
     pthread_mutex_lock(&lock);
     last_network_ms = now;
+    was_external = false;
     FILE *settings = fopen(IDLE_FILE, "r");
     if (settings) {
         unsigned wifi, off;

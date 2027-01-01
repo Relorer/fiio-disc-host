@@ -1,3 +1,29 @@
+// The offerer speaks first. An already-open answering channel does not
+// guarantee the offerer can receive messages yet. Wait for its hello before
+// replying, then send the snapshot behind our hello on the ordered channel.
+export function boardHandshake(peer: RTCDataChannel, self: string, answering: boolean, sync: () => void) {
+  let sent = false
+  let received = false
+  function advance() {
+    if (peer.readyState !== 'open' || (answering && !received)) return
+    if (!sent) {
+      sent = true
+      peer.send('hello:' + self)
+    }
+    if (received) {
+      peer.onopen = null
+      sync()
+    }
+  }
+  peer.onopen = advance
+  advance()
+  return () => {
+    if (received) return
+    received = true
+    advance()
+  }
+}
+
 // Reliable ordered channel. Only replica records use this framing. File
 // chunks, cursor updates and signalling can pass between record fragments.
 export function boardChannel(peer: RTCDataChannel) {

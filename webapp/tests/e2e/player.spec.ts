@@ -518,7 +518,7 @@ test('shows compact albums directly below music tabs', async ({ page }, info) =>
     .toBe(albumWidth)
 })
 
-test.describe('player controls on the mock', () => {
+test.describe('player controls on the mock', { tag: '@player-controls' }, () => {
   test.skip(() => !SERIAL || external, 'Needs the mock player and a serial number')
 
   async function openPanel(page: Page, section: 'Open Now Playing panel' | 'Open queue') {
@@ -1084,12 +1084,28 @@ test.describe('player controls on the mock', () => {
     test.skip(info.project.name !== 'desktop', 'The phone panel shows the same Now sheet')
     await english(page)
     await connectAndPair(page)
-    // A short window, so that even short lyrics leave the head room to scroll away.
+    // The mock player's track is shared by earlier tests, so play a track with lyrics
+    // (the lyrics reserve enough height below the head for the head to fold away).
+    await page.goto('/#/album/Inner%20Space/Forma')
+    const toggle = page.getByTestId('toggle')
+    if ((await toggle.getAttribute('aria-label')) === 'Pause') {
+      await toggle.click()
+      await expect(toggle).toHaveAttribute('aria-label', 'Play')
+    }
+    await page.getByRole('button', { name: 'Play Weightless' }).click()
+    await expect(page.getByTestId('track-title')).toHaveText('Weightless', { timeout: 15_000 })
+    await expect(toggle).toHaveAttribute('aria-label', 'Pause', { timeout: 15_000 })
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-label', 'Play', { timeout: 15_000 })
+    // A short window, so that the head has room to scroll away above the pinned line.
     await page.setViewportSize({ width: 1280, height: 600 })
     const compact = page.getByTestId('now-compact')
     await page.getByRole('button', { name: 'Open Now Playing panel' }).click()
     const panel = page.getByRole('complementary', { name: 'Player view' })
-    await expect(panel.getByRole('heading', { level: 2 })).toBeVisible()
+    await expect(panel.getByRole('heading', { level: 2, name: 'Weightless' })).toBeVisible()
+    const scroller = panel.getByTestId('now-lyrics').locator('xpath=ancestor::div[contains(@class,"overflow-auto")][1]')
+    // The panel opens with the lyrics in view; return to the head to see the line hide.
+    await scroller.evaluate((element) => element.scrollTo({ top: 0, behavior: 'instant' }))
     await expect(compact).toBeHidden()
     // Scrolled like a reader would, down to the lyrics.
     await panel.getByTestId('track-facts').hover()
@@ -1097,7 +1113,6 @@ test.describe('player controls on the mock', () => {
     await expect(compact).toBeVisible()
     await expect(compact).toHaveCSS('opacity', '1')
     // Pinned to the top of the sheet's scroll, over the lyrics.
-    const scroller = panel.getByTestId('now-lyrics').locator('xpath=ancestor::div[contains(@class,"overflow-auto")][1]')
     const line = await compact.boundingBox()
     const top = await scroller.boundingBox()
     expect(line && top && Math.abs(line.y - top.y)).toBeLessThanOrEqual(1)
@@ -3155,11 +3170,12 @@ test('shows a karaoke line without word timings white among grey ones, as the si
   await page.getByRole('button', { name: 'Play Weightless' }).click()
   await expect(title).toHaveText('Weightless', { timeout: 15_000 })
   await page.getByRole('button', { name: 'Lyrics' }).filter({ visible: true }).first().click()
-  await page
-    .getByRole('complementary', { name: 'Player view' })
-    .getByTestId('karaoke-open')
-    .filter({ visible: true })
-    .click()
+  const karaokePanel = page.getByRole('complementary', { name: 'Player view' })
+  // Opening at the lyrics pins the compact line; wait for that state so the single
+  // full-screen button does not swap between the head and the pinned line mid-click.
+  const compact = karaokePanel.getByTestId('now-compact')
+  await expect(compact).toContainClass('visible')
+  await compact.getByTestId('karaoke-open').click()
   const current = page.getByTestId('karaoke').locator('[aria-current=true]')
   await expect(current).toHaveText('Weightless, first line', { timeout: 15_000 })
   // As in the side panel: the current line plain white, the lines around it grey.
@@ -3197,7 +3213,9 @@ test('sings along in karaoke: word timings sweep the current line and at most se
   await expect(pause.getByTestId('lyrics-pause').locator('span')).toHaveCount(3)
   await expect(pause).toHaveAttribute('aria-label', 'Go to this line')
   await expect(page.getByTestId('lyrics')).not.toContainText('♪')
-  await panel.getByTestId('karaoke-open').filter({ visible: true }).click()
+  const compact = panel.getByTestId('now-compact')
+  await expect(compact).toContainClass('visible')
+  await compact.getByTestId('karaoke-open').click()
   const karaoke = page.getByTestId('karaoke')
   await expect(karaoke).toBeVisible()
   await expect(karaoke).toContainText('Still Here')
@@ -3546,14 +3564,14 @@ test('reads no queue while stock has dropped its queue table, and shows none', a
   }
 })
 
-test('Media groups movies, series, photos and podcasts', async ({ page }) => {
+test('Media groups movies, series, photos, podcasts and books', async ({ page }) => {
   await english(page)
   const media = page.locator('aside').getByRole('link', { name: 'Media', exact: true })
   await media.click()
   await expect(page).toHaveURL(/#\/movies$/)
   const tabs = page.getByRole('navigation', { name: 'Media', exact: true })
-  await expect(tabs.getByRole('link')).toHaveCount(4)
-  for (const name of ['movies', 'series', 'photos', 'podcasts']) {
+  await expect(tabs.getByRole('link')).toHaveCount(5)
+  for (const name of ['books', 'movies', 'series', 'photos', 'podcasts']) {
     const tab = tabs.locator(`[href="#/${name}"]`)
     await tab.click()
     await expect(tab).toHaveAttribute('aria-current', 'page')

@@ -11,10 +11,19 @@ the audio. No pairing, no control session, no Service Worker.
 - Any other root path that exists under `WEB_ROOT` → that file (no-store).
 - `GET /files` / `/files/<vpath>` → classic file browser / file on the TF card,
   with HTTP Range support (206, Accept-Ranges). PUT/DELETE/MKCOL under /files.
+- `GET /api/books` / `PUT /api/books/book/<id>` / `POST .../attach|detach` →
+  player-owned shared book catalog API (docs/gateway-contract.md §11); reads
+  and edits go straight to the firmware, not through the page-local music
+  scan. `GET /api/books/files/<id>/download` and `GET /api/books/book/<id>/cover`
+  stream existing files/art or 404. OPDS 1.2 lives under `/opds/` on the same
+  HTTP server and reuses Basic auth and the selected share; OPDS routes are
+  read-only.
 - `GET /api/manifest` → recursive JSON listing of the share:
   `{"root":"/","truncated":bool,"entries":[{"name":str,"path":"/abs/vpath",
   "is_dir":0|1,"size":int,"mtime":epoch_secs}, ...]}` — depth-first, dot files
   and "System Volume Information" skipped, max 20000 entries.
+- `GET`/`HEAD`/`PUT /api/clap/index` → shared CLAP index file on the TF card
+  (`.fiio-disc-host/clap-index.json`), see [Shared CLAP index](#shared-clap-index-apiclapindex).
 - `GET /api/websocket` (RFC6455 upgrade on the same port) → minimal gateway:
   answers `0599`→`a599<identity>`, `0501`→`a501{"soc_version":1,"currentVolume":60}`,
   `0105`→`a102 0000`, `0202`→`a202` empty; ignores `token:`/`request:` frames;
@@ -61,6 +70,125 @@ up on the next refresh.
   favicon), else a sidecar `/files/...` URL, else `''` (the app's own icon).
   The Host sends no CSP header, so `blob:` is allowed there; the upstream
   hosted build keeps its `img-src 'self'` CSP and never installs card mode.
+
+## Shared CLAP index (`/api/clap/index`)
+
+CLAP audio embeddings live on the player at the fixed hidden path
+`<root>/.fiio-disc-host/clap-index.json`, not in the browser alone. The
+firmware serves the whole file through one endpoint in `http_server.c`:
+
+- `GET /api/clap/index` and `HEAD` return `204 No Content` (empty body,
+  `Cache-Control: no-cache`) while the directory or file is absent and create
+  nothing. An existing regular file returns `200` with its exact bytes
+  (`Content-Type: application/json`), a strong quoted `ETag`,
+  `Cache-Control: no-cache`, `Accept-Ranges: bytes`, single byte-range support
+  and never gzip encoding. `If-None-Match` with the current ETag returns `304`
+  (same ETag, empty body); a stale ETag returns `200` with the current bytes.
+- `PUT /api/clap/index` replaces or creates the same path. The C side stores
+  the body bytes verbatim (it does not parse JSON) and accepts at most
+  `16 * 1024 * 1024` bytes (16 MiB). `Content-Length` is required: missing →
+  `411`, empty/invalid/zero → `400`, above 16 MiB → `413`. Exactly one
+  precondition is required: `If-None-Match: *` creates (creates the hidden
+  directory if missing, returns `201 Created` with the new ETag; `412` if the
+  file already exists) or one concrete strong tag `If-Match: "<hex>"`
+  replaces (returns `204 No Content` with the new ETag; wrong/stale ETag or a
+  missing file → `412`). No condition → `428`; both condition headers, a weak
+  `W/` tag, `*` or a list in `If-Match`, or an overlong value → `400`.
+- Writes stream into a hidden sibling `.fiio-put-XXXXXX` temporary file and
+  are published by an atomic rename under `publish_lock`. The precondition is
+  checked before streaming and again immediately before publication, so two
+  racing PUTs with the same old ETag produce exactly one `204` and one `412`.
+  A rejected, failed or interrupted upload deletes its temporary file and
+  leaves the previous bytes and ETag unchanged.
+- The endpoint never follows symlinks in `.fiio-disc-host` or its leaf:
+  symlinks and non-regular files → `403`, a directory where the file is
+  expected (or a non-directory `.fiio-disc-host`) → `409`, permission or
+  read-only errors → `403`, other I/O errors → `500`. The hidden index is
+  invisible to `/api/manifest` and `/files`: the root listing hides
+  `.fiio-disc-host`, `/files/.fiio-disc-host/clap-index.json` (including
+  encoded variants and PUT) is refused, and writing the index does not change
+  the manifest ETag/body. Other methods on the endpoint return `405`; rejected
+  requests with an unread body close the connection (`Connection: close`).
+
+### Map format
+
+The bytes are UTF-8 JSON, validated strictly by `stores/clapStorage.ts`:
+
+```json
+{
+  "format": "clap-index",
+  "version": 1,
+  "dim": 512,
+  "activeProfileKey": "Xenova/clap-htsat-unfused::q8::3x10s",
+  "profiles": {
+    "Xenova/clap-htsat-unfused::q8::3x10s": {
+      "profile": { "model": "Xenova/clap-htsat-unfused", "dtype": "q8", "windows": 3 },
+      "generation": "0",
+      "updatedAt": 1700000000000,
+      "entries": {
+        "/Music/Artist/Track.flac": {
+          "sig": "240000:1690000000000",
+          "at": 1700000000000,
+          "f32le": "<base64 of 2048 bytes>"
+        }
+      }
+    }
+  }
+}
+```
+
+- `profileKey` is `<model>::<dtype>::<windows>x10s` with model
+  `Xenova/clap-htsat-unfused` only, `dtype` `q8` or `fp32`, and `windows`
+  1, 3, 5 or 9. The key must match its `profile` object.
+- Entry paths are absolute card paths without traversal segments or control
+  characters; `sig` is the file signature `durationMs:addedAt`; `at` and
+  `updatedAt` are non-negative millisecond timestamps. `f32le` is base64 of
+  exactly 2048 bytes: 512 little-endian Float32 values, all finite.
+- `activeProfileKey` is the shared selection: every browser sees the same
+  active profile, and a browser with no local data adopts it from the map.
+- `generation` is the Clear label. `"0"` means a profile that was never
+  cleared; Clear installs a fresh unique `clear-<base36-ms>-<16 hex>` label
+  (from `crypto.getRandomValues`, no `crypto.subtle` needed), drops the
+  profile's entries, pending writes and failed paths in that browser, and
+  keeps the cleared profile (with empty `entries`) in the map so the clear
+  reaches every client. Profiles with no entries and generation `"0"` are
+  omitted. A browser holding an older generation cannot restore stale entries:
+  the card's newer generation wins, and any local operations from the old
+  generation are discarded and reported as a conflict; repeating Clear with
+  the same accepted label is a no-op and never deletes entries added after
+  it. Clear affects only the selected profile, other profiles stay intact.
+- Decoders reject corrupt, unknown-format or mismatched snapshots as a whole;
+  callers keep local data and never overwrite the previous bytes with a
+  rejected snapshot.
+
+### Direct fetch and local store
+
+`stores/clapSync.ts` talks to this endpoint with a plain same-origin
+`fetch('/api/clap/index')` — never the emulator's `cardFetch`/`gatewayFetch` —
+and only when `cardTransport()` is installed (the page was served by Host).
+Without Host it sends no requests and reports `local-only`.
+
+- Every pass starts with a GET; `If-None-Match` is sent only when a confirmed
+  snapshot and its ETag exist. `304` reuses that snapshot, `204` is an empty
+  map. PUT uses `If-Match` with the confirmed ETag or `If-None-Match: *` when
+  there is no confirmed file, sends `Content-Type: application/json`, and
+  requires a strong ETag in a `200`/`201`/`204` response. A `412` re-reads the
+  map unconditionally, merges and retries at most twice. A lost PUT response
+  re-reads before retrying so an applied write is confirmed instead of resent.
+  Requests time out after 15 s, transient failures retry twice (1 s, 3 s), and
+  bodies over 16 MiB are refused locally before sending. Permanent failures
+  (`401`, `403`, `404`, `405`, `413`, invalid/missing ETag or snapshot,
+  conflict) keep local state pending and stop without a request loop.
+- Local state is the single IndexedDB record `clap-index-v3` (confirmed card
+  snapshot + ETag, pending per profile/path, selected profile, failed paths).
+  A legacy `clap-index-v2`/v1 cache from the previous UI on the same origin is
+  migrated once into pending `once` additions that only fill paths missing on
+  the card, and removed only after the v3 save succeeds; an existing v3 record
+  always wins. If IndexedDB cannot be written, state stays in memory and syncs
+  over HTTP with `lossRiskOnClose` flagged in the status.
+
+The server side is pinned by `scripts/tests/test_clap_index.py` and the client
+by `tests/unit/clap*.test.ts` plus `tests/e2e/clap-sync.spec.ts`.
 
 ## Registration gate
 
