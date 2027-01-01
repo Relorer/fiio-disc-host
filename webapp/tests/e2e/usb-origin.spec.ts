@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { test } from './fixtures'
 
 // Keep the real browser security model but never contact a player. In particular,
 // running this check only against the loopback mock would give a false positive.

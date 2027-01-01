@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { test } from './fixtures'
 import { external, watchErrors } from './helpers'
 
 test.skip(external, 'Uses fictional covers from the mock gateway')

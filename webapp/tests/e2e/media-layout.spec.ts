@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { test } from './fixtures'
 
 async function seedStats(page: Page, long = false) {
   await page.route('**/api/host/state', (route) => route.fulfill({ json: { version: 1 } }))

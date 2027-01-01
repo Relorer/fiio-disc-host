@@ -4,7 +4,8 @@
  * diagnostics disclosure. Each test leaves the shared mock as it found it, so
  * both projects run against the same server.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { test } from './fixtures'
 import {
   changeHeaders,
   connectAndPair,

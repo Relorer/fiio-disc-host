@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { test } from './fixtures'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { mkdir, writeFile, readFile } from 'node:fs/promises'
