@@ -9,7 +9,9 @@
 - [ ] Default to a responsive grid with an optional list.
 - [ ] Split panes by dragging tabs, resize dividers and merge tabs.
 - [ ] Show blocked file drops on their targets without a text alert.
-- [ ] Remove the macOS cleanup section while retaining ordinary trash actions.
+- [x] **Trash.** Remove the macOS cleanup section and its extra request.
+      Keep older entries restorable by file count. The Card trash component
+      test and the desktop and phone service tests cover this change.
 - [ ] Check the integrated workspace on desktop and phone in both themes.
 
 ## Host card file manager (2026-12-31)

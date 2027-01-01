@@ -1,22 +1,13 @@
 /**
- * The service's trash and macOS leftovers (combined-008) for the Card page
- * and the file manager. Reads need no credential; each change needs the
- * pairing serial number, is confirmed by the service's reply and is never
- * retried. Moving or restoring music changes the library only with the next
- * scan, which the page offers afterwards.
+ * The service's trash (combined-008) for the Card page and the file manager.
+ * Reads need no credential; each change needs the pairing serial number, is
+ * confirmed by the service's reply and is never retried. Moving or restoring
+ * music changes the library only with the next scan, which the page offers
+ * afterwards.
  */
 import { reactive, readonly } from 'vue'
-import type { Leftovers, TrashListing } from '../domain/trash'
-import {
-  emptyTrash,
-  moveToTrash,
-  purgeFromTrash,
-  readLeftovers,
-  readTrash,
-  restoreFromTrash,
-  trashLeftovers,
-  type TrashReply,
-} from '../gateway/trash'
+import type { TrashListing } from '../domain/trash'
+import { emptyTrash, moveToTrash, purgeFromTrash, readTrash, restoreFromTrash, type TrashReply } from '../gateway/trash'
 import type { MessageKey } from '../i18n'
 import { connection, http } from './connection'
 import { pairingToken } from './pairing'
@@ -24,7 +15,6 @@ import { toast } from './ui'
 
 const state = reactive({
   listing: null as TrashListing | null,
-  leftovers: null as Leftovers | null,
   loading: false,
   busy: false,
   /** Music moved or restored since the last scan: the library is out of date. */
@@ -39,9 +29,7 @@ export async function loadTrash(): Promise<void> {
   if (!connection.trash) return
   state.loading = true
   try {
-    const [listing, leftovers] = await Promise.all([readTrash(http), readLeftovers(http)])
-    state.listing = listing
-    state.leftovers = leftovers
+    state.listing = await readTrash(http)
   } catch {
     // Unreachable for now: the last listing stays.
   } finally {
@@ -100,8 +88,6 @@ export const restoreEntry = (id: number): Promise<boolean> =>
 export const purgeEntry = (id: number): Promise<boolean> =>
   change((token) => purgeFromTrash(http, id, token), 'trash_purged', false)
 export const emptyAll = (): Promise<boolean> => change((token) => emptyTrash(http, token), 'trash_emptied', false)
-export const moveLeftovers = (): Promise<boolean> =>
-  change((token) => trashLeftovers(http, token), 'leftovers_moved', false)
 
 /**
  * True once after the service changed the card: the next folder listing asks

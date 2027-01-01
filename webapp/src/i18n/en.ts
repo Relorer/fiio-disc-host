@@ -938,7 +938,7 @@ export const en = {
   closed_network: 'The connection was lost.',
   closed_stock: 'The player ended the session.',
   gateway_unreachable: 'The DISC service does not answer.',
-  // combined-008: disliked tracks, pins, the trash, macOS leftovers, the browser player, diagnostics.
+  // combined-008: disliked tracks, pins, the trash, the browser player, diagnostics.
   dislike: 'Dislike',
   undislike: 'Remove dislike',
   facts_heading: 'About this track',
@@ -1120,13 +1120,6 @@ export const en = {
   trash_name_taken: 'Something with that name is there again. Rename or move it first.',
   trash_refused: 'This cannot go to the trash.',
   trash_rescan: 'Update the library so the player sees the change.',
-  leftovers_title: 'macOS leftovers',
-  leftovers_hint:
-    'A Mac leaves ._ files, .DS_Store and its own trash on the card. The player ignores them; they only take space.',
-  leftovers_found: { one: '{count} file, {size}', other: '{count} files, {size}' },
-  leftovers_none: 'None on the card.',
-  leftovers_entry: 'macOS leftovers',
-  leftovers_moved: 'macOS leftovers moved to the trash.',
   about_title: 'Diagnostics',
   about_service: 'Service',
   about_build: 'build {build}',

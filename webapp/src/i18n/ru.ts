@@ -993,7 +993,7 @@ export const ru: Messages = {
   closed_network: 'Соединение потеряно.',
   closed_stock: 'Плеер завершил сессию.',
   gateway_unreachable: 'Сервис DISC не отвечает.',
-  // combined-008: «не нравится», закреплённые, корзина, мусор macOS, плеер в браузере, диагностика.
+  // combined-008: «не нравится», закреплённые, корзина, плеер в браузере, диагностика.
   dislike: 'Не нравится',
   undislike: 'Снять «не нравится»',
   facts_heading: 'О треке',
@@ -1185,18 +1185,6 @@ export const ru: Messages = {
   trash_name_taken: 'На этом месте снова есть что-то с таким именем. Сначала переименуйте или уберите его.',
   trash_refused: 'Это нельзя переместить в корзину.',
   trash_rescan: 'Обновите библиотеку, чтобы плеер увидел изменения.',
-  leftovers_title: 'Мусор macOS',
-  leftovers_hint:
-    'Mac оставляет на карте файлы ._, .DS_Store и свою корзину. Плеер их не видит, они только занимают место.',
-  leftovers_found: {
-    one: '{count} файл, {size}',
-    few: '{count} файла, {size}',
-    many: '{count} файлов, {size}',
-    other: '{count} файла, {size}',
-  },
-  leftovers_none: 'На карте нет.',
-  leftovers_entry: 'Мусор macOS',
-  leftovers_moved: 'Мусор macOS перемещён в корзину.',
   about_title: 'Диагностика',
   about_service: 'Сервис',
   about_build: 'сборка {build}',

@@ -198,7 +198,6 @@ async function expectPopulatedMedia(page: Page, path: string): Promise<void> {
     await expect(main.locator('[data-testid="files-path"]')).toBeVisible()
   } else if (path === 'card/trash') {
     await expect(main.locator('[data-testid="trash-list"] li').first()).toBeVisible()
-    await expect(main.locator('[data-testid="leftovers"]')).toBeVisible()
   } else if (path === 'card/state') {
     await expect(main.locator('[data-testid="card-state"]')).toBeVisible()
     await expect(main.locator('[data-testid="state-identified"]')).toBeVisible()
@@ -1358,7 +1357,6 @@ const routeConfigs: Array<{
         heading: { selector: '#main h1' },
         tabs: pageTabs,
         trashRow: { selector: '[data-testid="trash-list"] li' },
-        leftovers: { selector: '[data-testid="leftovers"]' },
       },
       containers: { tabs: pageTabs },
     },
