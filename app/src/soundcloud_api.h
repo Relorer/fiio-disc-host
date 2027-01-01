@@ -24,6 +24,12 @@ extern "C" {
 #define SC_SEARCH_MAX_OFFSET 100000u
 #define SC_TRACK_ID_MAX 20u
 #define SC_RESOLVE_URL_MAX 512u
+#define SC_TRACK_AUTH_MAX 1024u
+#define SC_COVER_MAX_BYTES (4u * 1024u * 1024u)
+#define SC_TRANSCODING_PRESET_MAX 32u
+#define SC_TRANSCODING_QUALITY_MAX 16u
+#define SC_TRANSCODING_PROTOCOL_MAX 32u
+#define SC_TRANSCODING_MIME_MAX 128u
 
 typedef enum {
     SC_API_OK = 0,
@@ -34,6 +40,8 @@ typedef enum {
     SC_API_ERR_SERVICE_UNAVAILABLE, /* transport/5xx or second 401/403 */
     SC_API_ERR_UPSTREAM_ERROR,   /* unexpected status, oversized/malformed body */
     SC_API_ERR_CLIENT_ID,        /* client_id template not found in web assets */
+    SC_API_ERR_UNAVAILABLE,      /* prepare: blocked/drm/preview_only/no_audio (422) */
+    SC_API_ERR_NO_COVER,         /* cover: track artwork_url absent/insecure (404) */
     SC_API_ERR_NO_MEMORY,
 } sc_api_result;
 
@@ -41,8 +49,8 @@ typedef enum {
 const char *sc_api_result_name(sc_api_result result);
 
 /* Host contract error `code` from docs/soundcloud.md for this result:
- * bad_request, unsupported_url, not_found, rate_limited, upstream_unavailable,
- * upstream_error; "ok" for SC_API_OK. */
+ * bad_request, unsupported_url, not_found, no_cover, unavailable,
+ * rate_limited, upstream_unavailable, upstream_error; "ok" for SC_API_OK. */
 const char *sc_api_error_code(sc_api_result result);
 
 typedef struct {
@@ -134,6 +142,87 @@ sc_api_result sc_search_tracks(const sc_http_transport *transport, const char *r
 sc_api_result sc_resolve_track(const sc_http_transport *transport, const char *root,
                                const char *url, sc_track *out_track,
                                sc_api_status *status);
+
+/* Selected full AAC HLS transcoding (S5). Fixed-size fields are owned by the
+ * struct (no heap); cleared with sc_transcoding_reset(). `url` is the upstream
+ * metadata endpoint from track details; `playlist_url` is the short-lived
+ * signed playback URL resolved by sc_prepare_track (RAM only, never logged or
+ * persisted). `has_init_known`/`has_init` are left false by S5 selection and
+ * are filled by the HLS playlist parser in S6. */
+typedef struct {
+    char url[SC_HTTP_MAX_URL];
+    char playlist_url[SC_HTTP_MAX_URL];
+    char preset[SC_TRANSCODING_PRESET_MAX];
+    char quality[SC_TRANSCODING_QUALITY_MAX];
+    char protocol[SC_TRANSCODING_PROTOCOL_MAX];
+    char mime_type[SC_TRANSCODING_MIME_MAX];
+    uint32_t bitrate_kbps;
+    int64_t duration_ms;
+    bool has_init_known;
+    bool has_init;
+} sc_transcoding;
+
+/* Result of sc_prepare_track: fresh normalized track details, the selected
+ * transcoding and, only for SC_API_ERR_UNAVAILABLE, the stable contract
+ * unavailableReason token ("blocked", "drm", "no_audio", "preview_only").
+ * Release with sc_prepared_track_free(). S6 fills has_init/part count from the
+ * HLS playlist and S7 creates the Host session; S5 performs no HLS parsing. */
+typedef struct {
+    sc_track track;
+    sc_transcoding transcoding;
+    const char *unavailable_reason;
+} sc_prepared_track;
+
+/* Cover image bytes returned by sc_cover. `data` is owned by the caller and
+ * released with sc_cover_free(). `mime_type` is detected from magic bytes:
+ * "image/jpeg" or "image/png". */
+typedef struct {
+    unsigned char *data;
+    size_t len;
+    char mime_type[16];
+} sc_cover_image;
+
+void sc_transcoding_reset(sc_transcoding *transcoding);
+void sc_prepared_track_free(sc_prepared_track *prepared);
+void sc_cover_free(sc_cover_image *cover);
+
+/* Selects the full AAC HLS transcoding from a `/tracks/{id}` JSON body
+ * (details_json/details_len). No network I/O.
+ * Validates policy/streamable, then picks a non-snipped, non-DRM transcoding
+ * with format.protocol == "hls" and format.mime_type containing mp4a.40.2 and
+ * an aac_<n>k preset: prefer aac_160k, then aac_96k, then the highest bitrate
+ * aac_<n>k (abr_* ignored). Returns SC_API_OK and fills *out_transcoding, or
+ * SC_API_ERR_UNAVAILABLE with *out_unavailable_reason set to "blocked",
+ * "drm", "no_audio" or "preview_only" (the output transcoding is zeroed).
+ * Malformed details/schema errors return SC_API_ERR_UPSTREAM_ERROR. */
+sc_api_result sc_select_transcoding(const char *details_json, size_t details_len,
+                                    sc_transcoding *out_transcoding,
+                                    const char **out_unavailable_reason);
+
+/* Prepares a track for `/api/soundcloud/prepare?id=<id>`:
+ * validates id (1-20 decimal digits, no leading zeros) before any request,
+ * reads fresh details via GET /tracks/{id}, selects the full AAC HLS
+ * transcoding, then resolves its signed playlist URL via GET <transcoding.url>
+ * with client_id and, when present in details, the track_authorization query
+ * parameter (never logged). The returned playlist URL is validated against the
+ * PLAYBACK allowlist. The HLS playlist itself is not fetched or parsed (S6)
+ * and no session is created (S7). Returns SC_API_ERR_UNAVAILABLE with
+ * out_prepared->unavailable_reason set for blocked/drm/no_audio/preview_only
+ * tracks; unavailable tracks make no transcoding media request. */
+sc_api_result sc_prepare_track(const sc_http_transport *transport, const char *root,
+                               const char *id, sc_prepared_track *out_prepared,
+                               sc_api_status *status);
+
+/* Fetches the track cover for `/api/soundcloud/cover?id=<id>`:
+ * GET /tracks/{id} for fresh artwork_url, then GET artwork_url through the
+ * COVER allowlist with a 4 MiB limit. Returns the bytes only when the image
+ * signature is JPEG (FF D8 FF) or PNG (89 50 4E 47 0D 0A 1A 0A); mime_type is
+ * derived from the signature. Track without an HTTPS artwork_url returns
+ * SC_API_ERR_NO_COVER; unknown track returns SC_API_ERR_NOT_FOUND. Cover errors
+ * are independent from sc_prepare_track. */
+sc_api_result sc_cover(const sc_http_transport *transport, const char *root,
+                       const char *id, sc_cover_image *out_cover,
+                       sc_api_status *status);
 
 #ifdef __cplusplus
 }

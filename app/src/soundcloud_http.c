@@ -364,6 +364,13 @@ static sc_http_result validate_url(const char *url, sc_http_purpose purpose,
     return SC_HTTP_OK;
 }
 
+sc_http_result sc_http_validate_url(const char *url, sc_http_purpose purpose,
+                                    bool allow_test_hosts)
+{
+    sc_url_parts parts;
+    return validate_url(url, purpose, allow_test_hosts, &parts);
+}
+
 static size_t origin_length(const char *url)
 {
     const char *after = url + strlen("https://");

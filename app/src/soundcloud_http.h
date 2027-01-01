@@ -115,6 +115,12 @@ sc_http_result sc_http_get_text(const sc_http_transport *transport,
                                 char **out_body, size_t *out_len,
                                 sc_http_response *response);
 
+/* Validates a URL against the purpose allowlist and the URL policy used by
+ * sc_http_get (HTTPS only, no userinfo or non-default ports, no dot segments,
+ * host/path allowlist). Performs no network I/O. */
+sc_http_result sc_http_validate_url(const char *url, sc_http_purpose purpose,
+                                    bool allow_test_hosts);
+
 /* True only for globally routable unicast IPv4/IPv6 addresses. */
 bool sc_http_ip_is_public(const char *ip);
 

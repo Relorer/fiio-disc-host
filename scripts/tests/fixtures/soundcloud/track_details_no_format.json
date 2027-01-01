@@ -1,0 +1,50 @@
+{
+  "id": 1000011,
+  "kind": "track",
+  "title": "No Usable Format",
+  "permalink": "no-usable-format",
+  "permalink_url": "https://soundcloud.com/synthetic-artist/no-usable-format",
+  "duration": 24000,
+  "full_duration": 24000,
+  "artwork_url": null,
+  "user": {
+    "id": 2000001,
+    "kind": "user",
+    "username": "Synthetic Artist",
+    "permalink": "synthetic-artist",
+    "permalink_url": "https://soundcloud.com/synthetic-artist",
+    "avatar_url": "https://i1.sndcdn.com/avatars-synthetic-artist-large.jpg"
+  },
+  "streamable": true,
+  "policy": "ALLOW",
+  "state": "finished",
+  "sharing": "public",
+  "license": "cc-by",
+  "genre": "Test Tone",
+  "media": {
+    "transcodings": [
+      {
+        "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000011/11111111-0000-4011-8011-111111111111/stream/hls",
+        "preset": "abr_sq",
+        "duration": 25000,
+        "snipped": false,
+        "quality": "sq",
+        "format": {
+          "protocol": "hls",
+          "mime_type": "audio/mpegurl"
+        }
+      },
+      {
+        "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000011/11111111-0000-4011-8011-111111111112/stream/hls",
+        "preset": "mp3_128k",
+        "duration": 25000,
+        "snipped": false,
+        "quality": "lq",
+        "format": {
+          "protocol": "progressive",
+          "mime_type": "audio/mpeg"
+        }
+      }
+    ]
+  }
+}

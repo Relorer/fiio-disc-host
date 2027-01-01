@@ -1,0 +1,39 @@
+{
+  "id": 1000016,
+  "kind": "track",
+  "title": "Encrypted CBC Track",
+  "permalink": "encrypted-cbc-track",
+  "permalink_url": "https://soundcloud.com/synthetic-artist/encrypted-cbc-track",
+  "duration": 30000,
+  "full_duration": 30000,
+  "artwork_url": null,
+  "user": {
+    "id": 2000001,
+    "kind": "user",
+    "username": "Synthetic Artist",
+    "permalink": "synthetic-artist",
+    "permalink_url": "https://soundcloud.com/synthetic-artist",
+    "avatar_url": "https://i1.sndcdn.com/avatars-synthetic-artist-large.jpg"
+  },
+  "streamable": true,
+  "policy": "ALLOW",
+  "state": "finished",
+  "sharing": "public",
+  "license": "cc-by",
+  "genre": "Test Tone",
+  "media": {
+    "transcodings": [
+      {
+        "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000016/16161616-1616-4616-8616-161616161616/stream/hls",
+        "preset": "aac_160k",
+        "duration": 25000,
+        "snipped": false,
+        "quality": "sq",
+        "format": {
+          "protocol": "cbc-hls",
+          "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""
+        }
+      }
+    ]
+  }
+}

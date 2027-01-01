@@ -190,6 +190,125 @@
       "status": 200,
       "file": "cover.jpg",
       "contentType": "image/jpeg"
+    },
+    {
+      "name": "track_details_96_only",
+      "url": "https://api-v2.soundcloud.com/tracks/1000010",
+      "status": 200,
+      "file": "track_details_96_only.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_no_format",
+      "url": "https://api-v2.soundcloud.com/tracks/1000011",
+      "status": 200,
+      "file": "track_details_no_format.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_snipped",
+      "url": "https://api-v2.soundcloud.com/tracks/1000012",
+      "status": 200,
+      "file": "track_details_snipped.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_geo_blocked",
+      "url": "https://api-v2.soundcloud.com/tracks/1000013",
+      "status": 200,
+      "file": "track_details_geo_blocked.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_go_plus",
+      "url": "https://api-v2.soundcloud.com/tracks/1000014",
+      "status": 200,
+      "file": "track_details_go_plus.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_drm_ctr",
+      "url": "https://api-v2.soundcloud.com/tracks/1000015",
+      "status": 200,
+      "file": "track_details_drm_ctr.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_drm_cbc",
+      "url": "https://api-v2.soundcloud.com/tracks/1000016",
+      "status": 200,
+      "file": "track_details_drm_cbc.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_mixed_drm",
+      "url": "https://api-v2.soundcloud.com/tracks/1000017",
+      "status": 200,
+      "file": "track_details_mixed_drm.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_snipped_mixed",
+      "url": "https://api-v2.soundcloud.com/tracks/1000018",
+      "status": 200,
+      "file": "track_details_snipped_mixed.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_cover_png",
+      "url": "https://api-v2.soundcloud.com/tracks/1000021",
+      "status": 200,
+      "file": "track_details_cover_png.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_bad_cover",
+      "url": "https://api-v2.soundcloud.com/tracks/1000022",
+      "status": 200,
+      "file": "track_details_bad_cover.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "transcoding_aac_96k_track1000010",
+      "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000010/10101010-1010-4010-8010-101010101010/stream/hls",
+      "status": 200,
+      "file": "transcoding_aac_96k.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "transcoding_aac_96k_track1000017",
+      "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000017/17171717-1717-4717-8717-171717171717/stream/hls",
+      "status": 200,
+      "file": "transcoding_aac_96k.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "transcoding_aac_96k_track1000018",
+      "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000018/18181818-1818-4818-8818-181818181818/stream/hls",
+      "status": 200,
+      "file": "transcoding_aac_96k.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "transcoding_aac_160k_track1000022",
+      "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000022/22222222-0000-4222-8222-222222222222/stream/hls",
+      "status": 200,
+      "file": "transcoding_aac_160k.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "cover_png",
+      "url": "https://i1.sndcdn.com/artworks-synthetic-png-t500x500.png",
+      "status": 200,
+      "file": "cover.png",
+      "contentType": "image/png"
+    },
+    {
+      "name": "cover_bad",
+      "url": "https://i1.sndcdn.com/artworks-synthetic-not-image-large.jpg",
+      "status": 200,
+      "file": "cover_bad.bin",
+      "contentType": "image/jpeg"
     }
   ]
 }

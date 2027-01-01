@@ -319,6 +319,10 @@ const char *sc_api_result_name(sc_api_result result)
         return "upstream_error";
     case SC_API_ERR_CLIENT_ID:
         return "client_id_unavailable";
+    case SC_API_ERR_UNAVAILABLE:
+        return "unavailable";
+    case SC_API_ERR_NO_COVER:
+        return "no_cover";
     case SC_API_ERR_NO_MEMORY:
         return "no_memory";
     }
@@ -340,6 +344,10 @@ const char *sc_api_error_code(sc_api_result result)
         return "rate_limited";
     case SC_API_ERR_SERVICE_UNAVAILABLE:
         return "upstream_unavailable";
+    case SC_API_ERR_UNAVAILABLE:
+        return "unavailable";
+    case SC_API_ERR_NO_COVER:
+        return "no_cover";
     case SC_API_ERR_CLIENT_ID:
     case SC_API_ERR_UPSTREAM_ERROR:
     case SC_API_ERR_NO_MEMORY:
@@ -921,23 +929,74 @@ static const json_val *transcoding_format(const json_val *transcoding)
     return format && format->type == JV_OBJ ? format : NULL;
 }
 
+static bool value_mentions_encryption(const json_val *value)
+{
+    if (!value)
+        return false;
+    switch (value->type) {
+    case JV_BOOL:
+        return value->boolean;
+    case JV_STR:
+        return text_contains_ci(value->str, "ctr") ||
+               text_contains_ci(value->str, "cbc") ||
+               text_contains_ci(value->str, "aes") ||
+               text_contains_ci(value->str, "encrypt") ||
+               text_contains_ci(value->str, "drm") ||
+               text_contains_ci(value->str, "widevine") ||
+               text_contains_ci(value->str, "fairplay");
+    case JV_OBJ:
+        for (int i = 0; i < value->count; ++i)
+            if (value_mentions_encryption(&value->children[i]))
+                return true;
+        return false;
+    case JV_ARR:
+        for (int i = 0; i < value->count; ++i)
+            if (value_mentions_encryption(&value->children[i]))
+                return true;
+        return false;
+    default:
+        return false;
+    }
+}
+
+static bool protocol_is_drm(const char *protocol)
+{
+    if (!protocol)
+        return false;
+    if (prefix_ci(protocol, strlen(protocol), "ctr-") ||
+        prefix_ci(protocol, strlen(protocol), "cbc-"))
+        return true;
+    if (text_equals_ci(protocol, "ctr") || text_equals_ci(protocol, "cbc"))
+        return true;
+    return text_contains_ci(protocol, "drm") ||
+           text_contains_ci(protocol, "encrypt") ||
+           text_contains_ci(protocol, "widevine") ||
+           text_contains_ci(protocol, "fairplay");
+}
+
 static bool transcoding_is_drm(const json_val *transcoding)
 {
     if (json_bool_true(transcoding, "encrypted") ||
         json_bool_true(transcoding, "drm") ||
         json_bool_true(transcoding, "is_drm"))
         return true;
+    if (value_mentions_encryption(json_get(transcoding, "encrypted")) ||
+        value_mentions_encryption(json_get(transcoding, "encryption")) ||
+        value_mentions_encryption(json_get(transcoding, "drm")))
+        return true;
+    const json_val *url = json_get(transcoding, "url");
+    if (url && url->type == JV_STR && text_contains_ci(url->str, "/encrypted"))
+        return true;
     const json_val *format = transcoding_format(transcoding);
     if (!format)
         return false;
     const json_val *protocol = json_get(format, "protocol");
     const json_val *mime = json_get(format, "mime_type");
+    if (value_mentions_encryption(json_get(format, "encryption")))
+        return true;
     const char *protocol_str = protocol && protocol->type == JV_STR ? protocol->str : NULL;
     const char *mime_str = mime && mime->type == JV_STR ? mime->str : NULL;
-    return text_contains_ci(protocol_str, "drm") ||
-           text_contains_ci(protocol_str, "encrypt") ||
-           text_contains_ci(protocol_str, "widevine") ||
-           text_contains_ci(protocol_str, "fairplay") ||
+    return protocol_is_drm(protocol_str) ||
            text_contains_ci(mime_str, "drm") ||
            text_contains_ci(mime_str, "encrypt") ||
            text_contains_ci(mime_str, "widevine") ||
@@ -1432,4 +1491,629 @@ sc_api_result sc_resolve_track(const sc_http_transport *transport, const char *r
     if (status)
         status->result = result;
     return result;
+}
+
+/* ------------------------------------------------------------------ */
+/* Transcoding selection, prepare and cover (S5)                       */
+/* ------------------------------------------------------------------ */
+
+void sc_transcoding_reset(sc_transcoding *transcoding)
+{
+    if (!transcoding)
+        return;
+    memset(transcoding, 0, sizeof(*transcoding));
+}
+
+void sc_prepared_track_free(sc_prepared_track *prepared)
+{
+    if (!prepared)
+        return;
+    sc_track_free(&prepared->track);
+    sc_transcoding_reset(&prepared->transcoding);
+    prepared->unavailable_reason = NULL;
+}
+
+void sc_cover_free(sc_cover_image *cover)
+{
+    if (!cover)
+        return;
+    free(cover->data);
+    memset(cover, 0, sizeof(*cover));
+}
+
+static void set_status_error_code(sc_api_status *status, sc_api_result result)
+{
+    if (!status)
+        return;
+    status->result = result;
+}
+
+static bool valid_track_id_arg(const char *id)
+{
+    if (!id)
+        return false;
+    size_t len = strlen(id);
+    if (len == 0 || len > SC_TRACK_ID_MAX)
+        return false;
+    for (size_t i = 0; i < len; ++i)
+        if (id[i] < '0' || id[i] > '9')
+            return false;
+    if (len > 1 && id[0] == '0')
+        return false;
+    return true;
+}
+
+static bool copy_exact_field(char *dst, size_t dst_size, const char *src)
+{
+    if (!dst || dst_size == 0)
+        return false;
+    dst[0] = '\0';
+    if (!src)
+        return false;
+    size_t len = strlen(src);
+    if (len == 0 || len >= dst_size)
+        return false;
+    memcpy(dst, src, len + 1);
+    return true;
+}
+
+static void copy_truncated_field(char *dst, size_t dst_size, const char *src)
+{
+    if (!dst || dst_size == 0)
+        return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t len = strlen(src);
+    if (len >= dst_size)
+        len = dst_size - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+static bool transcoding_is_snipped(const json_val *transcoding)
+{
+    if (json_bool_true(transcoding, "snipped"))
+        return true;
+    const json_val *url = json_get(transcoding, "url");
+    return url && url->type == JV_STR && url->str &&
+           text_contains_ci(url->str, "/preview/");
+}
+
+/* Accepts only https://api-v2.soundcloud.com/media/... with no query,
+ * fragment, userinfo or explicit port, and returns the API path. */
+static bool transcoding_api_path(const char *url, char *path, size_t path_size)
+{
+    static const char host_prefix[] = "https://api-v2.soundcloud.com";
+    if (!url || !path || path_size == 0)
+        return false;
+    size_t url_len = strlen(url);
+    size_t prefix_len = sizeof(host_prefix) - 1;
+    if (url_len <= prefix_len || url_len >= SC_HTTP_MAX_URL)
+        return false;
+    if (!prefix_ci(url, url_len, host_prefix))
+        return false;
+    const char *rest = url + prefix_len;
+    if (strncmp(rest, "/media/", 7) != 0 || rest[7] == '\0')
+        return false;
+    if (!valid_api_path(rest))
+        return false;
+    if (strlen(rest) >= path_size)
+        return false;
+    strcpy(path, rest);
+    return true;
+}
+
+/* aac_<n>k preset (case-insensitive); abr_* and other presets are ignored.
+ * rank: 3 for aac_160k, 2 for aac_96k, 1 for any other aac_<n>k. */
+static bool parse_aac_preset(const char *preset, uint32_t *out_bitrate, int *out_rank)
+{
+    if (!preset)
+        return false;
+    size_t len = strlen(preset);
+    if (len < 6 || len >= SC_TRANSCODING_PRESET_MAX)
+        return false;
+    if (ascii_lower(preset[0]) != 'a' || ascii_lower(preset[1]) != 'a' ||
+        ascii_lower(preset[2]) != 'c' || preset[3] != '_')
+        return false;
+    size_t i = 4;
+    uint32_t value = 0;
+    size_t digits = 0;
+    while (i < len && isdigit((unsigned char)preset[i])) {
+        if (digits >= 6)
+            return false;
+        value = value * 10 + (uint32_t)(preset[i] - '0');
+        digits++;
+        i++;
+    }
+    if (digits == 0 || value == 0 || i + 1 != len || ascii_lower(preset[i]) != 'k')
+        return false;
+    if (out_bitrate)
+        *out_bitrate = value;
+    if (out_rank)
+        *out_rank = value == 160 ? 3 : (value == 96 ? 2 : 1);
+    return true;
+}
+
+static bool policy_blocks_track(const json_val *track)
+{
+    const json_val *policy = json_get(track, "policy");
+    if (policy && policy->type == JV_STR && policy->str) {
+        if (text_equals_ci(policy->str, "BLOCK") ||
+            text_equals_ci(policy->str, "GEO_BLOCK") ||
+            text_equals_ci(policy->str, "GO_PLUS"))
+            return true;
+    }
+    const json_val *streamable = json_get(track, "streamable");
+    if (streamable && streamable->type == JV_BOOL && !streamable->boolean)
+        return true;
+    return json_bool_true(track, "geo_blocked") || json_bool_true(track, "go_plus");
+}
+
+static bool transcoding_duration_ms(const json_val *transcoding, int64_t fallback,
+                                    int64_t *out)
+{
+    const json_val *duration = json_get(transcoding, "duration");
+    if (duration && duration->type == JV_NUM && duration->num >= 0.0 &&
+        duration->num <= 9.0e15) {
+        int64_t value = (int64_t)duration->num;
+        if ((double)value == duration->num) {
+            *out = value;
+            return true;
+        }
+    }
+    if (fallback < 0)
+        return false;
+    *out = fallback;
+    return true;
+}
+
+/* Returns NULL when a transcoding was selected and written to *out; otherwise
+ * returns the stable unavailableReason token. *out is zeroed in both cases. */
+static const char *select_transcoding_from_doc(const json_val *track,
+                                               int64_t track_duration_ms,
+                                               sc_transcoding *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!track || track->type != JV_OBJ)
+        return "no_audio";
+    if (policy_blocks_track(track))
+        return "blocked";
+
+    const json_val *media = json_get(track, "media");
+    const json_val *transcodings =
+        media && media->type == JV_OBJ ? json_get(media, "transcodings") : NULL;
+    if (!transcodings || transcodings->type != JV_ARR || transcodings->count == 0)
+        return "no_audio";
+
+    size_t total = 0;
+    size_t drm_count = 0;
+    size_t snipped_count = 0;
+    bool have_best = false;
+    sc_transcoding best;
+    memset(&best, 0, sizeof(best));
+    int best_rank = 0;
+
+    for (int i = 0; i < transcodings->count; ++i) {
+        const json_val *transcoding = &transcodings->children[i];
+        if (!transcoding || transcoding->type != JV_OBJ)
+            continue;
+        total++;
+        bool snipped = transcoding_is_snipped(transcoding);
+        bool drm = transcoding_is_drm(transcoding);
+        if (snipped)
+            snipped_count++;
+        if (drm)
+            drm_count++;
+        if (snipped || drm)
+            continue;
+        if (!transcoding_is_aac_hls(transcoding))
+            continue;
+
+        const json_val *url_val = json_get(transcoding, "url");
+        const json_val *preset_val = json_get(transcoding, "preset");
+        const json_val *quality_val = json_get(transcoding, "quality");
+        const json_val *format = transcoding_format(transcoding);
+        const json_val *protocol_val = format ? json_get(format, "protocol") : NULL;
+        const json_val *mime_val = format ? json_get(format, "mime_type") : NULL;
+        if (!url_val || url_val->type != JV_STR || !url_val->str ||
+            !preset_val || preset_val->type != JV_STR || !preset_val->str ||
+            !protocol_val || protocol_val->type != JV_STR || !protocol_val->str ||
+            !mime_val || mime_val->type != JV_STR || !mime_val->str)
+            continue;
+
+        uint32_t bitrate = 0;
+        int rank = 0;
+        if (!parse_aac_preset(preset_val->str, &bitrate, &rank))
+            continue;
+        char path[SC_HTTP_MAX_URL];
+        if (!transcoding_api_path(url_val->str, path, sizeof(path)))
+            continue;
+
+        sc_transcoding candidate;
+        memset(&candidate, 0, sizeof(candidate));
+        if (!copy_exact_field(candidate.url, sizeof(candidate.url), url_val->str) ||
+            !copy_exact_field(candidate.preset, sizeof(candidate.preset),
+                              preset_val->str) ||
+            !copy_exact_field(candidate.protocol, sizeof(candidate.protocol),
+                              protocol_val->str) ||
+            !copy_exact_field(candidate.mime_type, sizeof(candidate.mime_type),
+                              mime_val->str))
+            continue;
+        if (quality_val && quality_val->type == JV_STR && quality_val->str)
+            copy_truncated_field(candidate.quality, sizeof(candidate.quality),
+                                 quality_val->str);
+        candidate.bitrate_kbps = bitrate;
+        if (!transcoding_duration_ms(transcoding, track_duration_ms,
+                                     &candidate.duration_ms))
+            continue;
+        candidate.has_init_known = false;
+        candidate.has_init = false;
+
+        bool better = !have_best || rank > best_rank ||
+                      (rank == best_rank && rank == 1 &&
+                       bitrate > best.bitrate_kbps);
+        if (better) {
+            best = candidate;
+            best_rank = rank;
+            have_best = true;
+        }
+    }
+
+    if (have_best) {
+        *out = best;
+        return NULL;
+    }
+    if (total == 0)
+        return "no_audio";
+    if (drm_count == total)
+        return "drm";
+    if (snipped_count == total)
+        return "preview_only";
+    return "no_audio";
+}
+
+
+sc_api_result sc_select_transcoding(const char *details_json, size_t details_len,
+                                    sc_transcoding *out_transcoding,
+                                    const char **out_unavailable_reason)
+{
+    if (out_unavailable_reason)
+        *out_unavailable_reason = NULL;
+    if (out_transcoding)
+        sc_transcoding_reset(out_transcoding);
+    if (!details_json || !out_transcoding)
+        return SC_API_ERR_ARGUMENT;
+
+    json_val doc;
+    if (!parse_json_document(details_json, details_len, &doc))
+        return SC_API_ERR_UPSTREAM_ERROR;
+    if (doc.type != JV_OBJ) {
+        json_free(&doc);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    sc_track track;
+    sc_api_result track_result = SC_API_OK;
+    if (!normalize_track(&doc, &track, &track_result)) {
+        json_free(&doc);
+        return track_result;
+    }
+    int64_t duration_ms = track.duration_ms;
+    sc_track_free(&track);
+
+    const char *reason = select_transcoding_from_doc(&doc, duration_ms, out_transcoding);
+    json_free(&doc);
+    if (reason) {
+        sc_transcoding_reset(out_transcoding);
+        if (out_unavailable_reason)
+            *out_unavailable_reason = reason;
+        return SC_API_ERR_UNAVAILABLE;
+    }
+    return SC_API_OK;
+}
+
+sc_api_result sc_prepare_track(const sc_http_transport *transport, const char *root,
+                               const char *id, sc_prepared_track *out_prepared,
+                               sc_api_status *status)
+{
+    if (out_prepared)
+        memset(out_prepared, 0, sizeof(*out_prepared));
+    set_api_status_error(status, SC_API_ERR_ARGUMENT);
+    if (!out_prepared || !valid_track_id_arg(id))
+        return SC_API_ERR_ARGUMENT;
+
+    char path[64];
+    snprintf(path, sizeof(path), "/tracks/%s", id);
+    char *body = NULL;
+    size_t body_len = 0;
+    sc_api_status local_status;
+    sc_api_status *use_status = status ? status : &local_status;
+    sc_api_result result = sc_api_get(transport, root, path, NULL, 0, 0, &body, &body_len,
+                                      use_status);
+    if (result != SC_API_OK) {
+        free(body);
+        return result;
+    }
+
+    json_val doc;
+    if (!parse_json_document(body, body_len, &doc)) {
+        free(body);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    if (doc.type != JV_OBJ) {
+        json_free(&doc);
+        free(body);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+
+    sc_track track;
+    sc_api_result track_result = SC_API_OK;
+    if (!normalize_track(&doc, &track, &track_result)) {
+        json_free(&doc);
+        free(body);
+        set_status_error_code(status, track_result);
+        return track_result;
+    }
+    if (strcmp(track.id, id) != 0) {
+        sc_track_free(&track);
+        json_free(&doc);
+        free(body);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+
+    sc_transcoding transcoding;
+    const char *reason = select_transcoding_from_doc(&doc, track.duration_ms, &transcoding);
+    if (reason) {
+        sc_track_free(&track);
+        json_free(&doc);
+        free(body);
+        out_prepared->unavailable_reason = reason;
+        set_status_error_code(status, SC_API_ERR_UNAVAILABLE);
+        return SC_API_ERR_UNAVAILABLE;
+    }
+
+    char auth[SC_TRACK_AUTH_MAX + 1];
+    memset(auth, 0, sizeof(auth));
+    bool has_auth = false;
+    const json_val *auth_val = json_get(&doc, "track_authorization");
+    if (auth_val && auth_val->type == JV_STR && auth_val->str && auth_val->str[0]) {
+        size_t auth_len = strlen(auth_val->str);
+        if (auth_len > SC_TRACK_AUTH_MAX) {
+            memset(auth, 0, sizeof(auth));
+            sc_transcoding_reset(&transcoding);
+            sc_track_free(&track);
+            json_free(&doc);
+            free(body);
+            set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+            return SC_API_ERR_UPSTREAM_ERROR;
+        }
+        memcpy(auth, auth_val->str, auth_len + 1);
+        has_auth = true;
+    }
+
+    char media_path[SC_HTTP_MAX_URL];
+    bool media_path_ok = transcoding_api_path(transcoding.url, media_path,
+                                              sizeof(media_path));
+    json_free(&doc);
+    free(body);
+    body = NULL;
+    if (!media_path_ok) {
+        memset(auth, 0, sizeof(auth));
+        sc_transcoding_reset(&transcoding);
+        sc_track_free(&track);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+
+    sc_api_param params[1];
+    size_t param_count = 0;
+    if (has_auth) {
+        params[0].name = "track_authorization";
+        params[0].value = auth;
+        param_count = 1;
+    }
+    char *media_body = NULL;
+    size_t media_body_len = 0;
+    result = sc_api_get(transport, root, media_path,
+                        param_count ? params : NULL, param_count, 0,
+                        &media_body, &media_body_len, use_status);
+    memset(auth, 0, sizeof(auth));
+    if (result != SC_API_OK) {
+        free(media_body);
+        if (result == SC_API_ERR_ARGUMENT || result == SC_API_ERR_NOT_FOUND)
+            result = SC_API_ERR_UPSTREAM_ERROR;
+        set_status_error_code(status, result);
+        sc_transcoding_reset(&transcoding);
+        sc_track_free(&track);
+        return result;
+    }
+
+    json_val media_doc;
+    bool media_parsed = parse_json_document(media_body, media_body_len, &media_doc);
+    if (!media_parsed || media_doc.type != JV_OBJ) {
+        if (media_parsed)
+            json_free(&media_doc);
+        free(media_body);
+        sc_transcoding_reset(&transcoding);
+        sc_track_free(&track);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    const json_val *playlist_val = json_get(&media_doc, "url");
+    bool allow_test_hosts = transport && transport->allow_test_hosts;
+    bool playlist_ok = playlist_val && playlist_val->type == JV_STR &&
+                       playlist_val->str && playlist_val->str[0] &&
+                       strlen(playlist_val->str) < SC_HTTP_MAX_URL &&
+                       sc_http_validate_url(playlist_val->str,
+                                            SC_HTTP_PURPOSE_PLAYBACK,
+                                            allow_test_hosts) == SC_HTTP_OK;
+    if (playlist_ok) {
+        strcpy(transcoding.playlist_url, playlist_val->str);
+    } else {
+        sc_transcoding_reset(&transcoding);
+    }
+    json_free(&media_doc);
+    free(media_body);
+    if (!playlist_ok) {
+        sc_track_free(&track);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+
+    out_prepared->track = track;
+    out_prepared->transcoding = transcoding;
+    out_prepared->unavailable_reason = NULL;
+    set_status_error_code(status, SC_API_OK);
+    return SC_API_OK;
+}
+
+static sc_api_result map_cover_failure(sc_http_result hr, const sc_http_response *response,
+                                       sc_api_status *status)
+{
+    if (status) {
+        memset(status, 0, sizeof(*status));
+        if (hr == SC_HTTP_ERR_STATUS && response)
+            status->status = response->status;
+    }
+    sc_api_result result;
+    if (hr == SC_HTTP_ERR_STATUS && response) {
+        if (response->status == 429) {
+            if (status)
+                status->retry_after = response->retry_after > 0 ? response->retry_after : 0;
+            result = SC_API_ERR_RATE_LIMITED;
+        } else if (response->status >= 500) {
+            if (status)
+                status->retry_after = response->retry_after > 0 ? response->retry_after : 0;
+            result = SC_API_ERR_SERVICE_UNAVAILABLE;
+        } else {
+            result = SC_API_ERR_UPSTREAM_ERROR;
+        }
+    } else if (hr == SC_HTTP_ERR_NO_MEMORY) {
+        result = SC_API_ERR_NO_MEMORY;
+    } else if (hr == SC_HTTP_ERR_TOO_LARGE || hr == SC_HTTP_ERR_ABORTED ||
+               hr == SC_HTTP_ERR_ARGUMENT || hr == SC_HTTP_ERR_INVALID_URL ||
+               hr == SC_HTTP_ERR_FORBIDDEN_URL) {
+        result = SC_API_ERR_UPSTREAM_ERROR;
+    } else {
+        result = SC_API_ERR_SERVICE_UNAVAILABLE;
+    }
+    if (status)
+        status->result = result;
+    return result;
+}
+
+sc_api_result sc_cover(const sc_http_transport *transport, const char *root,
+                       const char *id, sc_cover_image *out_cover,
+                       sc_api_status *status)
+{
+    if (out_cover)
+        memset(out_cover, 0, sizeof(*out_cover));
+    set_api_status_error(status, SC_API_ERR_ARGUMENT);
+    if (!out_cover || !valid_track_id_arg(id))
+        return SC_API_ERR_ARGUMENT;
+
+    char path[64];
+    snprintf(path, sizeof(path), "/tracks/%s", id);
+    char *body = NULL;
+    size_t body_len = 0;
+    sc_api_status local_status;
+    sc_api_status *use_status = status ? status : &local_status;
+    sc_api_result result = sc_api_get(transport, root, path, NULL, 0, 0, &body, &body_len,
+                                      use_status);
+    if (result != SC_API_OK) {
+        free(body);
+        return result;
+    }
+
+    json_val doc;
+    if (!parse_json_document(body, body_len, &doc)) {
+        free(body);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    if (doc.type != JV_OBJ) {
+        json_free(&doc);
+        free(body);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    sc_track track;
+    sc_api_result track_result = SC_API_OK;
+    if (!normalize_track(&doc, &track, &track_result)) {
+        json_free(&doc);
+        free(body);
+        set_status_error_code(status, track_result);
+        return track_result;
+    }
+    bool id_match = strcmp(track.id, id) == 0;
+    bool has_cover = track.has_cover;
+    sc_track_free(&track);
+    if (!id_match) {
+        json_free(&doc);
+        free(body);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    if (!has_cover) {
+        json_free(&doc);
+        free(body);
+        set_status_error_code(status, SC_API_ERR_NO_COVER);
+        return SC_API_ERR_NO_COVER;
+    }
+    const json_val *art_val = json_get(&doc, "artwork_url");
+    if (!json_starts_https(art_val) || strlen(art_val->str) >= SC_HTTP_MAX_URL) {
+        json_free(&doc);
+        free(body);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    char art_url[SC_HTTP_MAX_URL];
+    strcpy(art_url, art_val->str);
+    json_free(&doc);
+    free(body);
+    body = NULL;
+
+    if (sc_http_validate_url(art_url, SC_HTTP_PURPOSE_COVER, false) != SC_HTTP_OK) {
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+
+    sc_http_request request;
+    memset(&request, 0, sizeof(request));
+    request.url = art_url;
+    request.purpose = SC_HTTP_PURPOSE_COVER;
+    request.max_bytes = SC_COVER_MAX_BYTES;
+    request.root = root;
+    char *image = NULL;
+    size_t image_len = 0;
+    sc_http_response response;
+    memset(&response, 0, sizeof(response));
+    sc_http_result hr = sc_http_get_text(transport, &request, &image, &image_len, &response);
+    if (hr != SC_HTTP_OK) {
+        free(image);
+        return map_cover_failure(hr, &response, status);
+    }
+
+    const unsigned char *bytes = (const unsigned char *)image;
+    const char *mime = NULL;
+    if (image_len >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+        mime = "image/jpeg";
+    } else if (image_len >= 8 &&
+               !memcmp(bytes, "\x89PNG\r\n\x1a\n", 8)) {
+        mime = "image/png";
+    }
+    if (!mime) {
+        free(image);
+        set_status_error_code(status, SC_API_ERR_UPSTREAM_ERROR);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    out_cover->data = (unsigned char *)image;
+    out_cover->len = image_len;
+    snprintf(out_cover->mime_type, sizeof(out_cover->mime_type), "%s", mime);
+    set_status_error_code(status, SC_API_OK);
+    return SC_API_OK;
 }

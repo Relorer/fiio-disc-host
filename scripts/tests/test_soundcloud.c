@@ -625,6 +625,17 @@ static void test_no_live_secrets(void)
         "resolve_playlist.json",
         "track_details.json",
         "track_details_blocked.json",
+        "track_details_96_only.json",
+        "track_details_no_format.json",
+        "track_details_snipped.json",
+        "track_details_geo_blocked.json",
+        "track_details_go_plus.json",
+        "track_details_drm_ctr.json",
+        "track_details_drm_cbc.json",
+        "track_details_mixed_drm.json",
+        "track_details_snipped_mixed.json",
+        "track_details_cover_png.json",
+        "track_details_bad_cover.json",
         "transcoding_aac_160k.json",
         "transcoding_aac_96k.json",
         "hls_aac_160k.m3u8",
@@ -823,6 +834,58 @@ static void test_mock_transport(void)
         sc_mock_response_free(&resp);
     }
 
+    /* S5 availability matrix routes. */
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000010?client_id=fixture-placeholder",
+                 200, "track_details_96_only.json", "mock 96k-only details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000011?client_id=fixture-placeholder",
+                 200, "track_details_no_format.json", "mock no-format details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000012?client_id=fixture-placeholder",
+                 200, "track_details_snipped.json", "mock snipped details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000013?client_id=fixture-placeholder",
+                 200, "track_details_geo_blocked.json", "mock geo-blocked details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000014?client_id=fixture-placeholder",
+                 200, "track_details_go_plus.json", "mock Go+ details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000015?client_id=fixture-placeholder",
+                 200, "track_details_drm_ctr.json", "mock DRM ctr details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000016?client_id=fixture-placeholder",
+                 200, "track_details_drm_cbc.json", "mock DRM cbc details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000017?client_id=fixture-placeholder",
+                 200, "track_details_mixed_drm.json", "mock mixed DRM details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000018?client_id=fixture-placeholder",
+                 200, "track_details_snipped_mixed.json", "mock mixed snipped details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000021?client_id=fixture-placeholder",
+                 200, "track_details_cover_png.json", "mock PNG-cover details");
+    expect_fetch(mock, "https://api-v2.soundcloud.com/tracks/1000022?client_id=fixture-placeholder",
+                 200, "track_details_bad_cover.json", "mock bad-cover details");
+    expect_fetch(mock,
+                 "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000010/"
+                 "10101010-1010-4010-8010-101010101010/stream/hls"
+                 "?client_id=fixture-placeholder&track_authorization=fixture-placeholder",
+                 200, "transcoding_aac_96k.json", "mock 96k transcoding for 1000010");
+    expect_fetch(mock,
+                 "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000017/"
+                 "17171717-1717-4717-8717-171717171717/stream/hls?client_id=fixture-placeholder",
+                 200, "transcoding_aac_96k.json", "mock 96k transcoding for 1000017");
+    expect_fetch(mock,
+                 "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000018/"
+                 "18181818-1818-4818-8818-181818181818/stream/hls?client_id=fixture-placeholder",
+                 200, "transcoding_aac_96k.json", "mock 96k transcoding for 1000018");
+    expect_fetch(mock,
+                 "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000022/"
+                 "22222222-0000-4222-8222-222222222222/stream/hls?client_id=fixture-placeholder",
+                 200, "transcoding_aac_160k.json", "mock 160k transcoding for 1000022");
+    expect_fetch(mock, "https://i1.sndcdn.com/artworks-synthetic-png-t500x500.png",
+                 200, "cover.png", "mock PNG cover");
+    {
+        sc_mock_response resp;
+        int got = sc_mock_transport_get(
+            mock, "https://i1.sndcdn.com/artworks-synthetic-not-image-large.jpg", &resp);
+        expect(got == 200 && resp.status == 200 && !strcmp(resp.content_type, "image/jpeg") &&
+                   response_matches_file(&resp, "cover_bad.bin"),
+               "mock bad cover returns non-image bytes with image/jpeg header");
+        sc_mock_response_free(&resp);
+    }
+
     {
         sc_mock_response resp;
         int got = sc_mock_transport_get(
@@ -835,7 +898,7 @@ static void test_mock_transport(void)
 
     /* The calls above cover every route in routes.json exactly once; the
      * unmatched request must not be counted as a served fixture. */
-    expect(sc_mock_transport_requests(mock) == 20, "mock served all 20 routes exactly once");
+    expect(sc_mock_transport_requests(mock) == 37, "mock served all 37 routes exactly once");
     sc_mock_transport_free(mock);
 }
 
@@ -2577,6 +2640,748 @@ static void test_resolve_validation(void)
     sc_client_id_cache_reset();
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Transcoding selection, prepare and cover (S5)                       */
+/* ------------------------------------------------------------------ */
+
+static sc_api_result select_fixture(const char *name, sc_transcoding *tx,
+                                    const char **reason)
+{
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/%s", fixture_dir, name);
+    size_t len = 0;
+    char *raw = read_file(path, &len);
+    if (!raw) {
+        char what[256];
+        snprintf(what, sizeof(what), "%s: fixture readable for selection", name);
+        expect(false, what);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    memset(tx, 0, sizeof(*tx));
+    if (reason)
+        *reason = NULL;
+    sc_api_result res = sc_select_transcoding(raw, len, tx, reason);
+    free(raw);
+    return res;
+}
+
+static void expect_selected_fixture(const char *name, const char *preset,
+                                    const char *quality, uint32_t bitrate,
+                                    const char *url_suffix)
+{
+    sc_transcoding tx;
+    const char *reason = "unset";
+    sc_api_result res = select_fixture(name, &tx, &reason);
+    char what[320];
+    snprintf(what, sizeof(what), "%s: selects %s", name, preset);
+    bool ok = res == SC_API_OK && reason == NULL &&
+              !strcmp(tx.preset, preset) && !strcmp(tx.quality, quality) &&
+              !strcmp(tx.protocol, "hls") && strstr(tx.mime_type, "mp4a.40.2") &&
+              tx.bitrate_kbps == bitrate && tx.duration_ms == 25000 &&
+              tx.has_init_known == false && tx.has_init == false &&
+              tx.playlist_url[0] == '\0' &&
+              strstr(tx.url, url_suffix) != NULL &&
+              starts_with(tx.url, "https://api-v2.soundcloud.com/media/");
+    expect(ok, what);
+}
+
+static void expect_unavailable_fixture(const char *name, const char *expected_reason)
+{
+    sc_transcoding tx;
+    const char *reason = NULL;
+    sc_api_result res = select_fixture(name, &tx, &reason);
+    char what[320];
+    snprintf(what, sizeof(what), "%s: unavailable as %s", name, expected_reason);
+    bool ok = res == SC_API_ERR_UNAVAILABLE && reason &&
+              !strcmp(reason, expected_reason) && tx.url[0] == '\0' &&
+              tx.preset[0] == '\0' && tx.playlist_url[0] == '\0' &&
+              !strcmp(sc_api_error_code(res), "unavailable") &&
+              !strcmp(sc_api_result_name(res), "unavailable");
+    expect(ok, what);
+}
+
+static void test_select_transcoding(void)
+{
+    expect_selected_fixture("track_details.json", "aac_160k", "sq", 160,
+                            "/11111111-1111-4111-8111-111111111111/stream/hls");
+    expect_selected_fixture("track_details_96_only.json", "aac_96k", "lq", 96,
+                            "/10101010-1010-4010-8010-101010101010/stream/hls");
+    expect_selected_fixture("track_details_mixed_drm.json", "aac_96k", "lq", 96,
+                            "/17171717-1717-4717-8717-171717171717/stream/hls");
+    expect_selected_fixture("track_details_snipped_mixed.json", "aac_96k", "lq", 96,
+                            "/18181818-1818-4818-8818-181818181818/stream/hls");
+    expect_selected_fixture("track_details_cover_png.json", "aac_160k", "sq", 160,
+                            "/21212121-2121-4212-8212-212121212121/stream/hls");
+    expect_selected_fixture("track_details_bad_cover.json", "aac_160k", "sq", 160,
+                            "/22222222-0000-4222-8222-222222222222/stream/hls");
+
+    expect_unavailable_fixture("track_details_no_format.json", "no_audio");
+    expect_unavailable_fixture("track_details_snipped.json", "preview_only");
+    expect_unavailable_fixture("track_details_geo_blocked.json", "blocked");
+    expect_unavailable_fixture("track_details_go_plus.json", "blocked");
+    expect_unavailable_fixture("track_details_drm_ctr.json", "drm");
+    expect_unavailable_fixture("track_details_drm_cbc.json", "drm");
+    expect_unavailable_fixture("track_details_blocked.json", "blocked");
+
+    /* Inline selection edges: preset preference order and defensive DRM. */
+    const char *two_tx =
+        "{\"id\":55,\"kind\":\"track\",\"title\":\"T\","
+        "\"permalink_url\":\"https://soundcloud.com/a/t\",\"duration\":1000,"
+        "\"user\":{\"username\":\"A\"},\"streamable\":true,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":["
+        "{\"url\":\"https://api-v2.soundcloud.com/media/x/a/stream/hls\","
+        "\"preset\":\"aac_256k\",\"duration\":1000,\"snipped\":false,"
+        "\"quality\":\"hq\",\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}},"
+        "{\"url\":\"https://api-v2.soundcloud.com/media/x/b/stream/hls\","
+        "\"preset\":\"aac_192k\",\"duration\":1000,\"snipped\":false,"
+        "\"quality\":\"sq\",\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}}";
+    sc_transcoding tx;
+    const char *reason = NULL;
+    sc_api_result res = sc_select_transcoding(two_tx, strlen(two_tx), &tx, &reason);
+    expect(res == SC_API_OK && reason == NULL && !strcmp(tx.preset, "aac_256k") &&
+               tx.bitrate_kbps == 256 && !strcmp(tx.quality, "hq"),
+           "selection takes highest bitrate aac_<n>k after 160k/96k");
+
+    const char *rank_tx =
+        "{\"id\":56,\"kind\":\"track\",\"title\":\"T\","
+        "\"permalink_url\":\"https://soundcloud.com/a/t\",\"duration\":1000,"
+        "\"user\":{\"username\":\"A\"},\"streamable\":true,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":["
+        "{\"url\":\"https://api-v2.soundcloud.com/media/x/a/stream/hls\","
+        "\"preset\":\"aac_256k\",\"duration\":1000,\"snipped\":false,"
+        "\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}},"
+        "{\"url\":\"https://api-v2.soundcloud.com/media/x/b/stream/hls\","
+        "\"preset\":\"aac_96k\",\"duration\":1000,\"snipped\":false,"
+        "\"quality\":\"lq\",\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}}";
+    res = sc_select_transcoding(rank_tx, strlen(rank_tx), &tx, &reason);
+    expect(res == SC_API_OK && reason == NULL && !strcmp(tx.preset, "aac_96k"),
+           "selection prefers aac_96k over other aac bitrates");
+
+    const char *drm_str_tx =
+        "{\"id\":57,\"kind\":\"track\",\"title\":\"T\","
+        "\"permalink_url\":\"https://soundcloud.com/a/t\",\"duration\":1000,"
+        "\"user\":{\"username\":\"A\"},\"streamable\":true,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":["
+        "{\"url\":\"https://api-v2.soundcloud.com/media/x/a/stream/hls\","
+        "\"preset\":\"aac_160k\",\"duration\":1000,\"snipped\":false,"
+        "\"encryption\":{\"mode\":\"ctr\"},\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}}";
+    res = sc_select_transcoding(drm_str_tx, strlen(drm_str_tx), &tx, &reason);
+    expect(res == SC_API_ERR_UNAVAILABLE && reason && !strcmp(reason, "drm"),
+           "selection treats encryption.mode ctr as drm");
+
+    const char *encrypted_snipped_only =
+        "{\"id\":58,\"kind\":\"track\",\"title\":\"T\","
+        "\"permalink_url\":\"https://soundcloud.com/a/t\",\"duration\":1000,"
+        "\"user\":{\"username\":\"A\"},\"streamable\":true,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":["
+        "{\"url\":\"https://api-v2.soundcloud.com/media/x/a/stream/encrypted-hls\","
+        "\"preset\":\"aac_160k\",\"duration\":1000,\"snipped\":false,"
+        "\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}}";
+    res = sc_select_transcoding(encrypted_snipped_only,
+                                strlen(encrypted_snipped_only), &tx, &reason);
+    expect(res == SC_API_ERR_UNAVAILABLE && reason && !strcmp(reason, "drm"),
+           "selection treats /encrypted-hls URL as drm");
+
+    const char *bad_url_tx =
+        "{\"id\":59,\"kind\":\"track\",\"title\":\"T\","
+        "\"permalink_url\":\"https://soundcloud.com/a/t\",\"duration\":1000,"
+        "\"user\":{\"username\":\"A\"},\"streamable\":true,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":["
+        "{\"url\":\"https://api-v2.soundcloud.com:443/media/x/a/stream/hls\","
+        "\"preset\":\"aac_160k\",\"duration\":1000,\"snipped\":false,"
+        "\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}}";
+    res = sc_select_transcoding(bad_url_tx, strlen(bad_url_tx), &tx, &reason);
+    expect(res == SC_API_ERR_UNAVAILABLE && reason && !strcmp(reason, "no_audio"),
+           "selection skips transcoding URL with explicit port");
+
+    const char *progressive_tx =
+        "{\"id\":60,\"kind\":\"track\",\"title\":\"T\","
+        "\"permalink_url\":\"https://soundcloud.com/a/t\",\"duration\":1000,"
+        "\"user\":{\"username\":\"A\"},\"streamable\":true,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":["
+        "{\"url\":\"https://api-v2.soundcloud.com/media/x/a/stream\","
+        "\"preset\":\"aac_160k\",\"duration\":1000,\"snipped\":false,"
+        "\"format\":{\"protocol\":\"progressive\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}}";
+    res = sc_select_transcoding(progressive_tx, strlen(progressive_tx), &tx, &reason);
+    expect(res == SC_API_ERR_UNAVAILABLE && reason && !strcmp(reason, "no_audio"),
+           "selection ignores non-HLS protocol");
+
+    const char *non_object_tx =
+        "{\"id\":61,\"kind\":\"track\",\"title\":\"T\","
+        "\"permalink_url\":\"https://soundcloud.com/a/t\",\"duration\":1000,"
+        "\"user\":{\"username\":\"A\"},\"streamable\":true,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":[123,null]}}";
+    res = sc_select_transcoding(non_object_tx, strlen(non_object_tx), &tx, &reason);
+    expect(res == SC_API_ERR_UNAVAILABLE && reason && !strcmp(reason, "no_audio"),
+           "selection treats non-object transcodings as no_audio, not drm");
+
+    res = sc_select_transcoding("not json", 8, &tx, &reason);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && reason == NULL && tx.url[0] == '\0',
+           "selection rejects malformed JSON");
+    res = sc_select_transcoding("[]", 2, &tx, &reason);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR, "selection rejects non-object JSON");
+    res = sc_select_transcoding(NULL, 0, &tx, &reason);
+    expect(res == SC_API_ERR_ARGUMENT, "selection rejects NULL input");
+    res = sc_select_transcoding("{}", 2, NULL, &reason);
+    expect(res == SC_API_ERR_ARGUMENT, "selection rejects NULL output");
+}
+
+static void make_track_json(char *buf, size_t size, const char *id_text,
+                            const char *artwork_url, const char *auth,
+                            const char *tx_json)
+{
+    char artwork[512];
+    if (artwork_url)
+        snprintf(artwork, sizeof(artwork), "\"%s\"", artwork_url);
+    else
+        snprintf(artwork, sizeof(artwork), "null");
+    char auth_part[256] = "";
+    if (auth)
+        snprintf(auth_part, sizeof(auth_part), ",\"track_authorization\":\"%s\"", auth);
+    snprintf(buf, size,
+             "{\"id\":%s,\"kind\":\"track\",\"title\":\"Test Track\","
+             "\"permalink\":\"test-track\","
+             "\"permalink_url\":\"https://soundcloud.com/synthetic-artist/test-track\","
+             "\"duration\":25000,\"full_duration\":25000,\"artwork_url\":%s,"
+             "\"user\":{\"username\":\"Synthetic Artist\"},"
+             "\"streamable\":true,\"policy\":\"ALLOW\"%s,"
+             "\"media\":{\"transcodings\":%s}}",
+             id_text, artwork, auth_part, tx_json);
+}
+
+static void test_prepare_track(void)
+{
+    sc_mock_transport *mock = sc_mock_transport_load(fixture_dir);
+    expect(mock != NULL, "mock transport loads for prepare tests");
+    if (!mock)
+        return;
+    mock_http_ctx mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.mock = mock;
+    mctx.resolver_result = SC_HTTP_OK;
+    sc_http_transport transport = {
+        .perform = mock_http_perform,
+        .ctx = &mctx,
+        .allow_test_hosts = true,
+        .resolve = NULL,
+    };
+    sc_client_id_cache_reset();
+    char id[SC_CLIENT_ID_LEN + 1];
+    sc_api_result res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, FIXTURE_CLIENT_ID),
+           "client_id cached for prepare tests");
+
+    sc_prepared_track prep;
+    sc_api_status st;
+    int before = mctx.calls;
+    memset(&prep, 0, sizeof(prep));
+    res = sc_prepare_track(&transport, NULL, "1000001", &prep, &st);
+    expect(res == SC_API_OK && st.result == SC_API_OK && st.status == 200 &&
+               mctx.calls == before + 2 && prep.unavailable_reason == NULL,
+           "prepare 1000001 reads details and resolves transcoding (2 requests)");
+    expect(!strcmp(prep.track.id, "1000001") &&
+               !strcmp(prep.track.title, "Daylight Test Tone") &&
+               !strcmp(prep.track.artist, "Synthetic Artist") &&
+               !strcmp(prep.track.permalink,
+                       "https://soundcloud.com/synthetic-artist/daylight-test-tone") &&
+               prep.track.duration_ms == 25000 && prep.track.has_cover &&
+               prep.track.unavailable_reason == NULL,
+           "prepare exposes fresh normalized Track metadata");
+    expect(!strcmp(prep.transcoding.preset, "aac_160k") &&
+               !strcmp(prep.transcoding.quality, "sq") &&
+               !strcmp(prep.transcoding.protocol, "hls") &&
+               strstr(prep.transcoding.mime_type, "mp4a.40.2") &&
+               prep.transcoding.bitrate_kbps == 160 &&
+               prep.transcoding.duration_ms == 25000 &&
+               !prep.transcoding.has_init_known && !prep.transcoding.has_init &&
+               strstr(prep.transcoding.url, "/11111111-1111-4111-8111-111111111111/stream/hls"),
+           "prepare selects full aac_160k HLS transcoding metadata");
+    expect(!strcmp(prep.transcoding.playlist_url,
+                   "https://playback.media-streaming.soundcloud.test/synthetic-fixture/"
+                   "aac_160k/11111111-1111-4111-8111-111111111111/playlist.m3u8"
+                   "?fixture=unsigned"),
+           "prepare resolves and validates the signed playlist URL");
+    expect(strstr(mctx.last_url,
+                  "track_authorization=fixture-not-a-live-token") != NULL &&
+               strstr(mctx.last_url, "client_id=" FIXTURE_CLIENT_ID) != NULL,
+           "prepare passes track_authorization and client_id to the transcoding request");
+    expect(!text_leaks_client_id(prep.transcoding.url) &&
+               !text_leaks_client_id(prep.transcoding.playlist_url) &&
+               !strstr(prep.transcoding.url, "track_authorization") &&
+               !strstr(prep.transcoding.playlist_url, "track_authorization") &&
+               !strstr(prep.transcoding.playlist_url, "fixture-not-a-live-token"),
+           "prepared output does not leak client_id or track_authorization");
+    sc_prepared_track_free(&prep);
+    expect(prep.track.title == NULL && prep.track.id[0] == '\0' &&
+               prep.transcoding.preset[0] == '\0' && prep.unavailable_reason == NULL,
+           "sc_prepared_track_free resets the result");
+
+    struct {
+        const char *id;
+        const char *preset;
+        const char *playlist_part;
+        bool expect_auth;
+    } ok_cases[] = {
+        {"1000010", "aac_96k", "/aac_96k/22222222-2222-4222-8222-222222222222/", false},
+        {"1000017", "aac_96k", "/aac_96k/22222222-2222-4222-8222-222222222222/", false},
+        {"1000018", "aac_96k", "/aac_96k/22222222-2222-4222-8222-222222222222/", false},
+        {"1000022", "aac_160k", "/aac_160k/11111111-1111-4111-8111-111111111111/", false},
+    };
+    for (size_t i = 0; i < sizeof(ok_cases) / sizeof(ok_cases[0]); ++i) {
+        memset(&prep, 0, sizeof(prep));
+        before = mctx.calls;
+        res = sc_prepare_track(&transport, NULL, ok_cases[i].id, &prep, &st);
+        char what[320];
+        snprintf(what, sizeof(what), "prepare %s selects %s without track_authorization",
+                 ok_cases[i].id, ok_cases[i].preset);
+        bool ok = res == SC_API_OK && st.result == SC_API_OK &&
+                  mctx.calls == before + 2 &&
+                  !strcmp(prep.transcoding.preset, ok_cases[i].preset) &&
+                  strstr(prep.transcoding.playlist_url, ok_cases[i].playlist_part) &&
+                  (strstr(mctx.last_url, "track_authorization") != NULL) ==
+                      ok_cases[i].expect_auth &&
+                  !strcmp(prep.track.id, ok_cases[i].id);
+        expect(ok, what);
+        sc_prepared_track_free(&prep);
+    }
+
+    struct {
+        const char *id;
+        const char *reason;
+    } unavailable_cases[] = {
+        {"1000011", "no_audio"},
+        {"1000012", "preview_only"},
+        {"1000013", "blocked"},
+        {"1000014", "blocked"},
+        {"1000015", "drm"},
+        {"1000016", "drm"},
+        {"1000003", "blocked"},
+    };
+    for (size_t i = 0; i < sizeof(unavailable_cases) / sizeof(unavailable_cases[0]); ++i) {
+        memset(&prep, 0xAA, sizeof(prep));
+        before = mctx.calls;
+        res = sc_prepare_track(&transport, NULL, unavailable_cases[i].id, &prep, &st);
+        char what[320];
+        snprintf(what, sizeof(what),
+                 "prepare %s returns unavailable/%s without a media request",
+                 unavailable_cases[i].id, unavailable_cases[i].reason);
+        bool ok = res == SC_API_ERR_UNAVAILABLE &&
+                  st.result == SC_API_ERR_UNAVAILABLE &&
+                  mctx.calls == before + 1 && prep.unavailable_reason &&
+                  !strcmp(prep.unavailable_reason, unavailable_cases[i].reason) &&
+                  prep.track.title == NULL && prep.track.id[0] == '\0' &&
+                  prep.transcoding.url[0] == '\0' &&
+                  prep.transcoding.playlist_url[0] == '\0' &&
+                  !strcmp(sc_api_error_code(res), "unavailable");
+        expect(ok, what);
+        sc_prepared_track_free(&prep);
+    }
+
+    memset(&prep, 0xAA, sizeof(prep));
+    before = mctx.calls;
+    res = sc_prepare_track(&transport, NULL, "9999999", &prep, &st);
+    expect(res == SC_API_ERR_NOT_FOUND && st.result == SC_API_ERR_NOT_FOUND &&
+               st.status == 404 && mctx.calls == before + 1 &&
+               prep.unavailable_reason == NULL && prep.track.title == NULL &&
+               !strcmp(sc_api_error_code(res), "not_found"),
+           "prepare unknown track maps to not_found with one request");
+    sc_prepared_track_free(&prep);
+
+    before = mctx.calls;
+    res = sc_prepare_track(&transport, NULL, "1000005", &prep, &st);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE &&
+               st.result == SC_API_ERR_SERVICE_UNAVAILABLE && mctx.calls == before + 1 &&
+               !strcmp(sc_api_error_code(res), "upstream_unavailable"),
+           "prepare upstream 503 maps to upstream_unavailable");
+
+    const char *bad_ids[] = {
+        NULL, "", "abc", "12a", " 1", "1 ", "-1", "+1", "00012", "1/2",
+        "123456789012345678901", "12.3",
+    };
+    for (size_t i = 0; i < sizeof(bad_ids) / sizeof(bad_ids[0]); ++i) {
+        memset(&prep, 0xAA, sizeof(prep));
+        before = mctx.calls;
+        res = sc_prepare_track(&transport, NULL, bad_ids[i], &prep, &st);
+        char what[200];
+        snprintf(what, sizeof(what), "prepare rejects invalid id case %zu before network", i);
+        expect(res == SC_API_ERR_ARGUMENT && st.result == SC_API_ERR_ARGUMENT &&
+                   mctx.calls == before && prep.track.title == NULL &&
+                   prep.unavailable_reason == NULL &&
+                   !strcmp(sc_api_error_code(res), "bad_request"),
+               what);
+    }
+    expect(sc_prepare_track(&transport, NULL, "1000001", NULL, &st) == SC_API_ERR_ARGUMENT,
+           "prepare rejects NULL output before network");
+
+    sc_mock_transport_free(mock);
+    sc_client_id_cache_reset();
+}
+
+static void test_prepare_custom(void)
+{
+    warm_fixture_client_id();
+    script_ctx script;
+    sc_prepared_track prep;
+    sc_api_status st;
+
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_set(&script, 0, 200, "not json", "application/json", 0);
+    sc_http_transport transport = script_transport(&script);
+    sc_api_result res = sc_prepare_track(&transport, NULL, "1", &prep, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && st.result == SC_API_ERR_UPSTREAM_ERROR &&
+               script.calls == 1 && prep.unavailable_reason == NULL &&
+               prep.track.title == NULL,
+           "prepare rejects malformed details JSON");
+
+    char details[2048];
+    make_track_json(details, sizeof(details), "42", NULL, NULL, "[]");
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    transport = script_transport(&script);
+    res = sc_prepare_track(&transport, NULL, "43", &prep, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && script.calls == 1 &&
+               prep.track.title == NULL,
+           "prepare rejects details whose id differs from the requested id");
+
+    const char *single_tx =
+        "[{\"url\":\"https://api-v2.soundcloud.com/media/soundcloud:tracks:7/"
+        "77777777-7777-4777-8777-777777777777/stream/hls\","
+        "\"preset\":\"aac_160k\",\"duration\":25000,\"snipped\":false,"
+        "\"quality\":\"sq\",\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]";
+    make_track_json(details, sizeof(details), "7", NULL, "auth-placeholder", single_tx);
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    script_step_set(&script, 1, 200,
+                    "{\"url\":\"https://playback.media-streaming.soundcloud.cloud/"
+                    "synthetic-fixture/aac_160k/x/playlist.m3u8?fixture=unsigned\"}",
+                    "application/json", 0);
+    transport = script_transport(&script);
+    res = sc_prepare_track(&transport, NULL, "7", &prep, &st);
+    expect(res == SC_API_OK && script.calls == 2 && prep.unavailable_reason == NULL &&
+               !strstr(prep.transcoding.url, "track_authorization") &&
+               strstr(prep.transcoding.playlist_url,
+                      "https://playback.media-streaming.soundcloud.cloud/") != NULL &&
+               strstr(script.urls[1], "track_authorization=auth-placeholder") != NULL &&
+               strstr(script.urls[1], "client_id=" TEST_CLIENT_ID_A) != NULL,
+           "prepare passes track_authorization from custom details");
+    sc_prepared_track_free(&prep);
+
+    const char *bad_playback_urls[] = {
+        "{\"url\":\"http://playback.media-streaming.soundcloud.cloud/a/playlist.m3u8\"}",
+        "{\"url\":\"https://user@playback.media-streaming.soundcloud.cloud/a/playlist.m3u8\"}",
+        "{\"url\":\"https://playback.media-streaming.soundcloud.cloud:8443/a/playlist.m3u8\"}",
+        "{\"url\":\"https://evil.test/a/playlist.m3u8\"}",
+        "{\"url\":\"https://playback.media-streaming.soundcloud.cloud/a/file.txt\"}",
+        "{\"url\":\"https://playback.media-streaming.soundcloud.cloud/a/../b.m3u8\"}",
+        "{\"url\":null}",
+        "{}",
+        "not json",
+    };
+    for (size_t i = 0; i < sizeof(bad_playback_urls) / sizeof(bad_playback_urls[0]); ++i) {
+        memset(&script, 0, sizeof(script));
+        script.count = 2;
+        script_step_set(&script, 0, 200, details, "application/json", 0);
+        script_step_set(&script, 1, 200, bad_playback_urls[i], "application/json", 0);
+        transport = script_transport(&script);
+        res = sc_prepare_track(&transport, NULL, "7", &prep, &st);
+        char what[200];
+        snprintf(what, sizeof(what),
+                 "prepare rejects invalid playback URL response case %zu", i);
+        expect(res == SC_API_ERR_UPSTREAM_ERROR && st.result == SC_API_ERR_UPSTREAM_ERROR &&
+                   script.calls == 2 && prep.track.title == NULL &&
+                   prep.transcoding.playlist_url[0] == '\0' &&
+                   prep.unavailable_reason == NULL,
+               what);
+    }
+
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    script_step_set(&script, 1, 404, "{}", "application/json", 0);
+    transport = script_transport(&script);
+    res = sc_prepare_track(&transport, NULL, "7", &prep, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && script.calls == 2 &&
+               prep.track.title == NULL,
+           "prepare maps transcoding endpoint 404 to upstream_error");
+
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    transport = script_transport(&script);
+    res = sc_prepare_track(&transport, NULL, "7", &prep, &st);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE && script.calls == 2,
+           "prepare second transport failure maps to upstream_unavailable");
+
+    /* A 20-digit track id is accepted and must match details. */
+    char big_details[2048];
+    make_track_json(big_details, sizeof(big_details), "12345678901234567890", NULL, NULL,
+                    single_tx);
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, big_details, "application/json", 0);
+    script_step_set(&script, 1, 200,
+                    "{\"url\":\"https://playback.media-streaming.soundcloud.cloud/"
+                    "a/playlist.m3u8\"}",
+                    "application/json", 0);
+    transport = script_transport(&script);
+    res = sc_prepare_track(&transport, NULL, "12345678901234567890", &prep, &st);
+    expect(res == SC_API_OK && !strcmp(prep.track.id, "12345678901234567890") &&
+               script.calls == 2,
+           "prepare accepts a 20-digit track id");
+    sc_prepared_track_free(&prep);
+
+    sc_client_id_cache_reset();
+}
+
+static void test_cover(void)
+{
+    sc_mock_transport *mock = sc_mock_transport_load(fixture_dir);
+    expect(mock != NULL, "mock transport loads for cover tests");
+    if (!mock)
+        return;
+    mock_http_ctx mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.mock = mock;
+    mctx.resolver_result = SC_HTTP_OK;
+    sc_http_transport transport = {
+        .perform = mock_http_perform,
+        .ctx = &mctx,
+        .allow_test_hosts = true,
+        .resolve = NULL,
+    };
+    sc_client_id_cache_reset();
+    char id[SC_CLIENT_ID_LEN + 1];
+    sc_api_result res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, FIXTURE_CLIENT_ID),
+           "client_id cached for cover tests");
+
+    sc_cover_image cover;
+    sc_api_status st;
+    int before = mctx.calls;
+    memset(&cover, 0, sizeof(cover));
+    res = sc_cover(&transport, NULL, "1000001", &cover, &st);
+    expect(res == SC_API_OK && st.result == SC_API_OK && st.status == 200 &&
+               mctx.calls == before + 2 && !strcmp(cover.mime_type, "image/jpeg") &&
+               cover.data && cover.len > 3 &&
+               file_matches("cover.jpg", (const char *)cover.data, cover.len),
+           "cover 1000001 returns JPEG bytes from artwork_url (2 requests)");
+    expect(!text_leaks_client_id(cover.mime_type) &&
+               !text_leaks_client_id((const char *)cover.data),
+           "cover response exposes no client_id");
+    sc_cover_free(&cover);
+    expect(cover.data == NULL && cover.len == 0 && cover.mime_type[0] == '\0',
+           "sc_cover_free resets the image");
+
+    before = mctx.calls;
+    res = sc_cover(&transport, NULL, "1000021", &cover, &st);
+    expect(res == SC_API_OK && mctx.calls == before + 2 &&
+               !strcmp(cover.mime_type, "image/png") && cover.data &&
+               file_matches("cover.png", (const char *)cover.data, cover.len) &&
+               (unsigned char)cover.data[0] == 0x89 && cover.data[1] == 'P',
+           "cover 1000021 returns PNG bytes by magic signature");
+    sc_cover_free(&cover);
+
+    before = mctx.calls;
+    res = sc_cover(&transport, NULL, "1000010", &cover, &st);
+    expect(res == SC_API_ERR_NO_COVER && st.result == SC_API_ERR_NO_COVER &&
+               mctx.calls == before + 1 && cover.data == NULL && cover.len == 0 &&
+               cover.mime_type[0] == '\0' && !strcmp(sc_api_error_code(res), "no_cover") &&
+               !strcmp(sc_api_result_name(res), "no_cover"),
+           "cover on track without artwork_url returns no_cover without image request");
+    sc_cover_free(&cover);
+
+    before = mctx.calls;
+    res = sc_cover(&transport, NULL, "1000003", &cover, &st);
+    expect(res == SC_API_ERR_NO_COVER && mctx.calls == before + 1 && cover.data == NULL,
+           "cover on blocked track with null artwork returns no_cover");
+    sc_cover_free(&cover);
+
+    before = mctx.calls;
+    res = sc_cover(&transport, NULL, "9999999", &cover, &st);
+    expect(res == SC_API_ERR_NOT_FOUND && st.status == 404 && mctx.calls == before + 1 &&
+               cover.data == NULL && !strcmp(sc_api_error_code(res), "not_found"),
+           "cover unknown track returns not_found");
+    sc_cover_free(&cover);
+
+    before = mctx.calls;
+    res = sc_cover(&transport, NULL, "1000022", &cover, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && st.result == SC_API_ERR_UPSTREAM_ERROR &&
+               mctx.calls == before + 2 && cover.data == NULL && cover.len == 0 &&
+               cover.mime_type[0] == '\0' &&
+               !strcmp(sc_api_error_code(res), "upstream_error"),
+           "cover rejects non-JPEG/PNG bytes by magic check");
+    sc_cover_free(&cover);
+
+    const char *bad_ids[] = {NULL, "", "abc", "001", "1/2", "123456789012345678901"};
+    for (size_t i = 0; i < sizeof(bad_ids) / sizeof(bad_ids[0]); ++i) {
+        before = mctx.calls;
+        res = sc_cover(&transport, NULL, bad_ids[i], &cover, &st);
+        char what[200];
+        snprintf(what, sizeof(what), "cover rejects invalid id case %zu before network", i);
+        expect(res == SC_API_ERR_ARGUMENT && st.result == SC_API_ERR_ARGUMENT &&
+                   mctx.calls == before && cover.data == NULL,
+               what);
+    }
+    expect(sc_cover(&transport, NULL, "1000001", NULL, &st) == SC_API_ERR_ARGUMENT,
+           "cover rejects NULL output before network");
+
+    sc_mock_transport_free(mock);
+    sc_client_id_cache_reset();
+}
+
+static void test_cover_custom(void)
+{
+    warm_fixture_client_id();
+    script_ctx script;
+    sc_cover_image cover;
+    sc_api_status st;
+    char details[2048];
+
+    make_track_json(details, sizeof(details), "71",
+                    "http://i1.sndcdn.com/artworks-insecure-large.jpg", NULL, "[]");
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    sc_http_transport transport = script_transport(&script);
+    sc_api_result res = sc_cover(&transport, NULL, "71", &cover, &st);
+    expect(res == SC_API_ERR_NO_COVER && script.calls == 1 && cover.data == NULL,
+           "cover treats non-HTTPS artwork_url as no_cover");
+    sc_cover_free(&cover);
+
+    make_track_json(details, sizeof(details), "72",
+                    "https://i1.sndcdn.com/avatars-synthetic-artist-large.jpg", NULL, "[]");
+    memset(&script, 0, sizeof(script));
+    script.count = 1;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    transport = script_transport(&script);
+    res = sc_cover(&transport, NULL, "72", &cover, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && script.calls == 1 && cover.data == NULL,
+           "cover rejects artwork_url outside the COVER allowlist");
+    sc_cover_free(&cover);
+
+    const char *art_url = "https://i1.sndcdn.com/artworks-custom-large.jpg";
+    make_track_json(details, sizeof(details), "73", art_url, NULL, "[]");
+    const char *statuses[] = {"404", "503"};
+    for (size_t i = 0; i < 2; ++i) {
+        memset(&script, 0, sizeof(script));
+        script.count = 2;
+        script_step_set(&script, 0, 200, details, "application/json", 0);
+        script_step_set(&script, 1, atoi(statuses[i]), "{}", "application/json", 0);
+        transport = script_transport(&script);
+        res = sc_cover(&transport, NULL, "73", &cover, &st);
+        if (!strcmp(statuses[i], "404")) {
+            expect(res == SC_API_ERR_UPSTREAM_ERROR && st.status == 404 &&
+                       script.calls == 2 && cover.data == NULL &&
+                       !strcmp(sc_api_error_code(res), "upstream_error"),
+                   "cover upstream 404 maps to upstream_error");
+        } else {
+            expect(res == SC_API_ERR_SERVICE_UNAVAILABLE &&
+                       st.result == SC_API_ERR_SERVICE_UNAVAILABLE && script.calls == 2 &&
+                       !strcmp(sc_api_error_code(res), "upstream_unavailable"),
+                   "cover upstream 503 maps to upstream_unavailable");
+        }
+        sc_cover_free(&cover);
+    }
+
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    script_step_fail(&script, 1, SC_HTTP_ERR_TIMEOUT);
+    transport = script_transport(&script);
+    res = sc_cover(&transport, NULL, "73", &cover, &st);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE && script.calls == 2 &&
+               st.status == 0 && cover.data == NULL,
+           "cover transport timeout maps to upstream_unavailable");
+    sc_cover_free(&cover);
+
+    /* Content-Length above 4 MiB is rejected before accepting bytes. */
+    static const char tiny_jpeg[] = "\xFF\xD8\xFF";
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    script_step_set(&script, 1, 200, tiny_jpeg, "image/jpeg", 0);
+    script.steps[1].body_len = 3;
+    script.steps[1].content_length = (long long)SC_COVER_MAX_BYTES + 1;
+    transport = script_transport(&script);
+    res = sc_cover(&transport, NULL, "73", &cover, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && script.calls == 2 && cover.data == NULL,
+           "cover rejects image above the 4 MiB Content-Length limit");
+    sc_cover_free(&cover);
+
+    /* Body larger than the limit while streaming is also rejected. */
+    size_t big_len = SC_COVER_MAX_BYTES + 16;
+    char *big = xmalloc(big_len + 1);
+    memset(big, 0xAB, big_len);
+    big[big_len] = '\0';
+    memcpy(big, "\xFF\xD8\xFF", 3);
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    memset(&script.steps[1], 0, sizeof(script.steps[1]));
+    script.steps[1].result = SC_HTTP_OK;
+    script.steps[1].status = 200;
+    script.steps[1].body = big;
+    script.steps[1].body_len = big_len;
+    script.steps[1].content_length = -1;
+    script.steps[1].content_type = "image/jpeg";
+    transport = script_transport(&script);
+    res = sc_cover(&transport, NULL, "73", &cover, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && script.calls == 2 && cover.data == NULL,
+           "cover rejects streamed body above the 4 MiB limit");
+    sc_cover_free(&cover);
+    free(big);
+
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    script_step_set(&script, 1, 200, "not an image", "image/jpeg", 0);
+    transport = script_transport(&script);
+    res = sc_cover(&transport, NULL, "73", &cover, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && script.calls == 2 && cover.data == NULL,
+           "cover rejects bytes without JPEG/PNG magic even with image/jpeg header");
+    sc_cover_free(&cover);
+
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, details, "application/json", 0);
+    script_step_set(&script, 1, 200, "{\"url\":\"x\"}", "application/json", 0);
+    transport = script_transport(&script);
+    res = sc_cover(&transport, NULL, "73", &cover, &st);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && script.calls == 2 && cover.data == NULL,
+           "cover rejects JSON body pretending to be an image");
+    sc_cover_free(&cover);
+
+    /* Missing artwork route transport failure maps to 503. */
+    {
+        char missing_details[2048];
+        make_track_json(missing_details, sizeof(missing_details), "74",
+                        "https://i1.sndcdn.com/artworks-missing-large.jpg", NULL, "[]");
+        memset(&script, 0, sizeof(script));
+        script.count = 2;
+        script_step_set(&script, 0, 200, missing_details, "application/json", 0);
+        script_step_fail(&script, 1, SC_HTTP_ERR_TRANSPORT);
+        transport = script_transport(&script);
+        res = sc_cover(&transport, NULL, "74", &cover, &st);
+        expect(res == SC_API_ERR_SERVICE_UNAVAILABLE && cover.data == NULL,
+               "cover missing artwork transport failure maps to upstream_unavailable");
+        sc_cover_free(&cover);
+    }
+    sc_client_id_cache_reset();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -2610,6 +3415,16 @@ int main(int argc, char **argv)
     test_resolve_track();
     printf("== resolve validation ==\n");
     test_resolve_validation();
+    printf("== transcoding selection (S5) ==\n");
+    test_select_transcoding();
+    printf("== prepare track (S5) ==\n");
+    test_prepare_track();
+    printf("== prepare custom errors and auth (S5) ==\n");
+    test_prepare_custom();
+    printf("== cover (S5) ==\n");
+    test_cover();
+    printf("== cover custom errors (S5) ==\n");
+    test_cover_custom();
     printf("PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }

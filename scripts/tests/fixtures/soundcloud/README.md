@@ -17,7 +17,14 @@ reserved `.test` TLD and signatures are replaced by `fixture=unsigned` or
   `track_details_blocked.json`, `transcoding_aac_160k.json`,
   `transcoding_aac_96k.json`, `hls_aac_160k.m3u8`, `hls_aac_96k.m3u8`,
   `hls_adts_synthetic.m3u8`, `error_401.body`, `error_404.json`,
-  `error_429.json`, `error_503.json`, `cover.jpg`.
+  `error_429.json`, `error_503.json`, `cover.jpg`, `cover.png`,
+  `cover_bad.bin`, and the S5 availability/cover matrix
+  `track_details_96_only.json`, `track_details_no_format.json`,
+  `track_details_snipped.json`, `track_details_geo_blocked.json`,
+  `track_details_go_plus.json`, `track_details_drm_ctr.json`,
+  `track_details_drm_cbc.json`, `track_details_mixed_drm.json`,
+  `track_details_snipped_mixed.json`, `track_details_cover_png.json`,
+  `track_details_bad_cover.json`.
 - `expected/*.json` are the normalized Host contract responses for those
   fixtures (see `docs/soundcloud.md`).
 

@@ -369,9 +369,84 @@ Observed on a public track: `aac_160k` (`quality: "sq"`), `aac_96k`
 may be `null`; `track_authorization` is present but the public sample played
 without sending it.
 
+### Transcoding selection, prepare and cover (S5)
+
+Implemented in `soundcloud_api.c` as `sc_select_transcoding`,
+`sc_prepare_track` and `sc_cover`.
+
+- `sc_select_transcoding(details_json, len, &transcoding, &reason)` is pure
+  (no network). It validates the `/tracks/{id}` object with the same Track
+  rules as S4 (`id`, `title`, `user.username`, `permalink_url`, `duration`) and
+  returns either a selected `sc_transcoding` or `unavailable` with the stable
+  reason token.
+- Request order in `sc_prepare_track`: validate `id` (1–20 decimal digits, no
+  leading zeros) before any request, then `GET /tracks/{id}` fresh (never
+  cached from search/resolve). If the track is unavailable, only that one
+  details request is made; the transcoding media endpoint is **not**
+  requested.
+- Blocking checks: `policy == "BLOCK"` (also defensive `GEO_BLOCK`/`GO_PLUS`
+  policy strings, `geo_blocked: true` or `go_plus: true`) or
+  `streamable == false` -> `blocked`. The S1 public sample and blocked fixture
+  only model region/Go+ gating through `policy: "BLOCK"` / `streamable:
+  false`; the extra flags are assumptions.
+- Candidate transcodings must be non-snipped (`snipped` false and URL not
+  containing `/preview/`), non-DRM (`encrypted`/`drm`/`is_drm` true, an
+  `encryption` field mentioning CTR/CBC/AES, protocol `ctr-*`/`cbc-*`,
+  `encrypted-hls`, or an `/encrypted` URL), `format.protocol == "hls"`
+  (case-insensitive), `format.mime_type` containing `mp4a.40.2`, and an
+  `aac_<n>k` preset. `abr_*`, progressive and non-AAC entries are ignored.
+  The transcoding URL must be `https://api-v2.soundcloud.com/media/...` with
+  no query, fragment, userinfo or explicit port.
+- Preset preference: `aac_160k`, then `aac_96k`, then the highest-bitrate
+  `aac_<n>k`. `aac_160k`/`aac_96k` win over other bitrates even if a higher
+  `aac_<n>k` also exists (matches the contract order). If no candidate exists,
+  the reason is `drm` when every transcoding is DRM/encrypted, `preview_only`
+  when every transcoding is snipped, otherwise `no_audio`.
+- The selected `sc_transcoding` exposes `url` (metadata endpoint), `preset`,
+  `quality` (upstream `sq`/`lq`/...), `protocol`, `mime_type`, `bitrate_kbps`,
+  `duration_ms` (transcoding `duration` when a valid integer, else track
+  `duration`), and `has_init_known`/`has_init` (left false by S5; S6's
+  playlist parser fills them). `sc_prepared_track` additionally carries the
+  fresh normalized `sc_track` for tags/duration and, on
+  `SC_API_ERR_UNAVAILABLE`, the reason token `blocked`/`drm`/`no_audio`/
+  `preview_only`.
+- Resolving the selected transcoding: `sc_prepare_track` calls
+  `GET <transcoding.url>?track_authorization=<value>&client_id=<id>` (the
+  `track_authorization` parameter is included only when the details carry a
+  non-empty string; it is kept in RAM only, never logged or copied into output
+  fields). `sc_api_get` handles the 401/403 single refresh and 429 mapping.
+  The response JSON `{ "url": ... }` is required to be a non-empty playback
+  URL that passes the stage-2 PLAYBACK allowlist (HTTPS, no userinfo/non-default
+  port, `playback.media-streaming.soundcloud.cloud`, `.m3u8`/`.mp4`/`.m4s`/
+  `.aac`; the `.test` fixture host is accepted only when the injected
+  transport sets `allow_test_hosts`). The signed URL is stored in
+  `sc_transcoding.playlist_url` for S6/S7 and is not fetched or parsed in S5.
+  A malformed/missing/invalid `{url}` or a 404 from the transcoding endpoint
+  returns `upstream_error` (502), never `not_found`; rate limit/5xx/transport
+  errors map as usual.
+- `sc_cover(id)` reads fresh `/tracks/{id}` metadata and uses `artwork_url`
+  as provided (no size rewriting in S5). The S1 sample points to
+  `https://i1.sndcdn.com/artworks-...-large.jpg`, the fixture route serves
+  the JPEG at that exact URL, and SoundCloud artwork URLs use size suffixes
+  (`large`, `t500x500`, `original`, ...) that yt-dlp enumerates; S5 keeps the
+  track's `artwork_url` and relies on the COVER allowlist
+  (`i1.sndcdn.com/artworks-*`). Missing/null/non-HTTPS `artwork_url` returns
+  `no_cover` (404) after only the details request; an HTTPS URL outside the
+  COVER allowlist returns `upstream_error` (502). The image request is bounded
+  to `SC_COVER_MAX_BYTES` (4 MiB) and its bytes must start with JPEG
+  (`FF D8 FF`) or PNG (`89 50 4E 47 0D 0A 1A 0A`); the returned `mime_type`
+  is derived from the magic bytes (`image/jpeg`/`image/png`), not from the
+  upstream header. Truncated/garbage/JSON/oversized bodies return
+  `upstream_error` (502); 5xx/transport failures return `upstream_unavailable`
+  (503); 429 maps to `rate_limited`. Cover errors are independent of prepare:
+  `sc_prepare_track` never calls `sc_cover` and succeeds for a playable track
+  whose artwork is missing or broken.
+
 ### Transcoding and HLS
 
-`GET <transcoding.url>?client_id=<id>` returns:
+`GET <transcoding.url>?track_authorization=<value>&client_id=<id>` (the
+`track_authorization` parameter is only added when the details carry it)
+returns:
 
 ```json
 { "url": "https://playback.media-streaming.soundcloud.cloud/.../playlist.m3u8?...signed..." }
@@ -432,9 +507,23 @@ Assumptions or open points (not observed in the single sample):
   AAC transcodings, snipped previews, DRM/encrypted HLS, `#EXT-X-BYTERANGE`
   or ID3 metadata, or require `track_authorization`. The contract supports
   `hasInit` and rejects unsupported/encrypted media as unavailable, but real
-  fixtures for such cases do not exist yet. The S4 `drm`/`preview_only`
+  fixtures for such cases do not exist yet. The S4/S5 `drm`/`preview_only`
   detection above is therefore a defensive heuristic over synthetic fields,
   not an observed SoundCloud response shape.
+- S5 selection assumptions based on the public yt-dlp extractor and synthetic
+  fixtures: encrypted HLS uses `format.protocol` values prefixed `ctr-`/`cbc-`
+  or `encrypted-hls` (and/or an `encryption`/`encrypted` field or `/encrypted`
+  URL); geo-block and Go+ tracks surface as `policy: "BLOCK"` or
+  `streamable: false`; `track_authorization` is sent to the transcoding
+  endpoint as a query parameter (the single public sample played without it);
+  the transcoding `{url}` response is always a short-lived signed playback URL.
+  None of the DRM/geo/Go+/authorization fixtures are recorded service payloads.
+- S5 cover assumption: using `artwork_url` unchanged (for the fixture this is
+  `...-large.jpg`) is sufficient; no `t500x500`/`original` rewrite is done
+  because the observed artwork URL is already an `i1.sndcdn.com/artworks-*`
+  image and the route table serves that exact URL. Real SoundCloud serves JPEG
+  or PNG depending on the artwork; the Host trusts only the downloaded magic
+  bytes and rejects other content.
 - Search pagination in S4 assumes `next_href` carries the next value as the
   `offset` query parameter; `limit=20`/`linked_partitioning=1` match the
   accepted S1 fixtures (the stage note mentioned a different page size, but
@@ -475,6 +564,17 @@ playlists.
 | `error_404.json` | `{}` matching the observed 404 body |
 | `error_429.json`, `error_503.json` | synthetic error bodies (shape not observed) |
 | `cover.jpg` | synthetic 16x16 JPEG used as the artwork response |
+| `cover.png`, `cover_bad.bin` | synthetic 1x1 PNG (`image/png`) and non-image bytes served with an `image/jpeg` header for cover signature tests |
+| `track_details_96_only.json` | S5 track `1000010`: only `aac_96k` plus `abr_sq`, no artwork, no `track_authorization` |
+| `track_details_no_format.json` | S5 track `1000011`: only `abr_sq` and progressive MP3, no AAC HLS (`no_audio`) |
+| `track_details_snipped.json` | S5 track `1000012`: only a snipped `aac_160k` (`preview_only`) |
+| `track_details_geo_blocked.json` | S5 track `1000013`: `policy: "BLOCK"` with a playable-looking transcoding (`blocked`) |
+| `track_details_go_plus.json` | S5 track `1000014`: `streamable: false` with a playable-looking transcoding (`blocked`) |
+| `track_details_drm_ctr.json`, `track_details_drm_cbc.json` | S5 tracks `1000015` (`ctr-hls`) and `1000016` (`cbc-hls`): only DRM transcodings (`drm`) |
+| `track_details_mixed_drm.json` | S5 track `1000017`: encrypted `ctr-hls` 160k plus plain `aac_96k` (selection must pick 96k) |
+| `track_details_snipped_mixed.json` | S5 track `1000018`: snipped 160k plus plain `aac_96k` (selection must pick 96k) |
+| `track_details_cover_png.json` | S5 track `1000021` with a `-t500x500.png` artwork URL served by `cover.png` |
+| `track_details_bad_cover.json` | S5 track `1000022`: valid `aac_160k` audio but artwork serves `cover_bad.bin` (prepare must still work) |
 | `expected/*.json` | expected Host contract responses: `search_page1`, `search_page2`, `resolve_track`, `track_blocked`, `prepare_aac_160k` and the four error examples |
 
 `expected/prepare_aac_160k.json` illustrates the fMP4 fixture: 3 media
@@ -526,8 +626,21 @@ hrefs), large numeric ids, artwork/cover variants, unavailableReason
 variants, malformed JSON/track errors, canonical resolve URLs with
 www/query/fragment normalization, blocked/missing tracks, and rejection of
 profiles, playlists, secret links/`secret_token`, `on.soundcloud.com` and
-foreign URLs without any transport call. It does not require ffprobe or
-ffmpeg.
+foreign URLs without any transport call.
+
+S5 tests cover: the availability matrix (`aac_160k`, only `aac_96k`, no usable
+format, snipped/preview, geo-block, Go+, DRM `ctr`/`cbc`, encrypted URL/mode,
+policy blocked, `streamable: false`), mixed encrypted/snipped fallbacks,
+preset preference including highest bitrate `aac_<n>k`, invalid transcoding
+URLs, `track_authorization` passed and omitted (and absent from output),
+unavailable/blocked variants making no transcoding media request (call-count
+assertions), malformed details / id mismatch / invalid or missing playback URL
+/ transcoding 404 and transport failures, 20-digit ids and invalid id
+rejection before network, JPEG/PNG cover success via mock fixtures, missing /
+non-HTTPS / non-allowlisted artwork, upstream 404/503/timeout, corrupt bytes,
+JSON body as image, Content-Length and streamed body above 4 MiB, and prepare
+still succeeding for a track whose cover is broken. It does not require
+ffprobe or ffmpeg.
 
 Audio fixture verification (run once when the fixture was created, with the
 broken system ffprobe bypassed by a standalone build): `ffprobe` reports
