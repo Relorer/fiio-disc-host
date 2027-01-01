@@ -23,7 +23,9 @@ import { readCardTree } from '../gateway/card'
 import { mediaCover, mediaInfo } from '../gateway/media'
 import { currentPlayback, readPlayback } from '../gateway/playback'
 import type { GatewaySession } from '../gateway/session'
-import { cacheGet, cacheSet } from '../lib/idb'
+import { cacheDelete, cacheGet, cacheSet } from '../lib/idb'
+import { bumpCoverVersion, coverVersion } from '../lib/coverCoord'
+import { clearCoverRemoved, isCoverRemoved } from '../lib/mediaLookup'
 import { networkScheduler } from '../cardmode/scheduler'
 import { connection, http, onSessionOpened } from './connection'
 import { playerOptions } from './playerOptions'
@@ -124,6 +126,7 @@ const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1)
  * title-only association from the same folder (never a homonymous album's).
  */
 export function coverFor(track: Pick<Track, 'path' | 'album' | 'artist'>): Blob | null {
+  if (track.path && isCoverRemoved(track.path)) return null
   if (track.path && state.covers[track.path]) return state.covers[track.path] ?? null
   if (!track.album) {
     if (track.path) wantCover(track.path, track.path, null)
@@ -162,10 +165,18 @@ const recent = (miss: number | undefined) => miss !== undefined && Date.now() - 
 /** Queues one cover read for an album scope (or a lone track), unless known or recently missing. */
 function wantCover(key: string, path: string, album: { title: string; key: string | null } | null): void {
   if (!connection.media || pendingCovers.has(key) || recent(noCover[key])) return
+  // A cover hidden for this track must not be fetched again; an album scope
+  // may still read its shared picture through another member's route.
+  if (isCoverRemoved(path) && key === path) return
+  const version = coverVersion(path)
   pendingCovers.add(key)
   coverTasks.push(async () => {
     try {
+      if (coverVersion(path) !== version) return
+      if (isCoverRemoved(path) && key === path) return
       const blob = await mediaCover(http, path)
+      if (coverVersion(path) !== version) return
+      if (isCoverRemoved(path) && key === path) return
       if (!blob) {
         noCover[key] = Date.now()
         state.coverMisses++
@@ -430,6 +441,67 @@ export function albumCoverState(
   return state.coverMisses >= 0 && recent(noCover[key]) ? 'missing' : 'unknown'
 }
 
+/** What this browser already holds for a track's cover, without fetching. */
+export interface CoverCacheInfo {
+  /** A cached image under the track's own path. */
+  own: boolean
+  /** The member path whose cached image the track inherits (album association). */
+  member: string | null
+}
+
+export function coverCacheInfo(track: Pick<Track, 'path' | 'album' | 'artist'>): CoverCacheInfo {
+  const own = Boolean(track.path && state.covers[track.path])
+  if (!track.album) return { own, member: own && track.path ? track.path : null }
+  const key = track.artist ? scopeKey(track.album, track.artist) : null
+  const scoped = key ? state.scopedCovers[key] : undefined
+  const legacy = state.albumCovers[track.album]
+  const member = scoped ?? (legacy && track.path && folderOf(legacy) === folderOf(track.path) ? legacy : undefined)
+  return { own, member: member && state.covers[member] ? member : null }
+}
+
+/**
+ * Forgets one track's cached cover: the memory blob, its IndexedDB entry,
+ * album/scoped associations pointing only at this path, and remembers the
+ * path and its album keys as missing. Shared images owned by other paths are
+ * left untouched, so the album and neighbours keep their picture.
+ */
+export async function forgetCover(path: string): Promise<void> {
+  state.covers = Object.fromEntries(Object.entries(state.covers).filter(([name]) => name !== path))
+  await cacheDelete(coverKey(path))
+  const missing = new Set<string>([path])
+  const albumCovers: Record<string, string> = {}
+  for (const [title, member] of Object.entries(state.albumCovers)) {
+    if (member !== path) {
+      albumCovers[title] = member
+      continue
+    }
+    missing.add(JSON.stringify([title]))
+  }
+  state.albumCovers = albumCovers
+  const scopedCovers: Record<string, string> = {}
+  for (const [key, member] of Object.entries(state.scopedCovers)) {
+    if (member !== path) {
+      scopedCovers[key] = member
+      continue
+    }
+    missing.add(key)
+    try {
+      const parsed = JSON.parse(key) as unknown
+      if (Array.isArray(parsed) && typeof parsed[0] === 'string') missing.add(JSON.stringify([parsed[0]]))
+    } catch {
+      // Not a scope key we created; keep the key itself only.
+    }
+  }
+  state.scopedCovers = scopedCovers
+  const now = Date.now()
+  for (const key of missing) noCover[key] = now
+  await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+  await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+  await cacheSet(NO_COVER, { ...noCover })
+  state.coverMisses++
+  bumpCoverVersion(path)
+}
+
 /** Immediately store a fetched or uploaded custom cover in memory and IndexedDB. */
 export async function setCustomCover(
   track: { path: string; album?: string | null; artist?: string | null },
@@ -448,6 +520,8 @@ export async function setCustomCover(
   }
   noCover = Object.fromEntries(Object.entries(noCover).filter(([k]) => k !== track.path))
   await cacheSet(NO_COVER, { ...noCover })
+  clearCoverRemoved(track.path)
+  bumpCoverVersion(track.path)
 }
 
 /** Reads a release's cover again (after one was saved beside its tracks), forgetting that it had none. */
@@ -455,6 +529,7 @@ export async function recheckAlbumCover(
   album: { title: string; trackArtists: readonly string[]; paths?: Readonly<Record<string, string>> },
   artist: string | null = null,
 ): Promise<void> {
+  for (const path of new Set(Object.values(album.paths ?? {}))) clearCoverRemoved(path)
   const key = artist ? scopeKey(album.title, artist) : JSON.stringify([album.title])
   noCover = Object.fromEntries(Object.entries(noCover).filter(([name]) => name !== key))
   await cacheSet(NO_COVER, { ...noCover })

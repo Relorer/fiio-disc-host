@@ -6,7 +6,15 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { cardAudioUrl, cardCoverUrl, cardFetch, ensureScan, resolveCardCover } from '../../src/cardmode/client'
+import {
+  cardAudioUrl,
+  cardCoverUrl,
+  cardFetch,
+  ensureScan,
+  forgetCardCover,
+  resolveCardCover,
+} from '../../src/cardmode/client'
+import { clearCoverRemoved, markCoverRemoved } from '../../src/lib/mediaLookup'
 import type { DataResult } from '../../src/gateway/http'
 import { audioUrl, coverUrl } from '../../src/gateway/media'
 import { gatewayFetch, installCardTransport } from '../../src/gateway/address'
@@ -148,6 +156,8 @@ describe('card-mode client transport', () => {
   afterEach(() => {
     globalThis.fetch = realFetch
     installCardTransport(null)
+    clearCoverRemoved(TRACK)
+    clearCoverRemoved('/Music/Track 02.wav')
   })
 
   it('answers health and discovers the library from /api/manifest', async () => {
@@ -387,6 +397,41 @@ describe('card-mode client transport', () => {
     if (retried.source === 'embedded') {
       expect(new Uint8Array(await retried.blob.arrayBuffer())).toEqual(jpeg)
     }
+  })
+
+  it('hides a removed track cover, revokes its cached URL and leaves the shared sidecar for neighbours', async () => {
+    const second = '/Music/Track 02.wav'
+    const entries = [
+      { name: 'Music', path: '/Music', is_dir: 1, size: 0, mtime: 100 },
+      { name: 'Track 01.wav', path: TRACK, is_dir: 0, size: 2044, mtime: 200 },
+      { name: 'Track 02.wav', path: second, is_dir: 0, size: 2044, mtime: 200 },
+      { name: 'folder.jpg', path: '/Music/folder.jpg', is_dir: 0, size: 4, mtime: 200 },
+    ]
+    stubCard({
+      entries,
+      files: {
+        [`/files${second}`]: wavBytes(),
+      },
+    })
+    await ensureScan(true)
+
+    const cover = await cardFetch(`/api/media/cover${ENCODED}`)
+    expect(cover.status).toBe(200)
+    const cached = cardCoverUrl(TRACK)
+    expect(cached).not.toBe('')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL')
+    forgetCardCover(TRACK)
+    if (cached.startsWith('blob:')) expect(revoke).toHaveBeenCalledWith(cached)
+    revoke.mockRestore()
+    expect(cardCoverUrl(TRACK)).toBe('/files/Music/folder.jpg')
+
+    markCoverRemoved(TRACK)
+    expect(cardCoverUrl(TRACK)).toBe('')
+    expect((await cardFetch(`/api/media/cover${ENCODED}`)).status).toBe(204)
+    expect(cardCoverUrl(second)).toBe('/files/Music/folder.jpg')
+    const neighbour = await cardFetch(`/api/media/cover${second.split('/').map(encodeURIComponent).join('/')}`)
+    expect(neighbour.status).toBe(200)
+    expect(new Uint8Array(await neighbour.arrayBuffer())).toEqual(FILES['/files/Music/folder.jpg'])
   })
 
   it('resolves a cover on a cold start before any scan', async () => {

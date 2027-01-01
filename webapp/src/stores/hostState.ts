@@ -19,6 +19,8 @@ import { encodeCardPath, fileStem } from '../cardmode/scan'
 import { getManifest, manifestSnapshot, queueManifestRevalidation } from './manifestStore'
 import { invalidateHostFolders } from './hostFolders'
 import { applySyncedPreferences, collectLocalPreferences, onPreferenceWrite } from '../lib/storage'
+import { withCoverPathLock } from '../lib/coverCoord'
+import { clearCoverRemoved } from '../lib/mediaLookup'
 
 export interface HostMediaSettings {
   podcastGenres: string[]
@@ -1233,21 +1235,44 @@ export async function saveLyricsSidecar(trackPath: string, lrcText: string): Pro
   }
 }
 
-export async function saveCoverSidecar(trackPath: string, blob: Blob, perTrack = false): Promise<boolean> {
-  if (!trackPath || !blob.size) return false
+/** Destination path a cover sidecar write uses (shared by locking callers). */
+export function coverSidecarPath(trackPath: string, blob: Blob, perTrack = false): string | null {
+  if (!trackPath || !blob.size) return null
   const dir = trackPath.slice(0, trackPath.lastIndexOf('/') + 1)
   const name = trackPath.slice(trackPath.lastIndexOf('/') + 1)
   const ext = blob.type === 'image/png' ? '.png' : '.jpg'
   const filename = perTrack ? `${fileStem(name)}${ext}` : `cover${ext}`
-  const target = `${dir}${filename}`
-  try {
-    const response = await fetch(`/files${encodeCardPath(target)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': blob.type || 'image/jpeg' },
-      body: blob,
-    })
-    return response.ok
-  } catch {
-    return false
-  }
+  return `${dir}${filename}`
+}
+
+/**
+ * Writes a cover sidecar, serialized per destination path with cover
+ * deletions. `guard` runs inside the lock before the write: a stale online
+ * lookup passes its version check there and skips the write instead of
+ * bringing a removed cover back. A successful write clears the removed
+ * status; a failed one leaves it.
+ */
+export async function saveCoverSidecar(
+  trackPath: string,
+  blob: Blob,
+  perTrack = false,
+  guard?: () => boolean,
+): Promise<boolean> {
+  const target = coverSidecarPath(trackPath, blob, perTrack)
+  if (!target) return false
+  return withCoverPathLock(target, async () => {
+    if (guard && !guard()) return false
+    try {
+      const response = await fetch(`/files${encodeCardPath(target)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': blob.type || 'image/jpeg' },
+        body: blob,
+      })
+      if (!response.ok) return false
+      clearCoverRemoved(trackPath)
+      return true
+    } catch {
+      return false
+    }
+  })
 }

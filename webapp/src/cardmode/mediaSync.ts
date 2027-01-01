@@ -7,6 +7,10 @@
  * not hammered on every play, while retrying automatically afterwards.
  */
 import { hostState, saveCoverSidecar, saveLyricsSidecar } from '../stores/hostState'
+import { coverVersion } from '../lib/coverCoord'
+import { recordCoverMissUnlessRemoved, recordLookup, shouldLookupMedia } from '../lib/mediaLookup'
+
+export { shouldLookupMedia } from '../lib/mediaLookup'
 
 export interface TrackLookup {
   path: string | null
@@ -16,46 +20,7 @@ export interface TrackLookup {
   durationMs: number | null
 }
 
-interface LookupRecord {
-  status: 'ok' | 'miss'
-  at: number
-}
-
-const LOOKUP_CACHE_KEY = 'fiio-disc-host.media-lookup.v1'
-const RETRY_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000
 const inFlight = new Set<string>()
-
-function readLookupCache(): Record<string, LookupRecord> {
-  try {
-    const raw = localStorage.getItem(LOOKUP_CACHE_KEY)
-    return raw ? (JSON.parse(raw) as Record<string, LookupRecord>) : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeLookupCache(cache: Record<string, LookupRecord>): void {
-  try {
-    localStorage.setItem(LOOKUP_CACHE_KEY, JSON.stringify(cache))
-  } catch {
-    // Ignore storage quota / private mode errors.
-  }
-}
-
-function recordLookup(kind: 'cover' | 'lyrics', path: string, status: 'ok' | 'miss'): void {
-  const cache = readLookupCache()
-  cache[`${kind}:${path}`] = { status, at: Date.now() }
-  writeLookupCache(cache)
-}
-
-export function shouldLookupMedia(kind: 'cover' | 'lyrics', path: string | null, force = false): boolean {
-  if (!path) return false
-  if (force) return true
-  const entry = readLookupCache()[`${kind}:${path}`]
-  if (!entry) return true
-  if (entry.status === 'ok') return false
-  return Date.now() - entry.at >= RETRY_COOLDOWN_MS
-}
 
 interface LrclibHit {
   syncedLyrics?: string | null
@@ -106,7 +71,13 @@ interface MbReleaseResponse {
   releases?: Array<{ id?: string; title?: string }>
 }
 
-export async function findAndSaveCover(track: TrackLookup): Promise<{ blob: Blob; saved: boolean } | null> {
+export async function findAndSaveCover(
+  track: TrackLookup,
+  options: { version?: number } = {},
+): Promise<{ blob: Blob; saved: boolean } | null> {
+  const path = track.path
+  const version = path ? (options.version ?? coverVersion(path)) : 0
+  const stale = () => path !== null && coverVersion(path) !== version
   const queryParts: string[] = []
   if (track.album) queryParts.push(`release:"${track.album.replace(/"/g, '')}"`)
   else if (track.title) queryParts.push(`recording:"${track.title.replace(/"/g, '')}"`)
@@ -127,9 +98,11 @@ export async function findAndSaveCover(track: TrackLookup): Promise<{ blob: Blob
         if (!imgRes.ok) continue
         const blob = await imgRes.blob()
         if (!blob.size || !blob.type.startsWith('image/')) continue
+        if (stale()) return null
         let saved = false
         if (track.path && hostState.settings.autoSaveOnlineMedia) {
-          saved = await saveCoverSidecar(track.path, blob, !track.album)
+          saved = await saveCoverSidecar(track.path, blob, !track.album, () => !stale())
+          if (stale()) return null
         }
         return { blob, saved }
       } catch {
@@ -165,6 +138,7 @@ export async function lookupTrackMedia(
   const key = `media:${path}`
   if (!force && inFlight.has(key)) return { coverFound: false, lyricsFound: false }
   inFlight.add(key)
+  const coverVer = coverVersion(path)
 
   let coverFound = false
   let lyricsFound = false
@@ -172,13 +146,16 @@ export async function lookupTrackMedia(
     const tasks: Promise<void>[] = []
     if (wantCover) {
       tasks.push(
-        findAndSaveCover(track).then((res) => {
+        findAndSaveCover(track, { version: coverVer }).then((res) => {
+          // A removal after the search began bumps the version: its result
+          // must not bring the cover back or erase the removed status.
+          if (coverVersion(path) !== coverVer) return
           if (res) {
             coverFound = true
             recordLookup('cover', path, 'ok')
             options.onCover?.(res.blob)
           } else {
-            recordLookup('cover', path, 'miss')
+            recordCoverMissUnlessRemoved(path)
           }
         }),
       )

@@ -6,6 +6,7 @@
  * caching.
  */
 import { cacheGet } from '../lib/idb'
+import { isCoverRemoved } from '../lib/mediaLookup'
 import { readUSB } from '../stores/usb'
 import { CARD_HEALTH, CardLibrary } from './library'
 import { loadLibrarySnapshot, saveLibrarySnapshot, SNAPSHOT_SCHEMA_VERSION, type LibrarySnapshot } from './snapshot'
@@ -78,6 +79,14 @@ export function onCardScanState(listener: (state: CardScanState) => void): () =>
 /** Bounded LRU-ish Object URL cache for covers (prevents unbounded RAM growth). */
 const MAX_COVER_URLS = 256
 const coverUrls = new Map<string, string>()
+
+/** Drops one track's cached cover Object URL after its cover was removed. */
+export function forgetCardCover(path: string): void {
+  const url = coverUrls.get(path)
+  if (!url) return
+  if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+  coverUrls.delete(path)
+}
 
 function coverObjectUrl(path: string, blob: Blob): string {
   const existing = coverUrls.get(path)
@@ -635,6 +644,7 @@ async function coverResponse(path: string, fetchImpl: typeof fetch): Promise<Res
   await ensureCoverIndexReady()
   const track = library.trackByPath(path)
   if (!track) return textResponse(404, 'No such music file\n')
+  if (isCoverRemoved(path)) return noContent()
   const resolved = await resolveCardCover(path, { fetchImpl })
   if (resolved.source === 'embedded') {
     coverObjectUrl(path, resolved.blob)
@@ -712,6 +722,7 @@ export function cardAudioUrl(path: string): string {
 
 /** Cover URL for a read cover (or its sidecar file), else the browser's own icon. */
 export function cardCoverUrl(path: string): string {
+  if (isCoverRemoved(path)) return ''
   const cached = coverUrls.get(path)
   if (cached) return cached
   const sidecar = pickCoverSidecar(path, cardFolderEntries().get(coverFolder(path).toLowerCase()) ?? [])
