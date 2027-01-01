@@ -47,18 +47,19 @@ jobs:
         run: python -m pip install --disable-pip-version-check -r scripts/preview/requirements.txt
 
       - name: Set up MSYS2 UCRT64 GCC
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: true
-          install: gcc
+          install: mingw-w64-ucrt-x86_64-gcc
 
       - name: Prepare SDK and pinned preview font
         run: python scripts/preview/prepare_ci.py --workspace . --env-root "${{ runner.temp }}/fiio-preview-env"
 
       - name: Capture LVGL previews (EN and RU)
         env:
-          PREVIEW_CC: 'C:\msys64\ucrt64\bin\gcc.exe'
+          PREVIEW_CC: '${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\gcc.exe'
           PREVIEW_OUT: ${{ runner.temp }}/preview-frames
           PYTHONUTF8: '1'
         run: |
