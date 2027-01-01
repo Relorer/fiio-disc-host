@@ -41,6 +41,15 @@ for asset in "${assets[@]}"; do
     fi
 done
 
+# An annotated tag needs a committer identity; GitHub's checkout leaves none
+# configured on a fresh runner.
+if ! git config user.name >/dev/null 2>&1; then
+    git config user.name 'github-actions[bot]'
+fi
+if ! git config user.email >/dev/null 2>&1; then
+    git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+fi
+
 # Check the remote tag explicitly: if a concurrent or earlier run already
 # published this tag for another commit, fail rather than move a release.
 remote_tags=$(git ls-remote --tags origin | awk -v ref="refs/tags/$tag" \
