@@ -1924,6 +1924,9 @@ test('My Wave and Stats share the library heading position in Russian', async ({
       ['wave', 'Моя волна'],
     ] as const) {
       await page.goto('/#/' + path)
+      // CollectionGate swaps its loading heading for the loaded one; wait for the
+      // swap so the measured element is the settled heading, not the detached one.
+      await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0)
       const heading = page.locator('main .ui-title h1')
       await expect(heading).toHaveText(name)
       await expect(heading).toBeVisible()
