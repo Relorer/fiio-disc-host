@@ -192,7 +192,8 @@ My Wave on `#/wave` is the endless queue whose next track is picked in the
 browser as the queue runs. Its tuning panel sets four preference axes and
 changes only that live queue. Do not confuse it with the automatic **M3U
 `my_wave`**: the playlist written to the card's visible Playlists folder
-(`my_wave.m3u`, up to 50 tracks) and drawn by day from the history and, when
+(internal kind `my_wave`; the file is `My Wave.m3u` / `Моя волна.m3u` in
+English / Russian, up to 50 tracks) and drawn by day from the history and, when
 enabled, ListenBrainz. The M3U playlist is owned by the automatic playlists
 and is not changed by the tuning panel.
 
@@ -296,7 +297,7 @@ is inferred.
   scripts (including non-Russian Cyrillic) → Foreign. Plain lyric text is
   not passed by the live queue today because there is no synchronous
   per-path access to it; the domain can read lyric facts when a caller has
-  them, but the wave currently does not. Unknown or uncertain tracks are
+  them, but the wave currently does not. Unknown tracks (or Any) are
   neutral.
 - **Familiar & new**: likes and listening stats already on the card
   (`plays`, `lastPlayedAt`), as described above. Session skips and long
