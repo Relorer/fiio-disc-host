@@ -22,6 +22,8 @@ import { tracks } from './library'
 import { wavePreferences } from './wavePreferences'
 
 const recentPaths = ref<string[]>([])
+// Paths that have actually been current in this session (unlike queued-ahead picks in recentPaths).
+const playedPaths = new Set<string>()
 const lastTrack = ref<LibraryTrack | null>(null)
 const previewWave = ref<LibraryTrack[]>([])
 
@@ -53,6 +55,13 @@ export const current = computed(() => {
   const path = browserTrack.value?.path
   return path ? (playableMusic.value.find((t) => t.path === path) ?? lastTrack.value) : lastTrack.value
 })
+watch(
+  () => current.value?.path,
+  (path) => {
+    if (path) playedPaths.add(path)
+  },
+  { immediate: true, flush: 'sync' },
+)
 
 function isNeutralWaveProfile(preferences: typeof wavePreferences.value): boolean {
   return (
@@ -236,7 +245,43 @@ watch(
       installInfiniteProvider()
     }
   },
-  { immediate: true },
+  { immediate: true, flush: 'sync' },
+)
+
+/** Drops the queue penalties of future tracks that a rebuild is about to discard. */
+function unpenalizeDroppedTail(): void {
+  const queue = browserPlayback.queue
+  const index = browserPlayback.index
+  if (index < 0) return
+  const currentPath = queue[index]?.path ?? current.value?.path ?? null
+  const dropped = new Set<string>()
+  for (const item of queue.slice(index + 1)) {
+    if (item.path && item.path !== currentPath && !playedPaths.has(item.path)) dropped.add(item.path)
+  }
+  if (!dropped.size) return
+  const kept = recentPaths.value.filter((path) => !dropped.has(path))
+  if (kept.length !== recentPaths.value.length) recentPaths.value = kept
+}
+
+function rebuildWave(): void {
+  unpenalizeDroppedTail()
+  rebuildWaveAhead()
+}
+
+// One subscription for the lifetime of the store: a profile replacement retunes the
+// preview before start, or the queued tail while a wave is active or paused.
+watch(
+  () => wavePreferences.value,
+  () => {
+    if (browserIsWave()) {
+      clearTimeout(previewTimer)
+      previewWave.value = []
+      rebuildWave()
+      return
+    }
+    refreshPreview()
+  },
+  { flush: 'sync' },
 )
 
 export const upcomingTracks = computed<LibraryTrack[]>(() => {
@@ -263,7 +308,7 @@ function recordWaveSignal(feedback: WaveFeedback): void {
     if (genre) negativeGenres.value.set(genre, (negativeGenres.value.get(genre) ?? 0) + strength)
     if (artist) negativeArtists.value.set(artist, (negativeArtists.value.get(artist) ?? 0) + strength)
     feedbackRevision.value++
-    rebuildWaveAhead()
+    rebuildWave()
     refreshPreview()
   } else if (feedback.outcome === 'finished') {
     const strength = Math.max(0.6, feedback.ratio || 1)
@@ -271,7 +316,7 @@ function recordWaveSignal(feedback: WaveFeedback): void {
     if (genre) positiveGenres.value.set(genre, (positiveGenres.value.get(genre) ?? 0) + strength)
     if (artist) positiveArtists.value.set(artist, (positiveArtists.value.get(artist) ?? 0) + strength)
     feedbackRevision.value++
-    rebuildWaveAhead()
+    rebuildWave()
   }
 }
 
@@ -299,6 +344,7 @@ export function startWave(): void {
 export function playTrack(track: LibraryTrack): void {
   if (!track.path) return
   lastTrack.value = track
+  playedPaths.add(track.path)
   recentPaths.value = [track.path, ...recentPaths.value.filter((p) => p !== track.path)].slice(0, 50)
   clearTimeout(previewTimer)
   // Start inside the click, reusing any already prepared successors.

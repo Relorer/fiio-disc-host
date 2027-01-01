@@ -10,6 +10,7 @@ interface PlaybackFixture {
   index: number
   lengthMs: number
   position: number
+  playing: boolean
 }
 
 interface HostFixture {
@@ -27,6 +28,7 @@ interface FixtureCtl {
   played: (string | null)[][]
   playback: PlaybackFixture | null
   similarity: (path: string, seed: string | null) => number
+  rebuilds: number
 }
 
 const ctl = vi.hoisted<FixtureCtl>(() => ({
@@ -36,6 +38,7 @@ const ctl = vi.hoisted<FixtureCtl>(() => ({
   played: [],
   playback: null,
   similarity: () => 0,
+  rebuilds: 0,
 }))
 
 vi.mock('../../src/stores/library', async () => {
@@ -68,20 +71,48 @@ vi.mock('../../src/stores/browser', async () => {
     index: -1,
     lengthMs: 0,
     position: 0,
+    playing: false,
   })
   ctl.playback = playback
   const browserTrack = computed(() => playback.queue[playback.index] ?? null)
+  let waveTimer: ReturnType<typeof setTimeout> | undefined
+  const row = (track: { path?: string | null } | null) => ({ path: track?.path ?? null })
+  const topUp = () => {
+    clearTimeout(waveTimer)
+    if (!ctl.provider || playback.index < 0 || playback.queue.length - playback.index > 8) return
+    waveTimer = setTimeout(() => {
+      if (!ctl.provider) return
+      const existing = new Set(playback.queue.map((item) => item.path).filter((path): path is string => Boolean(path)))
+      const next = ctl.provider(playback.queue.at(-1) ?? null, existing)
+      if (!next) return
+      playback.queue.push(row(next))
+      topUp()
+    }, 0)
+  }
   return {
     browserCanPlay: (path: string | null) => Boolean(path && /\.(mp3|flac|wav|m4a|aac|ogg)$/i.test(path)),
     browserIsWave: () => ctl.wave,
     browserPlayback: playback,
     browserTrack,
-    playInBrowser: vi.fn((queue: { path: string | null }[], index: number) => {
-      playback.queue = [...queue]
-      playback.index = index
-      ctl.played.push(queue.map((item) => item.path))
+    playInBrowser: vi.fn(
+      (queue: { path: string | null }[], index: number, _context?: unknown, options?: { keepWave?: boolean }) => {
+        clearTimeout(waveTimer)
+        ctl.wave = options?.keepWave === true
+        if (!options?.keepWave) ctl.provider = null
+        playback.queue = [...queue]
+        playback.index = index
+        ctl.played.push(queue.map((item) => item.path))
+      },
+    ),
+    rebuildWaveAhead: vi.fn(() => {
+      if (!ctl.wave || playback.index < 0 || !ctl.provider) return
+      ctl.rebuilds += 1
+      playback.queue.splice(playback.index + 1)
+      const existing = new Set(playback.queue.map((item) => item.path).filter((path): path is string => Boolean(path)))
+      const immediate = ctl.provider(playback.queue.at(-1) ?? null, existing)
+      if (immediate) playback.queue.push(row(immediate))
+      topUp()
     }),
-    rebuildWaveAhead: vi.fn(),
     setBrowserWaveFeedback: vi.fn((listener: typeof ctl.feedback) => {
       ctl.feedback = listener
     }),
@@ -120,8 +151,17 @@ const track = (id: number, overrides: Partial<LibraryTrack> = {}): LibraryTrack 
   ...overrides,
 })
 
+interface RestoredSession {
+  queue: { path: string | null }[]
+  index: number
+  position?: number
+  playing?: boolean
+}
+
 interface SetupOptions {
   prefs?: Partial<WavePreferences>
+  savedPrefs?: WavePreferences
+  restored?: RestoredSession
   likes?: string[]
   disliked?: string[]
   listeningStats?: HostFixture['hostState']['listeningStats']
@@ -135,8 +175,10 @@ async function setup(libTracks: LibraryTrack[], options: SetupOptions = {}) {
   ctl.feedback = null
   ctl.wave = false
   ctl.played = []
+  ctl.rebuilds = 0
   ctl.similarity = options.similarity ?? (() => 0)
   localStorage.removeItem(KEY)
+  if (options.savedPrefs) localStorage.setItem(KEY, JSON.stringify(options.savedPrefs))
 
   const library = (await import('../../src/stores/library')) as unknown as { tracks: { value: LibraryTrack[] } }
   library.tracks.value = libTracks
@@ -154,16 +196,26 @@ async function setup(libTracks: LibraryTrack[], options: SetupOptions = {}) {
   browser.browserPlayback.index = -1
   browser.browserPlayback.lengthMs = 0
   browser.browserPlayback.position = 0
+  browser.browserPlayback.playing = false
   ctl.playback = browser.browserPlayback
   const clap = (await import('../../src/stores/clap')) as unknown as { clapStats: { value: { waveReady: boolean } } }
   clap.clapStats.value = { waveReady: options.clapReady === true }
   const preferences = await import('../../src/stores/wavePreferences')
-  preferences.resetWavePreferences()
-  const prefs = options.prefs
-  if (prefs?.mood) preferences.setWavePreference('mood', prefs.mood)
-  if (prefs?.language) preferences.setWavePreference('language', prefs.language)
-  if (prefs?.familiarity) preferences.setWavePreference('familiarity', prefs.familiarity)
-  if (prefs?.activity) preferences.setWavePreference('activity', prefs.activity)
+  if (!options.savedPrefs) {
+    preferences.resetWavePreferences()
+    const prefs = options.prefs
+    if (prefs?.mood) preferences.setWavePreference('mood', prefs.mood)
+    if (prefs?.language) preferences.setWavePreference('language', prefs.language)
+    if (prefs?.familiarity) preferences.setWavePreference('familiarity', prefs.familiarity)
+    if (prefs?.activity) preferences.setWavePreference('activity', prefs.activity)
+  }
+  if (options.restored) {
+    browser.browserPlayback.queue = options.restored.queue.map((item) => ({ path: item.path }))
+    browser.browserPlayback.index = options.restored.index
+    browser.browserPlayback.position = options.restored.position ?? 0
+    browser.browserPlayback.playing = options.restored.playing ?? false
+    ctl.wave = true
+  }
   const wave = await import('../../src/stores/wavePlayback')
   return { wave, library, host, preferences }
 }
@@ -329,7 +381,6 @@ describe('wave playback entry points', () => {
     expect(wave.upcomingTracks.value[0]?.path).toBe('/music/1.mp3')
 
     preferences.setWavePreference('mood', 'energetic')
-    wave.refreshPreview()
     vi.runAllTimers()
     expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual([
       '/music/4.mp3',
@@ -388,6 +439,238 @@ describe('wave playback entry points', () => {
 
     wave.playTrack(tracks[0] as LibraryTrack)
     expect(ctl.played.at(-1)).toEqual(['/music/1.mp3'])
+  })
+})
+
+describe('live wave retune on profile changes', () => {
+  const mixedLibrary = (): LibraryTrack[] =>
+    Array.from({ length: 20 }, (_, index) => track(index + 1, { title: (index + 1) % 2 === 1 ? 'Energetic' : 'Calm' }))
+  const pathOf = (id: number) => `/music/${id}.mp3`
+  const syncPaths = (playback: PlaybackFixture) => playback.queue.map((item) => item.path)
+
+  function deterministicTaste() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+  }
+
+  it('replaces the requested preview immediately and cancels timers from rapid changes', async () => {
+    deterministicTaste()
+    const { wave, preferences } = await setup(mixedLibrary())
+    wave.prepareWave()
+    expect(wave.upcomingTracks.value[0]?.path).toBe(pathOf(1))
+
+    preferences.setWavePreference('mood', 'calm')
+    expect(wave.upcomingTracks.value[0]?.path).toBe(pathOf(2))
+    preferences.setWavePreference('mood', 'energetic')
+    expect(wave.upcomingTracks.value[0]?.path).toBe(pathOf(1))
+
+    vi.runAllTimers()
+    const paths = wave.upcomingTracks.value.map((item) => item.path)
+    expect(paths).toHaveLength(8)
+    expect(paths).toEqual([1, 3, 5, 7, 9, 11, 13, 15].map(pathOf))
+  })
+
+  it('starts immediately with the profile chosen just before start', async () => {
+    deterministicTaste()
+    const tracks = [track(1, { title: 'Calm One' }), track(2, { title: 'Energetic' }), track(3, { title: 'Calm Two' })]
+    const { wave, preferences } = await setup(tracks)
+    wave.prepareWave()
+    expect(wave.upcomingTracks.value[0]?.path).toBe(pathOf(1))
+
+    preferences.setWavePreference('mood', 'energetic')
+    wave.startWave()
+    expect(ctl.played.at(-1)?.[0]).toBe(pathOf(2))
+  })
+
+  it('replaces a reset preview with the neutral order', async () => {
+    deterministicTaste()
+    const { wave, preferences } = await setup([track(1, { title: 'Energetic' }), track(2, { title: 'Calm' })])
+    wave.prepareWave()
+    vi.runAllTimers()
+    preferences.setWavePreference('mood', 'calm')
+    expect(wave.upcomingTracks.value[0]?.path).toBe(pathOf(2))
+
+    preferences.resetWavePreferences()
+    expect(wave.upcomingTracks.value[0]?.path).toBe(pathOf(1))
+    vi.runAllTimers()
+    expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual([pathOf(1), pathOf(2)])
+  })
+
+  it('rebuilds an active paused wave synchronously without restarting audio or touching history', async () => {
+    deterministicTaste()
+    const { wave, preferences } = await setup(mixedLibrary(), { prefs: { mood: 'calm' } })
+    wave.prepareWave()
+    vi.runAllTimers()
+    expect(wave.upcomingTracks.value.map((item) => item.path)).toEqual([2, 4, 6, 8, 10, 12, 14, 16].map(pathOf))
+    wave.playTrack(track(2, { title: 'Calm' }))
+    expect(ctl.playback?.queue.map((item) => item.path)).toEqual([2, 4, 6, 8, 10, 12, 14, 16].map(pathOf))
+    if (!ctl.playback) throw new Error('playback fixture missing')
+    ctl.playback.position = 42_000
+    ctl.playback.lengthMs = 180_000
+    ctl.playback.playing = false
+    const playedBefore = ctl.played.length
+
+    preferences.setWavePreference('mood', 'energetic')
+
+    // Synchronous replacement: the old calm tail is gone and the first new successor is already queued.
+    expect(ctl.rebuilds).toBe(1)
+    expect(ctl.played.length).toBe(playedBefore)
+    expect(ctl.playback.index).toBe(0)
+    expect(ctl.playback.queue[0]?.path).toBe(pathOf(2))
+    expect(ctl.playback.queue[1]?.path).toBe(pathOf(1))
+    expect(ctl.playback.queue.slice(2)).toEqual([])
+    expect(ctl.playback.position).toBe(42_000)
+    expect(ctl.playback.lengthMs).toBe(180_000)
+    expect(ctl.playback.playing).toBe(false)
+    expect(wave.current.value?.path).toBe(pathOf(2))
+
+    vi.runAllTimers()
+    const ahead = ctl.playback.queue.slice(1).map((item) => item.path)
+    expect(ahead).toHaveLength(8)
+    expect(ahead.every((path) => path && Number(path.slice(7, -4)) % 2 === 1)).toBe(true)
+    expect(ctl.playback.queue.slice(1)).not.toContainEqual({ path: pathOf(4) })
+    expect(ctl.playback.index).toBe(0)
+    expect(ctl.playback.position).toBe(42_000)
+    expect(ctl.playback.playing).toBe(false)
+    expect(ctl.played.length).toBe(playedBefore)
+    expect(ctl.rebuilds).toBe(1)
+
+    // A second timer flush and queue mutations do not start a refill loop or another rebuild.
+    vi.runAllTimers()
+    ctl.playback.queue.push({ path: pathOf(19) })
+    await nextTick()
+    expect(ctl.rebuilds).toBe(1)
+    expect(ctl.played.length).toBe(playedBefore)
+  })
+
+  it('removes recent-path penalties for dropped unplayed tail while keeping the current path', async () => {
+    deterministicTaste()
+    const tracks = [track(1), track(2), track(3), track(4), track(5)]
+    const { wave, preferences } = await setup(tracks)
+    wave.playTrack(tracks[0] as LibraryTrack)
+    const provider = ctl.provider
+    const playback = ctl.playback
+    if (!provider || !playback) throw new Error('wave provider was not installed')
+
+    // The provider queues two future tracks, which adds them to recentPaths.
+    const second = provider({ path: pathOf(1) }, new Set([pathOf(1)]))
+    if (!second?.path) throw new Error('second track was not picked')
+    playback.queue.push({ path: second.path })
+    const third = provider({ path: second.path }, new Set([pathOf(1), second.path]))
+    if (!third?.path) throw new Error('third track was not picked')
+    playback.queue.push({ path: third.path })
+    expect(syncPaths(playback)).toEqual([pathOf(1), pathOf(2), pathOf(3)])
+
+    preferences.setWavePreference('activity', 'workout')
+
+    // With the dropped paths unpenalized, the first neutral draw is track 2 again,
+    // not track 4 (which would win if paths 2 and 3 kept their 0.08 recent penalty).
+    expect(ctl.rebuilds).toBe(1)
+    expect(playback.queue[1]?.path).toBe(pathOf(2))
+    vi.runAllTimers()
+  })
+
+  it('handles Next and auto-transition feedback after a retune with early_skip and finished', async () => {
+    deterministicTaste()
+    const tracks = mixedLibrary()
+    const { wave, preferences } = await setup(tracks)
+    wave.playTrack(tracks[1] as LibraryTrack)
+    preferences.setWavePreference('mood', 'energetic')
+    vi.runAllTimers()
+    expect(ctl.rebuilds).toBe(1)
+
+    const playback = ctl.playback
+    const provider = ctl.provider
+    if (!playback || !provider) throw new Error('playback fixture missing')
+
+    // Auto-transition: the browser advances to the already queued next row, then reports finished.
+    const previousPath = playback.queue[playback.index]?.path
+    if (!previousPath) throw new Error('no current track')
+    const nextRow = playback.queue[playback.index + 1]
+    if (!nextRow?.path) throw new Error('no queued next track')
+    playback.index += 1
+    playback.position = 0
+    playback.playing = true
+    ctl.feedback?.({ path: previousPath, outcome: 'finished', ratio: 1 })
+
+    expect(playback.index).toBe(1)
+    expect(playback.queue[playback.index]?.path).toBe(nextRow.path)
+    expect(playback.position).toBe(0)
+    expect(playback.playing).toBe(true)
+    expect(ctl.rebuilds).toBe(2)
+    expect(playback.queue[playback.index + 1]?.path).toBeTruthy()
+    vi.runAllTimers()
+    expect(playback.queue[playback.index]?.path).toBe(nextRow.path)
+    expect(playback.queue.slice(playback.index + 1)).toHaveLength(8)
+
+    // Next pressed early: browser advances first, then reports early_skip for the left track.
+    const skippedPath = playback.queue[playback.index]?.path
+    const afterSkipRow = playback.queue[playback.index + 1]
+    if (!skippedPath || !afterSkipRow?.path) throw new Error('no next track to skip to')
+    playback.index += 1
+    playback.position = 15_000
+    playback.playing = true
+    ctl.feedback?.({ path: skippedPath, outcome: 'early_skip', ratio: 0.1 })
+
+    expect(playback.index).toBe(2)
+    expect(playback.queue[playback.index]?.path).toBe(afterSkipRow.path)
+    expect(playback.position).toBe(15_000)
+    expect(playback.playing).toBe(true)
+    expect(ctl.rebuilds).toBe(3)
+    const immediate = playback.queue[playback.index + 1]?.path
+    expect(immediate).toBeTruthy()
+    expect(immediate).not.toBe(skippedPath)
+    vi.runAllTimers()
+    expect(playback.queue[playback.index]?.path).toBe(afterSkipRow.path)
+  })
+
+  it('moves on Next after a profile change using the new profile', async () => {
+    deterministicTaste()
+    const tracks = [
+      track(1, { title: 'Calm' }),
+      track(2, { title: 'Energetic' }),
+      track(3, { title: 'Energetic' }),
+      track(4, { title: 'Calm' }),
+    ]
+    const { wave, preferences } = await setup(tracks)
+    wave.playTrack(tracks[0] as LibraryTrack)
+    preferences.setWavePreference('mood', 'energetic')
+    wave.skipNext()
+    const playedPath = ctl.played.at(-1)?.[0]
+    expect(tracks.find((item) => item.path === playedPath)?.title).toBe('Energetic')
+  })
+
+  it('restores a saved wave session with its saved profile and never rebuilds from queue mutations', async () => {
+    const tracks = [
+      track(1, { title: 'Calm' }),
+      track(2, { title: 'Calm' }),
+      track(3, { title: 'Energetic' }),
+      track(4, { title: 'Calm' }),
+    ]
+    const { wave, preferences } = await setup(tracks, {
+      savedPrefs: { mood: 'energetic', language: 'any', familiarity: 'balanced', activity: 'any' },
+      restored: { queue: [{ path: pathOf(1) }], index: 0, position: 12_345, playing: false },
+    })
+    const playback = ctl.playback
+    if (!playback) throw new Error('playback fixture missing')
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+
+    expect(preferences.wavePreferences.value.mood).toBe('energetic')
+    expect(ctl.rebuilds).toBe(0)
+    expect(ctl.played).toEqual([])
+    expect(ctl.provider).not.toBeNull()
+    expect(playback.queue.map((item) => item.path)).toEqual([pathOf(1)])
+    expect(playback.index).toBe(0)
+    expect(playback.position).toBe(12_345)
+    expect(playback.playing).toBe(false)
+
+    playback.queue = [...playback.queue, { path: pathOf(2) }]
+    await nextTick()
+    expect(ctl.rebuilds).toBe(0)
+
+    const next = ctl.provider?.({ path: pathOf(2) }, new Set([pathOf(1), pathOf(2)]))
+    expect(next?.path).toBe(pathOf(3))
+    expect(wave.current.value?.path).toBe(pathOf(1))
   })
 })
 
