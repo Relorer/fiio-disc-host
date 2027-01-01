@@ -1,0 +1,109 @@
+{
+  "collection": [
+    {
+      "id": 1000001,
+      "kind": "track",
+      "title": "Daylight Test Tone",
+      "permalink": "daylight-test-tone",
+      "permalink_url": "https://soundcloud.com/synthetic-artist/daylight-test-tone",
+      "duration": 25000,
+      "full_duration": 25000,
+      "artwork_url": "https://i1.sndcdn.com/artworks-synthetic-daylight-large.jpg",
+      "user": {
+        "id": 2000001,
+        "kind": "user",
+        "username": "Synthetic Artist",
+        "permalink": "synthetic-artist",
+        "permalink_url": "https://soundcloud.com/synthetic-artist",
+        "avatar_url": "https://i1.sndcdn.com/avatars-synthetic-artist-large.jpg"
+      },
+      "streamable": true,
+      "policy": "ALLOW",
+      "state": "finished",
+      "sharing": "public",
+      "license": "cc-by",
+      "genre": "Test Tone",
+      "track_authorization": "fixture-not-a-live-token",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000001/11111111-1111-4111-8111-111111111111/stream/hls",
+            "preset": "aac_160k",
+            "duration": 25000,
+            "snipped": false,
+            "quality": "sq",
+            "format": {
+              "protocol": "hls",
+              "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""
+            }
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000001/22222222-2222-4222-8222-222222222222/stream/hls",
+            "preset": "aac_96k",
+            "duration": 25000,
+            "snipped": false,
+            "quality": "lq",
+            "format": {
+              "protocol": "hls",
+              "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""
+            }
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000001/33333333-3333-4333-8333-333333333333/stream/hls",
+            "preset": "abr_sq",
+            "duration": 25000,
+            "snipped": false,
+            "quality": "sq",
+            "format": {
+              "protocol": "hls",
+              "mime_type": "audio/mpegurl"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 1000002,
+      "kind": "track",
+      "title": "Night Ocean (No Cover)",
+      "permalink": "night-ocean-no-cover",
+      "permalink_url": "https://soundcloud.com/synthetic-composer/night-ocean-no-cover",
+      "duration": 180000,
+      "full_duration": 180000,
+      "artwork_url": null,
+      "user": {
+        "id": 2000002,
+        "kind": "user",
+        "username": "Synthetic Composer",
+        "permalink": "synthetic-composer",
+        "permalink_url": "https://soundcloud.com/synthetic-composer",
+        "avatar_url": "https://i1.sndcdn.com/avatars-synthetic-composer-large.jpg"
+      },
+      "streamable": true,
+      "policy": "ALLOW",
+      "state": "finished",
+      "sharing": "public",
+      "license": "cc-by",
+      "genre": "Ambient",
+      "track_authorization": "fixture-not-a-live-token",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000002/44444444-4444-4444-8444-444444444444/stream/hls",
+            "preset": "aac_160k",
+            "duration": 25000,
+            "snipped": false,
+            "quality": "sq",
+            "format": {
+              "protocol": "hls",
+              "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "total_results": 3,
+  "next_href": "https://api-v2.soundcloud.com/search/tracks?q=daylight&offset=2&limit=20&linked_partitioning=1&client_id=fixture-placeholder",
+  "query_urn": "soundcloud:search:synthetic-query-urn"
+}

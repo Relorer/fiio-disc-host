@@ -109,14 +109,23 @@ onMounted(() => {
           @input="onInput(($event.target as HTMLInputElement).value)"
         />
       </label>
-      <RouterLink
-        v-if="youtubeConfigured && text.trim()"
-        :to="{ name: 'youtube', query: { q: text.trim() } }"
-        class="mb-14 flex w-fit max-w-full items-center gap-8 rounded-full bg-soft px-14 py-9 text-footnote font-medium text-secondary hover:bg-hover hover:text-ink"
-      >
-        <UiIcon name="youtube" class="size-18 shrink-0" />
-        <span class="truncate">{{ t('search_youtube', { query: text.trim() }) }}</span>
-      </RouterLink>
+      <div v-if="text.trim()" class="mb-14 flex flex-wrap gap-8">
+        <RouterLink
+          v-if="youtubeConfigured"
+          :to="{ name: 'youtube', query: { q: text.trim() } }"
+          class="flex w-fit max-w-full items-center gap-8 rounded-full bg-soft px-14 py-9 text-footnote font-medium text-secondary hover:bg-hover hover:text-ink"
+        >
+          <UiIcon name="youtube" class="size-18 shrink-0" />
+          <span class="truncate">{{ t('search_youtube', { query: text.trim() }) }}</span>
+        </RouterLink>
+        <RouterLink
+          :to="{ name: 'soundcloud', query: { q: text.trim() } }"
+          class="flex w-fit max-w-full items-center gap-8 rounded-full bg-soft px-14 py-9 text-footnote font-medium text-secondary hover:bg-hover hover:text-ink"
+        >
+          <UiIcon name="soundcloud" class="size-18 shrink-0" />
+          <span class="truncate">{{ t('search_soundcloud', { query: text.trim() }) }}</span>
+        </RouterLink>
+      </div>
     </template>
     <p v-if="!query.trim()" class="mt-18 text-footnote text-muted">{{ t('search_hint') }}</p>
     <EmptyState

@@ -1,0 +1,16 @@
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:10
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MAP:URI="media/init.mp4?fixture=unsigned",BYTERANGE="720@0"
+#EXTINF:10.000000,
+#EXT-X-BYTERANGE:1000@720
+media/data.m4s?fixture=unsigned
+#EXTINF:10.000000,
+#EXT-X-BYTERANGE:500
+media/data.m4s?fixture=unsigned
+#EXTINF:5.000000,
+#EXT-X-BYTERANGE:250@5000
+media/other.m4s?fixture=unsigned
+#EXT-X-ENDLIST

@@ -95,6 +95,7 @@ Screenshots use sample data in the LVGL preview.
 - **Music library** — albums, artists, genres, tracks, instant search (`Ctrl+K`), playlists, equalizer / AutoEQ, format & quality badge in the player bar, and persistent browser playback state across reloads.
 - **My Wave & CLAP audio indexing** — smart infinite radio powered by optional client-side CLAP embeddings (with background auto-indexing for new tracks), boosts likes, avoids recently played tracks across sessions, and excludes podcasts and dislikes. Embeddings are computed locally in the browser and shared through the player's `.fiio-disc-host/clap-index.json` map. Tune the live wave by mood, language, familiar & new, and activity in **Tune wave** on Home — see [My Wave tuning](webapp/docs/recommendations.md#tuning-my-wave-the-live-queue-built-2027-01-01).
 - **Optional YouTube (Invidious)** — hidden until configured in **Settings → Media & folders**. Add one or more mirrors (including local instances), search tracks & playlists, preview in the bottom player, open originals on YouTube, and download in highest quality with automatic browser-side conversion, per-track cover art, cancel, pacing, and retry backoff.
+- **SoundCloud (no setup)** — open **Music → SoundCloud** (or use **Search SoundCloud** in the global search / search page, or paste a public track link), then download tracks to the card as M4A with tags and cover art under `/Music/SoundCloud`. A serialized queue shows progress and supports cancel, retry and rate-limit backoff. No API keys or settings are needed; the Host on the Disc does the fetching. Requires internet access on the Disc and a Host build with SoundCloud support; it uses SoundCloud's unofficial public web API without OAuth (no browser player/streaming, no likes or playlists), and not every track is downloadable (SNIP previews, DRM, region/Go+ blocks). See [docs/soundcloud.md](docs/soundcloud.md).
 - **Instant track durations** — background metadata duration index cached in IndexedDB so every track displays its length immediately.
 - **Podcasts hub** — full 4-tab view (**Library**, **Subscriptions**, **Search & RSS**, **Downloads**):
   - auto-detects and syncs subscriptions from [fiio-disc-podcasts](https://github.com/Relorer/fiio-disc-podcasts) binary library on startup;
@@ -144,6 +145,7 @@ Screenshots use sample data in the LVGL preview.
 | Browse and edit books / add an e-reader | **Media → Books**, or add `http://<ip>:<port>/opds/` to an e-reader |
 | Browse & manage card files | **Your player → Card → File manager** or `http://<ip>/files/` |
 | Upload files & folders | **Import** in any section, drag onto File manager, or `curl -T file.mp3 http://<ip>/files/` |
+| Download a track from SoundCloud | **Music → SoundCloud** (or **Search SoundCloud** in the palette / search page), search or paste a track link, then click download |
 | OTA updates on device | Open settings and tap the version number at the bottom |
 
 Uploads are written to a `.part` file first and atomically renamed on completion. Directory traversal outside the TF card root is refused (HTTP 403).
@@ -177,7 +179,7 @@ CLI flags: `--touch`, `--root <path>`, `--http-port <n>`.
 - `sdk/` — toolchain, LVGL/FreeType/lv_drivers sources and prebuilt nan2008 static libs
 - `scripts/` — build, icon, preview and test scripts
 - `preview/` — app icon, hero device photo, and UI screenshots
-- `docs/` — [gateway-contract.md](docs/gateway-contract.md), [cardmode-spec.md](docs/cardmode-spec.md)
+- `docs/` — [gateway-contract.md](docs/gateway-contract.md), [cardmode-spec.md](docs/cardmode-spec.md), [soundcloud.md](docs/soundcloud.md)
 
 Development, build and test instructions live in [GUIDE.md](GUIDE.md).
 

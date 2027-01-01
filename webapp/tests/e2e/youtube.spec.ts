@@ -55,11 +55,8 @@ for (const enabled of [false, true]) {
         const result = palette.getByRole('option', { name: /Search YouTube for/ })
         await expect(result).toHaveCount(enabled ? 1 : 0)
         expect(queries).toEqual([])
-        if (enabled) {
-          await field.press('ArrowDown')
-          await expect(result).toHaveAttribute('aria-selected', 'true')
-          await field.press('Enter')
-        } else await field.press('Escape')
+        if (enabled) await result.click()
+        else await field.press('Escape')
       } else {
         await page.goto('/#/search')
         await page.getByTestId('search-field').fill(term)

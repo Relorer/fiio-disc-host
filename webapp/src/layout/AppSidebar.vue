@@ -12,6 +12,7 @@ import { runFlag } from '../stores/runFlag'
 import { narrowWindow, railShown, sidebarRail, toggleSidebar } from '../stores/sidebar'
 import { activePodcastCount } from '../stores/podcastDownloads'
 import { activeUploadCount } from '../stores/uploads'
+import { activeSoundCloudCount } from '../stores/soundcloud'
 import { activeYouTubeCount, youtubeConfigured } from '../stores/youtube'
 import UiIcon from '../ui/UiIcon.vue'
 
@@ -74,6 +75,10 @@ const sections = computed(() =>
  * going (2026-10-02): a dot on Card.
  */
 const importActive = computed(() => imports.transferring || imports.scan.phase === 'scanning' || runFlag.active)
+/** Active YouTube and SoundCloud downloads on the Music badge; SoundCloud works without Invidious mirrors. */
+const musicActiveCount = computed(
+  () => (youtubeConfigured.value ? activeYouTubeCount.value : 0) + activeSoundCloudCount.value,
+)
 </script>
 
 <template>
@@ -118,11 +123,11 @@ const importActive = computed(() => imports.transferring || imports.scan.phase =
             class="text-secondary group-aria-[current=page]:text-accent phone:size-19 phone:text-current"
           />
           <span class="slim:opacity-0 phone:opacity-100">{{ t(section.title) }}</span>
-          <template v-if="section.name === 'music' && youtubeConfigured && activeYouTubeCount">
+          <template v-if="section.name === 'music' && musicActiveCount">
             <span
               class="ml-auto rounded-full bg-accent px-7 py-2 text-[10px] leading-none font-bold text-white tabular-nums slim:hidden"
             >
-              {{ activeYouTubeCount }}
+              {{ musicActiveCount }}
             </span>
           </template>
           <template v-if="section.name === 'transfers' && (activeUploadCount || activePodcastCount)">
