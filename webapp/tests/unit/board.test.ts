@@ -1,5 +1,5 @@
 import { test, expect, vi } from 'vitest'
-import { boardChannel } from '../../src/lib/boardChannel'
+import { boardChannel, boardHandshake } from '../../src/lib/boardChannel'
 import { boardReplica } from '../../src/domain/board'
 import { saveBoardFile } from '../../src/lib/boardDownload'
 
@@ -65,6 +65,49 @@ test('a late joiner keeps a tombstone even if it never saw the original', () => 
   c.snapshot().forEach(b.merge)
   expect(c.snapshot()).toEqual(a.snapshot())
   expect(b.snapshot()).toEqual(a.snapshot())
+})
+
+function handshake(answering: boolean, readyState: RTCDataChannelState) {
+  const events: string[] = []
+  const channel = {
+    readyState,
+    onopen: null as null | (() => void),
+    send(value: string) {
+      events.push(value)
+    },
+  }
+  const receive = boardHandshake(channel as unknown as RTCDataChannel, id, answering, () => events.push('sync'))
+  function open() {
+    channel.readyState = 'open'
+    channel.onopen?.()
+  }
+  return { events, receive, open }
+}
+
+test('an already-open answer waits for the offerer before sending hello and syncing', () => {
+  const guest = handshake(true, 'open')
+  guest.open()
+  expect(guest.events).toEqual([])
+  guest.receive()
+  guest.receive()
+  expect(guest.events).toEqual(['hello:' + id, 'sync'])
+})
+
+test('the offerer sends hello once on open and waits for the reply before syncing', () => {
+  const host = handshake(false, 'connecting')
+  expect(host.events).toEqual([])
+  host.open()
+  expect(host.events).toEqual(['hello:' + id])
+  host.receive()
+  expect(host.events).toEqual(['hello:' + id, 'sync'])
+})
+
+test('a hello before open cannot start a snapshot on a connecting channel', () => {
+  const guest = handshake(true, 'connecting')
+  guest.receive()
+  expect(guest.events).toEqual([])
+  guest.open()
+  expect(guest.events).toEqual(['hello:' + id, 'sync'])
 })
 
 test('writable downloads consume one chunk at a time', async () => {
