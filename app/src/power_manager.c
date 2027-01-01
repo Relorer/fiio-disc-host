@@ -403,7 +403,10 @@ void power_manager_notify_input(void)
 {
     uint64_t now = monotonic_ms64();
     pthread_mutex_lock(&lock);
+    /* Physical input counts for both the screen idle timer and the shared
+     * Wi-Fi/power-off countdown, using a single timestamp. */
     last_input_ms = now;
+    last_network_ms = now;
     pthread_mutex_unlock(&lock);
 }
 
