@@ -820,6 +820,95 @@ differs by its AAC priming/padding). `tagDownload()` sees `ftyp`/`moov`/`mdat`
 with absolute `stco` offsets and rewrites the moov in place; the result keeps
 the same `mdat` and shifted offsets.
 
+### Saving one track to the card (S11)
+
+`webapp/src/stores/soundcloud.ts` owns the single-track save pipeline. It is a
+plain async function plus helpers so the S12 download queue and the S13 screen
+reuse the same implementation and own their own job state/progress UI.
+
+Exports:
+
+- `saveSoundCloudTrack(input, { signal?, onProgress? }?)` → `Promise<SoundCloudSaveResult>`.
+  `input` is a full `Track` (from search or resolve), a bare numeric track id,
+  or a SoundCloud track URL string (`resolveSoundCloudTrack` is called first
+  for a non-id string). A bare id uses the metadata fallbacks below and the
+  prepared session duration.
+- `SoundCloudSaveProgress` / `SoundCloudSaveStage`: `resolving` (URL input),
+  `preparing`, `downloading` (`partIndex`, `partCount`, `partLoadedBytes`,
+  `partTotalBytes` null when chunked, cumulative `loadedBytes`), `assembling`,
+  `fetching-cover`, `tagging`, `uploading` (`uploadPercent` 0..100),
+  `saving-cover`, `done`.
+- `SoundCloudSaveResult`: `id`, `track` (null for a bare id), `artist`,
+  `title`, `album` (`SoundCloud`), `folder`, `fileName`, `savedPath`,
+  `byteLength` (tagged M4A), `durationMs`, `sampleRate`, `channels`,
+  `container`, `partCount`, `quality`, `coverTagged`, `coverSaved`,
+  `coverError` (message or null), `uploaded`, `failed`.
+- `buildSoundCloudFilename({ id, artist?, title? })`,
+  `sanitizeSoundCloudFilenamePart(raw)`, `soundCloudTargetFolder(musicImportFolder)`
+  and constants `SOUNDCLOUD_FILENAME_MAX_BYTES` (180),
+  `SOUNDCLOUD_ALBUM`, `SOUNDCLOUD_FOLDER_NAME`, `SOUNDCLOUD_UNKNOWN_ARTIST`
+  (`Unknown Artist`), `SOUNDCLOUD_UNKNOWN_TITLE` (`Unknown Title`).
+- `SoundCloudSaveError` with `code`: `cancelled`, `upload_failed`,
+  `tag_failed` (original error in `cause`).
+
+Call order and guarantees:
+
+1. Resolve URL inputs -> `prepareSoundCloud(id, { signal })`. Fetch parts
+   sequentially with `fetchPart(session, i, { signal, onProgress })` for
+   `i = 0..partCount-1`. The session is closed with `closeSession(session)` in
+   a `finally` block even on error or cancellation (without forwarding the
+   aborted signal); close failures are ignored and never mask the main result
+   or error. The session is released as soon as all parts are received.
+2. `assembleSoundCloudM4A(parts, { hasInit, expectedDurationMs: prepared.durationMs, signal })`
+   via dynamic `import('../lib/soundcloudAudio')` (kept out of the main
+   bundle), with parts passed as indexed `{ index, bytes }`. Incomplete/corrupt
+   audio or a duration mismatch rejects with `SoundCloudAudioError` and no card
+   writes happen.
+3. Optional cover: `fetchCover(id, { signal })` is skipped when a `Track` has
+   `hasCover: false` (a bare id attempts it). Any cover error (including
+   `no_cover`) is recorded in `coverError` and the save continues without a
+   cover; aborts still propagate. The cover is passed to `tagDownload` as a
+   `Blob` with the Host-provided MIME type, or `null` when absent.
+4. Tags: `tagDownload(new File([blob], fileName, { type: 'audio/mp4' }), { artist, title, album: 'SoundCloud', cover })`.
+   Blank artist/title (and bare ids) use `Unknown Artist` / `Unknown Title`.
+5. Upload: `uploadFilesToCard(folder, [{ relPath: file.name, file }], onProgress, { signal })`.
+   `cancelled: true` or `uploaded < 1`/`failed > 0` rejects with
+   `SoundCloudSaveError` (`cancelled`/`upload_failed`) and skips the sidecar
+   and library refresh. An aborted signal rethrows the signal reason.
+6. `saveCoverSidecar(savedPath, cover, true)` only after a successful audio
+   upload and only when a cover was tagged. A `false` return or thrown error is
+   reported in `coverSaved: false`/`coverError` and never fails or repeats the
+   audio upload.
+7. `refreshCardAfterChange(changed)` with the saved audio path (and sidecar
+   path when saved) — the standard card library refresh path (best-effort,
+   after upload and sidecar). `uploadFilesToCard` also performs its own
+   refresh internally.
+
+File name: `artist - title [id].m4a`. Forbidden FAT/path characters
+(`\ / : * ? " < > |`) and control characters become spaces, whitespace runs
+collapse, repeated dots collapse to one dot, and leading/trailing spaces/dots
+are trimmed. Empty components fall back to `Unknown Artist` / `Unknown Title`.
+The whole name is capped at `SOUNDCLOUD_FILENAME_MAX_BYTES` = 180 UTF-8 bytes
+(at most 180 UTF-16 units, well under the card filesystem's 255 limit); only
+artist/title are truncated (on code-point boundaries, at most 40% of the base
+budget for the artist when truncation is needed), while the ` [id].m4a` suffix
+is always preserved. Different ids with the same artist/title therefore get
+distinct names and never overwrite each other.
+
+Folder: `normalizeFolder(hostState.settings.musicImportFolder || '/Music')` +
+`/SoundCloud`, via `soundCloudTargetFolder`: `/Music` -> `/Music/SoundCloud`,
+arbitrary `/Audio/Card` -> `/Audio/Card/SoundCloud`, `/` -> `/SoundCloud`
+(no double slashes), blank/whitespace setting -> `/Music/SoundCloud`.
+`savedPath` is `folder + '/' + fileName`.
+
+Error codes: `SoundCloudError` from resolve/prepare/parts (server/client codes
+from S9, e.g. `unavailable`, `session_expired`, `rate_limited`, `not_found`);
+`SoundCloudAudioError` from assembly (`truncated`, `duration_mismatch`,
+`unsupported_codec`, `size_limit`, ...); `SoundCloudSaveError` with
+`tag_failed` / `upload_failed` / `cancelled`; aborts reject with the signal
+reason (`AbortError` by default). Cover failures are not rejections; they are
+in `result.coverError`.
+
 ### Confirmed vs assumptions
 
 Confirmed by the live anonymous sample on 2027-01-01 and the public yt-dlp
@@ -1065,6 +1154,20 @@ first cold launch of standalone binaries does not hit the 5 s default) runs
 `ffprobe`/`ffmpeg` when `SOUNDCLOUD_FFPROBE` and `SOUNDCLOUD_FFMPEG` point at
 working binaries; it also muxes the fixture M4A to real MPEG-TS with `ffmpeg`
 and checks the TS-assembled file. The default run does not need them.
+
+`webapp/tests/unit/soundcloudStore.test.ts` (vitest, offline, mocked
+`lib/soundcloud`, `lib/soundcloudAudio`, `lib/downloadTags` and the
+`hostState` upload/sidecar/refresh hooks) covers S11: call order prepare ->
+sequential parts -> assemble -> cover -> tagDownload -> uploadFilesToCard ->
+saveCoverSidecar -> refreshCardAfterChange; session close in `finally` on
+success, prepare/part/assemble failure and abort (with close errors ignored);
+no card write on truncated/duration-mismatched audio; upload failure,
+cancelled upload and thrown network error (no sidecar, no repeat); abort before
+start, during cover fetch and during upload; tag failure wrapper; optional
+cover (hasCover false, fetch failure, sidecar false/throw, PNG covers);
+arbitrary/root/blank folder settings; bare id fallbacks and URL resolve before
+prepare; progress events; filename sanitization, UTF-8 byte limit, surrogate
+safety, preserved `[id]` suffix, same-title/different-id uniqueness.
 
 S10 audio verification (standalone ffprobe 4.4 / ffmpeg 6.0 from the npm
 static packages in a temp folder; the system Homebrew ffmpeg/ffprobe on the
