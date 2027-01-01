@@ -729,6 +729,87 @@ PIN `401` with `status: 401` (an unrecognized server code is preserved in
 exceeds its byte cap. Status fallbacks map a bare `410` to `session_expired`,
 `429` to `rate_limited` and `405` to `method_not_allowed`.
 
+### Browser M4A assembly (S10)
+
+`webapp/src/lib/soundcloudAudio.ts` turns the parts received from
+`/api/soundcloud/part` into a normal `audio/mp4` file without re-encoding.
+There is no new runtime dependency: the module carries its own compact fMP4
+demuxer, ADTS parser and MP4 muxer. This keeps the webapp bundle and license
+surface unchanged (the repository is MIT; no third-party media library is
+vendored) and limits the supported surface to the AAC streams the Host selects
+(`mp4a.40.2`, AAC-LC).
+
+Public API:
+
+- `assembleSoundCloudM4A(parts, options?)` accepts an async iterable or a
+  plain iterable of `Uint8Array` or `{ bytes, index }` parts (the shape
+  `fetchPart` produces). Indexed parts must start at 0 and increase by one.
+- `options`: `hasInit` (from `PreparedSession.hasInit`; when omitted the first
+  part is sniffed: `ftyp`/`moov` selects fMP4 with init, ADTS sync or ID3
+  selects ADTS), `expectedDurationMs` (track duration from prepare), `maxBytes`
+  (default `SOUNDCLOUD_AUDIO_MAX_BYTES` = 300 MiB) and `signal` (`AbortSignal`
+  checked between parts; aborts reject with the original `AbortError`/reason).
+- Result `AssembledSoundCloudM4A`: `{ blob, mimeType: 'audio/mp4', byteLength,
+  durationMs, sampleRate, channels, sampleCount, container: 'fmp4' | 'adts',
+  partCount }`. The Blob is built only after every check passed; callers wrap
+  it in a `File` for `tagDownload`.
+- `buildM4AMoov(track, chunks, chunkOffsets)` is the exported table builder
+  used by tests to verify `stsc`/`stts` coalescing, `stsz` scaling and the
+  automatic `stco` → `co64` switch above 4 GiB offsets.
+
+Containers and validation:
+
+- **fMP4** (`hasInit = true`): part 0 is the init segment. The parser reads
+  `moov`/`trak`, picks the audio track (`hdlr` `soun`), reads `tkhd` track id,
+  `mdhd` timescale, `stsd`/`mp4a`/`esds` `AudioSpecificConfig` and `mvex`/
+  `trex` defaults. It requires AAC-LC (`audioObjectType 2`), a positive
+  channel configuration, and consistent `mdhd`/mp4a/ASC sample rate and
+  channels. Media parts are scanned box by box: `styp`, `sidx`, `ssix`,
+  `prft`, `emsg`, `free`, `skip` and `uuid` are ignored (their box sizes are
+  still validated); `moof`/`traf`/`tfhd`/`tfdt`/`trun` give track id, defaults
+  (`trex` → `tfhd` → per-sample duration/size), `data-offset` relative to
+  `base-data-offset` or the `moof` start (`default-base-is-moof`), and
+  sample sizes/durations per run. Sample ranges must fall inside a top-level
+  `mdat` payload. `tfdt` must equal the accumulated sample time (gaps and
+  overlaps are `discontinuity`); a missing `tfdt` continues expected time.
+  Track-id or sample-description-index changes are `parameter_mismatch`.
+- **ADTS** (`hasInit = false`): leading/inline ID3v2 tags and trailing ID3v1
+  tags are skipped; 7-byte and 9-byte (CRC) headers are accepted; MPEG-4 or
+  MPEG-2 AAC-LC frames must have one raw data block, non-zero payload and the
+  same profile/sampling-rate/channels throughout. The ASC is built from the
+  first frame (`objectType = profile + 1`, 44100 stereo → `12 10`). Frames may
+  cross part boundaries; each frame contributes 1024 ticks at the ADTS sample
+  rate. Parameter changes are `parameter_mismatch`.
+- **MPEG-TS** is rejected with `unsupported_container` (message names
+  MPEG-TS), not demuxed: Host selection (`mp4a.40.2` + HLS) and the S6 URL
+  allowlist only cover fMP4 (`.m4s`/`.mp4` init) and ADTS (`.aac`) segments;
+  the observed SoundCloud HLS response is fMP4, and no TS transcoding is
+  offered by the contract. A typed error is preferable to silently accepting
+  an unsupported stream.
+- Limits: **300 MiB** (`SOUNDCLOUD_AUDIO_MAX_BYTES`) for both the received
+  part bytes and the produced M4A (about 4.3 hours at 160 kbps; one bounded
+  track in browser memory on a phone), overridable via `maxBytes`. Sample
+  durations and the total timeline must fit 32-bit MP4 fields; empty parts,
+  empty input, missing init, unknown containers, non-AAC codecs, truncated
+  boxes/frames, samples outside `mdat`, gaps in the timeline and duration
+  outside `max(1000 ms, 2%)` of `expectedDurationMs` all reject with a typed
+  `SoundCloudAudioError` (`code` + `partIndex`) and never yield a partial
+  file.
+
+Output layout: `ftyp` (major `M4A `, compatible `isom`/`iso2`/`mp41`) +
+`moov` (`mvhd`, `trak`/`tkhd`, `mdia` with `mdhd` (language `und`), `hdlr`
+`SoundHandler`, `minf`/`smhd`/`dinf`/`dref`/`stbl` with `stsd` `mp4a`+`esds`
+(DecoderSpecificInfo copies the original ASC), `stts` (run-length merged),
+`stsc` (consecutive chunks with equal sample counts coalesced into one entry),
+`stsz` full sample-size table and `stco` or `co64` when a chunk offset exceeds
+4 GiB) + `mdat` after the moov (fast-start friendly). One chunk is emitted per
+fMP4 `traf` or per ADTS part; sample bytes are referenced as Blob slices
+without re-encoding. No `edts`/`elst` is written, so the duration is exactly
+the sample sum (`6023.22 ms` for the HLS fixture; the 6.0 s nominal tone
+differs by its AAC priming/padding). `tagDownload()` sees `ftyp`/`moov`/`mdat`
+with absolute `stco` offsets and rewrites the moov in place; the result keeps
+the same `mdat` and shifted offsets.
+
 ### Confirmed vs assumptions
 
 Confirmed by the live anonymous sample on 2027-01-01 and the public yt-dlp
@@ -950,6 +1031,34 @@ JSON/contract, network and abort errors, chunked progress without total,
 `Content-Length` progress, streamed and announced `maxBytes` overflow,
 `fetchPart` mid-stream abort, cover MIME/4 MiB cap, and idempotent
 `closeSession` (`204`, `404`, errors).
+
+`webapp/tests/unit/soundcloudAudio.test.ts` (vitest, offline, pure Node)
+covers S10: assembling `hls/init.mp4` + `data000..002.m4s` into `ftyp`/`moov`/
+`mdat` with 260 AAC samples, duration 6023.22 ms, exact sample payload
+equality with the fixture `mdat`s, moov table layout (`stts` runs, `stsc`
+coalescing, `stsz`, `stco` offsets), auto-detection without `hasInit`, missing
+init, truncated fragment, encrypted codec, track-id and timescale mismatches,
+`tfdt` discontinuity, duration mismatch, part ordering/duplicates, size
+limit, empty/unknown/MPEG-TS containers, abort before and between parts,
+ADTS assembly from real AAC frames extracted from the fixture with synthetic
+ADTS headers (including CRC headers, frame splits across part boundaries,
+ID3v2/ID3v1 skipping, parameter change, non-LC profile and truncated tail),
+`tagDownload` compatibility (moov replacement, `stco` shift, tags/cover via
+`parseAudioTags`), and `buildM4AMoov` `stsc`/`stts`/`stsz` tables plus
+`co64` above 4 GiB. An optional test runs standalone `ffprobe`/`ffmpeg` when
+`SOUNDCLOUD_FFPROBE` and `SOUNDCLOUD_FFMPEG` point at working binaries; the
+default run does not need them.
+
+S10 audio verification (standalone ffprobe 4.4 / ffmpeg 6.0 from the npm
+static packages in a temp folder; the system Homebrew ffmpeg/ffprobe on the
+authoring machine is broken by a missing `libx265.216.dylib`): assembled
+`result-fmp4.m4a` (98 217 bytes) reports `codec_name=aac`, `profile=LC`,
+`sample_rate=44100`, `channels=2`, `format_name=mov,mp4,m4a,3gp,3g2,mj2`,
+`duration=6.023220`; after `tagDownload` (`result-tagged.m4a`, 98 654 bytes)
+ffprobe still reports the AAC-LC 44.1 kHz stereo stream (plus the embedded
+MJPEG cover) with tags `title`/`artist`/`album`, and `ffmpeg -v error -i
+file -f null -` exits 0 for both files; the ADTS-built file also passes
+ffprobe/ffmpeg with AAC-LC 44100 stereo and duration 6.037 s.
 
 Audio fixture verification (run once when the fixture was created, with the
 broken system ffprobe bypassed by a standalone build): `ffprobe` reports
