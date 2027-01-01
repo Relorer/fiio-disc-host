@@ -23,6 +23,11 @@ the audio. No pairing, no control session, no Service Worker.
   authorization applies; a rejected request changes nothing. A successful ping
   counts once as user network activity for the idle timers; the route does not
   change the physical-input timestamp. Only this exact path is the ping route.
+- `GET /models/<path>` → read-only files of the same-origin Wave classifier
+  model package under `<root>/apps/fiio-disc-host/models` (outside `web/` so
+  an in-app web update never wipes the weights). Only GET/HEAD, resolved
+  inside the models root with the usual traversal checks; `.wasm` is
+  `application/wasm`, `.mjs`/`.js` JavaScript, `.json` JSON, immutable cache.
 - `GET /api/manifest` → recursive JSON listing of the share:
   `{"root":"/","truncated":bool,"entries":[{"name":str,"path":"/abs/vpath",
   "is_dir":0|1,"size":int,"mtime":epoch_secs}, ...]}` — depth-first, dot files

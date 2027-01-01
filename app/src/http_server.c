@@ -3987,6 +3987,41 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
                                  head_only, keep_alive);
     }
 
+    /* Versioned Wave classifier package (/models/wave-classifiers/v1/...).
+     * Its files live beside the web UI, outside web/, and are immutable; the
+     * page loads them same-origin so CSP script-src 'self' still applies. */
+    if (strncmp(vpath, "/models/", 8) == 0) {
+        if (!is_get_or_head) {
+            send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or HEAD.", reject_keep_alive);
+            return reject_keep_alive;
+        }
+        struct stat models_root_info;
+        if (stat(MODELS_ROOT, &models_root_info) != 0 || !S_ISDIR(models_root_info.st_mode)) {
+            send_simple_conn(fd, 404, "Not Found", "No such file.", reject_keep_alive);
+            return reject_keep_alive;
+        }
+        char model_full[PATH_MAX];
+        if (!pathutil_resolve(MODELS_ROOT, vpath + 7, model_full, sizeof(model_full))) {
+            send_simple_conn(fd, 403, "Forbidden", "Path outside the model package.", reject_keep_alive);
+            return reject_keep_alive;
+        }
+        struct stat model_info;
+        if (stat(model_full, &model_info) != 0 || !S_ISREG(model_info.st_mode)) {
+            send_simple_conn(fd, 404, "Not Found", "No such file.", reject_keep_alive);
+            return reject_keep_alive;
+        }
+        serve_opts_t opts = {
+            .range = range,
+            .if_none_match = if_none_match,
+            .cache_control = "public, max-age=31536000, immutable",
+            .head_only = head_only,
+            .keep_alive = keep_alive,
+            .allow_gzip = false,
+            .client_accepts_gzip = accept_gz,
+        };
+        return serve_file_ex(server, fd, model_full, &opts);
+    }
+
     /* Anything else at the root is a static asset of the web UI. */
     {
         char web_full[PATH_MAX];

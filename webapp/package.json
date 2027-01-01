@@ -27,17 +27,20 @@
     "screenshots:host": "playwright test -c tests/screenshots host-readme.spec.ts",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run check:origins && npm run build",
     "check:origins": "node scripts/check-origins.mjs release/origins.json",
+    "prepare:wave-models": "node scripts/prepare-wave-models.mjs",
     "release": "node scripts/prepare-release.mjs"
   },
   "dependencies": {
     "@audio/decode-ac3": "^1.0.0",
     "@audio/decode-dts": "^1.0.0",
     "@audio/decode-eac3": "^1.0.0",
+    "franc": "6.2.0",
     "vue": "^3.5.43",
     "vue-router": "^5.3.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@huggingface/transformers": "3.5.2",
     "@playwright/test": "^1.63.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^26.6.2",
