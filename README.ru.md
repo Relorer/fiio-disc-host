@@ -28,20 +28,20 @@
 
 | Альбомы (светлая тема) | Альбомы (тёмная тема) |
 | :---: | :---: |
-| ![Альбомы — светлая тема](preview/web-albums.jpg) | ![Альбомы — тёмная тема](preview/web-albums-dark.jpg) |
+| ![Альбомы — светлая тема](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-albums.jpg) | ![Альбомы — тёмная тема](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-albums-dark.jpg) |
 
 | My Wave · Бесконечное радио | Подкасты |
 | :---: | :---: |
-| ![My Wave](preview/web-wave.jpg) | ![Подкасты](preview/web-podcasts.jpg) |
+| ![My Wave](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-wave.jpg) | ![Подкасты](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-podcasts.jpg) |
 
 | Статистика прослушиваний | Карта и файловый менеджер |
 | :---: | :---: |
-| ![Статистика прослушиваний](preview/web-stats.jpg) | ![Память карты](preview/web-card.jpg) |
+| ![Статистика прослушиваний](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-stats.jpg) | ![Память карты](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-card.jpg) |
 
 ### Мобильная версия
 
 <p align="center">
-  <img src="preview/web-phone.jpg" alt="Мобильный вид альбомов" width="280" />
+  <img src="https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-phone.jpg" alt="Мобильный вид альбомов" width="280" />
 </p>
 
 ### Экран плеера и настройки
@@ -56,34 +56,34 @@
 
 | Подключение | Скрытый PIN | Крупный QR |
 | :---: | :---: | :---: |
-| ![Подключение](preview/01-main-idle.png) | ![Скрытый PIN](preview/18-pin-hidden.png) | ![Крупный QR](preview/19-qr.png) |
+| ![Подключение](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/01-main-idle.png) | ![Скрытый PIN](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/18-pin-hidden.png) | ![Крупный QR](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/19-qr.png) |
 
 | Круговое меню | Режим сервера | Wi-Fi |
 | :---: | :---: | :---: |
-| ![Круговое меню](preview/ru/20-menu.png) | ![Режим сервера](preview/ru/21-mode.png) | ![Wi-Fi](preview/ru/22-wifi.png) |
+| ![Круговое меню](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/20-menu.png) | ![Режим сервера](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/21-mode.png) | ![Wi-Fi](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/22-wifi.png) |
 
 | Устройства | Загрузка на плеер | Статистика |
 | :---: | :---: | :---: |
-| ![Устройства](preview/ru/23-clients.png) | ![Загрузка на плеер](preview/ru/24-progress.png) | ![Статистика](preview/ru/25-stats.png) |
+| ![Устройства](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/23-clients.png) | ![Загрузка на плеер](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/24-progress.png) | ![Статистика](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/25-stats.png) |
 
 <details>
 <summary>Настройки и другие состояния</summary>
 
 | Настройки | Соединения | Доступ |
 | :---: | :---: | :---: |
-| ![Настройки](preview/ru/07-drawer.png) | ![Соединения](preview/ru/09-drawer-connections.png) | ![Доступ](preview/ru/10-drawer-access.png) |
+| ![Настройки](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/07-drawer.png) | ![Соединения](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/09-drawer-connections.png) | ![Доступ](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/10-drawer-access.png) |
 
 | Язык | Раскладки | Изменение пароля |
 | :---: | :---: | :---: |
-| ![Язык](preview/ru/08-drawer-language.png) | ![Раскладки](preview/ru/26-layouts.png) | ![Изменение пароля](preview/ru/11-drawer-pin.png) |
+| ![Язык](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/08-drawer-language.png) | ![Раскладки](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/26-layouts.png) | ![Изменение пароля](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/11-drawer-pin.png) |
 
 | Нет сети | USB | Без пароля |
 | :---: | :---: | :---: |
-| ![Нет сети](preview/ru/05-main-no-wifi.png) | ![USB](preview/ru/27-usb.png) | ![Без пароля](preview/ru/17-main-open-share.png) |
+| ![Нет сети](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/05-main-no-wifi.png) | ![USB](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/27-usb.png) | ![Без пароля](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/17-main-open-share.png) |
 
 | Скорость передачи | Обновления | Выход |
 | :---: | :---: | :---: |
-| ![Скорость передачи](preview/02-main-speed.png) | ![Обновления](preview/ru/13-updates.png) | ![Выход](preview/ru/16-exit-dialog.png) |
+| ![Скорость передачи](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/02-main-speed.png) | ![Обновления](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/13-updates.png) | ![Выход](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/ru/16-exit-dialog.png) |
 
 </details>
 

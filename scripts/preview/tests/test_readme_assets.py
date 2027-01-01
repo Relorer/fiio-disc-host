@@ -155,9 +155,13 @@ class CheckReadmesTests(unittest.TestCase):
         shutil.rmtree(self.temp)
 
     def test_repository_readmes_match_manifest(self):
-        self.assertEqual(assets.check_readmes(REPO_ROOT, "local"), [])
+        self.assertEqual(assets.check_readmes(REPO_ROOT), [])
+        self.assertEqual(assets.check_readmes(REPO_ROOT, "published"), [])
         self.assertEqual(assets.check_readmes(REPO_ROOT, "any"), [])
-        self.assertTrue(assets.check_readmes(REPO_ROOT, "published"))
+        errors = assets.check_readmes(REPO_ROOT, "local")
+        self.assertTrue(errors)
+        self.assertTrue(all("uses published link, expected local" in e for e in errors),
+                        errors)
 
     def test_local_and_published_links_pass(self):
         write_manifest_files(self.temp)
@@ -167,6 +171,49 @@ class CheckReadmesTests(unittest.TestCase):
         self.assertEqual(assets.check_readmes(self.temp, "published"), [])
         self.assertEqual(assets.check_readmes(self.temp, "any"), [])
         self.assertTrue(assets.check_readmes(self.temp, "local"))
+
+    def test_default_check_requires_published_links(self):
+        write_manifest_files(self.temp)
+        write_readme(self.temp, "local")
+        errors = assets.check_readmes(self.temp)
+        self.assertTrue(errors)
+        self.assertTrue(any("uses local link, expected published" in e
+                            for e in errors), errors)
+        write_readme(self.temp, "published")
+        self.assertEqual(assets.check_readmes(self.temp), [])
+        self.assertTrue(assets.check_readmes(self.temp, "local"))
+
+    def test_published_mode_rejects_local_managed_link(self):
+        write_manifest_files(self.temp)
+        write_readme(self.temp, "published")
+        readme = self.temp / "README.md"
+        text = readme.read_text(encoding="utf-8")
+        local = "preview/01-main-idle.png"
+        published = assets.RAW_REPO_ROOT + local
+        self.assertIn(published, text)
+        readme.write_text(text.replace(published, local), encoding="utf-8")
+        errors = assets.check_readmes(self.temp)
+        self.assertTrue(any(local in e and "uses local link, expected published" in e
+                            for e in errors), errors)
+
+    def test_exact_published_url_is_required_for_each_managed_frame(self):
+        write_manifest_files(self.temp)
+        write_readme(self.temp, "published")
+        # Simulate a Reference whose target differs from the canonical URL.
+        original = assets.classify_target
+
+        def spoofed(target):
+            reference = original(target)
+            if reference.path == "preview/web-card.jpg":
+                return assets.Reference(reference.style, reference.path,
+                                        reference.ignored,
+                                        reference.target + "?v=1")
+            return reference
+
+        with mock.patch.object(assets, "classify_target", side_effect=spoofed):
+            errors = assets.check_readmes(self.temp)
+        self.assertTrue(any("exact published URL" in e and "preview/web-card.jpg" in e
+                            for e in errors), errors)
 
     def test_missing_reference_is_reported(self):
         write_manifest_files(self.temp)
@@ -440,6 +487,12 @@ class VerifyTests(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(assets.main(["verify", "--dir", str(self.preview)]), 0)
             self.assertEqual(assets.main(["check", "--root", str(REPO_ROOT)]), 0)
+            self.assertEqual(assets.main(["check", "--root", str(REPO_ROOT),
+                                          "--links", "published"]), 0)
+            self.assertEqual(assets.main(["check", "--root", str(REPO_ROOT),
+                                          "--links", "any"]), 0)
+            self.assertEqual(assets.main(["check", "--root", str(REPO_ROOT),
+                                          "--links", "local"]), 1)
         (self.preview / "01-main-idle.png").unlink()
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

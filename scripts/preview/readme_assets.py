@@ -15,8 +15,10 @@ prefix https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/
 CLI:
   python3 scripts/preview/readme_assets.py check --root .
       Check README.md and README.ru.md image references against the frozen
-      per-language manifest.  --links any|local|published selects the
-      accepted link form (default: any).
+      per-language manifest.  Every managed frame must use its exact
+      published URL (RAW_REPO_ROOT + path).  --links published|local|any
+      selects the accepted link form (default: published); local and any
+      exist for historical/original README revisions and tests.
 
   python3 scripts/preview/readme_assets.py assemble --en-dir DIR --ru-dir DIR --out preview
       Select the managed files from clean render directories into a fresh
@@ -152,6 +154,7 @@ class Reference:
     style: str
     path: str
     ignored: bool
+    target: str = ""
 
 
 def validate_relative_path(path: str) -> str:
@@ -200,7 +203,7 @@ def classify_target(target: str):
         path = validate_relative_path(target[len(RAW_REPO_ROOT):])
         if not path.startswith("preview/"):
             raise PreviewError(f"published preview must be under preview/: {target!r}")
-        return Reference("published", path, path in IGNORED_REFERENCES)
+        return Reference("published", path, path in IGNORED_REFERENCES, target)
     if target.startswith("https://raw.githubusercontent.com/"):
         raise PreviewError(
             f"unsupported raw URL (expected prefix {FUTURE_PREFIX}): {target!r}"
@@ -209,7 +212,7 @@ def classify_target(target: str):
         target = target[2:]
     if target.startswith("preview/"):
         path = validate_relative_path(target)
-        return Reference("local", path, path in IGNORED_REFERENCES)
+        return Reference("local", path, path in IGNORED_REFERENCES, target)
     if target.startswith("//") or _SCHEME.match(target):
         return None
     raise PreviewError(f"unsupported local image target (expected preview/...): {target!r}")
@@ -225,7 +228,7 @@ def parse_readme_references(text: str) -> list:
     return references
 
 
-def check_readmes(root, links: str = "any") -> list:
+def check_readmes(root, links: str = "published") -> list:
     """Return a list of README manifest errors (empty when valid)."""
     if links not in ("any", "local", "published"):
         raise PreviewError(f"unsupported links mode: {links!r}")
@@ -253,6 +256,13 @@ def check_readmes(root, links: str = "any") -> list:
                 errors.append(
                     f"{filename}: {reference.path} uses {reference.style} link, expected {links}"
                 )
+            elif reference.style == "published":
+                expected_url = RAW_REPO_ROOT + reference.path
+                if reference.target != expected_url:
+                    errors.append(
+                        f"{filename}: {reference.path} must use exact published URL "
+                        f"{expected_url}, got {reference.target!r}"
+                    )
             if reference.style == "local":
                 candidate = root / reference.path
                 if not candidate.is_file():
@@ -485,8 +495,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     check = subparsers.add_parser("check", help="check README preview references")
     check.add_argument("--root", default=".", help="repository root (default: .)")
-    check.add_argument("--links", choices=("any", "local", "published"), default="any",
-                       help="accepted preview link form (default: any)")
+    check.add_argument("--links", choices=("published", "local", "any"), default="published",
+                       help="accepted preview link form (default: published)")
 
     assemble = subparsers.add_parser("assemble", help="assemble preview/ from render dirs")
     assemble.add_argument("--en-dir", required=True, help="clean render dir with root PNGs and web JPEGs")

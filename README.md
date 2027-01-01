@@ -28,20 +28,20 @@ Open **Host** on your **FiiO Snowsky Disc** (firmware 2.73) and scan the QR code
 
 | Albums (Light) | Albums (Dark) |
 | :---: | :---: |
-| ![Albums grid light](preview/web-albums.jpg) | ![Albums grid dark](preview/web-albums-dark.jpg) |
+| ![Albums grid light](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-albums.jpg) | ![Albums grid dark](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-albums-dark.jpg) |
 
 | My Wave · Infinite Radio | Podcasts Hub |
 | :---: | :---: |
-| ![My Wave](preview/web-wave.jpg) | ![Podcasts hub](preview/web-podcasts.jpg) |
+| ![My Wave](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-wave.jpg) | ![Podcasts hub](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-podcasts.jpg) |
 
 | Listening Stats | Card & File Manager |
 | :---: | :---: |
-| ![Listening stats](preview/web-stats.jpg) | ![Card storage](preview/web-card.jpg) |
+| ![Listening stats](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-stats.jpg) | ![Card storage](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-card.jpg) |
 
 ### Mobile
 
 <p align="center">
-  <img src="preview/web-phone.jpg" alt="Mobile albums view" width="280" />
+  <img src="https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/web-phone.jpg" alt="Mobile albums view" width="280" />
 </p>
 
 ### Player screen & settings
@@ -56,34 +56,34 @@ Screenshots use sample data in the LVGL preview.
 
 | Connect | Hidden PIN | Large QR |
 | :---: | :---: | :---: |
-| ![Connect](preview/01-main-idle.png) | ![Hidden PIN](preview/18-pin-hidden.png) | ![Large QR](preview/19-qr.png) |
+| ![Connect](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/01-main-idle.png) | ![Hidden PIN](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/18-pin-hidden.png) | ![Large QR](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/19-qr.png) |
 
 | Radial menu | Server mode | Wi-Fi |
 | :---: | :---: | :---: |
-| ![Radial menu](preview/20-menu.png) | ![Server mode](preview/21-mode.png) | ![Wi-Fi](preview/22-wifi.png) |
+| ![Radial menu](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/20-menu.png) | ![Server mode](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/21-mode.png) | ![Wi-Fi](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/22-wifi.png) |
 
 | Devices | Upload to player | Statistics |
 | :---: | :---: | :---: |
-| ![Devices](preview/23-clients.png) | ![Upload to player](preview/24-progress.png) | ![Statistics](preview/25-stats.png) |
+| ![Devices](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/23-clients.png) | ![Upload to player](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/24-progress.png) | ![Statistics](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/25-stats.png) |
 
 <details>
 <summary>Settings and other states</summary>
 
 | Settings | Connections | Access |
 | :---: | :---: | :---: |
-| ![Settings](preview/07-drawer.png) | ![Connections](preview/09-drawer-connections.png) | ![Access](preview/10-drawer-access.png) |
+| ![Settings](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/07-drawer.png) | ![Connections](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/09-drawer-connections.png) | ![Access](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/10-drawer-access.png) |
 
 | Language | Keyboard layouts | Edit password |
 | :---: | :---: | :---: |
-| ![Language](preview/08-drawer-language.png) | ![Keyboard layouts](preview/26-layouts.png) | ![Edit password](preview/11-drawer-pin.png) |
+| ![Language](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/08-drawer-language.png) | ![Keyboard layouts](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/26-layouts.png) | ![Edit password](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/11-drawer-pin.png) |
 
 | Offline | USB | Guest access |
 | :---: | :---: | :---: |
-| ![Offline](preview/05-main-no-wifi.png) | ![USB](preview/27-usb.png) | ![Guest access](preview/17-main-open-share.png) |
+| ![Offline](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/05-main-no-wifi.png) | ![USB](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/27-usb.png) | ![Guest access](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/17-main-open-share.png) |
 
 | Transfer speed | Updates | Exit |
 | :---: | :---: | :---: |
-| ![Transfer speed](preview/02-main-speed.png) | ![Updates](preview/13-updates.png) | ![Exit](preview/16-exit-dialog.png) |
+| ![Transfer speed](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/02-main-speed.png) | ![Updates](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/13-updates.png) | ![Exit](https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/preview/16-exit-dialog.png) |
 
 </details>
 
