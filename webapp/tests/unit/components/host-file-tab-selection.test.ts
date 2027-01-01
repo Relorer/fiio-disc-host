@@ -19,15 +19,15 @@ function jsonResponse(items: readonly ManifestEntry[]): Response {
   })
 }
 
-function mountTab() {
+function mountTab(items: readonly ManifestEntry[] = entries, tabId = 'tab-1') {
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string) => {
-      if (url === '/files/?list=1') return Promise.resolve(jsonResponse(entries))
+      if (url === '/files/?list=1') return Promise.resolve(jsonResponse(items))
       return Promise.resolve(jsonResponse([]))
     }),
   )
-  return mount(HostFileTab, { props: { tabId: 'tab-1', initialFolder: '/', active: true } })
+  return mount(HostFileTab, { props: { tabId, initialFolder: '/', active: true } })
 }
 
 const selectedPaths = (wrapper: ReturnType<typeof mount>) =>
@@ -153,6 +153,80 @@ it('adds a second row to the selection with a touch hold', async () => {
     expect(selectedPaths(wrapper)).toEqual(['/image.png', '/notes.txt'])
   } finally {
     vi.useRealTimers()
+    wrapper.unmount()
+  }
+})
+
+it('defaults each tab to the grid and switches grid/list via accessible controls', async () => {
+  const wrapper = mountTab()
+  try {
+    await flushPromises()
+    const tab = wrapper.get('[data-testid="host-file-tab"]')
+    const list = wrapper.get('[role="listbox"]')
+    expect(tab.attributes('data-view')).toBe('grid')
+    expect(list.attributes('data-view')).toBe('grid')
+    expect(Number(list.attributes('data-columns'))).toBeGreaterThan(1)
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
+
+    const gridButton = wrapper.get('[data-testid="host-view-grid"]')
+    const listButton = wrapper.get('[data-testid="host-view-list"]')
+    expect(wrapper.find('[role="group"][aria-label="View"]').exists()).toBe(true)
+    expect(gridButton.attributes('aria-label')).toBe('Grid view')
+    expect(gridButton.attributes('aria-pressed')).toBe('true')
+    expect(listButton.attributes('aria-label')).toBe('List view')
+    expect(listButton.attributes('aria-pressed')).toBe('false')
+
+    await wrapper.get('[data-path="/image.png"]').trigger('click')
+    expect(selectedPaths(wrapper)).toEqual(['/image.png'])
+    await listButton.trigger('click')
+    await flushPromises()
+    expect(tab.attributes('data-view')).toBe('list')
+    expect(wrapper.get('[role="listbox"]').attributes('data-view')).toBe('list')
+    expect(listButton.attributes('aria-pressed')).toBe('true')
+    expect(gridButton.attributes('aria-pressed')).toBe('false')
+    expect(selectedPaths(wrapper)).toEqual(['/image.png'])
+
+    await gridButton.trigger('click')
+    await flushPromises()
+    expect(tab.attributes('data-view')).toBe('grid')
+    expect(wrapper.get('[role="listbox"]').attributes('data-view')).toBe('grid')
+    expect(selectedPaths(wrapper)).toEqual(['/image.png'])
+
+    const another = mount(HostFileTab, { props: { tabId: 'tab-2', initialFolder: '/', active: true } })
+    try {
+      await flushPromises()
+      expect(another.get('[data-testid="host-file-tab"]').attributes('data-view')).toBe('grid')
+    } finally {
+      another.unmount()
+    }
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('keeps scroll position after switching views in a long folder', async () => {
+  const many: ManifestEntry[] = Array.from({ length: 120 }, (_, index) => ({
+    name: `note-${String(index).padStart(3, '0')}.txt`,
+    path: `/note-${String(index).padStart(3, '0')}.txt`,
+    is_dir: 0,
+    size: index,
+    mtime: 100 + index,
+  }))
+  const wrapper = mountTab(many)
+  try {
+    await flushPromises()
+    const list = wrapper.get('[role="listbox"]')
+    list.element.scrollTop = 700
+    await list.trigger('scroll')
+    await wrapper.get('[data-testid="host-view-list"]').trigger('click')
+    await flushPromises()
+    expect(list.attributes('data-view')).toBe('list')
+    expect(list.element.scrollTop).toBe(700)
+    await wrapper.get('[data-testid="host-view-grid"]').trigger('click')
+    await flushPromises()
+    expect(list.attributes('data-view')).toBe('grid')
+    expect(list.element.scrollTop).toBe(700)
+  } finally {
     wrapper.unmount()
   }
 })

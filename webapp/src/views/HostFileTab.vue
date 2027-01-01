@@ -64,6 +64,7 @@ const sortKey = ref<HostSortKey>('name')
 const sortDir = ref<HostSortDirection>('asc')
 const savedScrollTop = ref(0)
 const rootDragActive = ref(false)
+const view = ref<'grid' | 'list'>('grid')
 const list = ref<ListApi | null>(null)
 
 const crumbs = computed(() => hostBreadcrumbs(folder.value))
@@ -137,6 +138,17 @@ watch(
 watch([filter, sortKey, sortDir], () => {
   scrollListTo(0)
 })
+
+function setView(next: 'grid' | 'list'): void {
+  if (view.value === next) return
+  const top = list.value?.getScrollTop() ?? savedScrollTop.value
+  savedScrollTop.value = top
+  view.value = next
+  void nextTick(() => {
+    list.value?.measure()
+    list.value?.scrollTo(savedScrollTop.value)
+  })
+}
 
 function navigate(path: string): void {
   const target = normalizeHostPath(path)
@@ -373,7 +385,8 @@ defineExpose(api)
 <template>
   <div
     data-testid="host-file-tab"
-    class="flex min-w-0 flex-1 flex-col gap-8 rounded-10"
+    :data-view="view"
+    class="flex min-h-0 min-w-0 flex-1 flex-col gap-8 rounded-10"
     :class="rootDragActive ? 'ring-2 ring-accent/40' : ''"
     @dragover="onRootDragOver"
     @dragleave="onRootDragLeave"
@@ -407,12 +420,12 @@ defineExpose(api)
           <button
             v-if="crumb.path !== folder"
             type="button"
-            class="max-w-160 truncate rounded-6 px-5 py-2 text-secondary hover:bg-hover hover:text-ink"
+            class="max-w-[min(160px,100%)] truncate rounded-6 px-5 py-2 text-secondary hover:bg-hover hover:text-ink"
             @click="navigate(crumb.path)"
           >
             {{ crumb.name ?? t('host_root') }}
           </button>
-          <strong v-else class="max-w-200 truncate px-5 py-2 font-semibold text-ink" aria-current="page">
+          <strong v-else class="max-w-[min(200px,100%)] truncate px-5 py-2 font-semibold text-ink" aria-current="page">
             {{ crumb.name ?? t('host_root') }}
           </strong>
         </template>
@@ -429,12 +442,17 @@ defineExpose(api)
     </div>
 
     <div class="flex min-w-0 flex-wrap items-center gap-6">
-      <UiTextField v-model="filter" :label="t('host_filter_placeholder')" variant="search" class="min-w-130 flex-1" />
-      <UiSelect size="sm">
+      <UiTextField
+        v-model="filter"
+        :label="t('host_filter_placeholder')"
+        variant="search"
+        class="min-w-[min(130px,100%)] flex-1"
+      />
+      <UiSelect size="sm" class="max-w-full">
         <select
           v-model="sortKey"
           :aria-label="t('host_sort')"
-          class="ui-field h-(--ui-compact) py-4 pr-24 text-footnote"
+          class="ui-field h-(--ui-compact) max-w-full min-w-0 py-4 pr-24 text-footnote"
         >
           <option value="name">{{ t('host_sort_name') }}</option>
           <option value="size">{{ t('host_sort_size') }}</option>
@@ -448,10 +466,32 @@ defineExpose(api)
         :class="sortDir === 'desc' ? '-rotate-90' : 'rotate-90'"
         @click="toggleSortDir"
       />
+      <div
+        role="group"
+        :aria-label="t('host_view')"
+        class="flex shrink-0 items-center gap-2 rounded-full border border-line bg-surface p-2"
+      >
+        <UiIconButton
+          small
+          icon="board"
+          :label="t('host_view_grid')"
+          :pressed="view === 'grid'"
+          data-testid="host-view-grid"
+          @click="setView('grid')"
+        />
+        <UiIconButton
+          small
+          icon="queue"
+          :label="t('host_view_list')"
+          :pressed="view === 'list'"
+          data-testid="host-view-list"
+          @click="setView('list')"
+        />
+      </div>
       <button
         v-if="entries.length"
         type="button"
-        class="ui-chip shrink-0 px-8 text-caption disabled:opacity-40"
+        class="ui-chip max-w-full shrink-0 truncate px-8 text-caption disabled:opacity-40"
         :disabled="!listEntries.length"
         :aria-pressed="allVisibleSelected"
         data-testid="host-select-all"
@@ -476,6 +516,7 @@ defineExpose(api)
         :selected="selected"
         :file-url="fileUrl"
         :loading="loading"
+        :view="view"
         @row-click="onRowClick"
         @row-open="openEntry"
         @toggle="toggleEntry"

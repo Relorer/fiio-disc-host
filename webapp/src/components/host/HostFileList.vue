@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
- * Virtualized Host file list: only rows near the viewport exist in the DOM.
+ * Virtualized Host file explorer: a responsive tile grid by default and an
+ * optional compact list. Only the rows near the viewport exist in the DOM.
  * Dumb presentation plus drag-source / drop-target intents; the view wires
  * selection, actions, previews and uploads.
  */
@@ -22,14 +23,17 @@ import { locale, t } from '../../i18n'
 import UiIcon from '../../ui/UiIcon.vue'
 import UiIconButton from '../../ui/UiIconButton.vue'
 
+type HostFileView = 'grid' | 'list'
+
 const props = withDefaults(
   defineProps<{
     entries: readonly ManifestEntry[]
     selected: ReadonlySet<string>
     fileUrl: (path: string) => string
     loading?: boolean
+    view?: HostFileView
   }>(),
-  { loading: false },
+  { loading: false, view: 'grid' },
 )
 
 const emit = defineEmits<{
@@ -40,29 +44,86 @@ const emit = defineEmits<{
   scroll: [top: number]
 }>()
 
-const OVERSCAN = 8
-// Avoid downloading a camera roll just to draw 32 px icons. Larger images
+// Avoid downloading a camera roll just to draw small previews. Larger images
 // remain available from the preview dialog on demand.
 const INLINE_IMAGE_BYTES = 64 * 1024
+const DEFAULT_WIDTH = 640
+const DEFAULT_HEIGHT = 420
+const GRID_GAP = 8
+const GRID_PADDING = 8
+const GRID_MIN_TILE = 104
+const GRID_TILE_HEIGHT = 140
+const GRID_ROW_STEP = GRID_TILE_HEIGHT + GRID_GAP
+
 const container = ref<HTMLElement | null>(null)
 const scrollTop = ref(0)
-const viewport = ref(420)
+const viewportWidth = ref(DEFAULT_WIDTH)
+const viewportHeight = ref(DEFAULT_HEIGHT)
 const dragOverPath = ref<string | null>(null)
 const focusIndex = ref(0)
 
-const start = computed(() => Math.max(0, Math.floor(scrollTop.value / HOST_ROW_HEIGHT) - OVERSCAN))
-const end = computed(() =>
-  Math.min(props.entries.length, Math.ceil((scrollTop.value + viewport.value) / HOST_ROW_HEIGHT) + OVERSCAN),
+const isGrid = computed(() => props.view !== 'list')
+const columns = computed(() => {
+  if (!isGrid.value) return 1
+  const usable = Math.max(1, viewportWidth.value - GRID_PADDING * 2)
+  return Math.max(1, Math.floor((usable + GRID_GAP) / (GRID_MIN_TILE + GRID_GAP)))
+})
+const rowStep = computed(() => (isGrid.value ? GRID_ROW_STEP : HOST_ROW_HEIGHT))
+const rowCount = computed(() => (isGrid.value ? Math.ceil(props.entries.length / columns.value) : props.entries.length))
+const totalHeight = computed(() => {
+  if (!isGrid.value) return props.entries.length * HOST_ROW_HEIGHT
+  if (!rowCount.value) return 0
+  return GRID_PADDING * 2 + rowCount.value * GRID_TILE_HEIGHT + (rowCount.value - 1) * GRID_GAP
+})
+const overscanRows = computed(() => (isGrid.value ? 2 : 8))
+const startRow = computed(() => Math.max(0, Math.floor(scrollTop.value / rowStep.value) - overscanRows.value))
+const endRow = computed(() =>
+  Math.min(rowCount.value, Math.ceil((scrollTop.value + viewportHeight.value) / rowStep.value) + overscanRows.value),
 )
-const rows = computed(() =>
-  props.entries.slice(start.value, end.value).map((entry, i) => ({ entry, index: start.value + i })),
-)
-const totalHeight = computed(() => props.entries.length * HOST_ROW_HEIGHT)
+const visibleRows = computed(() => {
+  const result: { key: number; top: number; cells: { entry: ManifestEntry; index: number }[] }[] = []
+  if (!isGrid.value) {
+    for (let row = startRow.value; row < endRow.value; ++row) {
+      const entry = props.entries[row]
+      if (entry) result.push({ key: row, top: row * HOST_ROW_HEIGHT, cells: [{ entry, index: row }] })
+    }
+    return result
+  }
+  for (let row = startRow.value; row < endRow.value; ++row) {
+    const first = row * columns.value
+    if (first >= props.entries.length) break
+    const cells: { entry: ManifestEntry; index: number }[] = []
+    for (let column = 0; column < columns.value; ++column) {
+      const index = first + column
+      const entry = props.entries[index]
+      if (!entry) break
+      cells.push({ entry, index })
+    }
+    result.push({ key: row, top: GRID_PADDING + row * GRID_ROW_STEP, cells })
+  }
+  return result
+})
+
+function syncScrollTop(top: number): void {
+  scrollTop.value = top
+}
 
 function measure(): void {
   const element = container.value
   if (!element) return
-  viewport.value = element.clientHeight || 420
+  const width = element.clientWidth
+  const height = element.clientHeight
+  const top = element.scrollTop
+  const widthChanged = width > 0 && width !== viewportWidth.value
+  if (width > 0) viewportWidth.value = width
+  if (height > 0) viewportHeight.value = height
+  if (widthChanged || height) {
+    const max = Math.max(0, totalHeight.value - viewportHeight.value)
+    if (top > max) {
+      scrollTo(max)
+      emit('scroll', scrollTop.value)
+    }
+  }
 }
 
 function onScroll(): void {
@@ -73,9 +134,11 @@ function onScroll(): void {
 }
 
 function scrollTo(top: number): void {
+  const max = Math.max(0, totalHeight.value - viewportHeight.value)
+  const next = Math.min(Math.max(0, top), max)
+  scrollTop.value = next
   const element = container.value
-  scrollTop.value = top
-  if (element) element.scrollTop = top
+  if (element) element.scrollTop = next
 }
 
 function getScrollTop(): number {
@@ -92,6 +155,17 @@ function iconFor(entry: ManifestEntry): 'folder' | 'image' | 'music' | 'film' | 
   return 'card'
 }
 
+function iconTone(entry: ManifestEntry): string {
+  const kind = hostEntryKind(entry.name, Boolean(entry.is_dir))
+  if (kind === 'folder' || kind === 'audio') return 'text-accent'
+  if (kind === 'other') return 'text-muted'
+  return 'text-secondary'
+}
+
+function hasPreview(entry: ManifestEntry): boolean {
+  return entry.size <= INLINE_IMAGE_BYTES && hostEntryKind(entry.name, Boolean(entry.is_dir)) === 'image'
+}
+
 function metaText(entry: ManifestEntry): string {
   if (entry.is_dir) return t('host_folder')
   const parts = [formatHostSize(entry.size, locale.value)]
@@ -102,11 +176,15 @@ function metaText(entry: ManifestEntry): string {
 
 const LONG_PRESS_MS = 500
 const LONG_PRESS_SLOP = 10
+const DOUBLE_TAP_MS = 350
 let pressTimer: ReturnType<typeof setTimeout> | null = null
 let pressPath: string | null = null
 let pressStart: { x: number; y: number } | null = null
 let suppressClickPath: string | null = null
 let suppressClickTimer: ReturnType<typeof setTimeout> | null = null
+let lastPointerType: string | null = null
+let lastTapPath: string | null = null
+let lastTapAt = 0
 
 function cancelLongPress(): void {
   if (pressTimer !== null) clearTimeout(pressTimer)
@@ -115,7 +193,7 @@ function cancelLongPress(): void {
   pressStart = null
 }
 
-// Touch screens have no Ctrl/Cmd or Shift; holding a row toggles it in the
+// Touch screens have no Ctrl/Cmd or Shift; holding a tile toggles it in the
 // selection without opening it. Movement cancels the hold so scrolling stays
 // responsive, and the click that follows a completed hold is ignored.
 function onRowPointerDown(entry: ManifestEntry, event: PointerEvent): void {
@@ -123,6 +201,7 @@ function onRowPointerDown(entry: ManifestEntry, event: PointerEvent): void {
   if (suppressClickTimer !== null) clearTimeout(suppressClickTimer)
   suppressClickTimer = null
   suppressClickPath = null
+  lastPointerType = event.pointerType || 'mouse'
   if (event.target instanceof Element && event.target.closest('button')) return
   if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
   if (!event.isPrimary) return
@@ -133,6 +212,7 @@ function onRowPointerDown(entry: ManifestEntry, event: PointerEvent): void {
     if (pressPath !== entry.path) return
     pressPath = null
     pressStart = null
+    lastTapPath = null
     suppressClickPath = entry.path
     suppressClickTimer = setTimeout(() => {
       suppressClickPath = null
@@ -155,8 +235,24 @@ function onRowClick(entry: ManifestEntry, event: MouseEvent): void {
     suppressClickTimer = null
     return
   }
-  focusIndex.value = props.entries.findIndex((item) => item.path === entry.path)
+  const now = Date.now()
+  const touch = lastPointerType === 'touch' || lastPointerType === 'pen'
+  const index = props.entries.findIndex((item) => item.path === entry.path)
+  focusIndex.value = index
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+  if (touch && lastTapPath === entry.path && now - lastTapAt <= DOUBLE_TAP_MS) {
+    lastTapPath = null
+    lastTapAt = 0
+    emit('row-open', entry)
+    return
+  }
+  if (touch) {
+    lastTapPath = entry.path
+    lastTapAt = now
+  } else {
+    lastTapPath = null
+    lastTapAt = 0
+  }
   emit('row-click', entry, event)
 }
 
@@ -170,28 +266,39 @@ function focusRow(index: number): void {
   const target = Math.min(Math.max(index, 0), last)
   const element = container.value
   if (element) {
-    const top = target * HOST_ROW_HEIGHT
-    const height = element.clientHeight || viewport.value
-    if (top < element.scrollTop) element.scrollTop = top
-    else if (top + HOST_ROW_HEIGHT > element.scrollTop + height) {
-      element.scrollTop = top + HOST_ROW_HEIGHT - height
+    const row = isGrid.value ? Math.floor(target / columns.value) : target
+    const top = isGrid.value ? GRID_PADDING + row * GRID_ROW_STEP : row * HOST_ROW_HEIGHT
+    const height = isGrid.value ? GRID_TILE_HEIGHT : HOST_ROW_HEIGHT
+    const visible = element.clientHeight || viewportHeight.value
+    let nextScroll = element.scrollTop
+    if (top < nextScroll) nextScroll = top
+    else if (top + height > nextScroll + visible) nextScroll = top + height - visible
+    if (nextScroll !== element.scrollTop) {
+      element.scrollTop = nextScroll
+      scrollTop.value = element.scrollTop
+      emit('scroll', element.scrollTop)
     }
-    scrollTop.value = element.scrollTop
-    emit('scroll', element.scrollTop)
   }
   focusIndex.value = target
   void nextTick(() => {
-    container.value?.querySelector<HTMLElement>(`[data-index="${target}"]`)?.focus()
+    container.value?.querySelector<HTMLElement>(`[data-index="${target}"]`)?.focus({ preventScroll: true })
   })
 }
 
 function onRowKey(entry: ManifestEntry, index: number, event: KeyboardEvent): void {
-  if (event.key === 'ArrowDown') {
+  const step = isGrid.value ? columns.value : 1
+  if (isGrid.value && event.key === 'ArrowRight') {
     event.preventDefault()
     focusRow(index + 1)
-  } else if (event.key === 'ArrowUp') {
+  } else if (isGrid.value && event.key === 'ArrowLeft') {
     event.preventDefault()
     focusRow(index - 1)
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    focusRow(index + step)
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    focusRow(index - step)
   } else if (event.key === 'Home') {
     event.preventDefault()
     focusRow(0)
@@ -235,8 +342,12 @@ function scrollOnDrag(event: DragEvent) {
   const element = container.value
   if (!element || !canAcceptDrop(event.dataTransfer)) return
   const { top, bottom } = element.getBoundingClientRect()
-  if (event.clientY < top + 32) element.scrollTop -= HOST_ROW_HEIGHT
-  else if (event.clientY > bottom - 32) element.scrollTop += HOST_ROW_HEIGHT
+  const step = isGrid.value ? GRID_ROW_STEP : HOST_ROW_HEIGHT
+  if (event.clientY < top + 32) element.scrollTop -= step
+  else if (event.clientY > bottom - 32) element.scrollTop += step
+  else return
+  syncScrollTop(element.scrollTop)
+  emit('scroll', element.scrollTop)
 }
 
 function onRowDragOver(entry: ManifestEntry, event: DragEvent): void {
@@ -292,6 +403,18 @@ watch(
   },
 )
 
+watch(
+  () => props.view,
+  () => {
+    const top = container.value?.scrollTop ?? scrollTop.value
+    void nextTick(() => {
+      measure()
+      scrollTo(top)
+      emit('scroll', scrollTop.value)
+    })
+  },
+)
+
 defineExpose({ scrollTo, getScrollTop, measure })
 </script>
 
@@ -301,76 +424,128 @@ defineExpose({ scrollTo, getScrollTop, measure })
     role="listbox"
     aria-multiselectable="true"
     :aria-label="t('host_entries')"
-    class="h-[min(42vh,460px)] min-h-200 overflow-auto overscroll-contain rounded-10 border border-line bg-surface"
+    :data-view="isGrid ? 'grid' : 'list'"
+    :data-columns="columns"
+    class="min-h-160 flex-1 basis-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-10 border border-line bg-surface"
     @scroll="onScroll"
     @dragover.capture="scrollOnDrag"
   >
-    <div v-if="entries.length" class="relative w-full" :style="{ height: `${totalHeight}px` }">
+    <div v-if="entries.length" class="relative w-full" role="presentation" :style="{ height: `${totalHeight}px` }">
       <div
-        v-for="row in rows"
-        :key="row.entry.path"
-        role="option"
-        :aria-selected="selected.has(row.entry.path) ? 'true' : 'false'"
-        :aria-label="row.entry.name"
-        :data-path="row.entry.path"
-        :data-index="row.index"
-        :tabindex="row.index === focusIndex ? 0 : -1"
-        draggable="true"
-        class="absolute inset-x-0 flex cursor-default items-center gap-8 rounded-8 px-8 transition-colors outline-none select-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
-        :class="[
-          selected.has(row.entry.path) ? 'bg-selected' : 'hover:bg-soft',
-          dragOverPath === row.entry.path ? 'bg-accent/15 ring-1 ring-accent ring-inset' : '',
-        ]"
-        :style="{ height: `${HOST_ROW_HEIGHT}px`, transform: `translateY(${row.index * HOST_ROW_HEIGHT}px)` }"
-        @pointerdown="onRowPointerDown(row.entry, $event)"
-        @pointermove="onRowPointerMove"
-        @pointerup="cancelLongPress"
-        @pointercancel="cancelLongPress"
-        @contextmenu.prevent
-        @click="onRowClick(row.entry, $event)"
-        @dblclick="emit('row-open', row.entry)"
-        @focus="onRowFocus(row.index)"
-        @keydown="onRowKey(row.entry, row.index, $event)"
-        @dragstart="onDragStart(row.entry, $event)"
-        @dragover="onRowDragOver(row.entry, $event)"
-        @dragleave="onRowDragLeave(row.entry, $event)"
-        @drop="onRowDrop(row.entry, $event)"
+        v-for="row in visibleRows"
+        :key="row.key"
+        role="presentation"
+        class="absolute"
+        :class="isGrid ? 'grid gap-8' : 'inset-x-0 flex'"
+        :style="
+          isGrid
+            ? {
+                top: `${row.top}px`,
+                left: `${GRID_PADDING}px`,
+                right: `${GRID_PADDING}px`,
+                height: `${GRID_TILE_HEIGHT}px`,
+                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+              }
+            : { top: `${row.top}px`, left: '0', right: '0', height: `${HOST_ROW_HEIGHT}px` }
+        "
       >
-        <span class="grid size-32 shrink-0 place-items-center overflow-hidden rounded-8 bg-soft">
-          <img
-            v-if="
-              row.entry.size <= INLINE_IMAGE_BYTES &&
-              hostEntryKind(row.entry.name, Boolean(row.entry.is_dir)) === 'image'
-            "
-            :src="fileUrl(row.entry.path)"
-            alt=""
-            loading="lazy"
-            decoding="async"
-            fetchpriority="low"
-            class="size-full object-cover"
-          />
-          <UiIcon
-            v-else
-            :name="iconFor(row.entry)"
-            class="size-17"
-            :class="row.entry.is_dir ? 'text-accent' : 'text-secondary'"
-          />
-        </span>
-        <span class="min-w-0 flex-1">
-          <span class="block truncate text-body font-medium text-ink" dir="auto">{{ row.entry.name }}</span>
-          <span class="block truncate text-caption text-muted tabular-nums">{{ metaText(row.entry) }}</span>
-        </span>
-        <UiIconButton
-          icon="arrow"
-          small
-          class="shrink-0"
-          :label="
-            row.entry.is_dir
-              ? t('host_open_folder', { name: row.entry.name })
-              : t('host_open_file', { name: row.entry.name })
-          "
-          @click.stop="emit('row-open', row.entry)"
-        />
+        <div
+          v-for="cell in row.cells"
+          :key="cell.entry.path"
+          role="option"
+          :aria-selected="selected.has(cell.entry.path) ? 'true' : 'false'"
+          :aria-label="cell.entry.name"
+          :data-path="cell.entry.path"
+          :data-index="cell.index"
+          :tabindex="cell.index === focusIndex ? 0 : -1"
+          draggable="true"
+          class="relative flex min-w-0 cursor-default overflow-hidden rounded-8 transition-colors outline-none select-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+          :class="[
+            isGrid ? 'flex-col items-stretch gap-4 p-6' : 'flex-1 items-center gap-8 px-8',
+            selected.has(cell.entry.path) ? 'bg-selected ring-1 ring-accent/35 ring-inset' : 'hover:bg-soft',
+            dragOverPath === cell.entry.path ? 'bg-accent/15 ring-1 ring-accent ring-inset' : '',
+          ]"
+          @pointerdown="onRowPointerDown(cell.entry, $event)"
+          @pointermove="onRowPointerMove"
+          @pointerup="cancelLongPress"
+          @pointercancel="cancelLongPress"
+          @contextmenu.prevent
+          @click="onRowClick(cell.entry, $event)"
+          @dblclick="emit('row-open', cell.entry)"
+          @focus="onRowFocus(cell.index)"
+          @keydown="onRowKey(cell.entry, cell.index, $event)"
+          @dragstart="onDragStart(cell.entry, $event)"
+          @dragover="onRowDragOver(cell.entry, $event)"
+          @dragleave="onRowDragLeave(cell.entry, $event)"
+          @drop="onRowDrop(cell.entry, $event)"
+        >
+          <template v-if="isGrid">
+            <span class="grid min-h-0 w-full flex-1 place-items-center overflow-hidden rounded-8 bg-soft">
+              <img
+                v-if="hasPreview(cell.entry)"
+                :src="fileUrl(cell.entry.path)"
+                alt=""
+                loading="lazy"
+                decoding="async"
+                fetchpriority="low"
+                draggable="false"
+                class="size-full object-cover"
+              />
+              <UiIcon v-else :name="iconFor(cell.entry)" class="size-40" :class="iconTone(cell.entry)" />
+            </span>
+            <span class="flex min-w-0 flex-col gap-1">
+              <span
+                class="line-clamp-2 text-footnote leading-[1.3] font-medium wrap-anywhere text-ink"
+                dir="auto"
+                :title="cell.entry.name"
+              >
+                {{ cell.entry.name }}
+              </span>
+              <span class="truncate text-caption2 text-muted tabular-nums">{{ metaText(cell.entry) }}</span>
+            </span>
+            <UiIconButton
+              icon="arrow"
+              small
+              class="absolute top-4 right-4 z-1 shrink-0 bg-surface"
+              :label="
+                cell.entry.is_dir
+                  ? t('host_open_folder', { name: cell.entry.name })
+                  : t('host_open_file', { name: cell.entry.name })
+              "
+              @click.stop="emit('row-open', cell.entry)"
+            />
+          </template>
+          <template v-else>
+            <span class="grid size-32 shrink-0 place-items-center overflow-hidden rounded-8 bg-soft">
+              <img
+                v-if="hasPreview(cell.entry)"
+                :src="fileUrl(cell.entry.path)"
+                alt=""
+                loading="lazy"
+                decoding="async"
+                fetchpriority="low"
+                draggable="false"
+                class="size-full object-cover"
+              />
+              <UiIcon v-else :name="iconFor(cell.entry)" class="size-17" :class="iconTone(cell.entry)" />
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-body font-medium text-ink" dir="auto">{{ cell.entry.name }}</span>
+              <span class="block truncate text-caption text-muted tabular-nums">{{ metaText(cell.entry) }}</span>
+            </span>
+            <UiIconButton
+              icon="arrow"
+              small
+              class="shrink-0"
+              :label="
+                cell.entry.is_dir
+                  ? t('host_open_folder', { name: cell.entry.name })
+                  : t('host_open_file', { name: cell.entry.name })
+              "
+              @click.stop="emit('row-open', cell.entry)"
+            />
+          </template>
+        </div>
       </div>
     </div>
     <p v-else-if="loading" class="m-0 p-16 text-center text-footnote text-muted">{{ t('host_loading') }}</p>

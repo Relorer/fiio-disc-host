@@ -6,7 +6,9 @@
       selection, support a long press on touch screens and select visible
       entries with Ctrl/Cmd+A. Covered by the Host list and tab selection
       component tests.
-- [ ] Default to a responsive grid with an optional list.
+- [x] **Grid and list.** Open each tab in a virtualized grid and switch
+      views independently. Host list and tab tests exercise resizing,
+      keyboard navigation, selection and scroll offsets in both views.
 - [ ] Split panes by dragging tabs, resize dividers and merge tabs.
 - [ ] Show blocked file drops on their targets without a text alert.
 - [x] **Trash.** Remove the macOS cleanup section and its extra request.

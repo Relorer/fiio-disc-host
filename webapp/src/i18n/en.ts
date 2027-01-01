@@ -1446,6 +1446,9 @@ export const en = {
     one: 'Queued {count} file for upload (see Uploads tab)',
     other: 'Queued {count} files for upload (see Uploads tab)',
   },
+  host_view: 'View',
+  host_view_grid: 'Grid view',
+  host_view_list: 'List view',
 } as const
 
 export type MessageKey = keyof typeof en

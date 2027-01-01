@@ -9,10 +9,15 @@ representation. It does not advertise full DAV compliance.
 
 ## Using the workspace
 
-Open **Card → Files** on a Host. Use **Two panes** for side-by-side or
-stacked views and **+** to add tabs. Each tab keeps its current directory,
-history, sort order, selection, filter and scroll position. A single click
-selects a row. Double click, press Enter or use the arrow to open it.
+Open **Card → Files** on a Host. Each new tab opens in **Grid view**.
+Choose **List view** beside the sort controls for a compact list. The
+grid adjusts its column count to the width of the pane. Click once to
+select an item. Double-click, double-tap, press Enter or use the arrow
+to open it.
+
+Use **Two panes** for side-by-side or stacked views and **+** to add tabs.
+Each tab keeps its current directory, history, sort order, selection,
+filter, view and scroll position.
 
 - Hold Shift to select a range. Ctrl/Cmd-click, press Space or long-press
   on a touch screen to toggle individual items. **Select all** or Ctrl/Cmd+A
