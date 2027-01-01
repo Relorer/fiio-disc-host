@@ -35,6 +35,8 @@ const negativeGenres = ref<Map<string, number>>(new Map())
 const positiveArtists = ref<Map<string, number>>(new Map())
 const negativeArtists = ref<Map<string, number>>(new Map())
 const feedbackRevision = ref(0)
+// Consecutive early skips inside an algorithmic wave session; not persisted.
+let earlySkipStreak = 0
 
 const waveScore = computed(() => {
   const ready = feedbackRevision.value >= 0 && clapStats.value.waveReady
@@ -308,14 +310,25 @@ function recordWaveSignal(feedback: WaveFeedback): void {
     if (genre) negativeGenres.value.set(genre, (negativeGenres.value.get(genre) ?? 0) + strength)
     if (artist) negativeArtists.value.set(artist, (negativeArtists.value.get(artist) ?? 0) + strength)
     feedbackRevision.value++
-    rebuildWave()
-    refreshPreview()
+    // A skip only rebuilds an algorithmic wave, with a cumulative probability:
+    // one skipped track does not necessarily mean the whole wave is bad.
+    if (!clapStats.value.waveReady) {
+      earlySkipStreak = 0
+      return
+    }
+    earlySkipStreak += 1
+    if (Math.random() < 1 - 0.25 ** earlySkipStreak) {
+      earlySkipStreak = 0
+      rebuildWave()
+      refreshPreview()
+    }
   } else if (feedback.outcome === 'finished') {
     const strength = Math.max(0.6, feedback.ratio || 1)
     positiveSignals.value.set(feedback.path, Math.min(1.5, (positiveSignals.value.get(feedback.path) ?? 0) + strength))
     if (genre) positiveGenres.value.set(genre, (positiveGenres.value.get(genre) ?? 0) + strength)
     if (artist) positiveArtists.value.set(artist, (positiveArtists.value.get(artist) ?? 0) + strength)
     feedbackRevision.value++
+    earlySkipStreak = 0
     rebuildWave()
   }
 }
@@ -336,6 +349,7 @@ function installInfiniteProvider(): void {
 
 export function startWave(): void {
   void ensureClapIndexLoaded()
+  earlySkipStreak = 0
   const first = previewWave.value[0] ?? pickNext(current.value)
   if (!first) return
   playTrack(first)
@@ -357,6 +371,7 @@ export function playTrack(track: LibraryTrack): void {
 }
 
 export function skipNext(): void {
+  earlySkipStreak = 0
   const prev = current.value
   const duration = browserPlayback.lengthMs
   const heard = browserPlayback.position
