@@ -193,10 +193,21 @@ Host API/OPDS contract is in
 
 ## Releases and in-app updates
 
-`.github/workflows/build.yml` restores the build environment from this
-repository's `build-deps-v1` release (`scripts/ci/restore_env.sh`, checked
-against `ci/SHA256SUMS`), runs the C tests listed above, builds the package
-and - on a `vX.Y.Z` tag - publishes a GitHub Release with four assets:
+`.github/workflows/build.yml` runs on pull requests and pushes to `main` (and
+on `v*` tags): it restores the build environment from this repository's
+`build-deps-v1` release (`scripts/ci/restore_env.sh`, checked against
+`ci/SHA256SUMS`), runs the web UI checks (`npm run check`) and browser tests
+(`npm run e2e` against the mock gateway), runs the C tests listed above,
+builds the package with `APP_VERSION` taken from the release tag, and
+uploads the build artifact. Pull requests publish nothing.
+
+On a push to `main` (a merged pull request), the same workflow prints the
+next patch tag with `scripts/ci/next_version_tag.sh`, builds the package with
+that version, pushes the tag and publishes the GitHub Release with
+`scripts/ci/tag_and_release.sh`. Re-running the workflow reuses an existing
+tag on the same commit and refreshes the release assets. Pushing a `vX.Y.Z`
+tag by hand still builds and releases that exact tag. Each release has four
+assets:
 
 | Asset | What it is |
 | --- | --- |
@@ -206,7 +217,14 @@ and - on a `vX.Y.Z` tag - publishes a GitHub Release with four assets:
 | `fiio-disc-host-transfer-fw273-v1.bin` | the BitTorrent worker the device installs |
 
 Publishing a release is therefore: bump nothing by hand (the tag name becomes
-`APP_VERSION`), `git tag v0.2.0 && git push origin v0.2.0`.
+`APP_VERSION`). Merge a pull request into `main` and the next patch tag
+(`v0.8.57` -> `v0.8.58`) is tagged and released automatically. To release an
+explicit version instead, push the tag yourself:
+`git tag v0.2.0 && git push origin v0.2.0`.
+
+When a pull request is merged, issues referenced in its description with a
+closing keyword (`Closes #N`, `Fixes #N`, `Resolves #N`) are closed by
+GitHub and, as a safety net, by `.github/workflows/close-linked-issues.yml`.
 
 The **Updates** page on the player polls `Relorer/fiio-disc-host`
 (`HOST_UPDATE_REPO` or `data/update-source` override), and a release becomes
