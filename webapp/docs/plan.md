@@ -22,7 +22,11 @@
 - [x] **Trash.** Remove the macOS cleanup section and its extra request.
       Keep older entries restorable by file count. The Card trash component
       test and the desktop and phone service tests cover this change.
-- [ ] Check the integrated workspace on desktop and phone in both themes.
+- [x] **Integrated workspace.** All 16 Host Files Playwright cases passed
+      on desktop and phone. They cover both themes, nested panes, keyboard
+      and pointer resizing, retained tab state, transfers and blocked drops.
+      The same cases also passed with the original inline mock fixture.
+      The production bundle check and 588 unit tests passed.
 
 ## Host card file manager (2026-12-31)
 
