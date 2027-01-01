@@ -36,6 +36,7 @@ import {
   createHostPane,
   findHostPane,
   findHostPaneForTab,
+  hostLayoutExtent,
   hostLayoutPanes,
   hostTabDropZone,
   moveHostTab,
@@ -137,7 +138,6 @@ const props = defineProps<{ initialFolder?: string }>()
 const firstTab = newTab(props.initialFolder || '/')
 const root = ref<HostLayoutNode>(createHostPane('pane-1', 1, [firstTab.id], firstTab.id))
 const activePaneId = ref('pane-1')
-const layoutVersion = ref(0)
 const teleportReady = ref(false)
 const narrow = ref(false)
 let narrowQuery: MediaQueryList | null = null
@@ -158,6 +158,7 @@ const preview = ref<{ entry: ManifestEntry; legacy: boolean } | null>(null)
 
 const panes = computed(() => hostLayoutPanes(root.value))
 const paneCount = computed(() => panes.value.length)
+const layoutExtent = computed(() => hostLayoutExtent(root.value, narrow.value))
 const activePane = computed<HostPaneNode | undefined>(
   () => findHostPane(root.value, activePaneId.value) ?? panes.value[0],
 )
@@ -245,10 +246,6 @@ function updateTabInfo(id: string, info: HostTabInfo): void {
   if (tabInfo[id]) tabInfo[id] = info
 }
 
-function paneSlotId(paneId: string): string {
-  return `host-pane-slot-${paneId}-${layoutVersion.value}`
-}
-
 function paneBodyId(paneId: string): string {
   return `host-pane-body-${paneId}`
 }
@@ -295,7 +292,6 @@ function closeTab(paneId: string, tabId: string): void {
   const result = removeHostTab(root.value, paneId, tabId)
   if (!result.root) return
   root.value = result.root
-  if (result.pane === null) layoutVersion.value += 1
   Reflect.deleteProperty(tabs, tabId)
   Reflect.deleteProperty(tabInfo, tabId)
   tabRefs.delete(tabId)
@@ -362,7 +358,6 @@ function applyTabDrop(tabId: string, target: TabDropTarget): void {
     splitSequence = nextSplitNumber
   }
   root.value = moved
-  layoutVersion.value += 1
   ensureActivePane(findHostPaneForTab(moved, tabId)?.id)
   void nextTick(() => {
     restoreListScroll(savedScroll)
@@ -997,139 +992,142 @@ function onTabDrop(tabId: string, event: DragEvent): void {
       data-testid="host-panes"
       :data-pane-count="paneCount"
       :data-split="root.kind === 'pane' ? 'single' : root.axis === 'row' ? 'side' : 'stacked'"
+      :data-layout-min-width="layoutExtent.width"
+      :data-layout-min-height="layoutExtent.height"
+      :style="{
+        '--host-layout-min-width': `${layoutExtent.width}px`,
+        '--host-layout-min-height': `${layoutExtent.height}px`,
+      }"
     >
-      <HostSplitLayout :node="root" :narrow="narrow" @resize="resizeSplit">
-        <template #pane="{ pane }">
-          <div
-            :id="paneSlotId(pane.id)"
-            class="host-pane-slot"
-            :data-host-pane-slot="pane.id"
-            :data-pane-number="pane.number"
-          ></div>
-        </template>
-      </HostSplitLayout>
-    </div>
-
-    <Teleport
-      v-for="pane in panes"
-      :key="pane.id"
-      :to="teleportReady ? `#${paneSlotId(pane.id)}` : '#host-teleport-pending'"
-      :disabled="!teleportReady"
-    >
-      <section
-        class="host-pane flex min-w-0 flex-col gap-8 rounded-14 border p-10 transition-colors phone:p-8"
-        :class="
-          paneCount > 1 && activePaneId === pane.id
-            ? 'border-accent bg-surface ring-2 ring-accent/25'
-            : 'border-line bg-raised/40'
-        "
-        :data-testid="`host-pane-${pane.number}`"
-        :data-pane-id="pane.id"
-        :data-host-pane-id="pane.id"
-        :data-active="activePaneId === pane.id ? 'true' : 'false'"
-        :aria-label="t('host_pane', { number: pane.number })"
-        @pointerdown="setActivePane(pane.id)"
-        @focusin="setActivePane(pane.id)"
-      >
-        <header class="flex min-w-0 shrink-0 flex-wrap items-center gap-6">
-          <span
-            v-if="paneCount > 1"
-            class="inline-flex shrink-0 items-center gap-6 text-caption font-semibold text-muted"
-          >
-            <span class="phone:hidden">{{ t('host_pane', { number: pane.number }) }}</span>
-            <span
-              class="rounded-full px-8 py-2 text-caption2 font-semibold"
-              :class="activePaneId === pane.id ? 'bg-accent/15 text-accent' : 'invisible'"
-              data-testid="host-pane-active"
-              >{{ t('host_active') }}</span
+      <div class="host-layout" data-testid="host-layout">
+        <HostSplitLayout :node="root" :narrow="narrow" @resize="resizeSplit">
+          <template #pane="{ pane }">
+            <section
+              class="host-pane flex min-w-0 flex-col gap-8 rounded-14 border p-10 transition-colors phone:p-8"
+              :class="
+                paneCount > 1 && activePaneId === pane.id
+                  ? 'border-accent bg-surface ring-2 ring-accent/25'
+                  : 'border-line bg-raised/40'
+              "
+              :data-testid="`host-pane-${pane.number}`"
+              :data-pane-id="pane.id"
+              :data-host-pane-id="pane.id"
+              :data-active="activePaneId === pane.id ? 'true' : 'false'"
+              :aria-label="t('host_pane', { number: pane.number })"
+              @pointerdown="setActivePane(pane.id)"
+              @focusin="setActivePane(pane.id)"
             >
-          </span>
-          <div role="tablist" :aria-label="t('host_tabs')" class="flex min-w-0 flex-1 flex-wrap items-center gap-4">
-            <template v-for="tab in paneTabStates(pane)" :key="tab.id">
-              <div
-                class="relative flex min-w-0 items-center rounded-full border transition-colors"
-                :class="
-                  tabDropState?.tabId === tab.id
-                    ? tabDropState.state === 'invalid'
-                      ? 'cursor-not-allowed border-notice bg-notice/10 ring-2 ring-notice'
-                      : 'border-accent bg-accent/10 ring-2 ring-accent'
-                    : pane.activeTabId === tab.id
-                      ? 'border-accent/50 bg-accent/10'
-                      : 'border-line bg-surface'
-                "
-                :data-drop-state="tabDropState?.tabId === tab.id ? tabDropState.state : undefined"
-                @dragover="onTabDragOver(tab.id, $event)"
-                @dragleave="onTabDragLeave(tab.id, $event)"
-                @drop="onTabDrop(tab.id, $event)"
-              >
+              <header class="flex min-w-0 shrink-0 items-center gap-6">
                 <span
-                  v-if="tabDropState?.tabId === tab.id"
-                  class="pointer-events-none absolute -top-6 -right-4 z-10 grid size-20 place-items-center rounded-full border bg-surface shadow-sm"
-                  :class="tabDropState.state === 'invalid' ? 'border-notice text-notice' : 'border-accent text-accent'"
-                  :data-drop-icon="tabDropState.state === 'invalid' ? 'ban' : 'check'"
-                  aria-hidden="true"
+                  v-if="paneCount > 1"
+                  class="inline-flex shrink-0 items-center gap-6 text-caption font-semibold text-muted"
                 >
-                  <UiIcon :name="tabDropState.state === 'invalid' ? 'ban' : 'check'" class="size-13" />
+                  <span class="phone:hidden">{{ t('host_pane', { number: pane.number }) }}</span>
+                  <span
+                    class="rounded-full px-8 py-2 text-caption2 font-semibold"
+                    :class="activePaneId === pane.id ? 'bg-accent/15 text-accent' : 'invisible'"
+                    data-testid="host-pane-active"
+                    >{{ t('host_active') }}</span
+                  >
                 </span>
-                <button
-                  type="button"
-                  role="tab"
-                  draggable="false"
-                  :data-tab-id="tab.id"
-                  :aria-selected="pane.activeTabId === tab.id"
-                  class="host-tab-button max-w-140 truncate rounded-full px-10 py-5 text-caption font-medium text-ink select-none hover:bg-hover"
-                  :class="tabDrag?.active && tabDrag.tabId === tab.id ? 'opacity-60' : ''"
-                  :title="tabInfo[tab.id]?.folder ?? tab.initialFolder"
-                  @pointerdown="onTabPointerDown(pane.id, tab.id, $event)"
-                  @click="onTabClick(pane.id, tab.id)"
+                <div
+                  role="tablist"
+                  :aria-label="t('host_tabs')"
+                  class="host-pane-tabs flex min-w-0 flex-1 items-center gap-4 overflow-x-auto"
                 >
-                  {{ tabLabel(tab) }}
-                </button>
-                <button
-                  v-if="pane.tabs.length > 1 || paneCount > 1"
-                  type="button"
-                  class="grid size-28 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
-                  :aria-label="t('host_close_tab')"
-                  :title="t('host_close_tab')"
-                  @pointerdown.stop
-                  @click.stop="closeTab(pane.id, tab.id)"
-                >
-                  <UiIcon name="close" class="size-13" />
-                </button>
+                  <template v-for="tab in paneTabStates(pane)" :key="tab.id">
+                    <div
+                      class="relative flex shrink-0 items-center rounded-full border transition-colors"
+                      :class="
+                        tabDropState?.tabId === tab.id
+                          ? tabDropState.state === 'invalid'
+                            ? 'cursor-not-allowed border-notice bg-notice/10 ring-2 ring-notice'
+                            : 'border-accent bg-accent/10 ring-2 ring-accent'
+                          : pane.activeTabId === tab.id
+                            ? 'border-accent/50 bg-accent/10'
+                            : 'border-line bg-surface'
+                      "
+                      :data-drop-state="tabDropState?.tabId === tab.id ? tabDropState.state : undefined"
+                      @dragover="onTabDragOver(tab.id, $event)"
+                      @dragleave="onTabDragLeave(tab.id, $event)"
+                      @drop="onTabDrop(tab.id, $event)"
+                    >
+                      <span
+                        v-if="tabDropState?.tabId === tab.id"
+                        class="pointer-events-none absolute -top-6 -right-4 z-10 grid size-20 place-items-center rounded-full border bg-surface shadow-sm"
+                        :class="
+                          tabDropState.state === 'invalid' ? 'border-notice text-notice' : 'border-accent text-accent'
+                        "
+                        :data-drop-icon="tabDropState.state === 'invalid' ? 'ban' : 'check'"
+                        aria-hidden="true"
+                      >
+                        <UiIcon :name="tabDropState.state === 'invalid' ? 'ban' : 'check'" class="size-13" />
+                      </span>
+                      <button
+                        type="button"
+                        role="tab"
+                        draggable="false"
+                        :data-tab-id="tab.id"
+                        :aria-selected="pane.activeTabId === tab.id"
+                        class="host-tab-button max-w-140 truncate rounded-full px-10 py-5 text-caption font-medium text-ink select-none hover:bg-hover"
+                        :class="tabDrag?.active && tabDrag.tabId === tab.id ? 'opacity-60' : ''"
+                        :title="tabInfo[tab.id]?.folder ?? tab.initialFolder"
+                        @pointerdown="onTabPointerDown(pane.id, tab.id, $event)"
+                        @click="onTabClick(pane.id, tab.id)"
+                      >
+                        {{ tabLabel(tab) }}
+                      </button>
+                      <button
+                        v-if="pane.tabs.length > 1 || paneCount > 1"
+                        type="button"
+                        class="grid size-28 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
+                        :aria-label="t('host_close_tab')"
+                        :title="t('host_close_tab')"
+                        @pointerdown.stop
+                        @click.stop="closeTab(pane.id, tab.id)"
+                      >
+                        <UiIcon name="close" class="size-13" />
+                      </button>
+                    </div>
+                  </template>
+                  <button
+                    type="button"
+                    class="grid size-28 shrink-0 place-items-center rounded-full border border-dashed border-line text-secondary hover:bg-hover hover:text-ink"
+                    :aria-label="t('host_new_tab')"
+                    :title="t('host_new_tab')"
+                    data-testid="host-new-tab"
+                    @click="addTab(pane.id)"
+                  >
+                    <span aria-hidden="true" class="text-body leading-none">+</span>
+                  </button>
+                </div>
+              </header>
+              <div
+                :id="paneBodyId(pane.id)"
+                class="host-pane-body min-w-0"
+                :data-pane-body="pane.id"
+                :data-host-pane-body="pane.id"
+              ></div>
+              <div
+                v-if="dropTarget && dropTarget.paneId === pane.id"
+                class="host-drop-preview"
+                :class="`host-drop-preview-${dropTarget.zone}`"
+                data-testid="host-drop-preview"
+                :data-zone="dropTarget.zone"
+                aria-hidden="true"
+              >
+                <span class="host-drop-preview-mark">
+                  <UiIcon
+                    :name="dropTarget.zone === 'center' ? 'folder' : 'arrow'"
+                    class="host-drop-preview-icon size-20"
+                  />
+                </span>
               </div>
-            </template>
-            <button
-              type="button"
-              class="grid size-28 shrink-0 place-items-center rounded-full border border-dashed border-line text-secondary hover:bg-hover hover:text-ink"
-              :aria-label="t('host_new_tab')"
-              :title="t('host_new_tab')"
-              data-testid="host-new-tab"
-              @click="addTab(pane.id)"
-            >
-              <span aria-hidden="true" class="text-body leading-none">+</span>
-            </button>
-          </div>
-        </header>
-        <div
-          :id="paneBodyId(pane.id)"
-          class="host-pane-body min-w-0"
-          :data-pane-body="pane.id"
-          :data-host-pane-body="pane.id"
-        ></div>
-        <div
-          v-if="dropTarget && dropTarget.paneId === pane.id"
-          class="host-drop-preview"
-          :class="`host-drop-preview-${dropTarget.zone}`"
-          data-testid="host-drop-preview"
-          :data-zone="dropTarget.zone"
-          aria-hidden="true"
-        >
-          <span class="host-drop-preview-mark">
-            <UiIcon :name="dropTarget.zone === 'center' ? 'folder' : 'arrow'" class="host-drop-preview-icon size-20" />
-          </span>
-        </div>
-      </section>
-    </Teleport>
+            </section>
+          </template>
+        </HostSplitLayout>
+      </div>
+    </div>
 
     <HostTabMount
       v-for="{ tab, pane } in allTabs"
@@ -1207,16 +1205,22 @@ function onTabDrop(tabId: string, event: DragEvent): void {
 
 <style scoped>
 .host-panes {
-  height: clamp(380px, 64vh, 700px);
-}
-.host-pane-slot {
-  display: flex;
-  flex: 1 1 0;
-  width: 100%;
-  height: 100%;
   min-width: 0;
-  min-height: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.host-layout {
+  display: flex;
+  width: 100%;
+  min-width: var(--host-layout-min-width, 0px);
+  height: max(clamp(380px, 64vh, 700px), var(--host-layout-min-height, 0px));
+  min-height: var(--host-layout-min-height, 0px);
+}
+.host-pane-tabs {
+  scrollbar-width: none;
+}
+.host-pane-tabs::-webkit-scrollbar {
+  display: none;
 }
 .host-pane {
   position: relative;
@@ -1226,6 +1230,8 @@ function onTabDrop(tabId: string, event: DragEvent): void {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+  gap: 4px;
+  padding: 8px;
 }
 .host-pane-body {
   display: flex;
@@ -1233,20 +1239,31 @@ function onTabDrop(tabId: string, event: DragEvent): void {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
 }
 .host-pane-body :deep([data-testid='host-file-tab']) {
+  gap: 2px;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
 }
 .host-pane-body :deep([data-testid='host-file-tab'] > *) {
+  flex-shrink: 0;
+}
+.host-pane-body :deep([data-testid='host-file-tab'] > div:has(> label)) {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.host-pane-body :deep([data-testid='host-file-tab'] > div:has(> label)::-webkit-scrollbar) {
+  display: none;
+}
+.host-pane-body :deep([data-testid='host-file-tab'] > div:has(> label) > *) {
   flex-shrink: 0;
 }
 .host-pane-body :deep([role='listbox']) {
   flex: 1 1 0;
   height: auto;
-  min-height: 84px;
+  min-height: 152px;
 }
 .host-tab-button {
   cursor: grab;
@@ -1332,8 +1349,11 @@ function onTabDrop(tabId: string, event: DragEvent): void {
   }
 }
 @media (max-width: 700px) {
-  .host-panes {
-    height: clamp(420px, 68vh, 640px);
+  .host-pane {
+    padding: 4px;
+  }
+  .host-layout {
+    height: max(clamp(420px, 68vh, 640px), var(--host-layout-min-height, 0px));
   }
 }
 /* Keep the list under the pointer between the two clicks of a double click. */

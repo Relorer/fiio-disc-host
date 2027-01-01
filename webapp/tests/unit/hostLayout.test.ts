@@ -2,11 +2,17 @@ import { describe, expect, it } from 'vitest'
 import {
   canMoveHostTab,
   clampHostSplitRatio,
+  clampHostSplitRatioForTree,
   createHostPane,
+  effectiveHostSplitAxis,
   findHostPane,
   findHostPaneForTab,
+  hostLayoutExtent,
+  hostLayoutGeometry,
+  hostLayoutMinimum,
   hostLayoutPanes,
   hostLayoutTabIds,
+  hostSplitRatioBounds,
   hostTabDropZone,
   moveHostTab,
   removeHostTab,
@@ -136,5 +142,69 @@ describe('Host split layout tree', () => {
     expect(resized.ratio).toBe(0.2)
     expect(resizeHostSplit(tree, 'missing', 0.2)).toBe(tree)
     expect((resizeHostSplit(tree, 'split-1', 0.99) as HostSplitNode).ratio).toBe(0.88)
+  })
+})
+
+describe('Host layout extent and geometry', () => {
+  it('derives minimum and stretched workspace extents from the tree', () => {
+    const pane = createHostPane('pane-1', 1, ['t1'])
+    expect(hostLayoutMinimum(pane)).toEqual({ width: 280, height: 280 })
+    expect(hostLayoutMinimum(pane, true)).toEqual({ width: 280, height: 270 })
+    expect(effectiveHostSplitAxis('row', true)).toBe('column')
+    expect(effectiveHostSplitAxis('row', false)).toBe('row')
+
+    const twoRows = splitHostPane(pane, 'pane-1', 'bottom', createHostPane('pane-2', 2, ['t2']), 'split-1')
+    expect(hostLayoutMinimum(twoRows)).toEqual({ width: 280, height: 572 })
+    expect(hostLayoutMinimum(twoRows, true)).toEqual({ width: 280, height: 552 })
+    expect(hostLayoutExtent(twoRows).height).toBe(692)
+
+    const first = moveHostTab(createHostPane('pane-1', 1, ['t1', 't2', 't3'], 't1'), 't3', 'pane-1', 'bottom', ids(2))
+    if (!first) throw new Error('first split missing')
+    const nested = moveHostTab(first, 't2', 'pane-2', 'bottom', ids(3))
+    if (!nested) throw new Error('second split missing')
+    expect(hostLayoutMinimum(nested, true).height).toBe(834)
+    expect(hostLayoutExtent(nested, true).height).toBeGreaterThanOrEqual(834)
+    expect(hostLayoutExtent(nested, true).height).toBeLessThanOrEqual(1260)
+
+    // Divider ratios never change the outer workspace extent (stable drag geometry).
+    if (nested.kind !== 'split') throw new Error('missing root split')
+    const stable = hostLayoutExtent(nested, true)
+    const resizedLow = resizeHostSplit(nested, nested.id, 0.2)
+    const resizedHigh = resizeHostSplit(resizedLow, nested.id, 0.8)
+    expect(hostLayoutExtent(resizedLow, true)).toEqual(stable)
+    expect(hostLayoutExtent(resizedHigh, true)).toEqual(stable)
+  })
+
+  it('places panes and dividers without crushing children below minimum bounds', () => {
+    const base = createHostPane('pane-1', 1, ['t1'])
+    const row = splitHostPane(base, 'pane-1', 'right', createHostPane('pane-2', 2, ['t2']), 'split-1') as HostSplitNode
+    const squeezed = { ...row, ratio: 0.01 }
+    const geometry = hostLayoutGeometry(squeezed, 800, 400)
+    expect(geometry.panes).toHaveLength(2)
+    expect(geometry.dividers).toHaveLength(1)
+    const [left, right] = geometry.panes
+    expect(left?.x).toBe(0)
+    expect(left?.width).toBeCloseTo(280)
+    expect(right?.x).toBeCloseTo(292)
+    expect(right?.width).toBeCloseTo(508)
+    expect(geometry.dividers[0]).toMatchObject({
+      axis: 'row',
+      orientation: 'vertical',
+      x: 280,
+      width: 12,
+      height: 400,
+    })
+    expect(geometry.dividers[0]?.ratio).toBeCloseTo(280 / 788)
+
+    const narrow = hostLayoutGeometry(row, 800, 400, true)
+    expect(narrow.dividers[0]?.axis).toBe('column')
+    expect(narrow.dividers[0]?.orientation).toBe('horizontal')
+    const bounds = hostSplitRatioBounds(row, 788)
+    expect(bounds.min).toBeCloseTo(280 / 788)
+    expect(bounds.max).toBeCloseTo(1 - 280 / 788)
+    expect(clampHostSplitRatioForTree(row, 0.99, 788)).toBeCloseTo(bounds.max)
+    const tiny = hostSplitRatioBounds(row, 400)
+    expect(tiny.min).toBe(0.5)
+    expect(tiny.max).toBe(0.5)
   })
 })

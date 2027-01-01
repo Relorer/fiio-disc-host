@@ -25,6 +25,8 @@ position.
 
 Drag a divider to resize neighboring panes, or focus it and use the
 arrow keys. Double-click a divider to give both sides equal space.
+Each pane reserves space for the controls and a row of files. Scroll
+to reach panes that no longer fit on the screen.
 
 - Hold Shift to select a range. Ctrl/Cmd-click, press Space or long-press
   on a touch screen to toggle individual items. **Select all** or Ctrl/Cmd+A

@@ -14,6 +14,8 @@
 - [x] **Pane layout.** Drag tabs to split or merge panes and resize each
       divider by pointer or keyboard. Layout and manager tests cover nested
       splits, narrow screens and tab state after a move or collapse.
+      Chromium checks at 1,280 and 390 px confirmed visible filenames
+      in three panes and constant workspace height during divider drags.
 - [x] **File drops.** Mark allowed and blocked folder, pane and tab
       targets during the drag. Domain and component tests cover invalid
       destinations, cancellation, valid moves, copies and uploads.

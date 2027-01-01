@@ -1,19 +1,18 @@
 <script setup lang="ts">
 /**
- * Recursive Host split layout geometry. Leaves render the pane slot; splits
- * size their two children with a flex-grow ratio and expose a keyboard and
- * pointer draggable divider in the split's effective axis.
+ * Absolute Host split layout. Flat keyed pane wrappers and dividers keep each
+ * pane's DOM (and teleported tabs) stable while the split tree changes; the
+ * tree supplies pixel geometry, minimum bounds and keyboard/pointer dividers.
  */
-import { computed, onBeforeUnmount } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  clampHostSplitRatio,
-  HOST_SPLIT_MAX_RATIO,
-  HOST_SPLIT_MIN_RATIO,
-  HOST_SPLIT_MIN_PANE_PX,
+  clampHostSplitRatioForTree,
+  hostLayoutGeometry,
+  hostSplitRatioBounds,
+  type HostDividerBox,
   type HostLayoutNode,
   type HostPaneNode,
   type HostSplitAxis,
-  type HostSplitNode,
 } from '../../domain/hostLayout'
 import { t } from '../../i18n'
 
@@ -30,13 +29,27 @@ defineSlots<{
   pane(props: { pane: HostPaneNode }): unknown
 }>()
 
-const axis = computed<HostSplitAxis>(() => {
-  const node = props.node
-  if (node.kind !== 'split') return 'row'
-  return props.narrow && node.axis === 'row' ? 'column' : node.axis
-})
+const stage = ref<HTMLElement | null>(null)
+const width = ref(0)
+const height = ref(0)
+let observer: ResizeObserver | null = null
 
-const dividerLabel = computed(() => t(axis.value === 'row' ? 'host_side_by_side' : 'host_stacked'))
+function measure(): void {
+  const element = stage.value
+  if (!element) return
+  const rect = element.getBoundingClientRect()
+  if (rect.width > 0) width.value = rect.width
+  if (rect.height > 0) height.value = rect.height
+}
+
+function onWindowResize(): void {
+  measure()
+}
+
+const geometry = computed(() => hostLayoutGeometry(props.node, width.value, height.value, props.narrow))
+const paneBoxes = computed(() => geometry.value.panes)
+const dividerBoxes = computed(() => geometry.value.dividers)
+const dividerLabel = computed(() => t('host_resize_panes'))
 
 interface DividerDrag {
   pointerId: number
@@ -44,21 +57,13 @@ interface DividerDrag {
   startRatio: number
   startPos: number
   total: number
+  min: number
+  max: number
   axis: HostSplitAxis
-  element: HTMLElement | null
+  element: HTMLElement
 }
 
 let drag: DividerDrag | null = null
-
-function dividerSpace(element: HTMLElement, currentAxis: HostSplitAxis): number {
-  const parent = element.parentElement
-  if (!parent) return 0
-  const rect = parent.getBoundingClientRect()
-  const own = element.getBoundingClientRect()
-  const total = currentAxis === 'row' ? rect.width : rect.height
-  const gap = currentAxis === 'row' ? own.width : own.height
-  return Math.max(1, total - gap)
-}
 
 function removeDividerListeners(): void {
   window.removeEventListener('pointermove', onDividerPointerMove)
@@ -67,7 +72,7 @@ function removeDividerListeners(): void {
 }
 
 function endDividerDrag(): void {
-  if (drag?.element) {
+  if (drag) {
     try {
       drag.element.releasePointerCapture(drag.pointerId)
     } catch {
@@ -78,19 +83,23 @@ function endDividerDrag(): void {
   removeDividerListeners()
 }
 
-function onDividerPointerDown(node: HostSplitNode, event: PointerEvent): void {
+function onDividerPointerDown(divider: HostDividerBox, event: PointerEvent): void {
   if (event.pointerType === 'mouse' && event.button !== 0) return
   const element = event.currentTarget
   if (!(element instanceof HTMLElement)) return
-  const currentAxis = axis.value
-  const total = dividerSpace(element, currentAxis)
+  const node = divider.split
+  const axis = divider.axis
+  const total = divider.available
+  const bounds = hostSplitRatioBounds(node, total, props.narrow)
   drag = {
     pointerId: event.pointerId,
     splitId: node.id,
-    startRatio: node.ratio,
-    startPos: currentAxis === 'row' ? event.clientX : event.clientY,
-    total,
-    axis: currentAxis,
+    startRatio: clampHostSplitRatioForTree(node, node.ratio, total, props.narrow),
+    startPos: axis === 'row' ? event.clientX : event.clientY,
+    total: Math.max(1, total),
+    min: bounds.min,
+    max: bounds.max,
+    axis,
     element,
   }
   try {
@@ -108,7 +117,7 @@ function onDividerPointerMove(event: PointerEvent): void {
   if (!drag || event.pointerId !== drag.pointerId) return
   const position = drag.axis === 'row' ? event.clientX : event.clientY
   const delta = position - drag.startPos
-  const ratio = clampHostSplitRatio(drag.startRatio + delta / drag.total, drag.total, HOST_SPLIT_MIN_PANE_PX)
+  const ratio = Math.min(drag.max, Math.max(drag.min, drag.startRatio + delta / drag.total))
   event.preventDefault()
   emit('resize', drag.splitId, ratio)
 }
@@ -118,102 +127,116 @@ function onDividerPointerEnd(event: PointerEvent): void {
   endDividerDrag()
 }
 
-function onDividerKey(node: HostSplitNode, event: KeyboardEvent): void {
+function onDividerKey(divider: HostDividerBox, event: KeyboardEvent): void {
   if (event.ctrlKey || event.metaKey || event.altKey) return
-  const currentAxis = axis.value
+  const node = divider.split
+  const axis = divider.axis
+  const total = divider.available
+  const bounds = hostSplitRatioBounds(node, total, props.narrow)
+  const current = clampHostSplitRatioForTree(node, node.ratio, total, props.narrow)
   const step = event.shiftKey ? 0.1 : 0.05
   let next: number | null = null
-  if (currentAxis === 'row') {
-    if (event.key === 'ArrowLeft') next = node.ratio - step
-    else if (event.key === 'ArrowRight') next = node.ratio + step
+  if (axis === 'row') {
+    if (event.key === 'ArrowLeft') next = current - step
+    else if (event.key === 'ArrowRight') next = current + step
   } else {
-    if (event.key === 'ArrowUp') next = node.ratio - step
-    else if (event.key === 'ArrowDown') next = node.ratio + step
+    if (event.key === 'ArrowUp') next = current - step
+    else if (event.key === 'ArrowDown') next = current + step
   }
-  if (event.key === 'Home') next = HOST_SPLIT_MIN_RATIO
-  else if (event.key === 'End') next = HOST_SPLIT_MAX_RATIO
+  if (event.key === 'Home') next = bounds.min
+  else if (event.key === 'End') next = bounds.max
   if (next === null) return
   event.preventDefault()
-  emit('resize', node.id, clampHostSplitRatio(next))
+  emit('resize', node.id, clampHostSplitRatioForTree(node, next, total, props.narrow))
 }
 
-function onDividerReset(node: HostSplitNode): void {
-  emit('resize', node.id, 0.5)
+function onDividerReset(divider: HostDividerBox): void {
+  const node = divider.split
+  emit('resize', node.id, clampHostSplitRatioForTree(node, 0.5, divider.available, props.narrow))
 }
 
-onBeforeUnmount(endDividerDrag)
+onMounted(() => {
+  measure()
+  window.addEventListener('resize', onWindowResize)
+  if (stage.value && typeof ResizeObserver === 'function') {
+    observer = new ResizeObserver(measure)
+    observer.observe(stage.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  endDividerDrag()
+  window.removeEventListener('resize', onWindowResize)
+  observer?.disconnect()
+  observer = null
+})
 </script>
 
 <template>
-  <div
-    v-if="node.kind === 'split'"
-    class="host-split"
-    :class="axis === 'row' ? 'host-split-row' : 'host-split-column'"
-    :data-split-id="node.id"
-    :data-axis="node.axis"
-    :data-effective-axis="axis"
-  >
-    <div class="host-split-child" :style="{ flexGrow: node.ratio }">
-      <HostSplitLayout :node="node.first" :narrow="narrow" @resize="(id, ratio) => emit('resize', id, ratio)">
-        <template #pane="scope">
-          <slot name="pane" v-bind="scope" />
-        </template>
-      </HostSplitLayout>
+  <div ref="stage" class="host-split-stage" data-testid="host-split-stage">
+    <div
+      v-for="box in paneBoxes"
+      :key="box.pane.id"
+      class="host-pane-position"
+      :data-pane-position="box.pane.id"
+      :style="{
+        left: `${box.x}px`,
+        top: `${box.y}px`,
+        width: `${box.width}px`,
+        height: `${box.height}px`,
+      }"
+    >
+      <slot name="pane" :pane="box.pane" />
     </div>
     <div
+      v-for="divider in dividerBoxes"
+      :key="divider.split.id"
       role="separator"
       tabindex="0"
       class="host-split-divider"
-      :class="axis === 'row' ? 'host-split-divider-row' : 'host-split-divider-column'"
-      :aria-orientation="axis === 'row' ? 'vertical' : 'horizontal'"
+      :class="divider.axis === 'row' ? 'host-split-divider-row' : 'host-split-divider-column'"
+      :style="{
+        left: `${divider.x}px`,
+        top: `${divider.y}px`,
+        width: `${divider.width}px`,
+        height: `${divider.height}px`,
+      }"
+      :aria-orientation="divider.axis === 'row' ? 'vertical' : 'horizontal'"
       :aria-label="dividerLabel"
-      :aria-valuemin="Math.round(HOST_SPLIT_MIN_RATIO * 100)"
-      :aria-valuemax="Math.round(HOST_SPLIT_MAX_RATIO * 100)"
-      :aria-valuenow="Math.round(node.ratio * 100)"
-      :data-testid="`host-split-divider-${node.id}`"
-      @pointerdown="onDividerPointerDown(node, $event)"
-      @keydown="onDividerKey(node, $event)"
-      @dblclick="onDividerReset(node)"
+      :aria-valuemin="Math.round(divider.bounds.min * 100)"
+      :aria-valuemax="Math.round(divider.bounds.max * 100)"
+      :aria-valuenow="Math.round(divider.ratio * 100)"
+      :data-split-id="divider.split.id"
+      :data-axis="divider.split.axis"
+      :data-effective-axis="divider.axis"
+      :data-testid="`host-split-divider-${divider.split.id}`"
+      @pointerdown="onDividerPointerDown(divider, $event)"
+      @keydown="onDividerKey(divider, $event)"
+      @dblclick="onDividerReset(divider)"
     >
       <span class="host-split-grip" aria-hidden="true"></span>
     </div>
-    <div class="host-split-child" :style="{ flexGrow: 1 - node.ratio }">
-      <HostSplitLayout :node="node.second" :narrow="narrow" @resize="(id, ratio) => emit('resize', id, ratio)">
-        <template #pane="scope">
-          <slot name="pane" v-bind="scope" />
-        </template>
-      </HostSplitLayout>
-    </div>
   </div>
-  <slot v-else name="pane" :pane="node" />
 </template>
 
 <style scoped>
-.host-split {
-  display: flex;
-  flex: 1 1 0;
+.host-split-stage {
+  position: relative;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
 }
-.host-split-row {
-  flex-direction: row;
-}
-.host-split-column {
-  flex-direction: column;
-}
-.host-split-child {
+.host-pane-position {
+  position: absolute;
   display: flex;
-  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
 }
 .host-split-divider {
-  position: relative;
+  position: absolute;
+  z-index: 2;
   display: grid;
-  flex: 0 0 auto;
   place-items: center;
   border: 0;
   border-radius: 999px;
@@ -223,11 +246,9 @@ onBeforeUnmount(endDividerDrag)
   transition: background-color 140ms ease;
 }
 .host-split-divider-row {
-  width: 12px;
   cursor: col-resize;
 }
 .host-split-divider-column {
-  height: 12px;
   cursor: row-resize;
 }
 .host-split-divider:hover,

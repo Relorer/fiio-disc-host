@@ -30,6 +30,18 @@ export type HostLayoutNode = HostPaneNode | HostSplitNode
 export const HOST_SPLIT_MIN_RATIO = 0.12
 export const HOST_SPLIT_MAX_RATIO = 0.88
 export const HOST_SPLIT_MIN_PANE_PX = 120
+/** Smallest pane that still shows its header, controls and one full file tile. */
+export const HOST_PANE_MIN_WIDTH = 280
+export const HOST_PANE_MIN_HEIGHT = 280
+/** Compact phone chrome needs slightly less vertical room than desktop. */
+export const HOST_PANE_MIN_HEIGHT_NARROW = 270
+export const HOST_SPLIT_DIVIDER_PX = 12
+/** Comfortable leaf extent used to leave room for pointer and keyboard resizing. */
+export const HOST_PANE_PREFERRED_WIDTH = 340
+export const HOST_PANE_PREFERRED_HEIGHT = 340
+export const HOST_PANE_PREFERRED_HEIGHT_NARROW = 281
+/** Cap ratio-derived workspace growth so deeply nested branches stay practical. */
+export const HOST_LAYOUT_STRETCH = 1.5
 
 export interface HostRect {
   left: number
@@ -84,6 +96,207 @@ export function clampHostSplitRatio(ratio: number, totalPx = 0, minPanePx = HOST
   }
   if (max < min) return 0.5
   return Math.min(max, Math.max(min, safe))
+}
+
+export interface HostLayoutExtent {
+  width: number
+  height: number
+}
+
+/** Narrow screens stack horizontal splits, matching HostSplitLayout's CSS. */
+export function effectiveHostSplitAxis(axis: HostSplitAxis, narrow = false): HostSplitAxis {
+  return narrow && axis === 'row' ? 'column' : axis
+}
+
+/** Minimum workspace extent that keeps every pane at a usable size. */
+export function hostLayoutMinimum(node: HostLayoutNode, narrow = false): HostLayoutExtent {
+  if (node.kind === 'pane') {
+    return { width: HOST_PANE_MIN_WIDTH, height: narrow ? HOST_PANE_MIN_HEIGHT_NARROW : HOST_PANE_MIN_HEIGHT }
+  }
+  const first = hostLayoutMinimum(node.first, narrow)
+  const second = hostLayoutMinimum(node.second, narrow)
+  if (effectiveHostSplitAxis(node.axis, narrow) === 'row') {
+    return {
+      width: first.width + second.width + HOST_SPLIT_DIVIDER_PX,
+      height: Math.max(first.height, second.height),
+    }
+  }
+  return {
+    width: Math.max(first.width, second.width),
+    height: first.height + second.height + HOST_SPLIT_DIVIDER_PX,
+  }
+}
+
+/**
+ * Preferred extent for a topology, independent of divider ratios so resizing
+ * a divider never changes the workspace's own height or width. Each split is
+ * treated as an equal split of its two child subtrees.
+ */
+export function hostLayoutPreferredExtent(node: HostLayoutNode, narrow = false): HostLayoutExtent {
+  if (node.kind === 'pane') {
+    return {
+      width: HOST_PANE_PREFERRED_WIDTH,
+      height: narrow ? HOST_PANE_PREFERRED_HEIGHT_NARROW : HOST_PANE_PREFERRED_HEIGHT,
+    }
+  }
+  const first = hostLayoutPreferredExtent(node.first, narrow)
+  const second = hostLayoutPreferredExtent(node.second, narrow)
+  if (effectiveHostSplitAxis(node.axis, narrow) === 'row') {
+    return {
+      width: 2 * Math.max(first.width, second.width) + HOST_SPLIT_DIVIDER_PX,
+      height: Math.max(first.height, second.height),
+    }
+  }
+  return {
+    width: Math.max(first.width, second.width),
+    height: 2 * Math.max(first.height, second.height) + HOST_SPLIT_DIVIDER_PX,
+  }
+}
+
+/**
+ * Workspace extent used by the view: at least the tree minimum, stretched
+ * toward comfortable pane sizes but capped so deep nesting stays scrollable
+ * rather than exploding proportionally to nested split ratios.
+ */
+export function hostLayoutExtent(node: HostLayoutNode, narrow = false): HostLayoutExtent {
+  const minimum = hostLayoutMinimum(node, narrow)
+  const preferred = hostLayoutPreferredExtent(node, narrow)
+  return {
+    width: minimum.width,
+    height: Math.max(minimum.height, Math.min(preferred.height, Math.ceil(minimum.height * HOST_LAYOUT_STRETCH))),
+  }
+}
+
+export interface HostSplitRatioBounds {
+  axis: HostSplitAxis
+  firstMin: number
+  secondMin: number
+  min: number
+  max: number
+}
+
+/** Usable divider bounds derived from both child subtrees' minimum extents. */
+export function hostSplitRatioBounds(node: HostSplitNode, totalPx: number, narrow = false): HostSplitRatioBounds {
+  const axis = effectiveHostSplitAxis(node.axis, narrow)
+  const first = hostLayoutMinimum(node.first, narrow)
+  const second = hostLayoutMinimum(node.second, narrow)
+  const firstMin = axis === 'row' ? first.width : first.height
+  const secondMin = axis === 'row' ? second.width : second.height
+  const needed = firstMin + secondMin
+  if (totalPx <= 0) {
+    return { axis, firstMin, secondMin, min: HOST_SPLIT_MIN_RATIO, max: HOST_SPLIT_MAX_RATIO }
+  }
+  if (totalPx < needed) {
+    const ratio = needed > 0 ? firstMin / needed : 0.5
+    return { axis, firstMin, secondMin, min: ratio, max: ratio }
+  }
+  const min = Math.max(HOST_SPLIT_MIN_RATIO, firstMin / totalPx)
+  const max = Math.min(HOST_SPLIT_MAX_RATIO, 1 - secondMin / totalPx)
+  if (max < min) {
+    const ratio = needed > 0 ? firstMin / needed : 0.5
+    return { axis, firstMin, secondMin, min: ratio, max: ratio }
+  }
+  return { axis, firstMin, secondMin, min, max }
+}
+
+export function clampHostSplitRatioForTree(
+  node: HostSplitNode,
+  ratio: number,
+  totalPx: number,
+  narrow = false,
+): number {
+  const bounds = hostSplitRatioBounds(node, totalPx, narrow)
+  const safe = Number.isFinite(ratio) ? ratio : 0.5
+  return Math.min(bounds.max, Math.max(bounds.min, safe))
+}
+
+export interface HostPaneBox {
+  pane: HostPaneNode
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface HostDividerBox {
+  split: HostSplitNode
+  axis: HostSplitAxis
+  orientation: 'vertical' | 'horizontal'
+  x: number
+  y: number
+  width: number
+  height: number
+  available: number
+  ratio: number
+  bounds: HostSplitRatioBounds
+}
+
+export interface HostLayoutGeometry {
+  panes: HostPaneBox[]
+  dividers: HostDividerBox[]
+}
+
+/** Place every pane and divider in pixels for the given workspace size. */
+export function hostLayoutGeometry(
+  root: HostLayoutNode,
+  width: number,
+  height: number,
+  narrow = false,
+): HostLayoutGeometry {
+  const panes: HostPaneBox[] = []
+  const dividers: HostDividerBox[] = []
+  const containerWidth = Math.max(0, width)
+  const containerHeight = Math.max(0, height)
+
+  function place(node: HostLayoutNode, x: number, y: number, w: number, h: number): void {
+    if (node.kind === 'pane') {
+      panes.push({ pane: node, x, y, width: Math.max(0, w), height: Math.max(0, h) })
+      return
+    }
+    const axis = effectiveHostSplitAxis(node.axis, narrow)
+    const total = axis === 'row' ? w : h
+    const divider = Math.min(HOST_SPLIT_DIVIDER_PX, Math.max(0, total))
+    const available = Math.max(0, total - divider)
+    const bounds = hostSplitRatioBounds(node, available, narrow)
+    const stored = Number.isFinite(node.ratio) ? node.ratio : 0.5
+    const ratio = Math.min(bounds.max, Math.max(bounds.min, stored))
+    const first = available * ratio
+    const second = Math.max(0, available - first)
+    if (axis === 'row') {
+      place(node.first, x, y, first, h)
+      dividers.push({
+        split: node,
+        axis,
+        orientation: 'vertical',
+        x: x + first,
+        y,
+        width: divider,
+        height: h,
+        available,
+        ratio,
+        bounds,
+      })
+      place(node.second, x + first + divider, y, second, h)
+      return
+    }
+    place(node.first, x, y, w, first)
+    dividers.push({
+      split: node,
+      axis,
+      orientation: 'horizontal',
+      x,
+      y: y + first,
+      width: w,
+      height: divider,
+      available,
+      ratio,
+      bounds,
+    })
+    place(node.second, x, y + first + divider, w, second)
+  }
+
+  place(root, 0, 0, containerWidth, containerHeight)
+  return { panes, dividers }
 }
 
 function mapHostPane(

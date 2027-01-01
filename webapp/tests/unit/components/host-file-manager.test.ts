@@ -303,7 +303,13 @@ it('falls back to the shared manifest on a legacy Host and disables conditional 
 })
 
 it('drags tabs to edges and center, preserves mounted state and collapses empty branches', async () => {
-  vi.stubGlobal('fetch', makeFetch())
+  const albumEntries = Array.from({ length: 40 }, (_, index) =>
+    entry(`song-${index}.flac`, false, `/Album/song-${index}.flac`),
+  )
+  vi.stubGlobal(
+    'fetch',
+    makeFetch((url) => (url === '/files/Album/?list=1' ? jsonResponse(albumEntries) : undefined)),
+  )
   const { wrapper, cleanup } = mountAttached()
   try {
     await flushPromises()
@@ -429,54 +435,58 @@ it('builds nested splits and resizes dividers by keyboard and pointer', async ()
     const side = await beginTabDrag(pane2New.element as HTMLElement, pane2, 195, 100)
     await side.drop()
     expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('3')
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-layout-min-width')).toBe('572')
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-layout-min-height')).toBe('692')
+    expect(wrapper.find('[data-testid="host-layout"]').exists()).toBe(true)
     expect(wrapper.get('[data-split-id="split-1"]').attributes('data-axis')).toBe('column')
     expect(wrapper.get('[data-split-id="split-2"]').attributes('data-axis')).toBe('row')
     expect(wrapper.find('[data-testid="host-pane-3"]').exists()).toBe(true)
 
-    const rootDivider = wrapper.get('[data-testid="host-split-divider-split-1"]')
-    expect(rootDivider.attributes('aria-orientation')).toBe('horizontal')
-    expect(rootDivider.attributes('aria-label')).toBeTruthy()
-    await rootDivider.trigger('keydown', { key: 'ArrowDown' })
-    expect(rootDivider.attributes('aria-valuenow')).toBe('55')
-    await rootDivider.trigger('keydown', { key: 'Home' })
-    expect(rootDivider.attributes('aria-valuenow')).toBe('12')
-    await rootDivider.trigger('keydown', { key: 'End' })
-    expect(rootDivider.attributes('aria-valuenow')).toBe('88')
-    await rootDivider.trigger('dblclick')
-    expect(rootDivider.attributes('aria-valuenow')).toBe('50')
-
-    const rootSplit = rootDivider.element.parentElement as HTMLElement
-    rootSplit.getBoundingClientRect = () => ({
+    const stage = wrapper.get('[data-testid="host-split-stage"]')
+    stage.element.getBoundingClientRect = () => ({
       left: 0,
       top: 0,
-      width: 200,
+      width: 800,
       height: 800,
-      right: 200,
+      right: 800,
       bottom: 800,
       x: 0,
       y: 0,
       toJSON: () => ({}),
     })
-    rootDivider.element.getBoundingClientRect = () => ({
-      left: 0,
-      top: 0,
-      width: 200,
-      height: 12,
-      right: 200,
-      bottom: 12,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    })
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+
+    const fixedLayoutHeight = wrapper.get('[data-testid="host-panes"]').attributes('data-layout-min-height')
+    const rootDivider = wrapper.get('[data-testid="host-split-divider-split-1"]')
+    expect(rootDivider.attributes('aria-orientation')).toBe('horizontal')
+    expect(rootDivider.attributes('aria-label')).toBe('Resize panes')
+    expect(rootDivider.attributes('aria-valuemin')).toBe('36')
+    expect(rootDivider.attributes('aria-valuemax')).toBe('64')
+    await rootDivider.trigger('keydown', { key: 'ArrowDown' })
+    expect(rootDivider.attributes('aria-valuenow')).toBe('55')
+    await rootDivider.trigger('keydown', { key: 'Home' })
+    expect(rootDivider.attributes('aria-valuenow')).toBe('36')
+    await rootDivider.trigger('keydown', { key: 'End' })
+    expect(rootDivider.attributes('aria-valuenow')).toBe('64')
+    await rootDivider.trigger('dblclick')
+    expect(rootDivider.attributes('aria-valuenow')).toBe('50')
+
     rootDivider.element.dispatchEvent(pointerEvent('pointerdown', 100, 300, 3, 'touch'))
+    window.dispatchEvent(pointerEvent('pointermove', 100, 380, 3, 'touch'))
+    await flushPromises()
+    expect(rootDivider.attributes('aria-valuenow')).toBe('60')
     window.dispatchEvent(pointerEvent('pointermove', 100, 497, 3, 'touch'))
     await flushPromises()
-    expect(rootDivider.attributes('aria-valuenow')).toBe('75')
+    expect(rootDivider.attributes('aria-valuenow')).toBe('64')
     window.dispatchEvent(pointerEvent('pointerup', 100, 497, 3, 'touch'))
     await flushPromises()
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('data-layout-min-height')).toBe(fixedLayoutHeight)
 
     const nestedDivider = wrapper.get('[data-testid="host-split-divider-split-2"]')
     expect(nestedDivider.attributes('aria-orientation')).toBe('vertical')
+    expect(nestedDivider.attributes('aria-valuemin')).toBe('36')
+    expect(nestedDivider.attributes('aria-valuemax')).toBe('64')
     await nestedDivider.trigger('keydown', { key: 'ArrowRight' })
     expect(nestedDivider.attributes('aria-valuenow')).toBe('55')
   } finally {
