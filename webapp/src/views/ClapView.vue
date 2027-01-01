@@ -3,8 +3,11 @@
  * CLAP Audio Indexing & Sound Playlists page (#/clap).
  *
  * Manual opt-in: nothing is downloaded or computed until the user clicks Start.
- * Shows live progress across the library and lets the user optionally cluster
- * indexed embeddings (cosine k-means, adapted from `musik`) into playlists.
+ * Shows live progress across the library, the shared player sync status
+ * (`.fiio-disc-host/clap-index.json` on the card), profile switching,
+ * export/import and Clear of the selected profile, and lets the user
+ * optionally cluster indexed embeddings (cosine k-means, adapted from `musik`)
+ * into playlists.
  */
 import { computed, onMounted, ref } from 'vue'
 import ViewHeading from '../components/common/ViewHeading.vue'

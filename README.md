@@ -93,7 +93,7 @@ Screenshots use sample data in the LVGL preview.
 
 ### Media & web player
 - **Music library** — albums, artists, genres, tracks, instant search (`Ctrl+K`), playlists, equalizer / AutoEQ, format & quality badge in the player bar, and persistent browser playback state across reloads.
-- **My Wave & CLAP audio indexing** — smart infinite radio powered by optional client-side CLAP embeddings (with background auto-indexing for new tracks), boosts likes, avoids recently played tracks across sessions, and excludes podcasts and dislikes.
+- **My Wave & CLAP audio indexing** — smart infinite radio powered by optional client-side CLAP embeddings (with background auto-indexing for new tracks), boosts likes, avoids recently played tracks across sessions, and excludes podcasts and dislikes. Embeddings are computed locally in the browser and shared through the player's `.fiio-disc-host/clap-index.json` map.
 - **Optional YouTube (Invidious)** — hidden until configured in **Settings → Media & folders**. Add one or more mirrors (including local instances), search tracks & playlists, preview in the bottom player, open originals on YouTube, and download in highest quality with automatic browser-side conversion, per-track cover art, cancel, pacing, and retry backoff.
 - **Instant track durations** — background metadata duration index cached in IndexedDB so every track displays its length immediately.
 - **Podcasts hub** — full 4-tab view (**Library**, **Subscriptions**, **Search & RSS**, **Downloads**):
@@ -115,6 +115,15 @@ Screenshots use sample data in the LVGL preview.
 - **Fast HTTP & network** — event-driven HTTP & mDNS threads, cached TF-card manifest (`/api/library/status` + `ETag`/`304`), HTTP/1.1 Keep-Alive, and build-time gzip pre-compression.
 - **Fast web startup** — Stale-While-Revalidate IndexedDB snapshots, optional shared on-card `/api/library/index`, adaptive 16 KiB header tag scanning in a Web Worker, and lazy on-demand cover extraction (up to 8 MiB).
 - **On the round 360×360 screen** — QR code, Wi-Fi status, radial menu, live transfer speed, optional access PIN hint, and quick **Exit** button after OTA updates.
+
+### My Wave & CLAP
+
+- **Shared index on the player** — finished 512-d vectors (2 KB/track) are stored per profile (`q8`/`fp32` × 1/3/5/9 × 10 s windows) in `.fiio-disc-host/clap-index.json` on the TF card via `/api/clap/index`, with a 16 MiB limit. Every browser served by the same origin sees the same profiles, counts and selected profile; a browser with no local copy receives them from the player. The contract is in [docs/cardmode-spec.md](docs/cardmode-spec.md).
+- **Moving from the previous browser copy** — the first open of the updated UI on the same origin (same scheme, host and port) migrates the old `clap-index-v2`/v1 IndexedDB cache once into pending additions and uploads it to the player. Migration only fills paths still missing on the player and never replaces existing card data; an existing local v3 record wins and is not migrated again.
+- **Pending, errors and offline mode** — every change is saved locally in this browser first (`clap-index-v3`) and shown in the status panel: Saved on player, Changes pending, Local only, Not saved on player, or a specific reason (network/timeout, authorization, read-only card, unsupported firmware, too large, invalid response, conflict, unreadable local cache). Permanent errors keep local data and wait for **Retry**; transient failures retry with bounded delays and on reconnect, tab focus or next open. Without Host or connectivity, indexing and edits stay local and sync when the player is reachable. Errors do not stop indexing or My Wave; vectors available locally keep working.
+- **Export and Import** — **Export** downloads the selected profile as `clap-index-<dtype>-<windows>x10s-<date>.json`; **Import** validates a v1/v2 JSON file, adds its entries to the matching profile and selects it. Export is also offered when the shared index exceeds the player limit or browser storage is unavailable.
+- **Clear** — removes only the selected profile from the shared index on the player for all clients; other profiles remain. If the player is disconnected, only this browser's copy is cleared and the shared clear stays pending. A new generation label prevents a browser with a stale copy from restoring cleared entries, and the UI asks for confirmation first.
+- **Site data** — do not clear this origin's site data (IndexedDB/localStorage) until the status says **Saved on player** (or you have exported a backup): pending changes and failed-track lists live only in this browser and would be lost. After confirmation, site data is safe to clear; the next open restores the shared map from the player.
 
 ---
 

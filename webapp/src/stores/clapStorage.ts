@@ -1,12 +1,16 @@
 /**
  * Pure serialization and validation for CLAP index data.
  *
- * Three separate formats exist so data never gets mistaken for another kind:
+ * Separate formats exist so data never gets mistaken for another kind:
  *  - Player map (`format: "clap-index"`, version 1): compact JSON snapshot on
- *    the player card. Each Float32 vector is base64 of 512 little-endian
- *    Float32 values (2048 bytes); Float32Array is never serialized directly.
- *  - Local browser cache (`format: "clap-cache"`, version 2): IndexedDB
- *    structured-clone blob, kept alongside legacy v2/v1 cache blobs.
+ *    the player card (contract in docs/cardmode-spec.md). Each Float32 vector
+ *    is base64 of 512 little-endian Float32 values (2048 bytes); Float32Array
+ *    is never serialized directly.
+ *  - Local IndexedDB record (`clap-store`, version 3, in clapMerge.ts):
+ *    confirmed snapshot + ETag and pending changes.
+ *  - Legacy local browser cache (`format: "clap-cache"`, version 2, decode
+ *    only; migrated once into `clap-index-v3`): structured-clone blob kept
+ *    alongside legacy v1 cache blobs.
  *  - User file (version 1 or 2): import/export JSON with plain `v: number[]`.
  *
  * Decoders are strict: a corrupt or unknown snapshot is rejected as a whole

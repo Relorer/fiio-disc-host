@@ -5,11 +5,15 @@
  * NEVER bundled into dist/ (to respect card bundle size limits). They are
  * loaded on demand only when the user manually starts indexing from #/clap.
  *
- * Embeddings (512-d L2-normalized Float32Array, 2 KB/track) are persisted in
- * IndexedDB **per uniform profile** (`model + dtype + windows`). Different
- * variants live side-by-side without ever mixing vectors from different
- * settings, and the last selected profile is restored on reload and used by
- * My Wave and k-means playlists.
+ * Embeddings (512-d L2-normalized Float32Array, 2 KB/track) are kept **per
+ * uniform profile** (`model + dtype + windows`) so different variants live
+ * side-by-side without ever mixing vectors from different settings. The local
+ * IndexedDB record `clap-index-v3` holds pending writes, the last confirmed
+ * player snapshot/ETag and the selected profile; when the page is served by
+ * Host it is synced through `stores/clapSync.ts` with the shared map at
+ * `.fiio-disc-host/clap-index.json` via `/api/clap/index`. Without Host the
+ * same store works locally. The active profile is used by My Wave and k-means
+ * playlists.
  */
 import { computed, reactive, shallowRef, watch } from 'vue'
 import { cardTransport } from '../gateway/address'

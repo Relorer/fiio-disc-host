@@ -22,6 +22,8 @@
  *  - Local persistence uses the checked IndexedDB write. When it fails the
  *    state still lives in memory and syncs over HTTP, with an explicit
  *    `lossRiskOnClose` flag.
+ *  - Each request times out after 15 s; bodies above the Host's 16 MiB limit
+ *    are refused locally before sending.
  */
 import { cardTransport } from '../gateway/address'
 import { cacheDeleteChecked, cacheGet, cacheSetChecked } from '../lib/idb'
