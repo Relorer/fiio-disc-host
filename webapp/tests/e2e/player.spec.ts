@@ -3350,6 +3350,8 @@ test('tells a folder of several albums and artists apart with chips, dimming the
   await artists.first().click()
   await expect(orbit).not.toHaveAttribute('aria-disabled', 'true')
   await expect(list.getByRole('listitem').filter({ hasText: '01 Orbit.flac' })).toHaveCount(1)
+  await page.unroute('**/api/data/tracks*')
+  await page.unroute('**/api/card/folder/Forma%20-%20Inner%20Space')
   await disconnect(page)
 })
 
