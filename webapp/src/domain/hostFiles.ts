@@ -31,6 +31,7 @@ export interface HostFileTabApi {
   getSelection(): HostSelectionItem[]
   getExistingNames(): string[]
   removeSelection(paths: Iterable<string>): void
+  selectAll(): void
   applyMoved(moves: ReadonlyMap<string, string>, completed: ReadonlySet<string>): void
   applyDeleted(deleted: ReadonlySet<string>): void
   refresh(): void
@@ -262,6 +263,27 @@ export function sharedHostDragPaths(): readonly string[] {
 
 export function clearHostDragPaths(): void {
   activeHostDragPaths = []
+}
+
+/** True when a dragleave still points at a descendant or inside the same box. */
+export function dragStillInside(event: DragEvent): boolean {
+  if (typeof Node === 'undefined' || !(event.currentTarget instanceof Node)) return false
+  const current = event.currentTarget
+  if (event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) return true
+  if (current instanceof Element && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+    const rect = current.getBoundingClientRect()
+    if (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      event.clientX >= rect.left &&
+      event.clientX <= rect.right &&
+      event.clientY >= rect.top &&
+      event.clientY <= rect.bottom
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 export type HostDropState = 'valid' | 'invalid'

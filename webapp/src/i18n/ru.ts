@@ -1409,6 +1409,7 @@ export const ru: Messages = {
   media_settings_note:
     'Настройте жанры и папки для подкастов, пути к фильмам и сериалам, папки импорта и автосохранение текстов и обложек.',
   host_root: 'SD-карта',
+  host_demo_files: 'Демокарта · Файлы хранятся до перезапуска локального сервера',
   host_active: 'Активная',
   host_back: 'Назад',
   host_choose_folder: 'Выберите папку на SD-карте',
@@ -1503,7 +1504,6 @@ export const ru: Messages = {
   host_resize_panes: 'Изменить размер панелей',
   host_retry: 'Повторить',
   host_same_folder: 'Уже в этой папке.',
-  host_select_all: 'Выбрать все',
   host_select_folder: 'Выбрать папку',
   host_selected_count: 'Выбрано: {count}',
   host_sort: 'Сортировка',

@@ -116,6 +116,7 @@ X(SELECT_DEVICE, "选择设备", "選擇裝置", "Select a device", "デバイ�
 X(SELECT_NETWORK, "选择网络", "選擇網路", "Select a network", "ネットワークを選択", "네트워크 선택", "Selecciona una red", "Seleziona una rete", "Netzwerk auswählen", "Sélectionnez un réseau", "Выберите сеть")
 X(CANNOT_START_WIRELESS_HELPER, "无法启动无线助手", "無法啟動無線輔助程式", "Cannot start wireless helper", "ワイヤレスヘルパーを起動できません", "무선 도우미를 시작할 수 없습니다", "No se puede iniciar el asistente inalámbrico", "Impossibile avviare l'helper wireless", "Drahtloshelfer kann nicht gestartet werden", "Impossible de démarrer l'assistant sans fil", "Не удалось запустить беспроводной помощник")
 X(SETTINGS, "设置", "設定", "Settings", "設定", "설정", "Ajustes", "Impostazioni", "Einstellungen", "Paramètres", "Настройки")
+X(BRIGHTNESS, "亮度", "亮度", "Brightness", "明るさ", "밝기", "Brillo", "Luminosità", "Helligkeit", "Luminosité", "Яркость")
 X(KEYBOARD_LAYOUTS, "键盘布局", "鍵盤配置", "Keyboard layouts", "キーボード配列", "키보드 배열", "Diseños de teclado", "Layout di tastiera", "Tastaturlayouts", "Dispositions du clavier", "Раскладки клавиатуры")
 X(THEME, "颜色", "顏色", "Color", "カラー", "색상", "Color", "Colore", "Farbe", "Couleur", "Цвет")
 X(CUSTOM_COLOR, "自定义颜色", "自訂顏色", "Custom color", "カスタムカラー", "사용자 지정 색상", "Color personalizado", "Colore personalizzato", "Eigene Farbe", "Couleur personnalisée", "Свой цвет")

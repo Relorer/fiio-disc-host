@@ -39,13 +39,18 @@
 #include "ws_server.h"
 #include "disc_crc32.h"
 
-#define HTTP_MAX_WORKERS 8
+/* Browser playback keeps several media/range requests open at once, and a
+ * paused or stalled client can hold its worker until the send timeout. Keep
+ * enough HTTP slots for those streams plus page/API requests so one slow
+ * listener cannot exhaust the pool and turn every request into a 503. */
+#define HTTP_MAX_WORKERS 32
 #define HTTP_MAX_WEBSOCKETS 8
 /* Serialize HTTP publishers on older kernels without RENAME_NOREPLACE. */
 static pthread_mutex_t publish_lock = PTHREAD_MUTEX_INITIALIZER;
 #define HTTP_HEADER_LIMIT (16 * 1024)
 #define HTTP_COPY_SIZE (64 * 1024)
 #define HTTP_TIMEOUT_SEC 300
+#define HTTP_SEND_TIMEOUT_SEC 30
 #define HTTP_KEEPALIVE_TIMEOUT_SEC 5
 #define HTTP_MAX_REQUESTS_PER_CONN 64
 #define LIBRARY_INDEX_MAX_BYTES (16 * 1024 * 1024)
@@ -3078,7 +3083,7 @@ static void handle_connection(struct http_server *server, int fd, const char *ro
     for (int req_count = 0; !server->stopping && req_count < HTTP_MAX_REQUESTS_PER_CONN; ++req_count) {
         /* Shorter receive timeout while waiting for the next keep-alive request
          * so idle sockets release worker threads quickly. */
-        set_timeouts_sec(fd, HTTP_KEEPALIVE_TIMEOUT_SEC, HTTP_TIMEOUT_SEC);
+        set_timeouts_sec(fd, HTTP_KEEPALIVE_TIMEOUT_SEC, HTTP_SEND_TIMEOUT_SEC);
 
         char *body_start = used > 0 ? strstr(headers, "\r\n\r\n") : NULL;
         bool complete = body_start != NULL;
@@ -3103,7 +3108,7 @@ static void handle_connection(struct http_server *server, int fd, const char *ro
             break;
 
         /* Active request window: extend socket timeout and let the route classify activity. */
-        set_timeouts_sec(fd, HTTP_TIMEOUT_SEC, HTTP_TIMEOUT_SEC);
+        set_timeouts_sec(fd, HTTP_TIMEOUT_SEC, HTTP_SEND_TIMEOUT_SEC);
         bool transfer_started = false;
         note_request(server, req_count > 0);
 

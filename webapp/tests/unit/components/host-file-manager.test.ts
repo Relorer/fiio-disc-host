@@ -82,9 +82,41 @@ const buttonByText = (wrapper: VueWrapper, label: string, selector = 'button') =
   return match
 }
 
+const platformDescriptor = Object.getOwnPropertyDescriptor(window.navigator, 'platform')
+
+function setPlatform(value: string): void {
+  Object.defineProperty(window.navigator, 'platform', { value, configurable: true })
+}
+
+function fireKey(target: EventTarget, init: KeyboardEventInit): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+  target.dispatchEvent(event)
+  return event
+}
+
+function clickBlank(list: HTMLElement): void {
+  list.dispatchEvent(pointerEvent('pointerdown', 10, 10))
+  window.dispatchEvent(pointerEvent('pointerup', 10, 10))
+}
+
+function selectedIn(root: ParentNode): string[] {
+  const tabs = Array.from(root.querySelectorAll<HTMLElement>('[data-testid="host-file-tab"]')).filter(
+    (tab) => tab.style.display !== 'none',
+  )
+  const scopes: ParentNode[] = tabs.length ? tabs : [root]
+  return scopes.flatMap((scope) =>
+    Array.from(scope.querySelectorAll('[role="option"][aria-selected="true"]')).map(
+      (row) => row.getAttribute('data-path') ?? '',
+    ),
+  )
+}
+
 afterEach(() => {
   invalidateHostFolders([], ['/'])
   clearHostDragPaths()
+  setPlatform(typeof platformDescriptor?.value === 'string' ? platformDescriptor.value : '')
+  if (platformDescriptor) Object.defineProperty(window.navigator, 'platform', platformDescriptor)
+  else Reflect.deleteProperty(window.navigator, 'platform')
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   vi.restoreAllMocks()
@@ -140,7 +172,7 @@ it('keeps folder, filter, sort and tabs per pane without fixed layout buttons', 
     expect(wrapper.findAll('[role="option"]').map((row) => row.attributes('data-path'))).toEqual(['/Album'])
     await filter.setValue('')
 
-    await wrapper.get('[data-path="/Album"] button[aria-label="Open folder Album"]').trigger('click')
+    await wrapper.get('[data-path="/Album"]').trigger('dblclick')
     await flushPromises()
     expect(wrapper.text()).toContain('song.flac')
 
@@ -163,6 +195,9 @@ it('keeps folder, filter, sort and tabs per pane without fixed layout buttons', 
     expect(wrapper.find('[data-testid="host-two-panes"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="host-split-side"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="host-split-stacked"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="host-pane-active"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="host-pane-header"]').text()).not.toContain('Pane')
+    expect(wrapper.get('[data-testid="host-panes"]').attributes('style')).toContain('--host-workspace-height')
   } finally {
     wrapper.unmount()
   }
@@ -313,9 +348,7 @@ it('drags tabs to edges and center, preserves mounted state and collapses empty 
   const { wrapper, cleanup } = mountAttached()
   try {
     await flushPromises()
-    await wrapper
-      .get('[data-testid="host-pane-1"] [data-path="/Album"] button[aria-label="Open folder Album"]')
-      .trigger('click')
+    await wrapper.get('[data-testid="host-pane-1"] [data-path="/Album"]').trigger('dblclick')
     await flushPromises()
     const richTab = wrapper.get('[data-testid="host-pane-1"] [data-testid="host-file-tab"]').element as HTMLElement
     const filter = richTab.querySelector('input[type="search"]') as HTMLInputElement
@@ -349,6 +382,11 @@ it('drags tabs to edges and center, preserves mounted state and collapses empty 
     expect(wrapper.get('[data-testid="host-panes"]').attributes('data-pane-count')).toBe('2')
     expect(wrapper.get('[data-testid="host-panes"]').attributes('data-split')).toBe('side')
     const splitPane1 = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    expect(wrapper.get('[data-testid="host-pane-1"]').find('[data-testid="host-pane-active"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="host-pane-1"]').classes()).not.toContain('ring-accent')
+    expect(wrapper.get('[data-testid="host-pane-1"]').get('[data-testid="host-pane-header"]').text()).not.toContain(
+      'Pane 1',
+    )
     const splitPane2 = wrapper.get('[data-testid="host-pane-2"]').element as HTMLElement
     expect(splitPane1).toBe(pane1)
     expect(document.contains(splitPane1)).toBe(true)
@@ -530,7 +568,7 @@ it('shows tab header drop feedback and blocks invalid drops without alerts', asy
   const wrapper = mount(HostFileManager)
   try {
     await flushPromises()
-    await wrapper.get('[data-path="/Album"] button[aria-label="Open folder Album"]').trigger('click')
+    await wrapper.get('[data-path="/Album"]').trigger('dblclick')
     await flushPromises()
     await wrapper.get('[data-testid="host-pane-1"] [data-testid="host-new-tab"]').trigger('click')
     await flushPromises()
@@ -601,5 +639,185 @@ it('shows tab header drop feedback and blocks invalid drops without alerts', asy
     expect(sharedHostDragPaths()).toEqual([])
   } finally {
     wrapper.unmount()
+  }
+})
+
+it('selects all matching entries with implicit focus, platform modifiers, KeyA and native field guards', async () => {
+  vi.stubGlobal('fetch', makeFetch())
+  setPlatform('Linux x86_64')
+  const { wrapper, cleanup } = mountAttached()
+  try {
+    await flushPromises()
+    const pane = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    const list = pane.querySelector<HTMLElement>('[role="listbox"]')
+    if (!list) throw new Error('Missing listbox')
+    clickBlank(list)
+    await nextTick()
+    expect(document.activeElement).toBe(list)
+    const ctrlA = fireKey(list, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await nextTick()
+    expect(ctrlA.defaultPrevented).toBe(true)
+    expect(selectedIn(pane)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+    const repeated = fireKey(list, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await nextTick()
+    expect(repeated.defaultPrevented).toBe(true)
+    expect(selectedIn(pane)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+
+    fireKey(list, { key: 'Escape' })
+    await nextTick()
+    expect(selectedIn(pane)).toEqual([])
+
+    const search = pane.querySelector<HTMLInputElement>('input[type="search"]')
+    if (!search) throw new Error('Missing search field')
+    const nativeSelect = fireKey(search, { key: 'a', code: 'KeyA', ctrlKey: true })
+    expect(nativeSelect.defaultPrevented).toBe(false)
+    expect(selectedIn(pane)).toEqual([])
+
+    const tab = wrapper.getComponent(HostFileTab)
+    await tab.get('input[type="search"]').setValue('note')
+    await flushPromises()
+    clickBlank(list)
+    await nextTick()
+    const filtered = fireKey(list, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await nextTick()
+    expect(filtered.defaultPrevented).toBe(true)
+    expect(selectedIn(pane)).toEqual(['/notes.txt'])
+    fireKey(list, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await nextTick()
+    expect(selectedIn(pane)).toEqual(['/notes.txt'])
+
+    await tab.get('input[type="search"]').setValue('')
+    await flushPromises()
+    fireKey(list, { key: 'Escape' })
+    await nextTick()
+
+    setPlatform('MacIntel')
+    clickBlank(list)
+    await nextTick()
+    const wrongModifier = fireKey(list, { key: 'a', code: 'KeyA', ctrlKey: true })
+    expect(wrongModifier.defaultPrevented).toBe(false)
+    expect(selectedIn(pane)).toEqual([])
+    const cmdRussian = fireKey(list, { key: 'ф', code: 'KeyA', metaKey: true })
+    await nextTick()
+    expect(cmdRussian.defaultPrevented).toBe(true)
+    expect(selectedIn(pane)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+
+    // A detached (inactive/hidden) workspace does not capture Ctrl/Cmd+A.
+    fireKey(list, { key: 'Escape' })
+    await nextTick()
+    const host = (wrapper.element as HTMLElement).parentElement
+    host?.remove()
+    const inactive = fireKey(window, { key: 'a', code: 'KeyA', metaKey: true })
+    expect(inactive.defaultPrevented).toBe(false)
+    expect(selectedIn(pane)).toEqual([])
+  } finally {
+    cleanup()
+  }
+})
+
+it('keeps selection independent across panes and guards open dialogs', async () => {
+  vi.stubGlobal('fetch', makeFetch())
+  setPlatform('Linux x86_64')
+  const { wrapper, cleanup } = mountAttached()
+  try {
+    await flushPromises()
+    await wrapper.get('[data-testid="host-pane-1"] [data-testid="host-new-tab"]').trigger('click')
+    await flushPromises()
+    const pane1 = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    const newTab = wrapper.findAll('[data-testid="host-pane-1"] [role="tab"]')[1]
+    if (!newTab) throw new Error('Missing new tab')
+    const split = await beginTabDrag(newTab.element as HTMLElement, pane1, 195, 100)
+    await split.drop()
+    await flushPromises()
+    const pane2 = wrapper.get('[data-testid="host-pane-2"]').element as HTMLElement
+    const list1 = pane1.querySelector<HTMLElement>('[role="listbox"]')
+    const list2 = pane2.querySelector<HTMLElement>('[role="listbox"]')
+    if (!list1 || !list2) throw new Error('Missing pane listboxes')
+
+    clickBlank(list1)
+    await nextTick()
+    fireKey(list1, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await nextTick()
+    expect(selectedIn(pane1)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+    expect(selectedIn(pane2)).toEqual([])
+
+    clickBlank(list2)
+    await nextTick()
+    expect(document.activeElement).toBe(list2)
+    fireKey(list2, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await nextTick()
+    expect(selectedIn(pane2)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+    expect(selectedIn(pane1)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+
+    // Leaving a search field by clicking blank space restores file selection.
+    const search2 = pane2.querySelector<HTMLInputElement>('input[type="search"]')
+    if (!search2) throw new Error('Missing search field')
+    search2.focus()
+    const native = fireKey(search2, { key: 'a', code: 'KeyA', ctrlKey: true })
+    expect(native.defaultPrevented).toBe(false)
+    clickBlank(list1)
+    await nextTick()
+    expect(document.activeElement).toBe(list1)
+    expect(selectedIn(pane1)).toEqual([])
+    fireKey(list1, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await nextTick()
+    expect(selectedIn(pane1)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+    expect(selectedIn(pane2)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+
+    fireKey(list1, { key: 'Escape' })
+    await nextTick()
+    expect(selectedIn(pane1)).toEqual([])
+    await wrapper.get('[data-testid="host-new-folder"]').trigger('click')
+    await nextTick()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')
+    if (!dialog) throw new Error('Missing dialog')
+    const blocked = fireKey(dialog, { key: 'a', code: 'KeyA', ctrlKey: true })
+    expect(blocked.defaultPrevented).toBe(false)
+    expect(selectedIn(pane1)).toEqual([])
+    expect(selectedIn(pane2)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+  } finally {
+    cleanup()
+  }
+})
+
+it('follows the active tab for select-all and retains each tab selection', async () => {
+  vi.stubGlobal('fetch', makeFetch())
+  setPlatform('Linux x86_64')
+  const { wrapper, cleanup } = mountAttached()
+  try {
+    await flushPromises()
+    const pane = wrapper.get('[data-testid="host-pane-1"]').element as HTMLElement
+    await wrapper.get('[data-path="/Album"]').trigger('dblclick')
+    await flushPromises()
+    expect(pane.textContent).toContain('song.flac')
+    await wrapper.get('[data-testid="host-pane-1"] [data-testid="host-new-tab"]').trigger('click')
+    await flushPromises()
+    const rootList = pane.querySelector<HTMLElement>('[role="listbox"]')
+    if (!rootList) throw new Error('Missing root listbox')
+    clickBlank(rootList)
+    await nextTick()
+    fireKey(rootList, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await nextTick()
+    expect(selectedIn(pane)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+
+    const albumTab = wrapper.findAll('[data-testid="host-pane-1"] [role="tab"]').find((tab) => tab.text() === 'Album')
+    if (!albumTab) throw new Error('Missing Album tab')
+    await albumTab.trigger('click')
+    await flushPromises()
+    const albumList = pane.querySelector<HTMLElement>('[role="listbox"]')
+    if (!albumList) throw new Error('Missing Album listbox')
+    clickBlank(albumList)
+    await nextTick()
+    fireKey(albumList, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await nextTick()
+    expect(selectedIn(pane)).toEqual(['/Album/song.flac'])
+
+    const rootTab = wrapper.findAll('[data-testid="host-pane-1"] [role="tab"]').find((tab) => tab.text() === 'SD Card')
+    if (!rootTab) throw new Error('Missing root tab')
+    await rootTab.trigger('click')
+    await flushPromises()
+    expect(selectedIn(pane)).toEqual(['/Album', '/Empty', '/image.png', '/notes.txt'])
+  } finally {
+    cleanup()
   }
 })

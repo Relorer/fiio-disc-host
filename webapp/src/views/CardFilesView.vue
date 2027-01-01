@@ -28,6 +28,7 @@ import {
 } from '../domain/files'
 import { CARD_ROOT } from '../domain/imports'
 import type { LibraryTrack } from '../domain/track'
+import { mockHostFiles } from '../gateway/address'
 import { createFolder, listFolder, MAX_ENTRIES, type FolderListing } from '../gateway/files'
 import { locale, t, type MessageKey } from '../i18n'
 import { connection, http } from '../stores/connection'
@@ -59,6 +60,7 @@ import RescanNote from './RescanNote.vue'
 import { playFrom } from './playAlbum'
 import { toggleCurrent } from './trackRows'
 
+const showHostFiles = computed(() => connection.mediaServer || mockHostFiles)
 const route = useRoute()
 const router = useRouter()
 const folder = computed(() => folderParts(typeof route.query.folder === 'string' ? route.query.folder : '').join('/'))
@@ -70,7 +72,7 @@ const serviceListing = computed(() => connection.historyWrites !== null)
 const status = ref<'loading' | 'ready' | 'failed'>('loading')
 let request = 0
 async function load(): Promise<void> {
-  if (connection.mediaServer) return
+  if (showHostFiles.value) return
   const current = ++request
   status.value = 'loading'
   try {
@@ -85,7 +87,7 @@ async function load(): Promise<void> {
 // The cached view must list the folder again after a restore in Trash,
 // even if its folder query is unchanged.
 watch(
-  () => (route.name === 'cardFiles' && !connection.mediaServer ? folder.value : null),
+  () => (route.name === 'cardFiles' && !showHostFiles.value ? folder.value : null),
   (path) => {
     if (path === null) return
     // The apps' folder is not browsed, even from a link: the card's root instead.
@@ -330,15 +332,15 @@ function addHere(): void {
 
 <template>
   <UiPageHeading
-    :title="connection.mediaServer ? t('files_tab') : t('card_section')"
-    :meta="connection.mediaServer ? undefined : meta"
+    :title="showHostFiles ? t('files_tab') : t('card_section')"
+    :meta="mockHostFiles ? t('host_demo_files') : showHostFiles ? undefined : meta"
   >
     <template #tabs
       ><CardTabs current="files" :trash="connection.trash" :management="!connection.mediaServer"
     /></template>
   </UiPageHeading>
 
-  <HostFileManager v-if="connection.mediaServer" :initial-folder="folder" />
+  <HostFileManager v-if="showHostFiles" :initial-folder="folder" />
   <template v-else>
     <RescanNote />
     <nav

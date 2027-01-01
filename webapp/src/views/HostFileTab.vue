@@ -11,6 +11,7 @@ import {
   captureDropTransfer,
   clearHostDragPaths,
   decodeHostDrag,
+  dragStillInside,
   dragTypes,
   filterHostEntries,
   hasExternalFiles,
@@ -34,7 +35,6 @@ import { locale, t } from '../i18n'
 import { useHostFolder } from '../stores/hostFolders'
 import type { UploadItemWithHandle } from '../stores/uploads'
 import UiIcon from '../ui/UiIcon.vue'
-import UiIconButton from '../ui/UiIconButton.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import UiTextButton from '../ui/UiTextButton.vue'
 import UiTextField from '../ui/UiTextField.vue'
@@ -68,17 +68,24 @@ const rootDropState = ref<HostDropState | null>(null)
 const view = ref<'grid' | 'list'>('grid')
 const list = ref<ListApi | null>(null)
 const crumbNav = ref<HTMLElement | null>(null)
+const searchOpen = ref(false)
+const searchPanel = ref<HTMLElement | null>(null)
+const searchButton = ref<HTMLButtonElement | null>(null)
+const sortMenuOpen = ref(false)
+const sortMenuRoot = ref<HTMLElement | null>(null)
+const sortMenuButton = ref<HTMLButtonElement | null>(null)
+const sortOptions: readonly HostSortKey[] = ['name', 'size', 'modified']
 
 const crumbs = computed(() => hostBreadcrumbs(folder.value))
 const listEntries = computed(() =>
   sortHostEntries(filterHostEntries(entries.value, filter.value), sortKey.value, sortDir.value, locale.value),
 )
-const allVisibleSelected = computed(
-  () => listEntries.value.length > 0 && listEntries.value.every((entry) => selected.value.has(entry.path)),
+const sortDirectionLabel = computed(() => t(sortDir.value === 'asc' ? 'host_sort_asc' : 'host_sort_desc'))
+const sortLabel = computed(() => `${t('host_sort')}: ${sortDirectionLabel.value}`)
+const sortKeyLabel = computed(() =>
+  t(sortKey.value === 'name' ? 'host_sort_name' : sortKey.value === 'size' ? 'host_sort_size' : 'host_sort_modified'),
 )
-const sortLabel = computed(
-  () => `${t('host_sort')}: ${t(sortDir.value === 'asc' ? 'host_sort_asc' : 'host_sort_desc')}`,
-)
+const sortMenuLabel = computed(() => `${t('host_sort')}: ${sortKeyLabel.value}, ${sortDirectionLabel.value}`)
 const selectionItems = computed<HostSelectionItem[]>(() =>
   entries.value
     .filter((entry) => selected.value.has(entry.path))
@@ -107,6 +114,15 @@ function revealCurrentCrumb(): void {
 }
 
 let crumbObserver: ResizeObserver | null = null
+function onWindowDragEnd(): void {
+  rootDropState.value = null
+  clearHostDragPaths()
+}
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!sortMenuOpen.value) return
+  const target = event.target
+  if (!(target instanceof Node) || !sortMenuRoot.value?.contains(target)) closeSortMenu()
+}
 onMounted(() => {
   emitUpdate()
   void nextTick(revealCurrentCrumb)
@@ -114,10 +130,14 @@ onMounted(() => {
     crumbObserver = new ResizeObserver(() => revealCurrentCrumb())
     crumbObserver.observe(crumbNav.value)
   }
+  window.addEventListener('dragend', onWindowDragEnd)
+  document.addEventListener('pointerdown', onDocumentPointerDown, true)
 })
 onBeforeUnmount(() => {
   crumbObserver?.disconnect()
   crumbObserver = null
+  window.removeEventListener('dragend', onWindowDragEnd)
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
 })
 watch(crumbs, () => revealCurrentCrumb(), { flush: 'post' })
 
@@ -196,6 +216,46 @@ function toggleSortDir(): void {
   sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc'
 }
 
+function sortKeyText(key: HostSortKey): string {
+  return t(key === 'name' ? 'host_sort_name' : key === 'size' ? 'host_sort_size' : 'host_sort_modified')
+}
+
+function closeSortMenu(restoreFocus = false): void {
+  if (!sortMenuOpen.value) return
+  sortMenuOpen.value = false
+  if (restoreFocus) void nextTick(() => sortMenuButton.value?.focus())
+}
+
+function setSortKey(key: HostSortKey): void {
+  sortKey.value = key
+  closeSortMenu(true)
+}
+
+function setSortDir(direction: HostSortDirection): void {
+  sortDir.value = direction
+  closeSortMenu(true)
+}
+
+function toggleSearch(): void {
+  if (searchOpen.value) {
+    closeSearch()
+    return
+  }
+  searchOpen.value = true
+  void nextTick(() => searchPanel.value?.querySelector<HTMLInputElement>('input')?.focus())
+}
+
+function closeSearch(): void {
+  if (!searchOpen.value) return
+  searchOpen.value = false
+  void nextTick(() => searchButton.value?.focus())
+}
+
+function closeToolbarOverlays(): void {
+  if (sortMenuOpen.value) closeSortMenu(true)
+  else if (searchOpen.value) closeSearch()
+}
+
 function onRowClick(entry: ManifestEntry, event: MouseEvent): void {
   const path = entry.path
   const items = listEntries.value
@@ -233,35 +293,15 @@ function toggleEntry(entry: ManifestEntry): void {
   lastClickedPath.value = entry.path
 }
 
-function selectAllVisible(): void {
+function selectAll(): void {
   const next = new Set(selected.value)
-  for (const entry of listEntries.value) next.add(entry.path)
-  if (next.size !== selected.value.size) selected.value = next
-}
-
-function toggleSelectAll(): void {
-  const next = new Set(selected.value)
-  if (allVisibleSelected.value) {
-    for (const entry of listEntries.value) next.delete(entry.path)
-  } else {
-    for (const entry of listEntries.value) next.add(entry.path)
+  let changed = false
+  for (const entry of listEntries.value) {
+    if (next.has(entry.path)) continue
+    next.add(entry.path)
+    changed = true
   }
-  selected.value = next
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.isContentEditable) return true
-  if (target.closest('input, textarea, select')) return true
-  return Boolean(target.closest('[contenteditable]:not([contenteditable="false"])'))
-}
-
-function onTabKeydown(event: KeyboardEvent): void {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
-  if (event.key.toLowerCase() !== 'a') return
-  if (isEditableTarget(event.target)) return
-  event.preventDefault()
-  selectAllVisible()
+  if (changed) selected.value = next
 }
 
 function openEntry(entry: ManifestEntry): void {
@@ -305,8 +345,18 @@ function onRootDragOver(event: DragEvent): void {
   if (event.dataTransfer) event.dataTransfer.dropEffect = feedback.effect
 }
 
-function onRootDragLeave(): void {
+function onRootDragLeave(event: DragEvent): void {
+  if (dragStillInside(event)) return
   rootDropState.value = null
+}
+
+function onFolderDragTarget(target: { path: string; state: HostDropState } | null): void {
+  if (target) rootDropState.value = null
+}
+
+function onMarqueeSelect(paths: string[]): void {
+  selected.value = new Set(paths)
+  lastClickedPath.value = null
 }
 
 function onRootDrop(event: DragEvent): void {
@@ -391,6 +441,7 @@ const api: HostFileTabApi & { navigate: (path: string) => void } = {
   getSelection,
   getExistingNames,
   removeSelection,
+  selectAll,
   applyMoved,
   applyDeleted,
   refresh: () => void refresh(),
@@ -404,30 +455,28 @@ defineExpose(api)
     data-testid="host-file-tab"
     :data-view="view"
     :data-drop-state="rootDropState ?? undefined"
-    class="relative flex min-h-0 min-w-0 flex-1 flex-col gap-8 rounded-10 transition-shadow"
-    :class="
-      rootDropState === 'invalid'
-        ? 'cursor-not-allowed bg-notice/10 ring-2 ring-notice ring-inset'
-        : rootDropState === 'valid'
-          ? 'bg-accent/5 ring-2 ring-accent ring-inset'
-          : ''
-    "
+    class="host-file-tab relative flex min-h-0 min-w-0 flex-1 flex-col gap-8 rounded-10"
+    :class="[rootDropState === 'invalid' ? 'cursor-not-allowed' : '', searchOpen ? 'host-search-open' : '']"
     @dragover="onRootDragOver"
     @dragleave="onRootDragLeave"
     @drop="onRootDrop"
     @dragend="onRootDragEnd"
-    @keydown="onTabKeydown"
   >
     <div
       v-if="rootDropState"
       class="pointer-events-none absolute inset-0 z-30 rounded-10 border-2"
       :class="rootDropState === 'invalid' ? 'border-notice bg-notice/5' : 'border-accent bg-accent/5'"
+      data-drop-outline
       aria-hidden="true"
     ></div>
-    <div class="flex min-w-0 flex-nowrap items-center gap-2">
+    <div
+      class="host-toolbar-row relative flex min-w-0 flex-nowrap items-center"
+      data-testid="host-tab-toolbar"
+      @keydown.esc.stop.prevent="closeToolbarOverlays"
+    >
       <button
         type="button"
-        class="grid size-(--ui-compact) shrink-0 place-items-center rounded-full border border-line bg-surface text-secondary hover:bg-hover hover:text-ink disabled:opacity-40"
+        class="host-toolbar-button"
         :disabled="!history.length"
         :aria-label="t('host_back')"
         :title="t('host_back')"
@@ -437,7 +486,7 @@ defineExpose(api)
       </button>
       <button
         type="button"
-        class="grid size-(--ui-compact) shrink-0 place-items-center rounded-full border border-line bg-surface text-secondary hover:bg-hover hover:text-ink disabled:opacity-40"
+        class="host-toolbar-button"
         :disabled="folder === '/'"
         :aria-label="t('host_up')"
         :title="t('host_up')"
@@ -448,127 +497,231 @@ defineExpose(api)
       <nav
         ref="crumbNav"
         :aria-label="t('files_breadcrumbs')"
-        class="flex min-w-0 flex-1 [scrollbar-width:none] flex-nowrap items-center gap-2 overflow-x-auto overflow-y-hidden text-footnote whitespace-nowrap [&::-webkit-scrollbar]:hidden"
+        class="host-toolbar-crumbs flex min-w-0 flex-1 [scrollbar-width:none] flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden text-caption whitespace-nowrap [&::-webkit-scrollbar]:hidden"
       >
         <template v-for="(crumb, index) in crumbs" :key="crumb.path">
           <span v-if="index" aria-hidden="true" class="shrink-0 text-muted">/</span>
           <button
             v-if="crumb.path !== folder"
             type="button"
-            class="max-w-[min(160px,100%)] shrink-0 truncate rounded-6 px-5 py-2 text-secondary hover:bg-hover hover:text-ink"
+            class="max-w-[min(140px,100%)] shrink-0 truncate rounded-6 px-4 py-1 text-secondary hover:bg-hover hover:text-ink"
             @click="navigate(crumb.path)"
           >
             {{ crumb.name ?? t('host_root') }}
           </button>
           <strong
             v-else
-            class="max-w-[min(200px,100%)] shrink-0 truncate px-5 py-2 font-semibold text-ink"
+            class="max-w-[min(180px,100%)] shrink-0 truncate px-4 py-1 font-semibold text-ink"
             aria-current="page"
           >
             {{ crumb.name ?? t('host_root') }}
           </strong>
         </template>
       </nav>
+      <div ref="searchPanel" class="host-toolbar-search min-w-0">
+        <UiTextField v-model="filter" :label="t('host_filter_placeholder')" variant="search" class="min-w-0 flex-1" />
+        <button
+          type="button"
+          class="host-search-close shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
+          :aria-label="t('close')"
+          :title="t('close')"
+          @click="closeSearch"
+        >
+          <UiIcon name="close" class="size-13" />
+        </button>
+      </div>
+      <button
+        ref="searchButton"
+        type="button"
+        class="host-toolbar-button host-search-button"
+        :aria-label="t('host_filter_placeholder')"
+        :title="t('host_filter_placeholder')"
+        :aria-expanded="searchOpen"
+        :aria-pressed="searchOpen || filter.length > 0"
+        data-testid="host-search-toggle"
+        @click="toggleSearch"
+      >
+        <UiIcon name="search" class="size-14" />
+      </button>
       <button
         type="button"
-        class="grid size-(--ui-compact) shrink-0 place-items-center rounded-full border border-line bg-surface text-secondary hover:bg-hover hover:text-ink"
+        class="host-toolbar-button"
         :aria-label="t('refresh')"
         :title="t('refresh')"
         @click="refresh()"
       >
         <UiIcon name="refresh" class="size-14" />
       </button>
-      <button
-        v-if="entries.length"
-        type="button"
-        class="ui-chip min-h-(--ui-compact) max-w-full shrink-0 truncate px-4 py-4 text-caption disabled:opacity-40"
-        :disabled="!listEntries.length"
-        :aria-pressed="allVisibleSelected"
-        data-testid="host-select-all"
-        @click="toggleSelectAll"
-      >
-        {{ t('host_select_all') }}
-      </button>
-    </div>
-
-    <div class="flex min-w-0 flex-nowrap items-center gap-6">
-      <UiTextField v-model="filter" :label="t('host_filter_placeholder')" variant="search" class="min-w-0 flex-1" />
-      <UiSelect size="sm" class="max-w-full shrink-0">
+      <UiSelect size="sm" class="host-toolbar-sort-select max-w-full shrink-0">
         <select
           v-model="sortKey"
           :aria-label="t('host_sort')"
-          class="ui-field h-(--ui-compact) max-w-full min-w-0 py-4 pr-24 text-footnote"
+          class="ui-field host-sort-select max-w-full min-w-0 py-2 pr-22 text-caption"
         >
           <option value="name">{{ t('host_sort_name') }}</option>
           <option value="size">{{ t('host_sort_size') }}</option>
           <option value="modified">{{ t('host_sort_modified') }}</option>
         </select>
       </UiSelect>
-      <UiIconButton
-        small
-        icon="arrow"
-        :label="sortLabel"
-        :class="sortDir === 'desc' ? '-rotate-90' : 'rotate-90'"
+      <button
+        type="button"
+        class="host-toolbar-button host-toolbar-sort-dir"
+        :aria-label="sortLabel"
+        :title="sortLabel"
         @click="toggleSortDir"
-      />
+      >
+        <UiIcon name="arrow" class="size-14" :class="sortDir === 'desc' ? '-rotate-90' : 'rotate-90'" />
+      </button>
+      <div ref="sortMenuRoot" class="host-toolbar-sort-compact relative shrink-0">
+        <button
+          ref="sortMenuButton"
+          type="button"
+          class="host-toolbar-button"
+          :aria-label="sortMenuLabel"
+          :title="sortMenuLabel"
+          aria-haspopup="menu"
+          :aria-expanded="sortMenuOpen"
+          data-testid="host-sort-menu"
+          @click="sortMenuOpen = !sortMenuOpen"
+        >
+          <UiIcon name="sliders" class="size-14" />
+        </button>
+        <div
+          v-if="sortMenuOpen"
+          role="menu"
+          :aria-label="t('host_sort')"
+          class="host-sort-menu absolute top-full right-0 z-50 mt-4 w-160 rounded-12 border border-line bg-paper p-4 text-ink shadow-lg"
+        >
+          <p class="m-0 px-8 pt-4 pb-2 text-caption2 font-semibold tracking-caps text-muted uppercase">
+            {{ t('host_sort') }}
+          </p>
+          <button
+            v-for="key in sortOptions"
+            :key="key"
+            type="button"
+            role="menuitemradio"
+            :aria-checked="sortKey === key"
+            class="host-sort-item"
+            @click="setSortKey(key)"
+          >
+            <span class="grid size-14 shrink-0 place-items-center text-accent">
+              <UiIcon v-if="sortKey === key" name="check" class="size-13" />
+            </span>
+            <span class="truncate">{{ sortKeyText(key) }}</span>
+          </button>
+          <div role="separator" class="mx-4 my-3 h-1 bg-line"></div>
+          <button
+            type="button"
+            role="menuitemradio"
+            :aria-checked="sortDir === 'asc'"
+            class="host-sort-item"
+            @click="setSortDir('asc')"
+          >
+            <span class="grid size-14 shrink-0 place-items-center text-accent">
+              <UiIcon v-if="sortDir === 'asc'" name="check" class="size-13" />
+            </span>
+            <span class="truncate">{{ t('host_sort_asc') }}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            :aria-checked="sortDir === 'desc'"
+            class="host-sort-item"
+            @click="setSortDir('desc')"
+          >
+            <span class="grid size-14 shrink-0 place-items-center text-accent">
+              <UiIcon v-if="sortDir === 'desc'" name="check" class="size-13" />
+            </span>
+            <span class="truncate">{{ t('host_sort_desc') }}</span>
+          </button>
+        </div>
+      </div>
       <div
         role="group"
         :aria-label="t('host_view')"
-        class="flex shrink-0 items-center gap-2 rounded-full border border-line bg-surface p-2"
+        class="host-toolbar-view flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface p-1"
       >
-        <UiIconButton
-          small
-          icon="grid"
-          :label="t('host_view_grid')"
-          :pressed="view === 'grid'"
+        <button
+          type="button"
+          class="host-view-button"
+          :aria-label="t('host_view_grid')"
+          :title="t('host_view_grid')"
+          :aria-pressed="view === 'grid'"
           data-testid="host-view-grid"
           @click="setView('grid')"
-        />
-        <UiIconButton
-          small
-          icon="list"
-          :label="t('host_view_list')"
-          :pressed="view === 'list'"
+        >
+          <UiIcon name="grid" class="size-14" />
+        </button>
+        <button
+          type="button"
+          class="host-view-button"
+          :aria-label="t('host_view_list')"
+          :title="t('host_view_list')"
+          :aria-pressed="view === 'list'"
           data-testid="host-view-list"
           @click="setView('list')"
-        />
+        >
+          <UiIcon name="list" class="size-14" />
+        </button>
       </div>
     </div>
 
     <div class="relative flex min-h-0 min-w-0 flex-1 flex-col gap-8" :style="{ flex: '1 1 0%' }" data-host-file-area>
-      <div v-if="failed && !entries.length" role="alert" class="ui-empty flex flex-col items-center gap-8">
+      <HostFileList
+        ref="list"
+        :entries="listEntries"
+        :selected="selected"
+        :file-url="fileUrl"
+        :loading="loading"
+        :view="view"
+        @row-click="onRowClick"
+        @row-open="openEntry"
+        @toggle="toggleEntry"
+        @folder-drop="onFolderDrop"
+        @drag-target="onFolderDragTarget"
+        @marquee-select="onMarqueeSelect"
+      >
+        <template #empty>
+          <div
+            v-if="failed && !entries.length"
+            role="alert"
+            class="ui-empty flex h-full min-h-0 w-full flex-col items-center justify-center gap-8 rounded-10"
+          >
+            <span>{{ t('host_failed') }}</span>
+            <UiTextButton @click="refresh()">{{ t('host_retry') }}</UiTextButton>
+          </div>
+          <p
+            v-else-if="loading && !entries.length"
+            role="status"
+            class="ui-empty m-0 flex h-full min-h-0 w-full flex-1 items-center justify-center rounded-10"
+          >
+            {{ t('host_loading') }}
+          </p>
+          <p
+            v-else-if="!entries.length"
+            class="ui-empty m-0 flex h-full min-h-0 w-full flex-1 items-center justify-center rounded-10"
+          >
+            {{ t('host_empty') }}
+          </p>
+          <p
+            v-else-if="!listEntries.length"
+            class="ui-empty m-0 flex h-full min-h-0 w-full flex-1 items-center justify-center rounded-10"
+          >
+            {{ t('host_no_matches') }}
+          </p>
+        </template>
+      </HostFileList>
+      <p v-if="loading && entries.length" role="status" class="m-0 text-caption text-muted">
+        {{ t('host_loading') }}
+      </p>
+      <p
+        v-if="failed && entries.length"
+        role="alert"
+        class="m-0 flex flex-wrap items-center gap-8 text-caption text-notice"
+      >
         <span>{{ t('host_failed') }}</span>
         <UiTextButton @click="refresh()">{{ t('host_retry') }}</UiTextButton>
-      </div>
-      <template v-else>
-        <p v-if="loading && !entries.length" role="status" class="ui-empty">{{ t('host_loading') }}</p>
-        <p v-else-if="!entries.length" class="ui-empty">{{ t('host_empty') }}</p>
-        <p v-else-if="!listEntries.length" class="ui-empty">{{ t('host_no_matches') }}</p>
-        <HostFileList
-          v-else
-          ref="list"
-          :entries="listEntries"
-          :selected="selected"
-          :file-url="fileUrl"
-          :loading="loading"
-          :view="view"
-          @row-click="onRowClick"
-          @row-open="openEntry"
-          @toggle="toggleEntry"
-          @folder-drop="onFolderDrop"
-        />
-        <p v-if="loading && entries.length" role="status" class="m-0 text-caption text-muted">
-          {{ t('host_loading') }}
-        </p>
-        <p
-          v-if="failed && entries.length"
-          role="alert"
-          class="m-0 flex flex-wrap items-center gap-8 text-caption text-notice"
-        >
-          <span>{{ t('host_failed') }}</span>
-          <UiTextButton @click="refresh()">{{ t('host_retry') }}</UiTextButton>
-        </p>
-      </template>
+      </p>
       <p v-if="legacy" role="status" class="m-0 text-caption text-notice">{{ t('host_legacy') }}</p>
       <div
         v-if="rootDropState"
@@ -587,3 +740,155 @@ defineExpose(api)
     </div>
   </div>
 </template>
+
+<style scoped>
+.host-file-tab {
+  container-type: inline-size;
+  container-name: host-tab;
+}
+.host-toolbar-row {
+  gap: 3px;
+  min-height: 28px;
+}
+.host-toolbar-button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--secondary);
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+.host-toolbar-button:hover:enabled,
+.host-view-button:hover:enabled {
+  background: var(--hover);
+  color: var(--ink);
+}
+.host-toolbar-button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+.host-toolbar-button[aria-pressed='true'],
+.host-toolbar-button[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent);
+}
+.host-toolbar-sort-select :deep(select) {
+  height: 28px;
+  min-height: 28px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+.host-toolbar-search {
+  display: flex;
+  flex: 0 1 180px;
+  align-items: center;
+  gap: 2px;
+  min-width: 84px;
+  max-width: 220px;
+}
+.host-toolbar-search :deep(input) {
+  height: 28px;
+  min-height: 28px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: var(--text-caption);
+}
+.host-toolbar-search :deep(input:focus-visible) {
+  outline-offset: -2px;
+}
+.host-search-close {
+  display: none;
+  width: 24px;
+  height: 24px;
+}
+.host-search-button,
+.host-toolbar-sort-compact {
+  display: none;
+}
+.host-toolbar-view {
+  min-height: 28px;
+}
+.host-view-button {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--secondary);
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+.host-view-button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+}
+.host-sort-item {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: var(--text-footnote);
+  color: var(--ink);
+}
+.host-sort-item:hover,
+.host-sort-item:focus-visible {
+  background: var(--hover);
+}
+@container host-tab (max-width: 500px) {
+  .host-toolbar-row {
+    gap: 2px;
+  }
+  .host-toolbar-crumbs {
+    min-width: 0;
+  }
+  .host-toolbar-search {
+    display: none;
+  }
+  .host-toolbar-sort-select,
+  .host-toolbar-sort-dir {
+    display: none;
+  }
+  .host-search-button {
+    display: grid;
+  }
+  .host-toolbar-sort-compact {
+    display: block;
+  }
+  .host-file-tab.host-search-open .host-toolbar-search {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    display: flex;
+    max-width: none;
+    min-width: 0;
+    flex: none;
+    padding: 0 1px;
+    border-radius: 999px;
+    background: var(--paper);
+  }
+  .host-file-tab.host-search-open .host-toolbar-search :deep(input) {
+    background: var(--surface);
+  }
+  .host-file-tab.host-search-open .host-search-close {
+    display: grid;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .host-toolbar-button,
+  .host-view-button {
+    transition: none;
+  }
+}
+</style>

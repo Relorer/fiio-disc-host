@@ -366,6 +366,34 @@ sys.exit(1 if failed else 0)
 PYEOF
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
+echo "== http: slow HTTP clients leave room for new requests =="
+python3 - "$HTTP_PORT" <<'PYEOF'
+import socket, sys
+
+port = int(sys.argv[1])
+held = []
+try:
+    # Clients that stall mid-request must not fill every HTTP worker slot:
+    # media streams and idle browser connections can do the same in practice.
+    for _ in range(16):
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        sock.sendall(b"GET /files/hello.txt HTTP/1.1\r\nHost: localhost\r\n")
+        held.append(sock)
+
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as http:
+        http.sendall(b"GET /files/hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        with http.makefile("rb") as response:
+            status = response.readline()
+            body = response.read()
+            ok = status.split()[1:2] == [b"200"] and body.endswith(b"hello fiio disc\n")
+            print(("  ok   " if ok else "  FAIL ") + "request served while 16 HTTP clients are stalled")
+            sys.exit(0 if ok else 1)
+finally:
+    for sock in held:
+        sock.close()
+PYEOF
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
 echo "== http: file API =="
 python3 "$ROOT_DIR/scripts/tests/test_host_files.py" "$H" "$SHARE"
 [ $? -eq 0 ] || FAIL=$((FAIL+1))

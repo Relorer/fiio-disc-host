@@ -6,7 +6,7 @@
  * conditional text editing. Every listing uses useHostFolder; mutations go
  * through stores/hostFileActions and refresh once per batch through hostState.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { ManifestEntry } from '../cardmode/scan'
 import HostConfirmDialog from '../components/host/HostConfirmDialog.vue'
 import HostFileNameDialog from '../components/host/HostFileNameDialog.vue'
@@ -16,6 +16,7 @@ import {
   captureDropTransfer,
   clearHostDragPaths,
   decodeHostDrag,
+  dragStillInside,
   dragTypes,
   hasExternalFiles,
   hasHostDrag,
@@ -142,6 +143,11 @@ const teleportReady = ref(false)
 const narrow = ref(false)
 let narrowQuery: MediaQueryList | null = null
 const managerElement = ref<HTMLElement | null>(null)
+const panesElement = ref<HTMLElement | null>(null)
+const workspaceHeight = ref(0)
+let workspaceObserver: ResizeObserver | null = null
+let playerObserver: MutationObserver | null = null
+let workspaceFrame = 0
 const busy = ref(false)
 const notice = ref('')
 const error = ref('')
@@ -159,6 +165,11 @@ const preview = ref<{ entry: ManifestEntry; legacy: boolean } | null>(null)
 const panes = computed(() => hostLayoutPanes(root.value))
 const paneCount = computed(() => panes.value.length)
 const layoutExtent = computed(() => hostLayoutExtent(root.value, narrow.value))
+const panesStyle = computed(() => ({
+  '--host-layout-min-width': `${layoutExtent.value.width}px`,
+  '--host-layout-min-height': `${layoutExtent.value.height}px`,
+  ...(workspaceHeight.value ? { '--host-workspace-height': `${workspaceHeight.value}px` } : {}),
+}))
 const activePane = computed<HostPaneNode | undefined>(
   () => findHostPane(root.value, activePaneId.value) ?? panes.value[0],
 )
@@ -382,12 +393,39 @@ function endTabDrag(apply: boolean): void {
   if (apply && state.active && state.target) applyTabDrop(state.tabId, state.target)
 }
 
+function paneElementAt(x: number, y: number, currentPaneId?: string): HTMLElement | null {
+  const candidates = Array.from(managerElement.value?.querySelectorAll<HTMLElement>('[data-host-pane-id]') ?? [])
+  const measured: { element: HTMLElement; rect: DOMRect }[] = []
+  for (const element of candidates) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) measured.push({ element, rect })
+  }
+  for (const candidate of measured) {
+    const { rect } = candidate
+    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return candidate.element
+  }
+  if (currentPaneId) {
+    const current = measured.find((candidate) => candidate.element.dataset.hostPaneId === currentPaneId)
+    if (current) {
+      const { rect } = current
+      const margin = 10
+      if (x >= rect.left - margin && x <= rect.right + margin && y >= rect.top - margin && y <= rect.bottom + margin) {
+        return current.element
+      }
+    }
+  }
+  let nearest: { element: HTMLElement; distance: number } | null = null
+  for (const { element, rect } of measured) {
+    const dx = x < rect.left ? rect.left - x : x > rect.right ? x - rect.right : 0
+    const dy = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
+    const distance = Math.hypot(dx, dy)
+    if (!nearest || distance < nearest.distance) nearest = { element, distance }
+  }
+  return nearest && nearest.distance <= 10 ? nearest.element : null
+}
+
 function updateTabDropTarget(state: TabDragState, x: number, y: number): void {
-  const element =
-    typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
-      ? document.elementFromPoint(x, y)
-      : null
-  const paneElement = element instanceof Element ? element.closest<HTMLElement>('[data-host-pane-id]') : null
+  const paneElement = paneElementAt(x, y, state.target?.paneId)
   const paneId = paneElement?.dataset.hostPaneId
   if (!paneElement || !paneId) {
     state.target = null
@@ -402,6 +440,7 @@ function updateTabDropTarget(state: TabDragState, x: number, y: number): void {
     state.target = null
     return
   }
+  if (state.target?.paneId === paneId && state.target.zone === zone) return
   state.target = { paneId, zone }
 }
 
@@ -478,16 +517,110 @@ function resizeSplit(splitId: string, ratio: number): void {
   root.value = resizeHostSplit(root.value, splitId, ratio)
 }
 
+function updateWorkspaceHeight(): void {
+  if (typeof window === 'undefined') return
+  const element = panesElement.value
+  if (!element) return
+  const rect = element.getBoundingClientRect()
+  const playerHeight = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--player')) || 0
+  const top = Math.max(0, rect.top)
+  const available = Math.max(220, Math.floor(window.innerHeight - playerHeight - top - 8))
+  if (available !== workspaceHeight.value) workspaceHeight.value = available
+}
+
+function scheduleWorkspaceHeight(): void {
+  if (typeof window === 'undefined') return
+  if (typeof requestAnimationFrame !== 'function') {
+    updateWorkspaceHeight()
+    return
+  }
+  if (workspaceFrame) cancelAnimationFrame(workspaceFrame)
+  workspaceFrame = requestAnimationFrame(() => {
+    workspaceFrame = 0
+    updateWorkspaceHeight()
+  })
+}
+
 function onNarrowChange(event: MediaQueryListEvent): void {
   narrow.value = event.matches
+  scheduleWorkspaceHeight()
+}
+
+function onWindowResize(): void {
+  scheduleWorkspaceHeight()
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  return Boolean(target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))
+}
+
+function hasOpenModal(): boolean {
+  return Boolean(
+    document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'),
+  )
+}
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const platform = navigator.platform || ''
+  if (platform) return /Mac|iPhone|iPad|iPod/i.test(platform)
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent || '')
+}
+
+function isSelectAllShortcut(event: KeyboardEvent): boolean {
+  if (event.altKey || event.shiftKey) return false
+  const mac = isMacPlatform()
+  const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+  if (!modifier) return false
+  return event.code === 'KeyA' || event.key.toLowerCase() === 'a'
+}
+
+function workspaceInteractive(): boolean {
+  const element = managerElement.value
+  if (!element || !element.isConnected) return false
+  if (typeof element.checkVisibility === 'function' && !element.checkVisibility()) return false
+  const style = getComputedStyle(element)
+  return style.display !== 'none' && style.visibility !== 'hidden'
+}
+
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if (!isSelectAllShortcut(event)) return
+  if (!workspaceInteractive() || hasOpenModal() || isEditableTarget(event.target)) return
+  const tab = activeTab.value
+  if (!tab) return
+  const api = tabRefs.get(tab.id)
+  if (!api) return
+  event.preventDefault()
+  event.stopPropagation()
+  api.selectAll()
 }
 
 onMounted(() => {
   teleportReady.value = Boolean(managerElement.value?.isConnected)
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', onWindowResize)
+    window.addEventListener('dragend', onWorkspaceDragEnd)
+    window.addEventListener('keydown', onGlobalKeydown, true)
+    window.visualViewport?.addEventListener('resize', onWindowResize)
+    scheduleWorkspaceHeight()
+    if (typeof ResizeObserver === 'function') {
+      workspaceObserver = new ResizeObserver(scheduleWorkspaceHeight)
+      if (managerElement.value) workspaceObserver.observe(managerElement.value)
+      const toolbar = managerElement.value?.querySelector<HTMLElement>('[data-testid="host-toolbar"]')
+      if (toolbar) workspaceObserver.observe(toolbar)
+    }
+    if (typeof MutationObserver === 'function') {
+      playerObserver = new MutationObserver(scheduleWorkspaceHeight)
+      playerObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-player'] })
+    }
+  }
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
   narrowQuery = window.matchMedia('(max-width: 700px)')
   narrow.value = narrowQuery.matches
   narrowQuery.addEventListener('change', onNarrowChange)
+  scheduleWorkspaceHeight()
 })
 
 function failureReason(failure: HostOpFailure): string {
@@ -738,12 +871,27 @@ async function confirmDelete(): Promise<void> {
 
 const archiveName = ref('')
 const archiveSelected = computed(() => activeSelection.value.length > 1 || activeSelection.value[0]?.isDir)
+watch([error, notice, archiveName], () => {
+  void nextTick(scheduleWorkspaceHeight)
+})
 let downloading: AbortController | undefined
 onBeforeUnmount(() => {
   downloading?.abort()
   endTabDrag(false)
   tabDropState.value = null
   clearHostDragPaths()
+  if (workspaceFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(workspaceFrame)
+  workspaceFrame = 0
+  workspaceObserver?.disconnect()
+  workspaceObserver = null
+  playerObserver?.disconnect()
+  playerObserver = null
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('resize', onWindowResize)
+    window.removeEventListener('dragend', onWorkspaceDragEnd)
+    window.removeEventListener('keydown', onGlobalKeydown, true)
+    window.visualViewport?.removeEventListener('resize', onWindowResize)
+  }
   if (narrowQuery) {
     narrowQuery.removeEventListener('change', onNarrowChange)
     narrowQuery = null
@@ -790,8 +938,7 @@ function onTabDragOver(tabId: string, event: DragEvent): void {
 
 function onTabDragLeave(tabId: string, event: DragEvent): void {
   if (tabDropState.value?.tabId !== tabId) return
-  const current = event.currentTarget
-  if (current instanceof Node && event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) return
+  if (dragStillInside(event)) return
   tabDropState.value = null
 }
 
@@ -988,27 +1135,21 @@ function onTabDrop(tabId: string, event: DragEvent): void {
     <p v-if="notice" role="status" class="m-0 text-footnote text-muted" data-testid="host-notice">{{ notice }}</p>
 
     <div
+      ref="panesElement"
       class="host-panes min-w-0"
       data-testid="host-panes"
       :data-pane-count="paneCount"
       :data-split="root.kind === 'pane' ? 'single' : root.axis === 'row' ? 'side' : 'stacked'"
       :data-layout-min-width="layoutExtent.width"
       :data-layout-min-height="layoutExtent.height"
-      :style="{
-        '--host-layout-min-width': `${layoutExtent.width}px`,
-        '--host-layout-min-height': `${layoutExtent.height}px`,
-      }"
+      :data-workspace-height="workspaceHeight || undefined"
+      :style="panesStyle"
     >
       <div class="host-layout" data-testid="host-layout">
         <HostSplitLayout :node="root" :narrow="narrow" @resize="resizeSplit">
           <template #pane="{ pane }">
             <section
-              class="host-pane flex min-w-0 flex-col gap-8 rounded-14 border p-10 transition-colors phone:p-8"
-              :class="
-                paneCount > 1 && activePaneId === pane.id
-                  ? 'border-accent bg-surface ring-2 ring-accent/25'
-                  : 'border-line bg-raised/40'
-              "
+              class="host-pane flex min-w-0 flex-col gap-8 rounded-14 border border-line bg-raised/40 p-10 transition-colors phone:p-8"
               :data-testid="`host-pane-${pane.number}`"
               :data-pane-id="pane.id"
               :data-host-pane-id="pane.id"
@@ -1017,23 +1158,11 @@ function onTabDrop(tabId: string, event: DragEvent): void {
               @pointerdown="setActivePane(pane.id)"
               @focusin="setActivePane(pane.id)"
             >
-              <header class="flex min-w-0 shrink-0 items-center gap-6">
-                <span
-                  v-if="paneCount > 1"
-                  class="inline-flex shrink-0 items-center gap-6 text-caption font-semibold text-muted"
-                >
-                  <span class="phone:hidden">{{ t('host_pane', { number: pane.number }) }}</span>
-                  <span
-                    class="rounded-full px-8 py-2 text-caption2 font-semibold"
-                    :class="activePaneId === pane.id ? 'bg-accent/15 text-accent' : 'invisible'"
-                    data-testid="host-pane-active"
-                    >{{ t('host_active') }}</span
-                  >
-                </span>
+              <header class="flex min-w-0 shrink-0 items-center gap-4" data-testid="host-pane-header">
                 <div
                   role="tablist"
                   :aria-label="t('host_tabs')"
-                  class="host-pane-tabs flex min-w-0 flex-1 items-center gap-4 overflow-x-auto"
+                  class="host-pane-tabs flex min-w-0 flex-1 items-center gap-2 overflow-x-auto"
                 >
                   <template v-for="tab in paneTabStates(pane)" :key="tab.id">
                     <div
@@ -1069,8 +1198,11 @@ function onTabDrop(tabId: string, event: DragEvent): void {
                         draggable="false"
                         :data-tab-id="tab.id"
                         :aria-selected="pane.activeTabId === tab.id"
-                        class="host-tab-button max-w-140 truncate rounded-full px-10 py-5 text-caption font-medium text-ink select-none hover:bg-hover"
-                        :class="tabDrag?.active && tabDrag.tabId === tab.id ? 'opacity-60' : ''"
+                        class="host-tab-button max-w-140 truncate rounded-full text-caption2 font-medium text-ink select-none hover:bg-hover"
+                        :class="[
+                          paneCount > 1 ? 'px-7 py-1' : 'px-8 py-2',
+                          tabDrag?.active && tabDrag.tabId === tab.id ? 'opacity-60' : '',
+                        ]"
                         :title="tabInfo[tab.id]?.folder ?? tab.initialFolder"
                         @pointerdown="onTabPointerDown(pane.id, tab.id, $event)"
                         @click="onTabClick(pane.id, tab.id)"
@@ -1080,25 +1212,27 @@ function onTabDrop(tabId: string, event: DragEvent): void {
                       <button
                         v-if="pane.tabs.length > 1 || paneCount > 1"
                         type="button"
-                        class="grid size-28 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
+                        class="host-tab-close grid shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-ink"
+                        :class="paneCount > 1 ? 'size-18' : 'size-20'"
                         :aria-label="t('host_close_tab')"
                         :title="t('host_close_tab')"
                         @pointerdown.stop
                         @click.stop="closeTab(pane.id, tab.id)"
                       >
-                        <UiIcon name="close" class="size-13" />
+                        <UiIcon name="close" class="size-11" />
                       </button>
                     </div>
                   </template>
                   <button
                     type="button"
-                    class="grid size-28 shrink-0 place-items-center rounded-full border border-dashed border-line text-secondary hover:bg-hover hover:text-ink"
+                    class="host-new-tab grid shrink-0 place-items-center rounded-full border border-dashed border-line text-secondary hover:bg-hover hover:text-ink"
+                    :class="paneCount > 1 ? 'size-20' : 'size-22'"
                     :aria-label="t('host_new_tab')"
                     :title="t('host_new_tab')"
                     data-testid="host-new-tab"
                     @click="addTab(pane.id)"
                   >
-                    <span aria-hidden="true" class="text-body leading-none">+</span>
+                    <span aria-hidden="true" class="text-caption leading-none">+</span>
                   </button>
                 </div>
               </header>
@@ -1206,14 +1340,15 @@ function onTabDrop(tabId: string, event: DragEvent): void {
 <style scoped>
 .host-panes {
   min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
+  height: var(--host-workspace-height, 70vh);
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .host-layout {
   display: flex;
   width: 100%;
   min-width: var(--host-layout-min-width, 0px);
-  height: max(clamp(380px, 64vh, 700px), var(--host-layout-min-height, 0px));
+  height: max(var(--host-workspace-height, 70vh), var(--host-layout-min-height, 0px));
   min-height: var(--host-layout-min-height, 0px);
 }
 .host-pane-tabs {
@@ -1302,31 +1437,32 @@ function onTabDrop(tabId: string, event: DragEvent): void {
 .host-drop-preview {
   position: absolute;
   z-index: 20;
+  box-sizing: border-box;
   display: grid;
   place-items: center;
   border: 2px solid var(--accent);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   pointer-events: none;
   transition:
     inset 100ms ease,
     opacity 100ms ease;
 }
 .host-drop-preview-left {
-  inset: 0 50% 0 0;
+  inset: 4px 50% 4px 4px;
 }
 .host-drop-preview-right {
-  inset: 0 0 0 50%;
+  inset: 4px 4px 4px 50%;
 }
 .host-drop-preview-top {
-  inset: 0 0 50% 0;
+  inset: 4px 4px 50% 4px;
 }
 .host-drop-preview-bottom {
-  inset: 50% 0 0 0;
+  inset: 50% 4px 4px 4px;
 }
 .host-drop-preview-center {
-  inset: 10px;
-  border-radius: 12px;
+  inset: 8px;
+  border-radius: 10px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
 }
@@ -1357,9 +1493,6 @@ function onTabDrop(tabId: string, event: DragEvent): void {
 @media (max-width: 700px) {
   .host-pane {
     padding: 4px;
-  }
-  .host-layout {
-    height: max(clamp(420px, 68vh, 640px), var(--host-layout-min-height, 0px));
   }
 }
 /* Keep the list under the pointer between the two clicks of a double click. */

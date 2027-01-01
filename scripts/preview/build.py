@@ -17,7 +17,7 @@ SOURCES = [SRC / f"{name}.c" for name in ("app", "ui", "status_bar", "text_keybo
                                           "qr", "transfer_stats", "localization",
                                           "updates_backend", "json_util", "podcast_store", "podcast_feed", "podcast_dl",
                                           "podcast_cover", "jpeg_stb", "mdns", "link_settings",
-                                          "theme", "app_icon")]
+                                          "screen_control", "theme", "app_icon")]
 SOURCES.append(HERE / "display.c")
 DLL = OUT / "preview.dll"
 
@@ -33,7 +33,7 @@ def build():
         raise SystemExit("Install MSYS2 UCRT64 GCC and restore the local sdk/third_party sources.")
     flags = ["-std=gnu11", "-O1", "-DLV_CONF_INCLUDE_SIMPLE", "-DPREVIEW", "-DDISC_USB",
              "-I" + str(SRC), "-I" + str(FT / "include"), "-I" + str(LV / "src"),
-             "-I" + str(SDK / "lvgl/include")]
+             "-I" + str(SDK / "lvgl/include"), "-I" + str(ROOT / "sdk/include")]
     ft_files = re.findall(r"^  (src/\w+/\w+\.c)$", (FT / "CMakeLists.txt").read_text(), re.M)
     files = sorted((LV / "src").rglob("*.c"))
     files.extend(FT / f for f in ft_files + ["src/base/ftsystem.c", "src/base/ftdebug.c"])

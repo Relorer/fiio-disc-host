@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import HostFileList from '../../../src/components/host/HostFileList.vue'
 import type { ManifestEntry } from '../../../src/cardmode/scan'
 import { clearHostDragPaths, encodeHostDrag, HOST_DRAG_MIME, sharedHostDragPaths } from '../../../src/domain/hostFiles'
+import { ICON_PATHS } from '../../../src/ui/icons'
 
 function makeTransfer(types: string[] = []) {
   const store = new Map<string, string>()
@@ -93,7 +94,7 @@ it('virtualizes a list view as bounded full-width rows', async () => {
   }
 })
 
-it('emits selection and open intents from rows without checkboxes', async () => {
+it('emits selection and open intents from rows without checkboxes or folder arrows', async () => {
   const entries = [
     { name: 'Album', path: '/Album', is_dir: 1, size: 0, mtime: 1 },
     { name: 'note.txt', path: '/note.txt', is_dir: 0, size: 4, mtime: 2 },
@@ -103,6 +104,7 @@ it('emits selection and open intents from rows without checkboxes', async () => 
   })
   try {
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(wrapper.find('[data-path="/Album"] button').exists()).toBe(false)
     const fileRow = wrapper.get('[data-path="/note.txt"]')
     expect(fileRow.attributes('aria-selected')).toBe('true')
     expect(fileRow.classes()).toContain('bg-selected')
@@ -111,17 +113,19 @@ it('emits selection and open intents from rows without checkboxes', async () => 
     await fileRow.trigger('dblclick')
     expect(wrapper.emitted('row-open')?.[0]?.[0]).toMatchObject({ path: '/note.txt' })
 
-    const openButton = wrapper.get('[data-path="/Album"] button')
-    expect(openButton.classes()).toContain('host-grid-open')
-    expect(openButton.attributes('aria-label')).toBe('Open folder Album')
-    await openButton.trigger('click')
+    const openFile = wrapper.get('[data-path="/note.txt"] button')
+    expect(openFile.classes()).toContain('host-grid-open')
+    expect(openFile.attributes('aria-label')).toBe('Open note.txt')
+    await openFile.trigger('click')
     expect(wrapper.emitted('row-open')).toHaveLength(2)
+    await wrapper.get('[data-path="/Album"]').trigger('dblclick')
+    expect(wrapper.emitted('row-open')?.[2]?.[0]).toMatchObject({ path: '/Album' })
   } finally {
     wrapper.unmount()
   }
 })
 
-it('keeps the open button accessible in the list view too', async () => {
+it('keeps the file open button accessible in list view while folders open without arrows', async () => {
   const entries = [
     { name: 'Album', path: '/Album', is_dir: 1, size: 0, mtime: 1 },
     { name: 'note.txt', path: '/note.txt', is_dir: 0, size: 4, mtime: 2 },
@@ -133,11 +137,16 @@ it('keeps the open button accessible in the list view too', async () => {
     const row = wrapper.get('[data-path="/Album"]')
     expect(row.attributes('aria-selected')).toBe('true')
     expect(row.classes()).toContain('bg-selected')
-    const button = row.get('button')
-    expect(button.classes()).not.toContain('host-grid-open')
-    expect(button.attributes('aria-label')).toBe('Open folder Album')
-    await button.trigger('click')
+    expect(row.find('button').exists()).toBe(false)
+    await row.trigger('dblclick')
     expect(wrapper.emitted('row-open')?.[0]?.[0]).toMatchObject({ path: '/Album' })
+    await row.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('row-open')?.[1]?.[0]).toMatchObject({ path: '/Album' })
+    const button = wrapper.get('[data-path="/note.txt"] button')
+    expect(button.classes()).not.toContain('host-grid-open')
+    expect(button.attributes('aria-label')).toBe('Open note.txt')
+    await button.trigger('click')
+    expect(wrapper.emitted('row-open')?.[2]?.[0]).toMatchObject({ path: '/note.txt' })
   } finally {
     wrapper.unmount()
   }
@@ -172,7 +181,7 @@ it('toggles selection on a touch hold and ignores the click that follows', async
     await vi.advanceTimersByTimeAsync(500)
     expect(wrapper.emitted('toggle')).toHaveLength(1)
 
-    const openButton = wrapper.get('[data-path="/Album"] button')
+    const openButton = wrapper.get('[data-path="/note.txt"] button')
     await openButton.trigger('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10, isPrimary: true })
     await vi.advanceTimersByTimeAsync(500)
     expect(wrapper.emitted('toggle')).toHaveLength(1)
@@ -382,6 +391,356 @@ it('does not fetch full-size photos just to draw previews', () => {
     const images = wrapper.findAll('img')
     expect(images.map((image) => image.attributes('src'))).toEqual(['/files/small.jpg'])
     expect(images[0]?.attributes('loading')).toBe('lazy')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+function firePointer(target: EventTarget, type: string, x: number, y: number, init: MouseEventInit = {}): MouseEvent {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, ...init })
+  Object.defineProperties(event, {
+    pointerId: { value: 1 },
+    pointerType: { value: 'mouse' },
+    isPrimary: { value: true },
+  })
+  target.dispatchEvent(event)
+  return event
+}
+
+function prepareMarqueeList(wrapper: ReturnType<typeof mount>, width = 400, height = 400) {
+  const list = wrapper.get('[role="listbox"]').element as HTMLElement
+  list.getBoundingClientRect = () => new DOMRect(0, 0, width, height)
+  Object.defineProperty(list, 'clientWidth', { configurable: true, get: () => width })
+  Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => height })
+  ;(wrapper.vm as unknown as { measure: () => void }).measure()
+  return list
+}
+
+it('selects grid items with a live marquee in all directions and keeps the rectangle visible', async () => {
+  const entries = Array.from({ length: 6 }, (_, index) => ({
+    name: `item-${index}.txt`,
+    path: `/item-${index}.txt`,
+    is_dir: index === 0 ? 1 : 0,
+    size: 4,
+    mtime: index,
+  }))
+  const wrapper = mount(HostFileList, { props: { entries, selected: new Set<string>(), fileUrl } })
+  try {
+    const list = prepareMarqueeList(wrapper)
+    await nextTick()
+    firePointer(list, 'pointerdown', 5, 350)
+    firePointer(window, 'pointermove', 5, 340)
+    firePointer(window, 'pointermove', 200, 20)
+    await nextTick()
+    expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual([
+      '/item-0.txt',
+      '/item-1.txt',
+      '/item-3.txt',
+      '/item-4.txt',
+    ])
+    const overlay = wrapper.get('[data-testid="host-marquee"]')
+    expect(overlay.attributes('style')).toContain('left: 5px')
+    expect(overlay.attributes('style')).toContain('top: 20px')
+    expect(overlay.attributes('style')).toContain('width: 195px')
+    expect(overlay.attributes('style')).toContain('height: 330px')
+    firePointer(window, 'pointerup', 200, 20)
+    await nextTick()
+    expect(wrapper.find('[data-testid="host-marquee"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('marquee selects virtualized list rows with scroll offsets and supports release outside', async () => {
+  const entries = makeEntries(1000)
+  const wrapper = mount(HostFileList, {
+    props: { entries, selected: new Set<string>(), fileUrl, view: 'list' },
+  })
+  try {
+    const list = prepareMarqueeList(wrapper, 300, 300)
+    await nextTick()
+    list.scrollTop = 52 * 500
+    list.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    firePointer(list, 'pointerdown', 20, 40)
+    firePointer(window, 'pointermove', 120, 50)
+    expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual(['/Folder/File 0500.txt'])
+    firePointer(window, 'pointerup', 120, 50)
+    expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual(['/Folder/File 0500.txt'])
+    expect(wrapper.find('[data-testid="host-marquee"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('supports additive marquee, blank click clearing, Escape restore and cancellation cleanup', async () => {
+  const entries = Array.from({ length: 4 }, (_, index) => ({
+    name: `item-${index}.txt`,
+    path: `/item-${index}.txt`,
+    is_dir: 0,
+    size: 4,
+    mtime: index,
+  }))
+  const wrapper = mount(HostFileList, {
+    props: { entries, selected: new Set<string>(['/item-3.txt']), fileUrl },
+  })
+  try {
+    const list = prepareMarqueeList(wrapper)
+    await nextTick()
+    // Ctrl/Cmd additive intersection keeps the original selection.
+    firePointer(list, 'pointerdown', 5, 350, { ctrlKey: true })
+    firePointer(window, 'pointermove', 200, 20)
+    expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual(['/item-0.txt', '/item-1.txt', '/item-3.txt'])
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual(['/item-3.txt'])
+    expect(wrapper.find('[data-testid="host-marquee"]').exists()).toBe(false)
+
+    // A plain blank click clears selection.
+    firePointer(list, 'pointerdown', 5, 350)
+    firePointer(window, 'pointerup', 5, 350)
+    expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual([])
+
+    // Pointer cancel restores the pre-marquee selection and removes the overlay.
+    firePointer(list, 'pointerdown', 5, 350)
+    firePointer(window, 'pointermove', 200, 20)
+    await nextTick()
+    expect(wrapper.find('[data-testid="host-marquee"]').exists()).toBe(true)
+    firePointer(window, 'pointercancel', 200, 20)
+    await nextTick()
+    expect(wrapper.find('[data-testid="host-marquee"]').exists()).toBe(false)
+    expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual(['/item-3.txt'])
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('does not start a marquee on items, buttons, touch or the scrollbar edge', async () => {
+  const entries = [
+    { name: 'note.txt', path: '/note.txt', is_dir: 0, size: 4, mtime: 1 },
+    { name: 'other.txt', path: '/other.txt', is_dir: 0, size: 4, mtime: 2 },
+  ]
+  const wrapper = mount(HostFileList, { props: { entries, selected: new Set<string>(), fileUrl } })
+  try {
+    const list = prepareMarqueeList(wrapper)
+    await nextTick()
+    const row = wrapper.get('[data-path="/note.txt"]')
+    firePointer(row.element, 'pointerdown', 30, 30)
+    firePointer(window, 'pointermove', 200, 200)
+    expect(wrapper.find('[data-testid="host-marquee"]').exists()).toBe(false)
+    expect(wrapper.emitted('marquee-select')).toBeUndefined()
+
+    const touch = new MouseEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 5,
+      clientY: 350,
+      button: 0,
+    })
+    Object.defineProperties(touch, {
+      pointerId: { value: 1 },
+      pointerType: { value: 'touch' },
+      isPrimary: { value: true },
+    })
+    list.dispatchEvent(touch)
+    firePointer(window, 'pointermove', 200, 20)
+    expect(wrapper.find('[data-testid="host-marquee"]').exists()).toBe(false)
+
+    firePointer(list, 'pointerdown', 5, 400)
+    firePointer(window, 'pointermove', 200, 20)
+    expect(wrapper.find('[data-testid="host-marquee"]').exists()).toBe(false)
+
+    const button = wrapper.get('[data-path="/note.txt"] button')
+    firePointer(button.element, 'pointerdown', 30, 30)
+    firePointer(window, 'pointermove', 200, 200)
+    expect(wrapper.find('[data-testid="host-marquee"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('marquees across the full grey viewport in short grid, list and empty states', async () => {
+  const entries = [
+    { name: 'Folder', path: '/Folder', is_dir: 1, size: 0, mtime: 1 },
+    { name: 'note.txt', path: '/note.txt', is_dir: 0, size: 4, mtime: 2 },
+  ]
+  for (const view of ['grid', 'list'] as const) {
+    const wrapper = mount(HostFileList, { props: { entries, selected: new Set<string>(), fileUrl, view } })
+    try {
+      const list = prepareMarqueeList(wrapper, 400, 500)
+      await nextTick()
+      firePointer(list, 'pointerdown', 320, 480)
+      firePointer(window, 'pointermove', 40, 50)
+      await nextTick()
+      let overlay = wrapper.get('[data-testid="host-marquee"]').element as HTMLElement
+      expect(Number.parseFloat(overlay.style.left)).toBe(40)
+      expect(Number.parseFloat(overlay.style.top)).toBe(50)
+      expect(Number.parseFloat(overlay.style.width)).toBe(280)
+      expect(Number.parseFloat(overlay.style.height)).toBe(430)
+      expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual(['/Folder', '/note.txt'])
+
+      // Moving back entirely into the lower blank area shrinks the live rectangle.
+      firePointer(window, 'pointermove', 360, 400)
+      await nextTick()
+      overlay = wrapper.get('[data-testid="host-marquee"]').element as HTMLElement
+      expect(Number.parseFloat(overlay.style.left)).toBe(320)
+      expect(Number.parseFloat(overlay.style.top)).toBe(400)
+      expect(Number.parseFloat(overlay.style.width)).toBe(40)
+      expect(Number.parseFloat(overlay.style.height)).toBe(80)
+      expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual([])
+      firePointer(window, 'pointerup', 360, 400)
+    } finally {
+      wrapper.unmount()
+    }
+  }
+
+  const empty = mount(HostFileList, { props: { entries: [], selected: new Set<string>(), fileUrl } })
+  try {
+    const list = prepareMarqueeList(empty, 400, 500)
+    await nextTick()
+    firePointer(list, 'pointerdown', 60, 430)
+    firePointer(window, 'pointermove', 260, 70)
+    await nextTick()
+    const overlay = empty.get('[data-testid="host-marquee"]').element as HTMLElement
+    expect(Number.parseFloat(overlay.style.left)).toBe(60)
+    expect(Number.parseFloat(overlay.style.top)).toBe(70)
+    expect(Number.parseFloat(overlay.style.width)).toBe(200)
+    expect(Number.parseFloat(overlay.style.height)).toBe(360)
+    expect(empty.emitted('marquee-select')?.at(-1)?.[0]).toEqual([])
+    firePointer(window, 'pointerup', 260, 70)
+    await nextTick()
+    expect(empty.find('[data-testid="host-marquee"]').exists()).toBe(false)
+  } finally {
+    empty.unmount()
+  }
+})
+
+it('sets a rounded themed folder drag image in grid and list and cleans it up', async () => {
+  const entries = [
+    { name: 'Album', path: '/Album', is_dir: 1, size: 0, mtime: 1 },
+    { name: 'note.txt', path: '/note.txt', is_dir: 0, size: 4, mtime: 2 },
+  ]
+  for (const view of ['grid', 'list'] as const) {
+    const wrapper = mount(HostFileList, {
+      props: { entries, selected: new Set<string>(['/Album', '/note.txt']), fileUrl, view },
+    })
+    try {
+      const transfer = { ...makeTransfer(), setDragImage: vi.fn() }
+      fireDrag(wrapper.get('[data-path="/Album"]').element, 'dragstart', transfer)
+      await nextTick()
+      expect(transfer.setDragImage).toHaveBeenCalledTimes(1)
+      const call = transfer.setDragImage.mock.calls[0] as unknown[]
+      const image = call[0] as HTMLElement
+      expect(image).toBeInstanceOf(HTMLElement)
+      expect(image.classList.contains('host-drag-image')).toBe(true)
+      expect(image.dataset.hostDragImage).toBe('true')
+      expect(image.textContent).toContain('Album')
+      expect(image.textContent).toContain('+1')
+      expect(image.querySelector('svg path')?.getAttribute('d')).toBe(ICON_PATHS.folder)
+      expect(Number.parseFloat(image.style.borderRadius)).toBeGreaterThan(0)
+      expect(image.style.overflow).toBe('hidden')
+      expect(image.style.background).toContain('--surface')
+      expect(image.style.color).toContain('--ink')
+      expect(transfer.getData(HOST_DRAG_MIME)).toContain('/note.txt')
+      expect(document.body.contains(image)).toBe(true)
+      fireDrag(wrapper.get('[data-path="/Album"]').element, 'dragend', { ...makeTransfer(), setDragImage: vi.fn() })
+      await nextTick()
+      expect(document.body.contains(image)).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  }
+
+  const wrapper = mount(HostFileList, {
+    props: { entries, selected: new Set<string>(), fileUrl },
+  })
+  try {
+    const transfer = { ...makeTransfer(), setDragImage: vi.fn() }
+    fireDrag(wrapper.get('[data-path="/Album"]').element, 'dragstart', transfer)
+    await nextTick()
+    const image = (transfer.setDragImage.mock.calls[0] as unknown[])[0] as HTMLElement
+    expect(document.body.contains(image)).toBe(true)
+    wrapper.unmount()
+    expect(document.body.contains(image)).toBe(false)
+  } catch (error) {
+    wrapper.unmount()
+    throw error
+  }
+})
+
+it('starts list marquee in a filled side gutter and clears selection on the first empty drag', async () => {
+  const entries = makeEntries(200)
+  const wrapper = mount(HostFileList, {
+    props: {
+      entries,
+      selected: new Set<string>(['/Folder/File 0000.txt']),
+      fileUrl,
+      view: 'list',
+    },
+  })
+  try {
+    const list = prepareMarqueeList(wrapper, 300, 300)
+    await nextTick()
+    list.scrollTop = 52 * 50
+    list.dispatchEvent(new Event('scroll'))
+    await nextTick()
+
+    // A drag contained inside the narrow side gutter selects nothing and
+    // emits the first empty change immediately, clearing the old selection.
+    firePointer(list, 'pointerdown', 294, 40)
+    firePointer(window, 'pointermove', 294, 60)
+    expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual([])
+    firePointer(window, 'pointerup', 294, 60)
+
+    // Dragging from the gutter into a row selects that virtualized row.
+    firePointer(list, 'pointerdown', 294, 78)
+    firePointer(window, 'pointermove', 100, 70)
+    await nextTick()
+    expect(wrapper.emitted('marquee-select')?.at(-1)?.[0]).toEqual(['/Folder/File 0051.txt'])
+    const overlay = wrapper.get('[data-testid="host-marquee"]').element as HTMLElement
+    expect(Number.parseFloat(overlay.style.left)).toBe(100)
+    expect(Number.parseFloat(overlay.style.width)).toBe(194)
+    firePointer(window, 'pointerup', 100, 70)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('clamps marquee overlay geometry inside list content when the pointer leaves the pane', async () => {
+  const entries = makeEntries(30)
+  const wrapper = mount(HostFileList, {
+    props: { entries, selected: new Set<string>(), fileUrl, view: 'list' },
+  })
+  try {
+    const list = prepareMarqueeList(wrapper, 300, 300)
+    await nextTick()
+    const totalHeight = 30 * 52 + 24
+    firePointer(list, 'pointerdown', 20, 40)
+    firePointer(window, 'pointermove', 1000, 10000)
+    await nextTick()
+    let overlay = wrapper.get('[data-testid="host-marquee"]').element as HTMLElement
+    let left = Number.parseFloat(overlay.style.left)
+    let top = Number.parseFloat(overlay.style.top)
+    let width = Number.parseFloat(overlay.style.width)
+    let height = Number.parseFloat(overlay.style.height)
+    expect(left).toBeGreaterThanOrEqual(0)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(left + width).toBeLessThanOrEqual(300)
+    expect(top + height).toBeLessThanOrEqual(totalHeight)
+    firePointer(window, 'pointerup', 1000, 10000)
+
+    firePointer(list, 'pointerdown', 200, 200)
+    firePointer(window, 'pointermove', -500, -500)
+    await nextTick()
+    overlay = wrapper.get('[data-testid="host-marquee"]').element as HTMLElement
+    left = Number.parseFloat(overlay.style.left)
+    top = Number.parseFloat(overlay.style.top)
+    width = Number.parseFloat(overlay.style.width)
+    height = Number.parseFloat(overlay.style.height)
+    expect(left).toBeGreaterThanOrEqual(0)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(left + width).toBeLessThanOrEqual(300)
+    expect(top + height).toBeLessThanOrEqual(totalHeight)
+    firePointer(window, 'pointerup', -500, -500)
   } finally {
     wrapper.unmount()
   }

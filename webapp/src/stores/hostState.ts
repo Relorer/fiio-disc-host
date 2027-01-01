@@ -12,7 +12,7 @@
  *    standard UTF-8 .m3u8 files under /Playlists/
  */
 import { refreshCardIndex, whenCardIndexIdle } from '../cardmode/client'
-import { cardTransport } from '../gateway/address'
+import { cardTransport, mockHostFiles } from '../gateway/address'
 import { uploadUSB, usbFallbackReason } from './usb'
 import { computed, reactive, readonly, ref } from 'vue'
 import { encodeCardPath, fileStem } from '../cardmode/scan'
@@ -954,7 +954,7 @@ export async function uploadFilesToCard(
     const fullPath = base === '/' ? `/${rel}` : `${base}/${rel}`
     const dir = fullPath.slice(0, fullPath.lastIndexOf('/'))
 
-    const fallback = usbFallbackReason(fullPath, item.file)
+    const fallback = mockHostFiles ? 'no-device' : usbFallbackReason(fullPath, item.file)
     currentTransport = fallback ? 'wifi' : 'usb'
     currentFallback = fallback ?? undefined
 
@@ -978,7 +978,7 @@ export async function uploadFilesToCard(
         continue
       }
     }
-    const usbResult = await uploadUSB(fullPath, item.file, report, signal)
+    const usbResult = mockHostFiles ? null : await uploadUSB(fullPath, item.file, report, signal)
     if (signal?.aborted) {
       cancelled = true
       break
@@ -1122,6 +1122,8 @@ export function refreshCardAfterChange(
   }
   invalidateHostFolders([...parents].sort(), [...subtrees].sort())
 
+  // Demo files do not belong to the stock mock's media catalog.
+  if (mockHostFiles) return Promise.resolve()
   updateHostPaths(moveMap, options?.removed)
 
   const usb = options?.usb === true

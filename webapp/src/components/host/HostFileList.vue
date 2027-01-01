@@ -10,6 +10,7 @@ import type { ManifestEntry } from '../../cardmode/scan'
 import {
   clearHostDragPaths,
   decodeHostDrag,
+  dragStillInside,
   dragTypes,
   encodeHostDrag,
   formatHostDate,
@@ -26,6 +27,7 @@ import {
   type HostDropState,
 } from '../../domain/hostFiles'
 import { locale, t } from '../../i18n'
+import { ICON_PATHS } from '../../ui/icons'
 import UiIcon from '../../ui/UiIcon.vue'
 import UiIconButton from '../../ui/UiIconButton.vue'
 
@@ -47,6 +49,8 @@ const emit = defineEmits<{
   'row-open': [entry: ManifestEntry]
   toggle: [entry: ManifestEntry]
   'folder-drop': [destination: string, event: DragEvent]
+  'drag-target': [target: { path: string; state: HostDropState } | null]
+  'marquee-select': [paths: string[]]
   scroll: [top: number]
 }>()
 
@@ -60,6 +64,8 @@ const GRID_PADDING = 8
 const GRID_MIN_TILE = 104
 const GRID_TILE_HEIGHT = 140
 const GRID_ROW_STEP = GRID_TILE_HEIGHT + GRID_GAP
+const LIST_BOTTOM_PADDING = 24
+const LIST_SIDE_GUTTER = 12
 
 interface HostScrollAnchor {
   /** First visible item index (first cell of the first visible grid row). */
@@ -92,7 +98,7 @@ function layoutFor(view: HostFileView, width: number, count: number): LayoutMetr
       rowStep: HOST_ROW_HEIGHT,
       padding: 0,
       rows: count,
-      totalHeight: count * HOST_ROW_HEIGHT,
+      totalHeight: count > 0 ? count * HOST_ROW_HEIGHT + LIST_BOTTOM_PADDING : 0,
     }
   }
   const columns = gridColumns(width)
@@ -237,6 +243,7 @@ function onScroll(): void {
   scrollTop.value = top
   anchor = anchorAt(top, layout.value, props.entries.length)
   emit('scroll', top)
+  if (marquee?.moved) updateMarquee()
 }
 
 function scrollTo(top: number): void {
@@ -251,6 +258,247 @@ function scrollTo(top: number): void {
 
 function getScrollTop(): number {
   return container.value?.scrollTop ?? scrollTop.value
+}
+
+interface MarqueeBox {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+interface MarqueeState {
+  pointerId: number
+  startClientX: number
+  startClientY: number
+  startContentX: number
+  startContentY: number
+  lastClientX: number
+  lastClientY: number
+  base: Set<string>
+  additive: boolean
+  moved: boolean
+  lastKey: string | null
+}
+
+const marqueeRect = ref<MarqueeBox | null>(null)
+let marquee: MarqueeState | null = null
+const dragging = ref(false)
+
+function contentPoint(clientX: number, clientY: number): { x: number; y: number } | null {
+  const element = container.value
+  if (!element) return null
+  const rect = element.getBoundingClientRect()
+  return {
+    x: clientX - rect.left - element.clientLeft + element.scrollLeft,
+    y: clientY - rect.top - element.clientTop + element.scrollTop,
+  }
+}
+
+function itemBox(index: number, width: number): MarqueeBox {
+  const metrics = layout.value
+  if (!isGrid.value) {
+    return {
+      left: 0,
+      top: index * HOST_ROW_HEIGHT,
+      width: Math.max(1, width - LIST_SIDE_GUTTER),
+      height: HOST_ROW_HEIGHT,
+    }
+  }
+  const column = index % metrics.columns
+  const row = Math.floor(index / metrics.columns)
+  const usable = Math.max(1, width - GRID_PADDING * 2)
+  const cellWidth = Math.max(1, (usable - GRID_GAP * (metrics.columns - 1)) / metrics.columns)
+  return {
+    left: GRID_PADDING + column * (cellWidth + GRID_GAP),
+    top: GRID_PADDING + row * metrics.rowStep,
+    width: cellWidth,
+    height: metrics.rowHeight,
+  }
+}
+
+function intersects(a: MarqueeBox, b: MarqueeBox): boolean {
+  return a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height && a.top + a.height > b.top
+}
+
+function emitMarqueeSelection(paths: string[], state: MarqueeState, force = false): void {
+  const key = paths.join('\0')
+  if (!force && state.lastKey !== null && key === state.lastKey) return
+  state.lastKey = key
+  emit('marquee-select', paths)
+}
+
+function updateMarquee(force = false): void {
+  if (!marquee) return
+  const element = container.value
+  const point = contentPoint(marquee.lastClientX, marquee.lastClientY)
+  if (!element || !point) return
+  const width = element.clientWidth || viewportWidth.value
+  const maxX = Math.max(0, width)
+  const maxY = Math.max(0, totalHeight.value, element.clientHeight || viewportHeight.value)
+  const clampX = (value: number) => Math.min(maxX, Math.max(0, value))
+  const clampY = (value: number) => Math.min(maxY, Math.max(0, value))
+  const left = clampX(Math.min(marquee.startContentX, point.x))
+  const right = clampX(Math.max(marquee.startContentX, point.x))
+  const top = clampY(Math.min(marquee.startContentY, point.y))
+  const bottom = clampY(Math.max(marquee.startContentY, point.y))
+  const box: MarqueeBox = {
+    left,
+    top,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  }
+  marqueeRect.value = box
+  const selected: string[] = []
+  for (let index = 0; index < props.entries.length; ++index) {
+    const entry = props.entries[index]
+    if (!entry) continue
+    const hit = marquee.moved && intersects(box, itemBox(index, width))
+    if (hit || (marquee.additive && marquee.base.has(entry.path))) selected.push(entry.path)
+  }
+  emitMarqueeSelection(selected, marquee, force)
+}
+
+function restoreMarqueeBase(): void {
+  if (!marquee) return
+  const paths: string[] = []
+  for (const entry of props.entries) {
+    if (marquee.base.has(entry.path)) paths.push(entry.path)
+  }
+  emit('marquee-select', paths)
+}
+
+function removeMarqueeListeners(): void {
+  window.removeEventListener('pointermove', onMarqueePointerMove)
+  window.removeEventListener('pointerup', onMarqueePointerUp)
+  window.removeEventListener('pointercancel', onMarqueePointerCancel)
+  window.removeEventListener('keydown', onMarqueeKeydown, true)
+  window.removeEventListener('blur', onMarqueeCancel)
+}
+
+function cleanupMarquee(): void {
+  const state = marquee
+  removeMarqueeListeners()
+  if (state) {
+    try {
+      container.value?.releasePointerCapture(state.pointerId)
+    } catch {
+      // Pointer capture may already be released.
+    }
+  }
+  marquee = null
+  marqueeRect.value = null
+  dragging.value = false
+}
+
+function scrollMarqueeAt(clientY: number): void {
+  const element = container.value
+  if (!element) return
+  const rect = element.getBoundingClientRect()
+  if (rect.height <= 0) return
+  const step = isGrid.value ? GRID_ROW_STEP : HOST_ROW_HEIGHT
+  const before = element.scrollTop
+  const max = Math.max(0, (element.scrollHeight || 0) - (element.clientHeight || rect.height))
+  let next = before
+  if (clientY < rect.top + 32) next = Math.max(0, before - step)
+  else if (clientY > rect.bottom - 32) next = Math.min(max, before + step)
+  if (next !== before) {
+    element.scrollTop = next
+    syncScrollTop(next)
+    emit('scroll', next)
+  }
+}
+
+function onMarqueePointerMove(event: PointerEvent): void {
+  const state = marquee
+  if (!state || event.pointerId !== state.pointerId) return
+  state.lastClientX = event.clientX
+  state.lastClientY = event.clientY
+  if (!state.moved) {
+    if (Math.hypot(event.clientX - state.startClientX, event.clientY - state.startClientY) < 4) return
+    state.moved = true
+    dragging.value = true
+  }
+  event.preventDefault()
+  scrollMarqueeAt(event.clientY)
+  updateMarquee()
+}
+
+function onMarqueePointerUp(event: PointerEvent): void {
+  const state = marquee
+  if (!state || event.pointerId !== state.pointerId) return
+  state.lastClientX = event.clientX
+  state.lastClientY = event.clientY
+  if (state.moved) {
+    updateMarquee(true)
+  } else if (!state.additive) {
+    emit('marquee-select', [])
+  }
+  cleanupMarquee()
+}
+
+function onMarqueePointerCancel(event: PointerEvent): void {
+  const state = marquee
+  if (!state || event.pointerId !== state.pointerId) return
+  restoreMarqueeBase()
+  cleanupMarquee()
+}
+
+function onMarqueeCancel(): void {
+  if (!marquee) return
+  if (marquee.moved) restoreMarqueeBase()
+  cleanupMarquee()
+}
+
+function onMarqueeKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !marquee) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (marquee.moved) restoreMarqueeBase()
+  cleanupMarquee()
+}
+
+function onContainerPointerDown(event: PointerEvent): void {
+  if (event.pointerType && event.pointerType !== 'mouse') return
+  if (event.button !== 0 || !event.isPrimary) return
+  if (marquee) cleanupMarquee()
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (target.closest('[role="option"], button, input, select, textarea, a, label')) return
+  const element = container.value
+  if (!element) return
+  const rect = element.getBoundingClientRect()
+  const clientWidth = element.clientWidth || rect.width
+  const clientHeight = element.clientHeight || rect.height
+  if (clientWidth > 0 && event.clientX >= rect.left + clientWidth) return
+  if (clientHeight > 0 && event.clientY >= rect.top + clientHeight) return
+  const point = contentPoint(event.clientX, event.clientY)
+  if (!point) return
+  marquee = {
+    pointerId: event.pointerId,
+    startClientX: event.clientX,
+    startClientY: event.clientY,
+    startContentX: point.x,
+    startContentY: point.y,
+    lastClientX: event.clientX,
+    lastClientY: event.clientY,
+    base: new Set(props.selected),
+    additive: event.ctrlKey || event.metaKey,
+    moved: false,
+    lastKey: null,
+  }
+  element.focus({ preventScroll: true })
+  try {
+    element.setPointerCapture(event.pointerId)
+  } catch {
+    // Pointer capture is optional; window listeners still follow the drag.
+  }
+  window.addEventListener('pointermove', onMarqueePointerMove, { passive: false })
+  window.addEventListener('pointerup', onMarqueePointerUp)
+  window.addEventListener('pointercancel', onMarqueePointerCancel)
+  window.addEventListener('keydown', onMarqueeKeydown, true)
+  window.addEventListener('blur', onMarqueeCancel)
+  event.preventDefault()
 }
 
 function iconFor(entry: ManifestEntry): 'folder' | 'image' | 'music' | 'film' | 'lyrics' | 'card' {
@@ -444,8 +692,95 @@ function onRowKey(entry: ManifestEntry, index: number, event: KeyboardEvent): vo
 }
 
 function clearDragOver(): void {
+  const hadTarget = dragOverPath.value !== null
   dragOverPath.value = null
   dragOverState.value = null
+  if (hadTarget) emit('drag-target', null)
+}
+
+function setRowDragOver(path: string, state: HostDropState): void {
+  const changed = dragOverPath.value !== path || dragOverState.value !== state
+  dragOverPath.value = path
+  dragOverState.value = state
+  if (changed) emit('drag-target', { path, state })
+}
+
+let dragImageElement: HTMLElement | null = null
+let dragImageTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearDragImage(): void {
+  if (dragImageTimer !== null) clearTimeout(dragImageTimer)
+  dragImageTimer = null
+  dragImageElement?.remove()
+  dragImageElement = null
+}
+
+function createHostDragImage(entry: ManifestEntry, count: number): HTMLElement {
+  const image = document.createElement('div')
+  image.className = 'host-drag-image'
+  image.dataset.hostDragImage = 'true'
+  image.setAttribute('aria-hidden', 'true')
+  image.style.position = 'fixed'
+  image.style.top = '-1000px'
+  image.style.left = '-1000px'
+  image.style.zIndex = '-1'
+  image.style.display = 'inline-flex'
+  image.style.alignItems = 'center'
+  image.style.gap = '6px'
+  image.style.maxWidth = '220px'
+  image.style.padding = '5px 12px'
+  image.style.borderRadius = '999px'
+  image.style.overflow = 'hidden'
+  image.style.whiteSpace = 'nowrap'
+  image.style.pointerEvents = 'none'
+  image.style.background = 'var(--surface)'
+  image.style.color = 'var(--ink)'
+  image.style.border = '1px solid color-mix(in srgb, var(--accent) 55%, var(--line))'
+  image.style.boxShadow = '0 8px 22px color-mix(in srgb, var(--ink) 18%, transparent)'
+  image.style.fontSize = 'var(--text-caption)'
+  image.style.fontWeight = '600'
+
+  const svgNS = 'http://www.w3.org/2000/svg'
+  const icon = document.createElementNS(svgNS, 'svg')
+  icon.setAttribute('viewBox', '0 0 24 24')
+  icon.setAttribute('width', '14')
+  icon.setAttribute('height', '14')
+  icon.setAttribute('fill', 'none')
+  icon.setAttribute('stroke', 'currentColor')
+  icon.setAttribute('stroke-width', '1.7')
+  icon.setAttribute('stroke-linecap', 'round')
+  icon.setAttribute('stroke-linejoin', 'round')
+  icon.setAttribute('aria-hidden', 'true')
+  icon.style.flex = 'none'
+  icon.style.color = 'var(--accent)'
+  const path = document.createElementNS(svgNS, 'path')
+  path.setAttribute('d', ICON_PATHS[entry.is_dir ? 'folder' : iconFor(entry)])
+  icon.appendChild(path)
+
+  const label = document.createElement('span')
+  label.textContent = count > 1 ? `${entry.name} +${count - 1}` : entry.name
+  label.style.overflow = 'hidden'
+  label.style.textOverflow = 'ellipsis'
+
+  image.append(icon, label)
+  return image
+}
+
+function setHostDragImage(transfer: DataTransfer, entry: ManifestEntry, count: number): void {
+  if (typeof transfer.setDragImage !== 'function') return
+  clearDragImage()
+  const image = createHostDragImage(entry, count)
+  document.body.appendChild(image)
+  dragImageElement = image
+  try {
+    transfer.setDragImage(image, 16, 16)
+  } catch {
+    clearDragImage()
+    return
+  }
+  // The browser snapshots the element synchronously; keep it briefly for
+  // engines that defer the capture, and always clear on dragend/unmount.
+  dragImageTimer = setTimeout(clearDragImage, 200)
 }
 
 function onDragStart(entry: ManifestEntry, event: DragEvent): void {
@@ -466,11 +801,13 @@ function onDragStart(entry: ManifestEntry, event: DragEvent): void {
   transfer.effectAllowed = 'copyMove'
   transfer.setData(HOST_DRAG_MIME, encodeHostDrag(paths))
   transfer.setData('text/plain', dragged.map((item) => item.name).join('\n'))
+  setHostDragImage(transfer, entry, dragged.length)
 }
 
 function onDragEnd(): void {
   clearDragOver()
   clearHostDragPaths()
+  clearDragImage()
 }
 
 function canAcceptDrop(transfer: DataTransfer | null): boolean {
@@ -501,15 +838,13 @@ function onRowDragOver(entry: ManifestEntry, event: DragEvent): void {
   if (!feedback) return
   event.preventDefault()
   event.stopPropagation()
-  dragOverPath.value = entry.path
-  dragOverState.value = feedback.state
+  setRowDragOver(entry.path, feedback.state)
   if (event.dataTransfer) event.dataTransfer.dropEffect = feedback.effect
 }
 
 function onRowDragLeave(entry: ManifestEntry, event: DragEvent): void {
   if (dragOverPath.value !== entry.path) return
-  const current = event.currentTarget
-  if (current instanceof Node && event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) return
+  if (dragStillInside(event)) return
   clearDragOver()
 }
 
@@ -532,12 +867,18 @@ function onRowDrop(entry: ManifestEntry, event: DragEvent): void {
 }
 
 let resizeObserver: ResizeObserver | null = null
+function onWindowDragEnd(): void {
+  clearDragOver()
+  clearHostDragPaths()
+  clearDragImage()
+}
 onMounted(() => {
   measure()
   if (container.value && typeof ResizeObserver === 'function') {
     resizeObserver = new ResizeObserver(measure)
     resizeObserver.observe(container.value)
   }
+  window.addEventListener('dragend', onWindowDragEnd)
 })
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
@@ -545,6 +886,9 @@ onBeforeUnmount(() => {
   cancelLongPress()
   clearDragOver()
   clearHostDragPaths()
+  cleanupMarquee()
+  clearDragImage()
+  window.removeEventListener('dragend', onWindowDragEnd)
   if (suppressClickTimer !== null) clearTimeout(suppressClickTimer)
   suppressClickTimer = null
 })
@@ -579,9 +923,13 @@ defineExpose({ scrollTo, getScrollTop, measure, restoreScroll })
     :aria-label="t('host_entries')"
     :data-view="isGrid ? 'grid' : 'list'"
     :data-columns="columns"
-    class="min-h-160 flex-1 basis-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-10 border border-line bg-surface"
+    :data-list-gutter="isGrid ? undefined : LIST_SIDE_GUTTER"
+    tabindex="-1"
+    class="relative min-h-160 flex-1 basis-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-10 border border-line bg-surface outline-none"
+    :class="dragging ? 'cursor-default select-none' : ''"
     @scroll="onScroll"
     @dragover.capture="scrollOnDrag"
+    @pointerdown="onContainerPointerDown"
   >
     <div v-if="entries.length" class="relative w-full" role="presentation" :style="{ height: `${totalHeight}px` }">
       <div
@@ -589,7 +937,7 @@ defineExpose({ scrollTo, getScrollTop, measure, restoreScroll })
         :key="row.key"
         role="presentation"
         class="absolute"
-        :class="isGrid ? 'grid gap-8' : 'inset-x-0 flex'"
+        :class="isGrid ? 'grid gap-8' : 'flex'"
         :style="
           isGrid
             ? {
@@ -599,7 +947,7 @@ defineExpose({ scrollTo, getScrollTop, measure, restoreScroll })
                 height: `${GRID_TILE_HEIGHT}px`,
                 gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
               }
-            : { top: `${row.top}px`, left: '0', right: '0', height: `${HOST_ROW_HEIGHT}px` }
+            : { top: `${row.top}px`, left: '0', right: `${LIST_SIDE_GUTTER}px`, height: `${HOST_ROW_HEIGHT}px` }
         "
       >
         <div
@@ -676,14 +1024,11 @@ defineExpose({ scrollTo, getScrollTop, measure, restoreScroll })
               <span class="truncate text-caption2 text-muted tabular-nums">{{ metaText(cell.entry) }}</span>
             </span>
             <UiIconButton
+              v-if="!cell.entry.is_dir"
               icon="arrow"
               small
               class="host-grid-open absolute top-4 right-4 z-1 shrink-0 bg-surface transition-opacity duration-150 motion-reduce:transition-none"
-              :label="
-                cell.entry.is_dir
-                  ? t('host_open_folder', { name: cell.entry.name })
-                  : t('host_open_file', { name: cell.entry.name })
-              "
+              :label="t('host_open_file', { name: cell.entry.name })"
               @click.stop="emit('row-open', cell.entry)"
               @dblclick.stop
             />
@@ -707,14 +1052,11 @@ defineExpose({ scrollTo, getScrollTop, measure, restoreScroll })
               <span class="block truncate text-caption text-muted tabular-nums">{{ metaText(cell.entry) }}</span>
             </span>
             <UiIconButton
+              v-if="!cell.entry.is_dir"
               icon="arrow"
               small
               class="shrink-0"
-              :label="
-                cell.entry.is_dir
-                  ? t('host_open_folder', { name: cell.entry.name })
-                  : t('host_open_file', { name: cell.entry.name })
-              "
+              :label="t('host_open_file', { name: cell.entry.name })"
               @click.stop="emit('row-open', cell.entry)"
               @dblclick.stop
             />
@@ -722,7 +1064,21 @@ defineExpose({ scrollTo, getScrollTop, measure, restoreScroll })
         </div>
       </div>
     </div>
-    <p v-else-if="loading" class="m-0 p-16 text-center text-footnote text-muted">{{ t('host_loading') }}</p>
+    <slot v-else name="empty">
+      <p v-if="loading" class="m-0 h-full p-16 text-center text-footnote text-muted">{{ t('host_loading') }}</p>
+    </slot>
+    <div
+      v-if="marqueeRect"
+      class="pointer-events-none absolute z-20 rounded-4 border border-accent bg-accent/15"
+      :style="{
+        left: `${marqueeRect.left}px`,
+        top: `${marqueeRect.top}px`,
+        width: `${marqueeRect.width}px`,
+        height: `${marqueeRect.height}px`,
+      }"
+      data-testid="host-marquee"
+      aria-hidden="true"
+    ></div>
   </div>
 </template>
 

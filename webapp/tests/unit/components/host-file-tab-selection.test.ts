@@ -77,23 +77,22 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it('selects all visible rows from a compact text action with aria-pressed', async () => {
+it('selects all matching files and folders through the exposed action without a Select all button', async () => {
   const wrapper = mountTab()
   try {
     await flushPromises()
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
-    const button = wrapper.get('[data-testid="host-select-all"]')
-    expect(button.text()).toBe('Select all')
-    expect(button.attributes('aria-pressed')).toBe('false')
-
-    await button.trigger('click')
-    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('[data-testid="host-select-all"]').exists()).toBe(false)
+    const api = wrapper.vm as unknown as { selectAll(): void }
+    api.selectAll()
+    await nextTick()
     expect(selectedPaths(wrapper)).toEqual(['/Album', '/image.png', '/notes.txt', '/zebra.txt'])
-    for (const row of wrapper.findAll('[role="option"]')) expect(row.classes()).toContain('bg-selected')
+    api.selectAll()
+    await nextTick()
+    expect(selectedPaths(wrapper)).toEqual(['/Album', '/image.png', '/notes.txt', '/zebra.txt'])
 
-    await button.trigger('click')
-    expect(button.attributes('aria-pressed')).toBe('false')
-    expect(selectedPaths(wrapper)).toEqual([])
+    await wrapper.get('[data-path="/image.png"]').trigger('click')
+    expect(selectedPaths(wrapper)).toEqual(['/image.png'])
   } finally {
     wrapper.unmount()
   }
@@ -106,7 +105,6 @@ it('keeps click, Shift, Ctrl/Cmd and Space selection on rows without checkboxes'
     const image = wrapper.get('[data-path="/image.png"]')
     await image.trigger('click')
     expect(selectedPaths(wrapper)).toEqual(['/image.png'])
-    expect(wrapper.get('[data-testid="host-select-all"]').attributes('aria-pressed')).toBe('false')
 
     await wrapper.get('[data-path="/zebra.txt"]').trigger('click', { shiftKey: true })
     expect(selectedPaths(wrapper)).toEqual(['/image.png', '/notes.txt', '/zebra.txt'])
@@ -123,31 +121,52 @@ it('keeps click, Shift, Ctrl/Cmd and Space selection on rows without checkboxes'
   }
 })
 
-it('selects all visible rows with Ctrl/Cmd+A but leaves editable fields alone', async () => {
+it('keeps the single-row toolbar compact with expandable search and a sort menu', async () => {
   const wrapper = mountTab()
   try {
     await flushPromises()
-    const search = wrapper.get('input[type="search"]')
-    const inputEvent = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })
-    search.element.dispatchEvent(inputEvent)
-    await flushPromises()
-    expect(inputEvent.defaultPrevented).toBe(false)
-    expect(selectedPaths(wrapper)).toEqual([])
+    const tab = wrapper.get('[data-testid="host-file-tab"]')
+    const toolbar = wrapper.get('[data-testid="host-tab-toolbar"]')
+    expect(toolbar.classes()).toContain('flex-nowrap')
+    expect(wrapper.find('[data-testid="host-select-all"]').exists()).toBe(false)
+    expect(toolbar.find('button[aria-label="Back"]').exists()).toBe(true)
+    expect(toolbar.find('button[aria-label="Up"]').exists()).toBe(true)
+    expect(toolbar.find('nav[aria-label="Folder path"]').exists()).toBe(true)
+    expect(toolbar.find('button[aria-label="Refresh"]').exists()).toBe(true)
+    expect(toolbar.find('input[type="search"]').exists()).toBe(true)
+    expect(toolbar.find('select[aria-label="Sort by"]').exists()).toBe(true)
+    expect(toolbar.find('[data-testid="host-view-grid"]').exists()).toBe(true)
+    expect(toolbar.find('[data-testid="host-view-list"]').exists()).toBe(true)
+    expect(toolbar.find('[data-testid="host-search-toggle"]').exists()).toBe(true)
+    expect(toolbar.find('[data-testid="host-sort-menu"]').exists()).toBe(true)
 
-    const row = wrapper.get('[data-path="/image.png"]')
-    const rowEvent = new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true })
-    row.element.dispatchEvent(rowEvent)
-    await flushPromises()
-    expect(rowEvent.defaultPrevented).toBe(true)
-    expect(selectedPaths(wrapper)).toEqual(['/Album', '/image.png', '/notes.txt', '/zebra.txt'])
+    await toolbar.get('[data-testid="host-search-toggle"]').trigger('click')
+    expect(tab.classes()).toContain('host-search-open')
+    const close = toolbar.get('.host-search-close')
+    await close.trigger('click')
+    await nextTick()
+    expect(tab.classes()).not.toContain('host-search-open')
 
-    await wrapper.get('[data-testid="host-select-all"]').trigger('click')
-    const sort = wrapper.get('select')
-    const selectEvent = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })
-    sort.element.dispatchEvent(selectEvent)
-    await flushPromises()
-    expect(selectEvent.defaultPrevented).toBe(false)
-    expect(selectedPaths(wrapper)).toEqual([])
+    const sortMenu = toolbar.get('[data-testid="host-sort-menu"]')
+    await sortMenu.trigger('click')
+    const menu = wrapper.get('[role="menu"]')
+    const menuItem = (label: string) => {
+      const item = menu.findAll('[role="menuitemradio"]').find((button) => button.text().includes(label))
+      if (!item) throw new Error('Missing sort menu item ' + label)
+      return item
+    }
+    expect(menuItem('Name').attributes('aria-checked')).toBe('true')
+    await menuItem('Size').trigger('click')
+    expect((wrapper.get('select[aria-label="Sort by"]').element as HTMLSelectElement).value).toBe('size')
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
+
+    await sortMenu.trigger('click')
+    await menuItem('Descending').trigger('click')
+    expect(sortMenu.attributes('aria-label')).toContain('Descending')
+    await sortMenu.trigger('click')
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    await nextTick()
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
   } finally {
     wrapper.unmount()
   }
@@ -157,18 +176,20 @@ it('selects all filtered matches and preserves hidden selections', async () => {
   const wrapper = mountTab()
   try {
     await flushPromises()
+    const api = wrapper.vm as unknown as { selectAll(): void }
     await wrapper.get('[data-path="/Album"]').trigger('click')
     await wrapper.get('input[type="search"]').setValue('note')
     await flushPromises()
-    const button = wrapper.get('[data-testid="host-select-all"]')
-    await button.trigger('click')
+    api.selectAll()
+    await nextTick()
     expect(selectedPaths(wrapper)).toEqual(['/notes.txt'])
-    expect(button.attributes('aria-pressed')).toBe('true')
+    api.selectAll()
+    await nextTick()
+    expect(selectedPaths(wrapper)).toEqual(['/notes.txt'])
 
     await wrapper.get('input[type="search"]').setValue('')
     await flushPromises()
     expect(selectedPaths(wrapper)).toEqual(['/Album', '/notes.txt'])
-    expect(wrapper.get('[data-testid="host-select-all"]').attributes('aria-pressed')).toBe('false')
   } finally {
     wrapper.unmount()
   }
@@ -235,36 +256,6 @@ it('defaults each tab to the grid and switches grid/list via accessible controls
     } finally {
       another.unmount()
     }
-  } finally {
-    wrapper.unmount()
-  }
-})
-
-it('keeps Select all and the view switch in compact single-line header rows', async () => {
-  const wrapper = mountTab()
-  try {
-    await flushPromises()
-    const selectAll = wrapper.get('[data-testid="host-select-all"]')
-    const refresh = wrapper.get('button[aria-label="Refresh"]')
-    const breadcrumbs = wrapper.get('nav[aria-label="Folder path"]')
-    const crumbRow = breadcrumbs.element.parentElement
-    expect(crumbRow?.contains(selectAll.element)).toBe(true)
-    expect(crumbRow?.contains(refresh.element)).toBe(true)
-    expect(crumbRow?.className).toContain('flex-nowrap')
-    expect(breadcrumbs.classes()).toEqual(expect.arrayContaining(['flex-nowrap', 'overflow-x-auto', 'min-w-0']))
-
-    const search = wrapper.get('input[type="search"]')
-    const searchField = search.element.closest('label')
-    const controlsRow = searchField?.parentElement
-    expect(searchField?.className).toContain('min-w-0')
-    expect(controlsRow?.contains(selectAll.element)).toBe(false)
-    expect(controlsRow?.contains(wrapper.get('[data-testid="host-view-grid"]').element)).toBe(true)
-    expect(controlsRow?.contains(wrapper.get('[data-testid="host-view-list"]').element)).toBe(true)
-    expect(controlsRow?.className).toContain('flex-nowrap')
-
-    expect(breadcrumbs.text()).toContain('SD Card')
-    expect(selectAll.text()).toBe('Select all')
-    expect(selectAll.attributes('aria-pressed')).toBe('false')
   } finally {
     wrapper.unmount()
   }
@@ -347,6 +338,7 @@ it('shows root drop feedback, blocks invalid drops without alerts and preserves 
     expect(invalidOver.dropEffect).toBe('none')
     expect(root.attributes('data-drop-state')).toBe('invalid')
     expect(root.classes()).toContain('cursor-not-allowed')
+    expect(root.get('[data-drop-outline]').classes()).toContain('border-notice')
     expect(root.get('[data-drop-icon]').attributes('data-drop-icon')).toBe('ban')
 
     const invalidDrop = makeTransfer([HOST_DRAG_MIME])
@@ -366,7 +358,7 @@ it('shows root drop feedback, blocks invalid drops without alerts and preserves 
     await nextTick()
     expect(moveOver.dropEffect).toBe('move')
     expect(outRoot.attributes('data-drop-state')).toBe('valid')
-    expect(outRoot.classes()).toContain('ring-accent')
+    expect(outRoot.get('[data-drop-outline]').classes()).toContain('border-accent')
     expect(outRoot.get('[data-drop-icon]').attributes('data-drop-icon')).toBe('check')
 
     const copyOver = makeTransfer([HOST_DRAG_MIME])
@@ -447,6 +439,36 @@ it('still reports real dropped file read errors', async () => {
       error: true,
     })
   } finally {
+    wrapper.unmount()
+  }
+})
+
+it('keeps pane feedback while crossing descendants and fills an empty folder placeholder', async () => {
+  const wrapper = mount(HostFileTab, { props: { tabId: 'tab-empty', initialFolder: '/Empty', active: true } })
+  try {
+    await flushPromises()
+    const root = wrapper.get('[data-testid="host-file-tab"]')
+    expect(root.find('[role="listbox"]').exists()).toBe(true)
+    const placeholder = wrapper.get('.ui-empty')
+    expect(placeholder.classes()).toContain('flex-1')
+    expect(placeholder.classes()).toContain('justify-center')
+    const child = wrapper.get('[aria-label="Back"]')
+
+    rememberHostDragPaths(['/Album'])
+    const over = makeTransfer([HOST_DRAG_MIME])
+    fireDrag(root.element, 'dragover', over)
+    await nextTick()
+    expect(root.attributes('data-drop-state')).toBe('valid')
+
+    fireDrag(root.element, 'dragleave', makeTransfer([HOST_DRAG_MIME]), { relatedTarget: child.element })
+    await nextTick()
+    expect(root.attributes('data-drop-state')).toBe('valid')
+
+    fireDrag(root.element, 'dragleave', makeTransfer([HOST_DRAG_MIME]), { relatedTarget: document.body })
+    await nextTick()
+    expect(root.attributes('data-drop-state')).toBeUndefined()
+  } finally {
+    clearHostDragPaths()
     wrapper.unmount()
   }
 })

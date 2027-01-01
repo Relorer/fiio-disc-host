@@ -19,6 +19,11 @@
 static bool screen_off;
 static unsigned int wake_brightness = SCREEN_DEFAULT_BRIGHTNESS;
 
+static bool valid_brightness(unsigned int percent)
+{
+    return percent >= SCREEN_BRIGHTNESS_MIN && percent <= SCREEN_BRIGHTNESS_MAX;
+}
+
 static void sleep_ms(unsigned int ms)
 {
     struct timespec req = {
@@ -51,10 +56,13 @@ void screen_control_init(void)
     unsigned int percent;
     if (disc_hw_backlight_get(&percent) != 0)
         return;
-    if (percent > 0)
+    if (percent > 0) {
+        if (percent > SCREEN_BRIGHTNESS_MAX)
+            percent = SCREEN_BRIGHTNESS_MAX;
         wake_brightness = percent;
-    else
+    } else {
         screen_off = true;
+    }
     power_manager_set_screen(!screen_off);
 }
 
@@ -112,4 +120,34 @@ void screen_control_toggle(void)
         screen_control_wake();
     else
         screen_sleep();
+}
+
+bool screen_control_get_brightness(unsigned int *percent)
+{
+    if (!percent || screen_off)
+        return false;
+    unsigned int value;
+    if (disc_hw_backlight_get(&value) != 0 || !valid_brightness(value))
+        return false;
+    *percent = value;
+    wake_brightness = value;
+    return true;
+}
+
+// Brightness only changes the lit backlight. Never touch the panel while it is
+// asleep: 0 is reserved for sleep and waking is owned by screen_control_wake().
+int screen_control_set_brightness(unsigned int percent)
+{
+    if (percent < SCREEN_BRIGHTNESS_MIN)
+        return -EINVAL;
+    if (percent > SCREEN_BRIGHTNESS_MAX)
+        percent = SCREEN_BRIGHTNESS_MAX;
+    if (screen_off)
+        return -EPERM;
+
+    int result = disc_hw_backlight_set(percent);
+    if (result != 0)
+        return result < 0 ? result : -EIO;
+    wake_brightness = percent;
+    return 0;
 }

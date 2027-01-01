@@ -34,6 +34,100 @@
       and the view switch fit a 280 px pane. All 20 browser cases for Host
       files, the phone layout and trash operations passed together.
 
+## Host files workspace iteration 2 (2027-01-01)
+
+- [x] **Full-surface marquee.** The marquee starts and follows the pointer over
+      the whole grey file surface, including blank space below short listings,
+      right-hand space, the empty-folder placeholder and the no-results state.
+      Its overlay is bounded to the larger of the scrollable content height and
+      the visible viewport, so it follows the pointer without growing
+      `scrollHeight` or crossing pane edges. Empty and no-results states stay
+      inside the same `HostFileList` surface with their centered accessible
+      messages. Component tests and the Playwright marquee test assert actual
+      rectangle coordinates in short grid, list, empty and filtered states.
+- [x] **Single-line pane toolbar.** `HostFileTab` presents back, up, path,
+      refresh, filter, sort key/direction and grid/list controls in one compact
+      horizontal row under the draggable tab strip. Wide panes show the inline
+      filter and sort select; panes up to 500 px use an expandable full-row
+      filter and a compact sort menu with checked key and direction options.
+      Component and Playwright tests cover full, split and narrow (~280 px) widths
+      in English and Russian, including light and dark themes, with no horizontal
+      toolbar scroll, second row or clipped controls. The compact 28 px search
+      field keeps its 2 px focus-visible outline fully inside the pill using a
+      -2 px scoped outline offset in both wide and narrow expanded states, with
+      Playwright assertions checking the outline stays inside field, toolbar
+      and pane bounds. The per-pane Select all button, toggle state and paired
+      `host_select_all` strings are removed.
+- [x] **Implicit pane select-all.** `HostFileManager` handles the platform
+      default select-all (Cmd+A on macOS, Ctrl+A elsewhere) and physical
+      `KeyA` for Russian layouts from an implicit active pane. Pointer clicks
+      and marquee focus on grey space, pane pointer/focus tracking, and tab
+      changes keep the target pane/current tab current; clicking blank space
+      also leaves a focused search field. Select-all unions matching files and
+      folders in the active tab, including virtualized entries and the current
+      filter, and repeated presses keep them selected. Editable fields, search
+      inputs, open dialogs, previews and inactive/hidden workspaces keep native
+      behavior. Component tests and Playwright tests cover pane and tab
+      switching, keyboard focus, blank-space focus changes, filter text
+      selection, Russian `KeyA`, modal/preview guards and inactive routes.
+
+Verification: `npm run check` passed 600 unit tests plus formatting, lint, type
+checks, origins and bundle checks. The complete Host files Playwright suite on
+the built dist passed all 32 desktop and phone cases using an alternate mock
+on port 4882, including the new full-surface marquee, single-line toolbar and
+implicit select-all regressions. Screenshots: `/tmp/hostfiles-iter3-desktop-split.png`
+(desktop split light, showing both compact toolbars and the lower blank marquee)
+and `/tmp/hostfiles-iter3-phone.png` (phone dark Russian, showing the compact
+toolbar and lower marquee). Focused search outline screenshots after the
+clipping fix: `/tmp/hostfiles-focus-wide.png` and
+`/tmp/hostfiles-focus-narrow.png`.
+
+## Host files workspace polish (2027-01-01)
+
+- [x] **Compact pane chrome.** Folder rows open by double click, Enter or
+      touch double tap without arrow buttons in grid or list. Pane headers
+      omit visible pane numbers, active badges and the permanent active-pane
+      outline while keeping active-pane actions and accessible names. Component
+      tests and the Host files Playwright suite cover these changes.
+- [x] **Remaining-height workspace.** The Host layout measures the visible
+      viewport remaining below the toolbar, page chrome, player bar and phone
+      navigation, updates on resize and player state changes, and keeps each
+      pane's usable minimum size with internal scrolling when a nested split
+      exceeds the available space. Empty-folder placeholders and drop surfaces
+      fill the pane content and center their message and badge. Playwright
+      checks at desktop and phone widths cover height fit, player and viewport
+      resizing, empty folders and split panes in light and dark themes.
+- [x] **Stable drop and marquee feedback.** Folder previews, pane drop outlines
+      and pane/tab split previews use rounded, even, unclipped insets; pane,
+      tab and folder targets keep valid and forbidden indicators without
+      flickering over descendants, icons and gaps, and clear on leave, drop,
+      drag end or cancel. Grid and list folder drags supply an explicit rounded
+      theme-aware drag image with the folder glyph and name via
+      `DataTransfer.setDragImage`, with clipped transparent corners and
+      dragend/unmount cleanup. Mouse marquee selection from blank space, grid
+      gaps, the filled-list side gutter and the bottom strip intersects
+      virtualized entries live in every direction, clamps its overlay inside
+      the list content, supports Ctrl/Cmd additive selection, clears the old
+      selection on the first live empty drag, and restores selection on cancel
+      while preserving item drag, click, modifier selection, touch scrolling
+      and keyboard controls. Domain, component and Playwright tests cover the
+      interactions, including filled lists and both views.
+
+Verification: `npm run check` passed (597 unit tests, format, lint, type
+checks, origins and bundle check). Following review fixes, the built-dist Host
+files Playwright suite passed all 24 desktop and phone cases on an isolated
+built-dist mock on port 4881, so the concurrent full run on 4896 was not
+disturbed; it covers light and dark themes, marquee selection, side-gutter
+clearing and clamping, folder drag images, item drag, hover stability,
+remaining-height and empty/split layouts. The concurrent full mock Playwright
+run on 4896 completed with 307 passed, 4 failed, 125 skipped and 82 did not
+run in 20.6 minutes; its four failures were board video previews needing
+ffmpeg on desktop and phone, the player volume mute/restore test, and the
+service disc visualizer test, while all 22 Host files cases it ran passed.
+The earlier `npm run e2e` attempt failed to start because another session's dev
+mock was listening on 127.0.0.1:4870; prior to the review fixes the Host files
+suite also passed all 22 cases on 127.0.0.1:4880.
+
 ## Host card file manager (2026-12-31)
 
 The previous Host view cloned the recursive manifest and filtered the whole
