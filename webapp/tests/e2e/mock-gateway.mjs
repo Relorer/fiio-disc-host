@@ -97,6 +97,8 @@ const STORE_LIMITS = {
 }
 /** Combined-009 M3U lists by scope: name → entries (absolute card paths). */
 const LISTS = { internal: new Map(), external: new Map() }
+/** The shared CLAP index map (.fiio-disc-host/clap-index.json) with conditional ETag writes. */
+const clapIndex = { body: null, etag: null, version: 0 }
 const LIST_FOLDERS = { internal: '/tmp/sdcard/.disc/playlists', external: '/tmp/sdcard/Playlists' }
 /** The tracks stock queues from a list file: its entries that are library files, in order. */
 function m3uTracks(path) {
@@ -398,6 +400,40 @@ const server = createServer((request, response) => {
         : {}),
     }
     return send(response, 200, JSON.stringify(health), 'application/json')
+  }
+  if (url.pathname === '/api/clap/index') {
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      if (!clapIndex.body) return send(response, 204, '', 'text/plain; charset=utf-8', { 'Cache-Control': 'no-cache' })
+      if (request.headers['if-none-match'] === clapIndex.etag) {
+        return send(response, 304, '', 'application/json', { ETag: clapIndex.etag, 'Cache-Control': 'no-cache' })
+      }
+      return send(response, 200, request.method === 'HEAD' ? '' : clapIndex.body, 'application/json', {
+        ETag: clapIndex.etag,
+        'Cache-Control': 'no-cache',
+      })
+    }
+    if (request.method === 'PUT') {
+      const ifMatch = request.headers['if-match']
+      const ifNone = request.headers['if-none-match']
+      if (!ifMatch && !ifNone) return send(response, 428, 'Send If-None-Match: * or If-Match with an ETag.\n')
+      if (ifMatch && ifNone) return send(response, 400, 'Send exactly one condition.\n')
+      if (ifMatch && ifMatch !== clapIndex.etag) return send(response, 412, 'Precondition Failed\n')
+      if (ifNone && (ifNone !== '*' || clapIndex.etag)) return send(response, 412, 'Precondition Failed\n')
+      void readBody(request).then((text) => {
+        if (Buffer.byteLength(text) > 16 * 1024 * 1024) return send(response, 413, 'CLAP index exceeds 16 MiB.\n')
+        try {
+          JSON.parse(text)
+        } catch {
+          return send(response, 400, 'Invalid JSON\n')
+        }
+        clapIndex.body = text
+        clapIndex.version++
+        clapIndex.etag = `"clap-${clapIndex.version}"`
+        send(response, 200, '', 'text/plain; charset=utf-8', { ETag: clapIndex.etag })
+      })
+      return
+    }
+    return send(response, 405, 'Use GET, HEAD or PUT.\n')
   }
   if (url.pathname === '/api/device') {
     // The output runs at 48 kHz, whatever the file: 44.1 kHz tracks show the resampling.
