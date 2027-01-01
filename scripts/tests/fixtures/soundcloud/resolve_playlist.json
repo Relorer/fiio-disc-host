@@ -1,0 +1,16 @@
+{
+  "id": 1000009,
+  "kind": "playlist",
+  "title": "Synthetic Set (not a track)",
+  "permalink": "synthetic-set",
+  "permalink_url": "https://soundcloud.com/synthetic-artist/sets/synthetic-set",
+  "user": {
+    "id": 2000001,
+    "kind": "user",
+    "username": "Synthetic Artist",
+    "permalink": "synthetic-artist",
+    "permalink_url": "https://soundcloud.com/synthetic-artist"
+  },
+  "track_count": 0,
+  "tracks": []
+}

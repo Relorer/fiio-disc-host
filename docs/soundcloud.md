@@ -1,0 +1,444 @@
+# SoundCloud integration contract
+
+This document fixes the Host HTTP contract, the upstream SoundCloud request
+shapes and the synthetic fixtures used by the C and TypeScript stages. The
+scope matches the YouTube module: search tracks, resolve a track link, prepare
+a download and save an M4A on the card. There is no browser streaming, no
+OAuth, no likes/library sync and no user account.
+
+The Host performs every external HTTPS request through libcurl: SoundCloud web
+pages, the public `api-v2` endpoints, artwork and the playback CDN. The browser
+only talks to the same-origin Host endpoints below, receives the track in
+bounded parts, assembles a normal M4A without re-encoding, writes tags and
+uploads the result with the usual `uploadFilesToCard` path. The Host never
+keeps a whole track in RAM and the device does not need Python or ffmpeg.
+
+## Host HTTP API
+
+All endpoints are under `/api/soundcloud/` on the Host, use the same Basic
+authentication as the other `/api/*` routes when a PIN is enabled, and accept
+`GET` only. Query values are UTF-8, percent-encoded. JSON responses are UTF-8
+with `Content-Type: application/json; charset=utf-8`; `part` and `cover`
+return raw bytes.
+
+### Types
+
+`Track` (exact seven keys):
+
+```json
+{
+  "id": "1000001",
+  "title": "Daylight Test Tone",
+  "artist": "Synthetic Artist",
+  "permalink": "https://soundcloud.com/synthetic-artist/daylight-test-tone",
+  "durationMs": 25000,
+  "hasCover": true,
+  "unavailableReason": null
+}
+```
+
+- `id`: upstream numeric track id as a decimal string without leading zeros.
+- `title`: track title, non-empty.
+- `artist`: uploader `user.username` (not `publisher_metadata.artist`).
+- `permalink`: canonical public track URL (`permalink_url`).
+- `durationMs`: upstream `duration` in milliseconds (integer; not
+  `full_duration`).
+- `hasCover`: true only when upstream `artwork_url` is a non-empty HTTPS URL.
+  The user avatar is not a track cover.
+- `unavailableReason`: `null` when the track can be prepared, otherwise one
+  of the stable strings below. Clients treat any non-null value as
+  unavailable, including a future unknown string.
+
+| `unavailableReason` | Meaning |
+| --- | --- |
+| `blocked` | `policy == "BLOCK"` or `streamable == false` |
+| `drm` | only DRM/encrypted transcodings are offered |
+| `no_audio` | no usable AAC MP4 HLS transcoding (empty/missing media) |
+| `preview_only` | only snipped 30-second preview transcodings are available |
+
+`Page`:
+
+```json
+{
+  "items": [
+    {
+      "id": "1000001",
+      "title": "Daylight Test Tone",
+      "artist": "Synthetic Artist",
+      "permalink": "https://soundcloud.com/synthetic-artist/daylight-test-tone",
+      "durationMs": 25000,
+      "hasCover": true,
+      "unavailableReason": null
+    }
+  ],
+  "nextOffset": 2
+}
+```
+
+- `items`: zero or more `Track` values, in upstream order. Non-track upstream
+  collection entries are skipped.
+- `nextOffset`: the integer to pass as `offset` for the next request, or
+  `null` when there is no next page. It comes from the upstream `next_href`
+  query parameter `offset`; no `next_href` means `null`.
+
+`Prepared` (exact five keys):
+
+```json
+{
+  "session": "fixture-session-0001",
+  "quality": "aac_160k",
+  "partCount": 4,
+  "durationMs": 25000,
+  "hasInit": true
+}
+```
+
+- `session`: opaque server-generated identifier (not an upstream token or
+  signed URL).
+- `quality`: selected upstream preset, for example `aac_160k` or `aac_96k`.
+- `partCount`: total number of parts, including the init part when
+  `hasInit` is true.
+- `durationMs`: upstream track `duration` in milliseconds.
+- `hasInit`: true when part `0` is an fMP4 init segment that must be
+  prepended to the remaining parts; false when part `0` is already the first
+  media segment (for example ADTS).
+
+Part layout:
+
+| `hasInit` | Part 0 | Parts `1..partCount-1` |
+| --- | --- | --- |
+| `true` | init segment (`ftyp` + `moov`) | media segments (`moof` + `mdat` in the observed service) |
+| `false` | first media segment | the remaining media segments |
+
+Every valid session has `partCount >= 1` and part indices
+`0 .. partCount - 1`. Concatenating all parts in index order produces the
+bytes the browser turns into the M4A.
+
+`Error` (exact one or two keys):
+
+```json
+{ "code": "rate_limited", "retryAfterSec": 7 }
+```
+
+`code` is a non-empty string; `retryAfterSec` is a positive integer in
+seconds and is present on `rate_limited` and may be present on retryable
+`upstream_unavailable`. No other fields are required; clients ignore unknown
+fields.
+
+### Endpoints
+
+#### `GET /api/soundcloud/search?q=<query>&offset=<int>`
+
+- `q` is required after trimming, 1–200 UTF-8 characters.
+- `offset` is optional, decimal, non-negative, default `0`.
+- The Host requests upstream page size 20 (`limit=20`, `offset=<offset>`,
+  `linked_partitioning=1`) and returns `Page` with `200`.
+- Missing/blank/too-long `q` or malformed `offset` returns `400`
+  `{"code":"bad_request"}`.
+- Upstream rate limit returns `429` with `retryAfterSec`; transport/timeout
+  or upstream 5xx returns `502` `upstream_error` or `503`
+  `upstream_unavailable` (the latter may carry `retryAfterSec`).
+- A failed page does not invent items; clients keep already received pages.
+
+#### `GET /api/soundcloud/resolve?url=<encoded track url>`
+
+- `url` is required and must be an absolute `https://` track URL on
+  `soundcloud.com` or `www.soundcloud.com` (including its optional secret
+  path segment). Anything else, or a resolved object whose `kind` is not
+  `"track"` (playlist, user, ...), returns `400`
+  `{"code":"unsupported_url"}`.
+- A successful resolve returns `Track` directly with `200`, including a
+  track whose `unavailableReason` is non-null.
+- Upstream not found returns `404` `{"code":"not_found"}`.
+
+#### `GET /api/soundcloud/prepare?id=<track id>`
+
+- `id` is required: 1–20 decimal digits matching the `Track.id` string.
+- The Host reads fresh track details (`GET /tracks/{id}`), chooses an AAC MP4
+  HLS transcoding, resolves its signed playlist URL and parses the HLS
+  playlist. A track with non-null `unavailableReason`, or with no usable
+  non-snipped AAC HLS transcoding, returns `422` `{"code":"unavailable"}`.
+- Selection preference: non-snipped `format.protocol == "hls"` with
+  `format.mime_type` containing `mp4a.40.2`; prefer preset `aac_160k`, then
+  `aac_96k`, then the highest bitrate `aac_<n>k`. `abr_*` adaptive playlists
+  are ignored. A track that only offers `snipped == true` transcodings is
+  `preview_only`.
+- Response `200` is `Prepared`. `durationMs` is the upstream `duration` (for
+  the fixture track 25000 ms even though individual `#EXTINF` values may
+  round to a slightly different sum).
+- Sessions live in Host memory only, hold playlist segment URLs and track
+  metadata (no audio payload), expire after 30 minutes of inactivity and are
+  capped to a bounded number of entries (evict least recently used). A
+  missing or expired session returns `404` `{"code":"session_not_found"}`;
+  the client calls `prepare` again.
+- Unknown track id returns `404` `{"code":"not_found"}`. Malformed `id`
+  returns `400` `{"code":"bad_request"}`.
+
+#### `GET /api/soundcloud/part?session=<id>&index=<int>`
+
+- `session` is a `Prepared.session` string; `index` is an integer in
+  `0 .. partCount - 1`.
+- Response `200` is the raw part bytes with
+  `Content-Type: application/octet-stream` and `Cache-Control: no-store`.
+  Part `0` is the init segment when `hasInit` is true. Each part is fetched
+  from the signed CDN URL by the Host with libcurl; parts are not retained as
+  a whole track in memory.
+- Unknown/expired `session` returns `404` `{"code":"session_not_found"}`.
+  Malformed or out-of-range `index` returns `400` `{"code":"bad_request"}`.
+  Upstream CDN failures return `502` `upstream_error` or `503`
+  `upstream_unavailable`; the part is not consumed, so the client may retry
+  the same index. If a signed URL has expired, the client starts again with
+  `prepare`.
+- A part size is bounded (target limit 8 MiB); an unexpectedly larger part
+  returns `502` `{"code":"upstream_error"}`.
+
+#### `GET /api/soundcloud/cover?id=<track id>`
+
+- `id` has the same rules as `prepare.id`.
+- Returns the cover image bytes with `200` and the upstream image type
+  (`image/jpeg` or `image/png`). Covers are bounded to 4 MiB.
+- Track without `hasCover` returns `404` `{"code":"no_cover"}`. Unknown track
+  id returns `404` `{"code":"not_found"}`. Upstream failures use
+  `502`/`503` as above.
+
+### Error codes
+
+| HTTP | `code` | When |
+| --- | --- | --- |
+| 400 | `bad_request` | missing/malformed query parameter, bad `offset`/`id`/`index` |
+| 400 | `unsupported_url` | `resolve` URL not an allowed SoundCloud track URL or resolved kind is not a track |
+| 404 | `not_found` | upstream track/URL does not exist |
+| 404 | `no_cover` | requested track has no `artwork_url` |
+| 404 | `session_not_found` | unknown or expired `part` session |
+| 422 | `unavailable` | `prepare` on a track with a non-null `unavailableReason` or no usable AAC HLS |
+| 429 | `rate_limited` | upstream 429 or Host pacing; `retryAfterSec` present |
+| 502 | `upstream_error` | unexpected upstream status, malformed JSON/HLS, expired signed URL or oversized media |
+| 503 | `upstream_unavailable` | DNS/connect/TLS/timeout or upstream 5xx after bounded retries; `retryAfterSec` optional |
+
+## Upstream SoundCloud API
+
+SoundCloud access uses its public anonymous web API without own credentials or
+OAuth. The approach follows the public yt-dlp SoundCloud extractor
+(`yt_dlp/extractor/soundcloud.py`) and was checked against one public track
+without logging in. No `client_id`, signed query string or authorization token
+from that check is stored in the repository.
+
+### Client id
+
+The Host loads `https://soundcloud.com/`, scans its script URLs, downloads the
+JS assets and extracts a 32-character alphanumeric `client_id` from a
+`client_id:"..."` literal (as yt-dlp does). The value is cached in Host memory
+only. If an API request returns 401/403, the Host discards the cached value,
+re-fetches it once and retries the request once. No OAuth, cookies or user
+login are involved.
+
+### Search
+
+`GET https://api-v2.soundcloud.com/search/tracks`
+
+Query: `q=<query>&limit=20&offset=<offset>&linked_partitioning=1&client_id=<id>`.
+
+Observed response shape:
+
+```json
+{
+  "collection": [ /* track objects */ ],
+  "total_results": 3,
+  "next_href": "https://api-v2.soundcloud.com/search/tracks?q=daylight&offset=2&limit=20&linked_partitioning=1&client_id=<id>",
+  "query_urn": "soundcloud:search:..."
+}
+```
+
+`next_href` is `null`/absent on the last page. Each collection entry has the
+track fields below (`kind == "track"`).
+
+### Resolve and details
+
+- `GET https://api-v2.soundcloud.com/resolve?url=<percent-encoded track url>&client_id=<id>`
+  returns a track object directly for a track URL. In the observed sample its
+  body matched `GET /tracks/{id}` exactly.
+- `GET https://api-v2.soundcloud.com/tracks/{id}?client_id=<id>` returns the
+  same track object.
+- `GET /resolve` for a playlist returns an object with `kind: "playlist"` and
+  no track audio; the Host rejects it as `unsupported_url`.
+- A missing track/URL returned HTTP 404 with body `{}` in the observed
+  sample. An invalid `client_id` returned HTTP 401 with an empty body.
+
+Track fields used by the Host:
+
+```json
+{
+  "id": 1000001,
+  "kind": "track",
+  "title": "Daylight Test Tone",
+  "permalink": "daylight-test-tone",
+  "permalink_url": "https://soundcloud.com/synthetic-artist/daylight-test-tone",
+  "duration": 25000,
+  "full_duration": 25000,
+  "artwork_url": "https://i1.sndcdn.com/artworks-synthetic-daylight-large.jpg",
+  "user": { "username": "Synthetic Artist", "permalink_url": "https://soundcloud.com/synthetic-artist" },
+  "streamable": true,
+  "policy": "ALLOW",
+  "state": "finished",
+  "sharing": "public",
+  "media": {
+    "transcodings": [
+      {
+        "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000001/<uuid>/stream/hls",
+        "preset": "aac_160k",
+        "duration": 25000,
+        "snipped": false,
+        "quality": "sq",
+        "format": { "protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\"" }
+      }
+    ]
+  }
+}
+```
+
+Observed on a public track: `aac_160k` (`quality: "sq"`), `aac_96k`
+(`quality: "lq"`) and `abr_sq` (`mime_type: "audio/mpegurl"`). `artwork_url`
+may be `null`; `track_authorization` is present but the public sample played
+without sending it.
+
+### Transcoding and HLS
+
+`GET <transcoding.url>?client_id=<id>` returns:
+
+```json
+{ "url": "https://playback.media-streaming.soundcloud.cloud/.../playlist.m3u8?...signed..." }
+```
+
+The returned URL is short-lived and signed, so it is never stored in fixtures,
+logs or cards; only the Host memory session holds it.
+
+The observed `aac_160k` playlist had this layout (URLs shortened, signatures
+removed):
+
+```text
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:10
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MAP:URI="https://playback.media-streaming.soundcloud.cloud/.../aac_160k/.../init.mp4?<auth>"
+#EXTINF:10.007800,
+https://playback.media-streaming.soundcloud.cloud/.../aac_160k/.../data000.m4s?<auth>
+...
+#EXTINF:0.525986,
+https://playback.media-streaming.soundcloud.cloud/.../aac_160k/.../data024.m4s?<auth>
+#EXT-X-ENDLIST
+```
+
+Confirmed from that sample (25 segments, duration 240527 ms):
+
+- `#EXT-X-VERSION:7`, `#EXT-X-TARGETDURATION:10`, `#EXT-X-MEDIA-SEQUENCE:0`,
+  `#EXT-X-PLAYLIST-TYPE:VOD`, one `#EXT-X-MAP` before segments and
+  `#EXT-X-ENDLIST`.
+- Segment file names `data000.m4s` ... `data024.m4s`; the last segment is
+  short (0.526 s); segment durations sum to 240.527426 s, matching upstream
+  `duration` 240527 ms within rounding.
+- **No** `#EXT-X-BYTERANGE`, `#EXT-X-KEY`, `#EXT-X-DISCONTINUITY`,
+  `#EXT-X-ID3` or `#EXT-X-PROGRAM-DATE-TIME` tags.
+- Init bytes: `ftyp` (`iso5`, compatible `iso5iso6mp41`) then `moov`.
+  Media segment bytes: `styp` (`msdh`/`msix`), `sidx`, `moof`, `mdat`.
+  Sampled segments had no `ID3` tag and no `emsg` box.
+- Audio: AAC-LC (`mp4a.40.2`), 44100 Hz stereo, about 160 kbps for
+  `aac_160k`.
+
+### Confirmed vs assumptions
+
+Confirmed by the live anonymous sample on 2027-01-01 and the public yt-dlp
+extractor:
+
+- endpoint paths/query style, `client_id` extraction from public web JS,
+  search/resolve/track object shapes, transcoding `{url}` response;
+- fMP4 HLS with `#EXT-X-MAP` init and `.m4s` segments as above;
+- 404 with `{}` and 401 with empty body; `artwork_url == null` is possible.
+
+Assumptions or open points (not observed in the single sample):
+
+- Rate-limit body shape, `Retry-After` units and 5xx bodies are synthetic in
+  fixtures; only status handling and `retryAfterSec` mapping are fixed.
+- Other tracks may offer different presets (including premium), progressive
+  AAC transcodings, snipped previews, DRM/encrypted HLS, `#EXT-X-BYTERANGE`
+  or ID3 metadata, or require `track_authorization`. The contract supports
+  `hasInit` and rejects unsupported/encrypted media as unavailable, but real
+  fixtures for such cases do not exist yet.
+- An HLS playlist without `#EXT-X-MAP` (ADTS AAC) is supported by the
+  contract via `hasInit: false`; `hls_adts_synthetic.m3u8` is a synthetic
+  parser guard, not a SoundCloud response.
+- Client-id bootstrap may break if SoundCloud changes its JS bundle layout;
+  this remains an upstream risk until replaced by another keyless method.
+- `on.soundcloud.com` short links are not accepted by the contract yet; add
+  them only together with a fixture and tested redirect policy.
+
+## Fixtures
+
+### Upstream fixtures: `scripts/tests/fixtures/soundcloud/`
+
+All files are synthetic, use reserved `.test` hosts for CDN/playback URLs,
+and contain no live keys, signatures, JWTs or personal data. Their values are
+consistent: track `1000001` is the same track in search page 1, resolve,
+details, transcoding and both playlists; track `1000003` is the blocked track
+from search page 2 and blocked details; durations sum to 25000 ms in both
+playlists.
+
+| File | Purpose |
+| --- | --- |
+| `routes.json` | offline route table for the mock transport: URL path + required query subset, status, fixture file, content type, optional retryAfter |
+| `search_page1.json` | upstream search response with tracks `1000001` (cover, `aac_160k`/`aac_96k`/`abr_sq`) and `1000002` (no artwork); `next_href` offset 2 |
+| `search_page2.json` | last page with blocked track `1000003`; `next_href: null` |
+| `resolve_track.json` | upstream `/resolve` result for track `1000001` |
+| `track_details.json` | upstream `/tracks/1000001` result; identical body to resolve |
+| `track_details_blocked.json` | upstream `/tracks/1000003`: `policy: BLOCK`, `streamable: false`, no transcodings |
+| `resolve_playlist.json` | upstream `/resolve` result with `kind: "playlist"` for the unsupported-URL path |
+| `transcoding_aac_160k.json`, `transcoding_aac_96k.json` | `{ "url": ... }` responses pointing at the synthetic unsigned playlists |
+| `hls_aac_160k.m3u8`, `hls_aac_96k.m3u8` | service-shaped playlists: VERSION 7, MAP init, 3 segments (10+10+5 s = 25 s), no BYTERANGE/KEY/ID3 |
+| `hls_adts_synthetic.m3u8` | synthetic no-MAP/ADTS playlist (3 segments, 5 s) for `hasInit: false` parser coverage; not a service sample |
+| `error_401.body` | empty body matching the observed 401 body |
+| `error_404.json` | `{}` matching the observed 404 body |
+| `error_429.json`, `error_503.json` | synthetic error bodies (shape not observed) |
+| `cover.jpg` | synthetic 16x16 JPEG used as the artwork response |
+| `expected/*.json` | expected Host contract responses: `search_page1`, `search_page2`, `resolve_track`, `track_blocked`, `prepare_aac_160k` and the four error examples |
+
+`expected/prepare_aac_160k.json` illustrates the fMP4 fixture: 3 media
+segments plus init = `partCount: 4`, `hasInit: true`, `durationMs: 25000`.
+For `hls_adts_synthetic.m3u8` the same rule gives `hasInit: false`,
+`partCount: 3`.
+
+The offline mock transport is
+`scripts/tests/soundcloud_mock_transport.{h,c}`: it loads `routes.json`,
+matches the URL path exactly and all required query pairs after
+percent-decoding while ignoring extra parameters (`client_id`, ...), and
+returns fixture bytes in memory. An unmatched URL returns
+`SC_MOCK_UNMATCHED` without any network call. This is the transport substitution
+point for later C stages; production code should keep its curl calls behind a
+matching transport callback so tests can substitute this mock.
+
+### Audio fixture: `webapp/tests/fixtures/soundcloud/`
+
+`tone-6s.m4a` and `hls/init.mp4` + `hls/data000.m4s`..`data002.m4s` are
+generated from a 440 Hz sine wave (6.0 s, AAC-LC, 44100 Hz stereo, 128 kbps)
+with ffmpeg's `lavfi` source and native AAC encoder; no third-party recording
+is used. They are released under CC0-1.0. `manifest.json` records file
+hashes, expected durations and segment durations; `README.md` records the
+exact generation commands and verification results. The HLS fixture segments
+are 2.113016 s, 2.089796 s and 1.820408 s (sum 6.023220 s) and concatenate
+with the init to a decodable fragmented MP4.
+
+## Tests
+
+`bash scripts/tests/run_soundcloud_tests.sh` (SC-C) compiles
+`scripts/tests/test_soundcloud.c` with the mock transport and `json_util.c`
+and runs completely offline. It checks the fixture JSON and HLS shapes, HLS
+sums, contract `expected/*.json` shapes against upstream fixtures, absence
+of live-looking keys/signatures, and all mock transport routes (including
+404/401/429/503 paths). It does not require ffprobe or ffmpeg.
+
+Audio fixture verification (run once when the fixture was created, with the
+broken system ffprobe bypassed by a standalone build): `ffprobe` reports
+`codec_name=aac`, `profile=LC`, `sample_rate=44100`, `channels=2`,
+`format_name=mov,mp4,m4a,3gp,3g2,mj2`, `duration=6.000000` for `tone-6s.m4a`;
+full decode with `ffmpeg -v error -i tone-6s.m4a -f null -` succeeds, as does
+the concatenated init + three fMP4 parts (duration 6.023220 s).

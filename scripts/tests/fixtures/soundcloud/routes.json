@@ -1,0 +1,168 @@
+{
+  "description": "Offline fixture routes for the SoundCloud mock transport. Paths and query values use reserved .test hosts and unsigned placeholders; no live keys or signatures belong here.",
+  "routes": [
+    {
+      "name": "search_page1",
+      "url": "https://api-v2.soundcloud.com/search/tracks",
+      "query": {
+        "q": "daylight",
+        "offset": "0",
+        "limit": "20",
+        "linked_partitioning": "1"
+      },
+      "status": 200,
+      "file": "search_page1.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "search_page2",
+      "url": "https://api-v2.soundcloud.com/search/tracks",
+      "query": {
+        "q": "daylight",
+        "offset": "2",
+        "limit": "20",
+        "linked_partitioning": "1"
+      },
+      "status": 200,
+      "file": "search_page2.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "search_rate_limited",
+      "url": "https://api-v2.soundcloud.com/search/tracks",
+      "query": {
+        "q": "ratelimit",
+        "offset": "0",
+        "limit": "20",
+        "linked_partitioning": "1"
+      },
+      "status": 429,
+      "retryAfter": 7,
+      "file": "error_429.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "resolve_track",
+      "url": "https://api-v2.soundcloud.com/resolve",
+      "query": {
+        "url": "https://soundcloud.com/synthetic-artist/daylight-test-tone"
+      },
+      "status": 200,
+      "file": "resolve_track.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "resolve_blocked_track",
+      "url": "https://api-v2.soundcloud.com/resolve",
+      "query": {
+        "url": "https://soundcloud.com/synthetic-artist/blocked-region-track"
+      },
+      "status": 200,
+      "file": "track_details_blocked.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "resolve_playlist",
+      "url": "https://api-v2.soundcloud.com/resolve",
+      "query": {
+        "url": "https://soundcloud.com/synthetic-artist/sets/synthetic-set"
+      },
+      "status": 200,
+      "file": "resolve_playlist.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "resolve_missing",
+      "url": "https://api-v2.soundcloud.com/resolve",
+      "query": {
+        "url": "https://soundcloud.com/synthetic-artist/missing-track"
+      },
+      "status": 404,
+      "file": "error_404.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details",
+      "url": "https://api-v2.soundcloud.com/tracks/1000001",
+      "status": 200,
+      "file": "track_details.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_blocked",
+      "url": "https://api-v2.soundcloud.com/tracks/1000003",
+      "status": 200,
+      "file": "track_details_blocked.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_missing",
+      "url": "https://api-v2.soundcloud.com/tracks/9999999",
+      "status": 404,
+      "file": "error_404.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "track_details_unauthorized",
+      "url": "https://api-v2.soundcloud.com/tracks/1000004",
+      "status": 401,
+      "file": "error_401.body",
+      "contentType": ""
+    },
+    {
+      "name": "track_details_unavailable",
+      "url": "https://api-v2.soundcloud.com/tracks/1000005",
+      "status": 503,
+      "file": "error_503.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "transcoding_aac_160k",
+      "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000001/11111111-1111-4111-8111-111111111111/stream/hls",
+      "status": 200,
+      "file": "transcoding_aac_160k.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "transcoding_aac_96k",
+      "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000001/22222222-2222-4222-8222-222222222222/stream/hls",
+      "status": 200,
+      "file": "transcoding_aac_96k.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "transcoding_aac_96k",
+      "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:1000001/22222222-2222-4222-8222-222222222222/stream/hls",
+      "status": 200,
+      "file": "transcoding_aac_96k.json",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "name": "hls_aac_160k",
+      "url": "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_160k/11111111-1111-4111-8111-111111111111/playlist.m3u8",
+      "query": {
+        "fixture": "unsigned"
+      },
+      "status": 200,
+      "file": "hls_aac_160k.m3u8",
+      "contentType": "application/vnd.apple.mpegurl"
+    },
+    {
+      "name": "hls_aac_96k",
+      "url": "https://playback.media-streaming.soundcloud.test/synthetic-fixture/aac_96k/22222222-2222-4222-8222-222222222222/playlist.m3u8",
+      "query": {
+        "fixture": "unsigned"
+      },
+      "status": 200,
+      "file": "hls_aac_96k.m3u8",
+      "contentType": "application/vnd.apple.mpegurl"
+    },
+    {
+      "name": "cover",
+      "url": "https://i1.sndcdn.com/artworks-synthetic-daylight-large.jpg",
+      "status": 200,
+      "file": "cover.jpg",
+      "contentType": "image/jpeg"
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "title": "Synthetic Test Tone",
+  "description": "Generated 6.0 s 440 Hz sine tone encoded as AAC-LC 44100 Hz stereo 128 kbps, split into fMP4 HLS init and three media segments.",
+  "origin": "generated locally from an ffmpeg lavfi sine source; no third-party audio or recording",
+  "license": "CC0-1.0",
+  "generator": "ffmpeg 6.0 static (ffmpeg-static 5.x npm tarball), native AAC encoder",
+  "codec": "aac",
+  "codecLongName": "AAC (Advanced Audio Coding)",
+  "profile": "LC",
+  "sampleRate": 44100,
+  "channels": 2,
+  "bitRate": 128231,
+  "nominalDurationMs": 6000,
+  "files": {
+    "m4a": {
+      "path": "tone-6s.m4a",
+      "formatDurationMs": 6000,
+      "formatBitRate": 131309,
+      "sha256": "4b27ff5ce76e9718c3fdceb0929aec7abdae40bb3c227c6d00c0a95df1279a1e"
+    },
+    "hls": {
+      "playlist": "hls/playlist.m3u8",
+      "sha256": "b16b1428123e6cacbcbe9d311fae4705570c320b67d9a28c9e81eac05f43fdbb",
+      "init": "hls/init.mp4",
+      "initSha256": "c952523561f75919860a8668252005527ba37d82f1dcc669791209b3c2c7f3c7",
+      "hasInit": true,
+      "partCount": 4,
+      "segmentSumMs": 6023.22,
+      "joinedDurationMs": 6023.22,
+      "segments": [
+        {
+          "path": "hls/data000.m4s",
+          "durationMs": 2113.016,
+          "sha256": "b1d16e123a79094bb74a0a36f06ad56e851bef5702e536343e19c0773ddd2bc4"
+        },
+        {
+          "path": "hls/data001.m4s",
+          "durationMs": 2089.796,
+          "sha256": "a897b3949c8bf860a06b7de4fa1622266fcb0f0794cfa2f415644d43a08e7f0e"
+        },
+        {
+          "path": "hls/data002.m4s",
+          "durationMs": 1820.408,
+          "sha256": "2e8c65384eaf68400f30f8c25cd57555b6841d2b9c09d6645cdcb51013fb3a43"
+        }
+      ]
+    }
+  }
+}
