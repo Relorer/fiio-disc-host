@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 PREVIEW_SCRIPTS = HERE.parent
@@ -385,6 +386,39 @@ class PrepareEnvironmentTests(unittest.TestCase):
                 deps_archive=deps, sdk_archive=sdk,
                 font_file=open_font, open_font_sha256=sha256(self.stub_font),
                 log=lambda *_: None)
+
+    def test_cli_logs_rejected_font_under_cp1252_stdout(self):
+        deps, sdk = self.build_archives(self.stub_font)
+        self.write_sums(deps, sdk)
+        open_font = self.temp / ci.OPEN_FONT_FILENAME
+        open_font.write_bytes(self.full_font)
+        original_sha256_file = ci.sha256_file
+
+        def fake_sha256_file(path):
+            if Path(path).name == ci.OPEN_FONT_FILENAME:
+                return ci.OPEN_FONT_SHA256
+            return original_sha256_file(path)
+
+        raw_out, raw_err = io.BytesIO(), io.BytesIO()
+        out = io.TextIOWrapper(raw_out, encoding="cp1252", errors="strict")
+        err = io.TextIOWrapper(raw_err, encoding="cp1252", errors="strict")
+        with mock.patch.object(ci, "sha256_file", side_effect=fake_sha256_file), \
+                mock.patch.object(sys, "stdout", out), \
+                mock.patch.object(sys, "stderr", err):
+            code = ci.main([
+                "--workspace", str(self.workspace),
+                "--env-root", str(self.env_root),
+                "--deps-archive", str(deps),
+                "--sdk-archive", str(sdk),
+                "--font-file", str(open_font),
+            ])
+            out.flush()
+            err.flush()
+        self.assertEqual(code, 0, raw_err.getvalue().decode("ascii"))
+        stdout = raw_out.getvalue().decode("ascii")
+        self.assertIn("firmware font from deps.tar.gz rejected: missing CJK glyphs:", stdout)
+        self.assertIn("\\u7b80", stdout)
+        self.assertIn("using pinned open font:", stdout)
 
 
 if __name__ == "__main__":

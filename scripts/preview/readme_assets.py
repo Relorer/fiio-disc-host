@@ -49,6 +49,8 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw
 
+import cli_io
+
 RAW_REPO_ROOT = "https://raw.githubusercontent.com/Relorer/fiio-disc-host/readme-previews/"
 FUTURE_PREFIX = RAW_REPO_ROOT + "preview/"
 PNG_SIZE = (360, 360)
@@ -509,6 +511,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    cli_io.configure_stdio()
     args = _build_parser().parse_args(argv)
     try:
         if args.command == "check":

@@ -42,6 +42,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import cli_io  # noqa: E402
 import readme_assets as assets  # noqa: E402
 
 BRANCH = "readme-previews"
@@ -271,6 +272,7 @@ def _write_outputs(result: PublishResult) -> None:
 
 
 def main(argv=None) -> int:
+    cli_io.configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--preview-dir", required=True,
                         help="verified preview/ directory (45 managed files)")

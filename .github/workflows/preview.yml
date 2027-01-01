@@ -30,6 +30,11 @@ concurrency:
   group: preview-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Console output on Windows runners defaults to cp1252; Python steps print
+# Cyrillic/CJK font diagnostics, so keep Python streams in UTF-8 everywhere.
+env:
+  PYTHONUTF8: '1'
+
 jobs:
   windows-preview:
     name: Windows LVGL previews
@@ -64,7 +69,6 @@ jobs:
         env:
           PREVIEW_CC: '${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\gcc.exe'
           PREVIEW_OUT: ${{ runner.temp }}/preview-frames
-          PYTHONUTF8: '1'
         run: |
           python scripts/preview/capture.py
           python scripts/preview/capture.py --ru

@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import cli_io  # noqa: E402
 import readme_assets as assets  # noqa: E402
 
 GROUPS = {
@@ -113,6 +114,7 @@ def stage(group: str, source_dir, out_dir) -> list:
 
 
 def main(argv=None) -> int:
+    cli_io.configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="group", required=True)
     for group in GROUPS:

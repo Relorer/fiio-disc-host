@@ -33,6 +33,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+import cli_io
+
 RELEASE_BASE = "https://github.com/Relorer/fiio-disc-host/releases/download/build-deps-v1"
 
 # Pinned open font (Source Han Sans Regular OTC, SIL Open Font License 1.1):
@@ -638,6 +640,7 @@ def prepare_environment(workspace, env_root, *, deps_archive=None, sdk_archive=N
 
 
 def main(argv=None) -> int:
+    cli_io.configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--workspace", default=str(Path(__file__).resolve().parents[2]),
                         help="repository root containing ci/SHA256SUMS")
