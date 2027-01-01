@@ -38,7 +38,17 @@ import {
   type ClapWindowCount,
 } from '../domain/clap'
 import type { LibraryTrack } from '../domain/track'
-import { cacheGet, cacheSet } from '../lib/idb'
+import {
+  applyClapLocalEntry,
+  applyClapLocalImport,
+  clapLocalGeneration,
+  clearClapLocalProfile,
+  selectClapLocalProfile,
+  setClapLocalFailed,
+  type ClapLocalState,
+} from './clapMerge'
+import { CLAP_DEFAULT_GENERATION, isValidClapProfile, parseClapUserFile, serializeClapUserFileV2 } from './clapStorage'
+import { createClapSync, type ClapSyncStatus } from './clapSync'
 import { dislikedSet } from './hostState'
 import { tracks } from './library'
 
@@ -57,33 +67,12 @@ export interface StoredClapEntry {
 
 interface ProfileBucket {
   profile: ClapProfile
+  generation: string
   entries: Map<string, StoredClapEntry>
   failed: Set<string>
   updatedAt: number
 }
 
-interface SerializedProfileBucket {
-  profile: ClapProfile
-  entries: Record<string, StoredClapEntry>
-  failed: string[]
-  updatedAt: number
-}
-
-interface StoredClapBlobV2 {
-  version: 2
-  activeProfileKey: string
-  profiles: Record<string, SerializedProfileBucket>
-}
-
-interface StoredClapBlobV1 {
-  version?: number
-  model?: string
-  entries?: Record<string, Partial<StoredClapEntry> | null>
-  failed?: string[]
-}
-
-const IDB_KEY_V2 = 'clap-index-v2'
-const IDB_KEY_V1 = 'clap-index-v1'
 const AUTO_INDEX_KEY = 'fiio-disc-host.clap-auto-index-new.v1'
 const DEFAULT_TRANSFORMERS_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.2'
 
@@ -126,6 +115,25 @@ interface ClapAudioModel {
 /** Reactive map of profileKey -> isolated bucket of embeddings. */
 const buckets = shallowRef<Map<string, ProfileBucket>>(new Map())
 let hydration: Promise<void> | undefined
+let localRestore: Promise<boolean> | undefined
+/** Debounce for local IndexedDB writes; the max wait bounds continuous indexing. */
+const LOCAL_PERSIST_DELAY_MS = 1500
+const LOCAL_PERSIST_MAX_WAIT_MS = 6000
+/** During an indexing run, coalesce network sends to at most once per minute. */
+const RUN_NETWORK_SYNC_INTERVAL_MS = 60_000
+const sync = createClapSync({
+  currentSignatures: () => {
+    const map = new Map<string, string>()
+    for (const track of playableMusicTracks.value) {
+      if (track.path) map.set(track.path, trackSignature(track))
+    }
+    return map
+  },
+})
+export const clapSyncStatus = shallowRef<ClapSyncStatus>(sync.getStatus())
+sync.subscribe((status) => {
+  clapSyncStatus.value = status
+})
 
 export type ClapConcurrencyMode = 0 | 1 | 2 | 3 | 4 | 6
 
@@ -182,10 +190,31 @@ let stopRequested = false
 let audioReader: ClapAudioReader | null = null
 const paused = () => stopRequested
 let loopRunning = false
-let persistTimer: ReturnType<typeof setTimeout> | null = null
 let autoIndexTimer: ReturnType<typeof setTimeout> | null = null
 let autoIndexWatcherReady = false
 let inferQueue: Promise<void> = Promise.resolve()
+let localPersistTimer: ReturnType<typeof setTimeout> | null = null
+let localPersistDeadline = 0
+let localPersistChain: Promise<boolean> = Promise.resolve(true)
+let networkSyncTimer: ReturnType<typeof setTimeout> | null = null
+let networkDirty = false
+let syncInFlight: Promise<void> | null = null
+let syncFollowUp = false
+interface ActiveRun {
+  id: number
+  profileKey: string
+  generation: string
+}
+let activeRun: ActiveRun | null = null
+let runSeq = 0
+
+function isCurrentRun(runId: number): boolean {
+  return activeRun !== null && activeRun.id === runId
+}
+
+function clapBusyNow(): boolean {
+  return clapState.status === 'loading-model' || clapState.status === 'indexing'
+}
 
 function scheduleAutoIndexCheck(delayMs = 2000): void {
   if (autoIndexTimer) {
@@ -348,144 +377,192 @@ export const storedProfiles = computed<StoredProfileSummary[]>(() => {
 
 export const isClapBusy = computed(() => clapState.status === 'loading-model' || clapState.status === 'indexing')
 
-function ensureBucket(profile: ClapProfile): ProfileBucket {
-  const key = clapProfileKey(profile)
-  const existing = buckets.value.get(key)
-  if (existing) return existing
-  return {
-    profile: { ...profile },
-    entries: new Map(),
-    failed: new Set(),
-    updatedAt: Date.now(),
-  }
-}
-
-function setBucket(profile: ClapProfile, bucket: ProfileBucket): void {
-  const next = new Map(buckets.value)
-  next.set(clapProfileKey(profile), bucket)
-  buckets.value = next
-}
-
-function hydrateEntries(
-  raw: Record<string, Partial<StoredClapEntry> | null> | undefined,
-): Map<string, StoredClapEntry> {
-  const out = new Map<string, StoredClapEntry>()
-  for (const [path, entry] of Object.entries(raw ?? {})) {
-    if (!entry?.vector) continue
-    const vec = entry.vector instanceof Float32Array ? entry.vector : new Float32Array(entry.vector)
-    if (vec.length >= 32) {
-      out.set(path, { sig: entry.sig ?? '', vector: vec, at: entry.at ?? 0 })
+function buildBuckets(state: ClapLocalState): Map<string, ProfileBucket> {
+  const out = new Map<string, ProfileBucket>()
+  const keys = new Set<string>([...state.card.snapshot.profiles.keys(), ...state.profiles.keys()])
+  for (const key of keys) {
+    const card = state.card.snapshot.profiles.get(key)
+    const local = state.profiles.get(key)
+    const baseGeneration = card?.generation ?? CLAP_DEFAULT_GENERATION
+    const cleared = Boolean(local && local.generation !== baseGeneration)
+    const profile = card?.profile ?? local?.profile
+    if (!profile) continue
+    const entries = new Map<string, StoredClapEntry>()
+    if (card && !cleared) {
+      for (const [path, entry] of card.entries) entries.set(path, entry)
     }
+    if (local) {
+      for (const [path, entry] of local.pending) entries.set(path, entry)
+    }
+    const failed = new Set<string>(local?.failed ?? [])
+    if (!entries.size && !failed.size) continue
+    const generation =
+      cleared && local ? local.generation : (card?.generation ?? local?.generation ?? CLAP_DEFAULT_GENERATION)
+    out.set(key, {
+      profile: { ...profile },
+      generation,
+      entries,
+      failed,
+      updatedAt: Math.max(card?.updatedAt ?? 0, local?.updatedAt ?? 0),
+    })
   }
   return out
 }
 
-/** Load cached profile buckets from IndexedDB once (migrating v1 if present). */
+function adoptActiveProfileFromState(state: ClapLocalState): void {
+  const profile = parseClapProfileKey(state.activeProfileKey)
+  if (!profile) return
+  if (clapState.modelId !== profile.model) clapState.modelId = profile.model
+  if (clapState.dtype !== profile.dtype) clapState.dtype = profile.dtype
+  if (clapState.windowsPerTrack !== profile.windows) clapState.windowsPerTrack = profile.windows
+}
+
+function applyLocalState(state: ClapLocalState, adoptActive = false): void {
+  buckets.value = buildBuckets(state)
+  if (adoptActive) adoptActiveProfileFromState(state)
+  if (activeRun && clapLocalGeneration(state, activeRun.profileKey) !== activeRun.generation) {
+    // The profile was cleared (locally or from the player): stop the stale run.
+    stopRequested = true
+    audioReader?.cancel()
+  }
+}
+
+function commitState(state: ClapLocalState, adoptActive = false): void {
+  sync.setState(state)
+  applyLocalState(state, adoptActive)
+}
+
+async function restoreLocalState(): Promise<boolean> {
+  try {
+    const result = await sync.load()
+    if (!result.ok || !result.state) return false
+    applyLocalState(result.state, true)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function ensureLocalRestored(): Promise<boolean> {
+  if (!localRestore) {
+    localRestore = restoreLocalState().then((ok) => {
+      if (!ok) localRestore = undefined
+      return ok
+    })
+  }
+  return localRestore
+}
+
+/** Restore the local CLAP copy once (retried after a failure); syncing stays repeatable. */
 export function hydrateClapIndex(): Promise<void> {
-  return (hydration ??= restoreClapIndex().then(() => {
-    if (clapState.autoIndexNew) ensureAutoIndexWatcher()
-  }))
+  if (!hydration) {
+    const attempt: Promise<void> = ensureLocalRestored().then((ok) => {
+      if (!ok) {
+        if (hydration === attempt) hydration = undefined
+        return
+      }
+      if (clapState.autoIndexNew) ensureAutoIndexWatcher()
+    })
+    hydration = attempt
+  }
+  return hydration
 }
 
-async function restoreClapIndex(): Promise<void> {
-  // Previously saved buckets can be incomplete. Validate before restoring.
-  const rawV2 = await cacheGet<{
-    version?: number
-    activeProfileKey?: string
-    profiles?: Record<string, Partial<SerializedProfileBucket> | null>
-  }>(IDB_KEY_V2)
-  if (rawV2 && typeof rawV2 === 'object' && rawV2.version === 2) {
-    const next = new Map<string, ProfileBucket>()
-    for (const [key, item] of Object.entries(rawV2.profiles ?? {})) {
-      if (!item || typeof item !== 'object') continue
-      const parsedProfile = item.profile ?? parseClapProfileKey(key)
-      if (!parsedProfile) continue
-      const entries = hydrateEntries(item.entries)
-      const failed = new Set(Array.isArray(item.failed) ? item.failed : [])
-      if (entries.size || failed.size) {
-        next.set(clapProfileKey(parsedProfile), {
-          profile: {
-            model: parsedProfile.model || CLAP_MODEL_ID,
-            dtype: parsedProfile.dtype === 'fp32' ? 'fp32' : 'q8',
-            windows: parseWindowCount(parsedProfile.windows) ?? DEFAULT_CLAP_PROFILE.windows,
-          },
-          entries,
-          failed,
-          updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
-        })
-      }
-    }
-    buckets.value = next
-
-    const restored = rawV2.activeProfileKey ? parseClapProfileKey(rawV2.activeProfileKey) : null
-    if (restored) {
-      clapState.modelId = restored.model
-      clapState.dtype = restored.dtype
-      clapState.windowsPerTrack = restored.windows
-    }
-    return
-  }
-
-  // Seamless one-time migration from legacy single-profile v1 cache.
-  const rawV1 = await cacheGet<StoredClapBlobV1>(IDB_KEY_V1)
-  if (!rawV1 || typeof rawV1 !== 'object' || rawV1.version !== 1) return
-  const profile: ClapProfile = {
-    model: typeof rawV1.model === 'string' && rawV1.model ? rawV1.model : CLAP_MODEL_ID,
-    dtype: DEFAULT_CLAP_PROFILE.dtype,
-    windows: DEFAULT_CLAP_PROFILE.windows,
-  }
-  const entries = hydrateEntries(rawV1.entries)
-  const failed = new Set(Array.isArray(rawV1.failed) ? rawV1.failed : [])
-  if (entries.size || failed.size) {
-    const key = clapProfileKey(profile)
-    const next = new Map<string, ProfileBucket>()
-    next.set(key, { profile, entries, failed, updatedAt: Date.now() })
-    buckets.value = next
-    clapState.modelId = profile.model
-    clapState.dtype = profile.dtype
-    clapState.windowsPerTrack = profile.windows
-    await schedulePersist(true)
-  }
+async function requireLocalState(): Promise<ClapLocalState> {
+  await hydrateClapIndex()
+  const ok = await ensureLocalRestored()
+  const state = ok ? sync.getState() : null
+  if (!state) throw new Error('CLAP local storage is unavailable')
+  return state
 }
 
-function schedulePersist(immediate = false): Promise<void> | void {
-  if (persistTimer) {
-    clearTimeout(persistTimer)
-    persistTimer = null
+function flushLocalPersist(): Promise<boolean> {
+  if (localPersistTimer) {
+    clearTimeout(localPersistTimer)
+    localPersistTimer = null
   }
-  const write = async () => {
-    const profiles: Record<string, SerializedProfileBucket> = {}
-    for (const [key, bucket] of buckets.value) {
-      if (!bucket.entries.size && !bucket.failed.size) continue
-      const entries: Record<string, StoredClapEntry> = {}
-      for (const [path, entry] of bucket.entries) {
-        entries[path] = {
-          sig: entry.sig,
-          vector: entry.vector,
-          at: entry.at,
-        }
+  localPersistDeadline = 0
+  localPersistChain = localPersistChain.then(
+    () => sync.persist(),
+    () => sync.persist(),
+  )
+  return localPersistChain
+}
+
+function scheduleLocalPersist(immediate = false): Promise<boolean> | undefined {
+  if (immediate) return flushLocalPersist()
+  const now = Date.now()
+  if (!localPersistTimer) localPersistDeadline = now + LOCAL_PERSIST_MAX_WAIT_MS
+  if (localPersistTimer) clearTimeout(localPersistTimer)
+  const delay = Math.max(0, Math.min(LOCAL_PERSIST_DELAY_MS, localPersistDeadline - now))
+  localPersistTimer = setTimeout(() => {
+    localPersistTimer = null
+    localPersistDeadline = 0
+    void flushLocalPersist()
+  }, delay)
+}
+
+function clearNetworkSyncTimer(): void {
+  if (!networkSyncTimer) return
+  clearTimeout(networkSyncTimer)
+  networkSyncTimer = null
+}
+
+function applySyncState(state: ClapLocalState | null): void {
+  if (!state) return
+  applyLocalState(state, true)
+}
+
+function takeSyncFollowUp(): boolean {
+  const pending = syncFollowUp
+  syncFollowUp = false
+  return pending
+}
+
+function requestSync(): Promise<void> {
+  if (syncInFlight) {
+    syncFollowUp = true
+    return syncInFlight
+  }
+  const run = (async () => {
+    do {
+      try {
+        const result = await sync.sync()
+        // Always read the latest shared state: a local commit may have landed
+        // while the pass was finishing, so `result.state` can be stale.
+        applySyncState(sync.getState() ?? result.state)
+      } catch {
+        // Network/storage errors stay in sync status; indexing is never failed by them.
+        applySyncState(sync.getState())
       }
-      profiles[key] = {
-        profile: { ...bucket.profile },
-        entries,
-        failed: [...bucket.failed],
-        updatedAt: bucket.updatedAt,
-      }
-    }
-    const payload: StoredClapBlobV2 = {
-      version: 2,
-      activeProfileKey: activeProfileKey.value,
-      profiles,
-    }
-    await cacheSet(IDB_KEY_V2, payload)
-  }
-  if (immediate) {
-    return write()
-  }
-  persistTimer = setTimeout(() => {
-    persistTimer = null
-    void write()
-  }, 1500)
+    } while (takeSyncFollowUp())
+  })().finally(() => {
+    if (syncInFlight === run) syncInFlight = null
+  })
+  syncInFlight = run
+  return run
+}
+
+/** Repeatable synchronization with the player's CLAP index; never rejects. */
+export async function syncClapIndex(): Promise<void> {
+  await ensureLocalRestored()
+  await requestSync()
+}
+
+function flushLocalAndSync(): void {
+  clearNetworkSyncTimer()
+  networkDirty = false
+  void flushLocalPersist().then(() => requestSync())
+}
+
+function scheduleRunNetworkSync(): void {
+  if (networkSyncTimer) return
+  networkSyncTimer = setTimeout(() => {
+    networkSyncTimer = null
+    if (!networkDirty) return
+    networkDirty = false
+    void requestSync()
+  }, RUN_NETWORK_SYNC_INTERVAL_MS)
 }
 
 /** Switch the active CLAP profile and remember it as the last selected. */
@@ -493,17 +570,30 @@ export async function selectClapProfile(
   next: Partial<Pick<ClapProfile, 'model' | 'dtype' | 'windows'>>,
 ): Promise<void> {
   if (isClapBusy.value) return
-  if (typeof next.model === 'string' && next.model) clapState.modelId = next.model
-  if (next.dtype === 'q8' || next.dtype === 'fp32') clapState.dtype = next.dtype
-  const validWin = parseWindowCount(next.windows)
-  if (validWin) clapState.windowsPerTrack = validWin
+  const state = await requireLocalState()
+  if (clapBusyNow()) return
+  const current = activeProfile.value
+  const candidate: ClapProfile = {
+    model: typeof next.model === 'string' && next.model === CLAP_MODEL_ID ? next.model : current.model,
+    dtype: next.dtype === 'q8' || next.dtype === 'fp32' ? next.dtype : current.dtype,
+    windows: parseWindowCount(next.windows) ?? current.windows,
+  }
+  if (!isValidClapProfile(candidate)) return
+  commitState(selectClapLocalProfile(state, clapProfileKey(candidate)), true)
   clapState.sessionProcessed = 0
   clapState.avgSecondsPerTrack = 0
   clapState.lastError = ''
   if (clapState.status === 'done' || clapState.status === 'paused' || clapState.status === 'error') {
     clapState.status = 'idle'
   }
-  await schedulePersist(true)
+  await scheduleLocalPersist(true)
+  flushSyncNow()
+}
+
+function flushSyncNow(): void {
+  clearNetworkSyncTimer()
+  networkDirty = false
+  void requestSync()
 }
 
 export function getClapVector(path: string | null | undefined): Float32Array | null {
@@ -707,6 +797,13 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
   await hydrateClapIndex()
   if (loopRunning) return
   if (mode === 'missing' && (!clapState.autoIndexNew || stopRequested || clapStats.value.remaining === 0)) return
+  const restored = await ensureLocalRestored()
+  const baseState = restored ? sync.getState() : null
+  if (!baseState) {
+    clapState.status = 'error'
+    clapState.lastError = 'CLAP local storage is unavailable'
+    return
+  }
   stopRequested = false
   loopRunning = true
   audioReader = new ClapAudioReader()
@@ -714,11 +811,24 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
 
   // Lock the profile for the entire indexing run so all written vectors match.
   const runProfile: ClapProfile = { ...activeProfile.value }
+  const runKey = clapProfileKey(runProfile)
+  if (baseState.activeProfileKey !== runKey && isValidClapProfile(runProfile)) {
+    commitState(selectClapLocalProfile(baseState, runKey), true)
+  }
+  const stateForRun = sync.getState() ?? baseState
+  const runGeneration = clapLocalGeneration(stateForRun, runKey)
+  const runId = ++runSeq
+  activeRun = { id: runId, profileKey: runKey, generation: runGeneration }
+  const runGenerationCurrent = (): boolean => {
+    const state = sync.getState()
+    return Boolean(state && clapLocalGeneration(state, runKey) === runGeneration)
+  }
+  const runActive = (): boolean => !paused() && isCurrentRun(runId) && runGenerationCurrent()
 
   try {
     await ensureModelLoaded(runProfile)
-    if (paused()) {
-      clapState.status = 'paused'
+    if (!runActive()) {
+      if (paused() && isCurrentRun(runId)) clapState.status = 'paused'
       return
     }
 
@@ -754,13 +864,13 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
     }
 
     const pickNextTrack = (): LibraryTrack | undefined => {
-      const bucket = ensureBucket(runProfile)
+      const bucket = buckets.value.get(runKey)
       return playableMusicTracks.value.find((t) => {
         const p = t.path
         if (!p || inFlightPaths.has(p)) return false
-        const existing = bucket.entries.get(p)
+        const existing = bucket?.entries.get(p)
         if (existing && (mode === 'missing' || existing.sig === trackSignature(t))) return false
-        if (bucket.failed.has(p)) return false
+        if (bucket?.failed.has(p)) return false
         return true
       })
     }
@@ -773,16 +883,27 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
 
       try {
         const vector = await computeTrackEmbedding(path, runProfile)
-        if (paused()) return
-        const current = ensureBucket(runProfile)
-        const updatedEntries = new Map(current.entries)
-        updatedEntries.set(path, { sig: trackSignature(track), vector, at: Date.now() })
-        setBucket(runProfile, {
-          profile: current.profile,
-          entries: updatedEntries,
-          failed: current.failed,
-          updatedAt: Date.now(),
+        if (!runActive()) return
+        const stateNow = sync.getState()
+        if (!stateNow || clapLocalGeneration(stateNow, runKey) !== runGeneration) {
+          stopRequested = true
+          audioReader?.cancel()
+          return
+        }
+        const entry = { sig: trackSignature(track), vector, at: Date.now() }
+        const nextState = applyClapLocalEntry(stateNow, {
+          profileKey: runKey,
+          path,
+          entry,
+          generation: runGeneration,
+          now: entry.at,
         })
+        if (nextState === stateNow) {
+          stopRequested = true
+          audioReader?.cancel()
+          return
+        }
+        commitState(nextState)
 
         const now = performance.now()
         clapState.sessionProcessed++
@@ -794,9 +915,12 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
           tuner.recordSuccess(now)
           syncConcurrencyDisplay()
         }
-        void schedulePersist(false)
+        void scheduleLocalPersist(false)
+        networkDirty = true
+        scheduleRunNetworkSync()
       } catch (err) {
         if (paused()) return
+        if (!runGenerationCurrent()) return
         if (err instanceof ClapConnectionError) {
           clapState.lastError = t('clap_usb_paused')
           pauseClapIndexing()
@@ -804,30 +928,32 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
         }
         const msg = err instanceof Error ? err.message : String(err)
         clapState.lastError = `${track.title}: ${msg}`
-        const current = ensureBucket(runProfile)
-        const updatedFailed = new Set(current.failed)
-        updatedFailed.add(path)
-        setBucket(runProfile, {
-          profile: current.profile,
-          entries: current.entries,
-          failed: updatedFailed,
-          updatedAt: Date.now(),
-        })
+        const stateNow = sync.getState()
+        if (stateNow && clapLocalGeneration(stateNow, runKey) === runGeneration) {
+          const nextState = setClapLocalFailed(stateNow, {
+            profileKey: runKey,
+            path,
+            failed: true,
+            generation: runGeneration,
+            now: Date.now(),
+          })
+          if (nextState !== stateNow) commitState(nextState)
+        }
         if (clapState.concurrencyMode === 0) {
           tuner.recordError(performance.now())
           syncConcurrencyDisplay()
         }
-        void schedulePersist(false)
+        void scheduleLocalPersist(false)
       } finally {
         inFlightPaths.delete(path)
         syncConcurrencyDisplay()
       }
     }
 
-    while (!paused()) {
+    while (runActive()) {
       const target = clapState.concurrencyMode === 0 ? tuner.current : clapState.concurrencyMode
       let launched = false
-      while (!paused() && inFlightTasks.size < target) {
+      while (runActive() && inFlightTasks.size < target) {
         const next = pickNextTrack()
         if (!next?.path) break
         const path = next.path
@@ -847,14 +973,14 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
         if (!launched) {
           clapState.currentPath = ''
           clapState.currentTitle = ''
-          clapState.status = 'done'
+          if (isCurrentRun(runId)) clapState.status = 'done'
           break
         }
         continue
       }
 
       await Promise.race(inFlightTasks)
-      if (!paused() && clapState.pacingMs > 0 && inFlightTasks.size === 0) {
+      if (runActive() && clapState.pacingMs > 0 && inFlightTasks.size === 0) {
         await sleep(clapState.pacingMs)
       }
     }
@@ -863,19 +989,23 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
       await Promise.allSettled(inFlightTasks)
     }
 
-    if (paused()) {
+    if (paused() && isCurrentRun(runId)) {
       clapState.status = 'paused'
     }
   } catch (err) {
-    clapState.status = 'error'
-    clapState.lastError = err instanceof Error ? err.message : String(err)
+    if (isCurrentRun(runId)) {
+      clapState.status = 'error'
+      clapState.lastError = err instanceof Error ? err.message : String(err)
+    }
   } finally {
+    if (isCurrentRun(runId)) activeRun = null
     loopRunning = false
     audioReader = null
     clapState.inFlightCount = 0
     clapState.currentPath = ''
     clapState.currentTitle = ''
-    await schedulePersist(true)
+    await scheduleLocalPersist(true)
+    flushSyncNow()
   }
 }
 
@@ -885,35 +1015,41 @@ export function pauseClapIndexing(): void {
   if (clapState.status === 'indexing' || clapState.status === 'loading-model') {
     clapState.status = 'paused'
   }
+  if (!loopRunning && sync.getState()) flushLocalAndSync()
 }
 
 export async function retryFailedClapTracks(): Promise<void> {
-  const profile = activeProfile.value
-  const current = buckets.value.get(clapProfileKey(profile))
-  if (!current || !current.failed.size) return
-  setBucket(profile, {
-    profile: current.profile,
-    entries: current.entries,
-    failed: new Set(),
-    updatedAt: Date.now(),
-  })
-  await schedulePersist(true)
+  const state = await requireLocalState()
+  const key = activeProfileKey.value
+  const local = state.profiles.get(key)
+  if (!local || !local.failed.size) return
+  const generation = clapLocalGeneration(state, key)
+  const now = Date.now()
+  let next = state
+  for (const path of local.failed) {
+    next = setClapLocalFailed(next, { profileKey: key, path, failed: false, generation, now })
+  }
+  if (next !== state) commitState(next)
+  await scheduleLocalPersist(true)
 }
 
 /** Clear only the currently selected profile index, leaving other profiles intact. */
 export async function clearClapIndex(): Promise<void> {
-  pauseClapIndexing()
+  const state = await requireLocalState()
+  stopRequested = true
+  audioReader?.cancel()
+  activeRun = null
   const key = activeProfileKey.value
-  if (buckets.value.has(key)) {
-    const next = new Map(buckets.value)
-    next.delete(key)
-    buckets.value = next
-  }
+  let base = state
+  if (base.activeProfileKey !== key) base = selectClapLocalProfile(base, key)
+  const next = clearClapLocalProfile(base, key)
+  commitState(next)
   clapState.sessionProcessed = 0
   clapState.avgSecondsPerTrack = 0
   clapState.lastError = ''
   clapState.status = 'idle'
-  await schedulePersist(true)
+  await scheduleLocalPersist(true)
+  flushSyncNow()
 }
 
 export interface WaveSessionFeedback {
@@ -1015,24 +1151,8 @@ export function buildClapClusters(k: number): ClapCluster[] {
 
 /** Export the active profile's embeddings as a compact JSON file with locked profile metadata. */
 export function exportClapIndexJson(): string {
-  const profile = activeProfile.value
-  const entries: Record<string, { sig: string; v: number[]; at: number }> = {}
-  for (const [path, entry] of activeEntries.value) {
-    // Round to 4 decimals to keep JSON compact (~3.5 KB/track).
-    entries[path] = {
-      sig: entry.sig,
-      v: Array.from(entry.vector, (n) => Math.round(n * 10000) / 10000),
-      at: entry.at,
-    }
-  }
-  return JSON.stringify({
-    version: 2,
-    profile,
-    profileKey: clapProfileKey(profile),
-    model: profile.model,
-    dim: CLAP_DIM,
-    entries,
-  })
+  // Read the current local view only; exporting never triggers a write or sync.
+  return serializeClapUserFileV2(activeProfile.value, activeEntries.value)
 }
 
 /**
@@ -1040,54 +1160,19 @@ export function exportClapIndexJson(): string {
  * settings) and switch the active profile to it. Legacy v1 files map to q8 · 3×10s.
  */
 export async function importClapIndexJson(text: string): Promise<number> {
-  await hydrateClapIndex()
-  const parsed = JSON.parse(text) as {
-    version?: number
-    model?: string
-    profile?: Partial<ClapProfile>
-    profileKey?: string
-    entries?: Record<string, { sig?: string; v?: number[]; at?: number } | null> | null
-  } | null
-  if (!parsed || typeof parsed.entries !== 'object' || !parsed.entries || Array.isArray(parsed.entries)) {
-    throw new Error('Invalid CLAP index JSON format')
-  }
-
-  const fromKey = typeof parsed.profileKey === 'string' ? parseClapProfileKey(parsed.profileKey) : null
-  const profile: ClapProfile = {
-    model:
-      (typeof parsed.profile?.model === 'string' && parsed.profile.model) ||
-      fromKey?.model ||
-      (typeof parsed.model === 'string' && parsed.model) ||
-      CLAP_MODEL_ID,
-    dtype:
-      parsed.profile?.dtype === 'fp32' || parsed.profile?.dtype === 'q8'
-        ? parsed.profile.dtype
-        : (fromKey?.dtype ?? DEFAULT_CLAP_PROFILE.dtype),
-    windows: parseWindowCount(parsed.profile?.windows) ?? fromKey?.windows ?? DEFAULT_CLAP_PROFILE.windows,
-  }
-
-  const bucket = ensureBucket(profile)
-  const nextEntries = new Map(bucket.entries)
-  let imported = 0
-  for (const [path, item] of Object.entries(parsed.entries)) {
-    if (!item || !Array.isArray(item.v) || item.v.length < 32 || !item.v.every(Number.isFinite)) continue
-    nextEntries.set(path, {
-      sig: item.sig ?? '',
-      vector: l2Normalize(item.v),
-      at: item.at ?? Date.now(),
-    })
-    imported++
-  }
-
-  setBucket(profile, {
-    profile,
-    entries: nextEntries,
-    failed: bucket.failed,
-    updatedAt: Date.now(),
-  })
-  clapState.modelId = profile.model
-  clapState.dtype = profile.dtype
-  clapState.windowsPerTrack = profile.windows
-  await schedulePersist(true)
-  return imported
+  const state = await requireLocalState()
+  const parsed = parseClapUserFile(text)
+  if (!parsed.ok) throw new Error(parsed.error)
+  const file = parsed.value
+  const baseGeneration = clapLocalGeneration(state, file.profileKey)
+  let next = applyClapLocalImport(
+    state,
+    { profileKey: file.profileKey, entries: file.entries },
+    { generation: baseGeneration, now: Date.now() },
+  )
+  next = selectClapLocalProfile(next, file.profileKey)
+  commitState(next, true)
+  await scheduleLocalPersist(true)
+  flushSyncNow()
+  return file.entries.size
 }
