@@ -1084,12 +1084,28 @@ test.describe('player controls on the mock', () => {
     test.skip(info.project.name !== 'desktop', 'The phone panel shows the same Now sheet')
     await english(page)
     await connectAndPair(page)
-    // A short window, so that even short lyrics leave the head room to scroll away.
+    // The mock player's track is shared by earlier tests, so play a track with lyrics
+    // (the lyrics reserve enough height below the head for the head to fold away).
+    await page.goto('/#/album/Inner%20Space/Forma')
+    const toggle = page.getByTestId('toggle')
+    if ((await toggle.getAttribute('aria-label')) === 'Pause') {
+      await toggle.click()
+      await expect(toggle).toHaveAttribute('aria-label', 'Play')
+    }
+    await page.getByRole('button', { name: 'Play Weightless' }).click()
+    await expect(page.getByTestId('track-title')).toHaveText('Weightless', { timeout: 15_000 })
+    await expect(toggle).toHaveAttribute('aria-label', 'Pause', { timeout: 15_000 })
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-label', 'Play', { timeout: 15_000 })
+    // A short window, so that the head has room to scroll away above the pinned line.
     await page.setViewportSize({ width: 1280, height: 600 })
     const compact = page.getByTestId('now-compact')
     await page.getByRole('button', { name: 'Open Now Playing panel' }).click()
     const panel = page.getByRole('complementary', { name: 'Player view' })
-    await expect(panel.getByRole('heading', { level: 2 })).toBeVisible()
+    await expect(panel.getByRole('heading', { level: 2, name: 'Weightless' })).toBeVisible()
+    const scroller = panel.getByTestId('now-lyrics').locator('xpath=ancestor::div[contains(@class,"overflow-auto")][1]')
+    // The panel opens with the lyrics in view; return to the head to see the line hide.
+    await scroller.evaluate((element) => element.scrollTo({ top: 0, behavior: 'instant' }))
     await expect(compact).toBeHidden()
     // Scrolled like a reader would, down to the lyrics.
     await panel.getByTestId('track-facts').hover()
@@ -1097,7 +1113,6 @@ test.describe('player controls on the mock', () => {
     await expect(compact).toBeVisible()
     await expect(compact).toHaveCSS('opacity', '1')
     // Pinned to the top of the sheet's scroll, over the lyrics.
-    const scroller = panel.getByTestId('now-lyrics').locator('xpath=ancestor::div[contains(@class,"overflow-auto")][1]')
     const line = await compact.boundingBox()
     const top = await scroller.boundingBox()
     expect(line && top && Math.abs(line.y - top.y)).toBeLessThanOrEqual(1)
