@@ -75,7 +75,10 @@ function probeDuration(path: string): Promise<number | null> {
     const timer = setTimeout(() => done(null), MAX_PROBE_MS)
     el.addEventListener('loadedmetadata', onMeta, { once: true })
     el.addEventListener('error', onErr, { once: true })
-    el.src = audioUrl(path)
+    // A separate media-cache entry from playback: aborting the metadata probe
+    // otherwise leaves a partial prefix that resumes as a mid-file range, which
+    // fails to play through the USB service worker offline.
+    el.src = `${audioUrl(path)}#duration-probe`
   })
 }
 
