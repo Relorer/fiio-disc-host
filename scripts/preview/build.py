@@ -2,6 +2,7 @@
 import os
 import re
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -15,6 +16,7 @@ SDK = SDK_ROOT / "third_party"
 LV = SDK / "lvgl/source"
 FT = SDK / "freetype/source"
 HERE = Path(__file__).parent.resolve()
+COMPAT = HERE / "compat/win"
 SOURCES = [SRC / f"{name}.c" for name in ("app", "ui", "status_bar", "text_keyboard",
                                           "qr", "transfer_stats", "localization",
                                           "updates_backend", "json_util", "podcast_store", "podcast_feed", "podcast_dl",
@@ -32,6 +34,20 @@ def include_dirs(sdk_root=None, src=None, lv=None, ft=None):
     src = SRC if src is None else Path(src)
     return [src, ft / "include", lv / "src",
             sdk / "lvgl/include", sdk_root / "include"]
+
+
+def is_windows(platform_name=None):
+    name = sys.platform if platform_name is None else platform_name
+    return name == "win32"
+
+
+def preview_flags(platform_name=None, sdk_root=None, src=None, lv=None, ft=None):
+    flags = ["-std=gnu11", "-O1", "-DLV_CONF_INCLUDE_SIMPLE", "-DPREVIEW", "-DDISC_USB"]
+    dirs = include_dirs(sdk_root=sdk_root, src=src, lv=lv, ft=ft)
+    if is_windows(platform_name):
+        dirs.insert(0, COMPAT)
+    flags.extend("-I" + str(path) for path in dirs)
+    return flags
 
 
 def object_path(src, root=None, sdk_root=None, out=None):
@@ -58,8 +74,7 @@ def build():
         raise SystemExit(
             f"SDK sources not found under {SDK_ROOT} "
             "(set FIO_DISC_HOST_SDK or restore sdk/third_party).")
-    flags = ["-std=gnu11", "-O1", "-DLV_CONF_INCLUDE_SIMPLE", "-DPREVIEW", "-DDISC_USB",
-             *("-I" + str(path) for path in include_dirs())]
+    flags = preview_flags(sys.platform)
     ft_files = re.findall(r"^  (src/\w+/\w+\.c)$", (FT / "CMakeLists.txt").read_text(), re.M)
     files = sorted((LV / "src").rglob("*.c"))
     files.extend(FT / f for f in ft_files + ["src/base/ftsystem.c", "src/base/ftdebug.c"])

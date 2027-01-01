@@ -95,6 +95,42 @@ class ExternalSdkTests(PreviewEnvTestCase):
             out / "sdk_third_party_freetype_source_src_base_ftsystem.c.o")
 
 
+class PreviewCompatTests(PreviewEnvTestCase):
+    def test_windows_detection(self):
+        self.assertTrue(build.is_windows("win32"))
+        for name in ("darwin", "linux", "linux2", "cygwin", "msys"):
+            self.assertFalse(build.is_windows(name), name)
+
+    def test_win32_flags_put_compat_first(self):
+        repo = self.temp / "repo"
+        sdk = self.temp / "SDK root"
+        flags = build.preview_flags("win32", sdk_root=sdk, src=repo / "app/src")
+        self.assertEqual(flags[:5], ["-std=gnu11", "-O1", "-DLV_CONF_INCLUDE_SIMPLE",
+                                     "-DPREVIEW", "-DDISC_USB"])
+        self.assertEqual(flags[5], "-I" + str(build.COMPAT))
+        self.assertEqual(flags[6], "-I" + str(repo / "app/src"))
+        self.assertTrue((build.COMPAT / "sys/ioctl.h").is_file())
+        self.assertTrue((build.COMPAT / "preview_win_compat.h").is_file())
+
+    def test_non_windows_flags_do_not_add_compat(self):
+        repo = self.temp / "repo"
+        sdk = self.temp / "SDK root"
+        flags = build.preview_flags("darwin", sdk_root=sdk, src=repo / "app/src")
+        expected = build.preview_flags("linux", sdk_root=sdk, src=repo / "app/src")
+        self.assertEqual(flags, expected)
+        self.assertNotIn("-I" + str(build.COMPAT), flags)
+        self.assertEqual(flags[5], "-I" + str(repo / "app/src"))
+        self.assertNotIn("-DO_CLOEXEC=0", flags)
+
+    def test_compat_header_defines_missing_win32_symbols(self):
+        ioctl = (build.COMPAT / "sys/ioctl.h").read_text()
+        compat = (build.COMPAT / "preview_win_compat.h").read_text()
+        self.assertIn("ioctl", ioctl)
+        self.assertIn("ENOTTY", ioctl)
+        for token in ("_IO", "O_CLOEXEC", "nanosleep", "usleep", "EINVAL"):
+            self.assertIn(token, compat)
+
+
 class CompilerTests(PreviewEnvTestCase):
     def test_explicit_compiler_with_spaces_is_used(self):
         gcc = self.temp / "Program Files" / "MSYS2" / "bin" / "gcc.exe"
