@@ -1,4 +1,6 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "soundcloud_mock_transport.h"
 #include "json_util.h"
 

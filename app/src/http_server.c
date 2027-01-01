@@ -35,6 +35,8 @@
 #include "power_manager.h"
 #include "stock_db.h"
 #include "podcast_dl.h"
+#include "soundcloud_api.h"
+#include "soundcloud_session.h"
 #include "transfer_stats.h"
 #include "ws_server.h"
 #include "disc_crc32.h"
@@ -53,6 +55,10 @@ static pthread_mutex_t publish_lock = PTHREAD_MUTEX_INITIALIZER;
 #define HTTP_SEND_TIMEOUT_SEC 30
 #define HTTP_KEEPALIVE_TIMEOUT_SEC 5
 #define HTTP_MAX_REQUESTS_PER_CONN 64
+#define SOUNDCLOUD_MAX_PART_TRANSFERS 4
+#define SOUNDCLOUD_QUERY_MAX_PARAMS 4
+#define SOUNDCLOUD_QUERY_VALUE_MAX 1024
+#define SOUNDCLOUD_SESSION_PARAM_MAX 128
 #define LIBRARY_INDEX_MAX_BYTES (16 * 1024 * 1024)
 #define LIBRARY_INDEX_DIR ".fiio-disc-host"
 #define LIBRARY_INDEX_FILE ".fiio-disc-host/library.json"
@@ -72,6 +78,8 @@ struct http_server {
     pthread_mutex_t lock;
     int workers;
     int websockets;
+    int soundcloud_parts_active;
+    sc_sessions *soundcloud_sessions;
     char root[PATH_MAX];
     /* In-memory diagnostics counters (no disk writes). */
     uint64_t requests_total;
@@ -2253,6 +2261,616 @@ static bool send_json_buf(int fd, int status, const char *reason, const char *js
     return keep_alive;
 }
 
+/* ------------------------------------------------------------------ */
+/* SoundCloud API                                                      */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char name[24];
+    char value[SOUNDCLOUD_QUERY_VALUE_MAX];
+} soundcloud_query_param;
+
+typedef struct {
+    soundcloud_query_param items[SOUNDCLOUD_QUERY_MAX_PARAMS];
+    size_t count;
+} soundcloud_query;
+
+static bool soundcloud_path(const char *vpath)
+{
+    if (!vpath)
+        return false;
+    return strcmp(vpath, "/api/soundcloud") == 0 ||
+           strncmp(vpath, "/api/soundcloud/", 16) == 0;
+}
+
+static const char *soundcloud_reason(int status)
+{
+    switch (status) {
+    case 200: return "OK";
+    case 204: return "No Content";
+    case 400: return "Bad Request";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 410: return "Gone";
+    case 422: return "Unprocessable Entity";
+    case 429: return "Too Many Requests";
+    case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
+    default: return "Internal Server Error";
+    }
+}
+
+static bool soundcloud_send_json_extra(int fd, int status, const char *reason, const char *json,
+                                       const char *allow, long retry_after, bool keep_alive)
+{
+    size_t len = json ? strlen(json) : 0;
+    char extra[192];
+    snprintf(extra, sizeof(extra), "Cache-Control: no-store\r\n");
+    size_t used = strlen(extra);
+    if (allow && allow[0] && used < sizeof(extra)) {
+        int n = snprintf(extra + used, sizeof(extra) - used, "Allow: %s\r\n", allow);
+        if (n > 0 && (size_t)n < sizeof(extra) - used)
+            used += (size_t)n;
+        else
+            extra[used] = '\0';
+    }
+    if (retry_after > 0 && used < sizeof(extra)) {
+        int n = snprintf(extra + used, sizeof(extra) - used, "Retry-After: %ld\r\n", retry_after);
+        if (n > 0 && (size_t)n < sizeof(extra) - used)
+            used += (size_t)n;
+        else
+            extra[used] = '\0';
+    }
+    send_status_conn(fd, status, reason, "application/json; charset=utf-8", (long long)len,
+                     extra, keep_alive);
+    if (len > 0 && send_all(fd, json, len) < 0)
+        return false;
+    return keep_alive;
+}
+
+static bool soundcloud_send_error(int fd, int status, const char *code, long retry_after,
+                                  bool include_retry, const char *allow, bool keep_alive)
+{
+    char body[160];
+    if (include_retry) {
+        long retry = retry_after > 0 ? retry_after : 1;
+        snprintf(body, sizeof(body), "{\"code\":\"%s\",\"retryAfterSec\":%ld}", code, retry);
+        return soundcloud_send_json_extra(fd, status, soundcloud_reason(status), body, allow,
+                                          retry, keep_alive);
+    }
+    snprintf(body, sizeof(body), "{\"code\":\"%s\"}", code);
+    return soundcloud_send_json_extra(fd, status, soundcloud_reason(status), body, allow, 0,
+                                      keep_alive);
+}
+
+static bool soundcloud_send_api_error(int fd, sc_api_result result, const sc_api_status *st,
+                                      const char *allow, bool keep_alive)
+{
+    int status;
+    switch (result) {
+    case SC_API_ERR_ARGUMENT:
+    case SC_API_ERR_UNSUPPORTED_URL:
+        status = 400;
+        break;
+    case SC_API_ERR_NOT_FOUND:
+    case SC_API_ERR_NO_COVER:
+        status = 404;
+        break;
+    case SC_API_ERR_UNAVAILABLE:
+        status = 422;
+        break;
+    case SC_API_ERR_RATE_LIMITED:
+        status = 429;
+        break;
+    case SC_API_ERR_SERVICE_UNAVAILABLE:
+        status = 503;
+        break;
+    default:
+        status = 502;
+        break;
+    }
+    long retry_after = 0;
+    bool include_retry = false;
+    if (result == SC_API_ERR_RATE_LIMITED) {
+        include_retry = true;
+        retry_after = st && st->retry_after > 0 ? st->retry_after : 1;
+    } else if (result == SC_API_ERR_SERVICE_UNAVAILABLE && st && st->retry_after > 0) {
+        include_retry = true;
+        retry_after = st->retry_after;
+    }
+    return soundcloud_send_error(fd, status, sc_api_error_code(result), retry_after,
+                                 include_retry, allow, keep_alive);
+}
+
+static bool soundcloud_send_session_error(int fd, sc_session_result result,
+                                          const sc_session_status *st, const char *allow,
+                                          bool keep_alive)
+{
+    int status = sc_session_error_http_status(result);
+    if (status == 0)
+        return false;
+    long retry_after = 0;
+    bool include_retry = false;
+    if (result == SC_SESSION_ERR_RATE_LIMITED) {
+        include_retry = true;
+        retry_after = st && st->retry_after > 0 ? st->retry_after : 1;
+    } else if (result == SC_SESSION_ERR_UNAVAILABLE && st && st->retry_after > 0) {
+        include_retry = true;
+        retry_after = st->retry_after;
+    }
+    return soundcloud_send_error(fd, status, sc_session_error_code(result), retry_after,
+                                 include_retry, allow, keep_alive);
+}
+
+static void soundcloud_json_string(text_buffer *out, const char *text)
+{
+    buffer_append(out, "\"", 1);
+    if (text) {
+        for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+            unsigned char c = *p;
+            switch (c) {
+            case '"': buffer_string(out, "\\\""); break;
+            case '\\': buffer_string(out, "\\\\"); break;
+            case '\b': buffer_string(out, "\\b"); break;
+            case '\f': buffer_string(out, "\\f"); break;
+            case '\n': buffer_string(out, "\\n"); break;
+            case '\r': buffer_string(out, "\\r"); break;
+            case '\t': buffer_string(out, "\\t"); break;
+            default:
+                if (c < 0x20)
+                    buffer_printf(out, "\\u%04x", (unsigned)c);
+                else
+                    buffer_append(out, (const char *)p, 1);
+            }
+        }
+    }
+    buffer_append(out, "\"", 1);
+}
+
+static void soundcloud_json_track(text_buffer *out, const sc_track *track)
+{
+    buffer_string(out, "{\"id\":");
+    soundcloud_json_string(out, track->id);
+    buffer_string(out, ",\"title\":");
+    soundcloud_json_string(out, track->title);
+    buffer_string(out, ",\"artist\":");
+    soundcloud_json_string(out, track->artist);
+    buffer_string(out, ",\"permalink\":");
+    soundcloud_json_string(out, track->permalink);
+    buffer_printf(out, ",\"durationMs\":%lld,\"hasCover\":%s,\"unavailableReason\":",
+                  (long long)track->duration_ms, track->has_cover ? "true" : "false");
+    if (track->unavailable_reason)
+        soundcloud_json_string(out, track->unavailable_reason);
+    else
+        buffer_string(out, "null");
+    buffer_append(out, "}", 1);
+}
+
+static bool soundcloud_hex(char c, unsigned *value)
+{
+    if (c >= '0' && c <= '9') {
+        *value = (unsigned)(c - '0');
+        return true;
+    }
+    if (c >= 'a' && c <= 'f') {
+        *value = (unsigned)(c - 'a' + 10);
+        return true;
+    }
+    if (c >= 'A' && c <= 'F') {
+        *value = (unsigned)(c - 'A' + 10);
+        return true;
+    }
+    return false;
+}
+
+static bool soundcloud_utf8_valid(const unsigned char *text, size_t len)
+{
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = text[i++];
+        if (c < 0x80)
+            continue;
+        size_t need;
+        unsigned cp, minimum;
+        if ((c & 0xE0) == 0xC0) {
+            need = 1;
+            cp = c & 0x1F;
+            minimum = 0x80;
+        } else if ((c & 0xF0) == 0xE0) {
+            need = 2;
+            cp = c & 0x0F;
+            minimum = 0x800;
+        } else if ((c & 0xF8) == 0xF0) {
+            need = 3;
+            cp = c & 0x07;
+            minimum = 0x10000;
+        } else {
+            return false;
+        }
+        if (need > len - i)
+            return false;
+        for (size_t k = 0; k < need; ++k) {
+            unsigned char next = text[i++];
+            if ((next & 0xC0) != 0x80)
+                return false;
+            cp = (cp << 6) | (next & 0x3F);
+        }
+        if (cp < minimum || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+            return false;
+    }
+    return true;
+}
+
+static bool soundcloud_decode_component(const char *source, size_t len, char *out, size_t out_size)
+{
+    size_t used = 0;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)source[i];
+        if (c == '%') {
+            if (i + 2 >= len)
+                return false;
+            unsigned hi = 0, lo = 0;
+            if (!soundcloud_hex(source[i + 1], &hi) || !soundcloud_hex(source[i + 2], &lo))
+                return false;
+            c = (unsigned char)((hi << 4) | lo);
+            i += 2;
+        } else if (c == '+') {
+            c = ' ';
+        }
+        if (c == 0 || used + 1 >= out_size)
+            return false;
+        out[used++] = (char)c;
+    }
+    out[used] = '\0';
+    return soundcloud_utf8_valid((const unsigned char *)out, used);
+}
+
+static bool soundcloud_query_parse(const char *query, const char *const *allowed,
+                                   size_t allowed_count, soundcloud_query *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!query || !query[0])
+        return true;
+    const char *cursor = query;
+    for (;;) {
+        const char *amp = strchr(cursor, '&');
+        size_t part_len = amp ? (size_t)(amp - cursor) : strlen(cursor);
+        if (part_len == 0)
+            return false;
+        const char *eq = memchr(cursor, '=', part_len);
+        if (!eq)
+            return false;
+        size_t name_len = (size_t)(eq - cursor);
+        size_t value_len = part_len - name_len - 1;
+        if (name_len == 0 || out->count >= SOUNDCLOUD_QUERY_MAX_PARAMS)
+            return false;
+        char name[24];
+        if (!soundcloud_decode_component(cursor, name_len, name, sizeof(name)))
+            return false;
+        bool known = false;
+        for (size_t i = 0; i < allowed_count; ++i) {
+            if (strcmp(name, allowed[i]) == 0) {
+                known = true;
+                break;
+            }
+        }
+        if (!known)
+            return false;
+        for (size_t i = 0; i < out->count; ++i) {
+            if (strcmp(out->items[i].name, name) == 0)
+                return false;
+        }
+        soundcloud_query_param *param = &out->items[out->count];
+        if (!soundcloud_decode_component(eq + 1, value_len, param->value, sizeof(param->value)))
+            return false;
+        memcpy(param->name, name, strlen(name) + 1);
+        out->count++;
+        if (!amp)
+            break;
+        cursor = amp + 1;
+    }
+    return true;
+}
+
+static const char *soundcloud_param(const soundcloud_query *query, const char *name)
+{
+    for (size_t i = 0; i < query->count; ++i)
+        if (strcmp(query->items[i].name, name) == 0)
+            return query->items[i].value;
+    return NULL;
+}
+
+static bool soundcloud_handle_search(struct http_server *server, int fd, const char *root,
+                                     const char *query, bool keep_alive)
+{
+    (void)server;
+    static const char *const allowed[] = {"q", "offset"};
+    soundcloud_query params;
+    if (!soundcloud_query_parse(query, allowed, 2, &params))
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+    const char *q = soundcloud_param(&params, "q");
+    if (!q)
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+    const char *offset = soundcloud_param(&params, "offset");
+    sc_page page;
+    memset(&page, 0, sizeof(page));
+    sc_api_status status;
+    sc_api_result result = sc_search_tracks(sc_http_default_transport(), root, q, offset,
+                                            &page, &status);
+    if (result != SC_API_OK)
+        return soundcloud_send_api_error(fd, result, &status, "GET", keep_alive);
+    text_buffer body = {0};
+    buffer_string(&body, "{\"items\":[");
+    for (size_t i = 0; i < page.count; ++i) {
+        if (i)
+            buffer_string(&body, ",");
+        soundcloud_json_track(&body, &page.items[i]);
+    }
+    buffer_string(&body, "],\"nextOffset\":");
+    if (page.has_next_offset)
+        buffer_printf(&body, "%llu", (unsigned long long)page.next_offset);
+    else
+        buffer_string(&body, "null");
+    buffer_append(&body, "}", 1);
+    sc_page_free(&page);
+    if (body.failed || !body.data) {
+        free(body.data);
+        send_simple_conn(fd, 500, "Internal Server Error", "Out of memory.", keep_alive);
+        return keep_alive;
+    }
+    bool ok = soundcloud_send_json_extra(fd, 200, "OK", body.data, NULL, 0, keep_alive);
+    free(body.data);
+    return ok;
+}
+
+static bool soundcloud_handle_resolve(struct http_server *server, int fd, const char *root,
+                                      const char *query, bool keep_alive)
+{
+    (void)server;
+    static const char *const allowed[] = {"url"};
+    soundcloud_query params;
+    if (!soundcloud_query_parse(query, allowed, 1, &params))
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+    const char *url = soundcloud_param(&params, "url");
+    if (!url)
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+    sc_track track;
+    memset(&track, 0, sizeof(track));
+    sc_api_status status;
+    sc_api_result result = sc_resolve_track(sc_http_default_transport(), root, url, &track,
+                                            &status);
+    if (result != SC_API_OK)
+        return soundcloud_send_api_error(fd, result, &status, "GET", keep_alive);
+    text_buffer body = {0};
+    soundcloud_json_track(&body, &track);
+    sc_track_free(&track);
+    if (body.failed || !body.data) {
+        free(body.data);
+        send_simple_conn(fd, 500, "Internal Server Error", "Out of memory.", keep_alive);
+        return keep_alive;
+    }
+    bool ok = soundcloud_send_json_extra(fd, 200, "OK", body.data, NULL, 0, keep_alive);
+    free(body.data);
+    return ok;
+}
+
+static bool soundcloud_handle_prepare(struct http_server *server, int fd, const char *root,
+                                      const char *query, bool keep_alive)
+{
+    static const char *const allowed[] = {"id"};
+    soundcloud_query params;
+    if (!soundcloud_query_parse(query, allowed, 1, &params))
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+    const char *id = soundcloud_param(&params, "id");
+    if (!id)
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+    sc_prepared_session prepared;
+    memset(&prepared, 0, sizeof(prepared));
+    sc_api_status status;
+    sc_api_result result = sc_session_prepare(server->soundcloud_sessions,
+                                              sc_http_default_transport(), root, id,
+                                              &prepared, &status);
+    if (result != SC_API_OK)
+        return soundcloud_send_api_error(fd, result, &status, "GET", keep_alive);
+    text_buffer body = {0};
+    buffer_string(&body, "{\"session\":");
+    soundcloud_json_string(&body, prepared.session);
+    buffer_string(&body, ",\"quality\":");
+    soundcloud_json_string(&body, prepared.quality);
+    buffer_printf(&body, ",\"partCount\":%zu,\"durationMs\":%lld,\"hasInit\":%s}",
+                  prepared.part_count, (long long)prepared.duration_ms,
+                  prepared.has_init ? "true" : "false");
+    if (body.failed || !body.data) {
+        free(body.data);
+        send_simple_conn(fd, 500, "Internal Server Error", "Out of memory.", keep_alive);
+        return keep_alive;
+    }
+    bool ok = soundcloud_send_json_extra(fd, 200, "OK", body.data, NULL, 0, keep_alive);
+    free(body.data);
+    return ok;
+}
+
+static bool soundcloud_handle_cover(struct http_server *server, int fd, const char *root,
+                                    const char *query, bool keep_alive)
+{
+    (void)server;
+    static const char *const allowed[] = {"id"};
+    soundcloud_query params;
+    if (!soundcloud_query_parse(query, allowed, 1, &params))
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+    const char *id = soundcloud_param(&params, "id");
+    if (!id)
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+    sc_cover_image cover;
+    memset(&cover, 0, sizeof(cover));
+    sc_api_status status;
+    sc_api_result result = sc_cover(sc_http_default_transport(), root, id, &cover, &status);
+    if (result != SC_API_OK)
+        return soundcloud_send_api_error(fd, result, &status, "GET", keep_alive);
+    send_status_conn(fd, 200, "OK", cover.mime_type, (long long)cover.len,
+                     "Cache-Control: no-store\r\n", keep_alive);
+    bool ok = cover.len == 0 || send_all(fd, cover.data, cover.len) >= 0;
+    sc_cover_free(&cover);
+    return ok && keep_alive;
+}
+
+typedef struct {
+    int fd;
+    bool headers_sent;
+    bool failed;
+    uint64_t bytes;
+} soundcloud_part_sink;
+
+static bool soundcloud_send_part_head(int fd)
+{
+    char head[384];
+    int written = snprintf(head, sizeof(head),
+                           "HTTP/1.1 200 OK\r\n"
+                           "Server: FiiO-Disc-Host/%s\r\n"
+                           "Content-Type: application/octet-stream\r\n"
+                           "Transfer-Encoding: chunked\r\n"
+                           "Cache-Control: no-store\r\n"
+                           "Connection: close\r\n"
+                           "\r\n",
+                           APP_VERSION);
+    if (written <= 0 || (size_t)written >= sizeof(head))
+        return false;
+    return send_all(fd, head, (size_t)written) >= 0;
+}
+
+static int soundcloud_part_sink_write(void *userdata, const unsigned char *data, size_t len)
+{
+    soundcloud_part_sink *sink = userdata;
+    if (len == 0)
+        return 0;
+    if (sink->failed)
+        return 1;
+    if (!sink->headers_sent) {
+        if (!soundcloud_send_part_head(sink->fd)) {
+            sink->failed = true;
+            return 1;
+        }
+        sink->headers_sent = true;
+    }
+    char prefix[32];
+    int n = snprintf(prefix, sizeof(prefix), "%zx\r\n", len);
+    if (n <= 0 || (size_t)n >= sizeof(prefix) ||
+        send_all(sink->fd, prefix, (size_t)n) < 0 ||
+        send_all(sink->fd, data, len) < 0 ||
+        send_all(sink->fd, "\r\n", 2) < 0) {
+        sink->failed = true;
+        return 1;
+    }
+    sink->bytes += len;
+    transfer_stats_count_download((uint64_t)len);
+    power_network_activity();
+    return 0;
+}
+
+static bool soundcloud_handle_part(struct http_server *server, int fd, const char *root,
+                                   const char *query, bool keep_alive)
+{
+    static const char *const allowed[] = {"session", "index"};
+    soundcloud_query params;
+    if (!soundcloud_query_parse(query, allowed, 2, &params))
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+    const char *session = soundcloud_param(&params, "session");
+    const char *index = soundcloud_param(&params, "index");
+    if (!session || !index || !session[0] || strlen(session) > SOUNDCLOUD_SESSION_PARAM_MAX)
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "GET", keep_alive);
+
+    pthread_mutex_lock(&server->lock);
+    bool has_slot = server->soundcloud_parts_active < SOUNDCLOUD_MAX_PART_TRANSFERS;
+    if (has_slot)
+        ++server->soundcloud_parts_active;
+    pthread_mutex_unlock(&server->lock);
+    if (!has_slot)
+        return soundcloud_send_error(fd, 503, "upstream_unavailable", 1, true, "GET", keep_alive);
+
+    soundcloud_part_sink sink;
+    memset(&sink, 0, sizeof(sink));
+    sink.fd = fd;
+    sc_http_sink http_sink = {
+        .userdata = &sink,
+        .write = soundcloud_part_sink_write,
+    };
+    sc_session_status status;
+    sc_session_result result = sc_session_send_part(server->soundcloud_sessions,
+                                                    sc_http_default_transport(), root,
+                                                    session, index, &http_sink, &status);
+    bool completed = false;
+    if (result == SC_SESSION_OK) {
+        if (!sink.headers_sent)
+            completed = soundcloud_send_part_head(fd);
+        if (completed || sink.headers_sent)
+            completed = send_all(fd, "0\r\n\r\n", 5) >= 0 && !sink.failed;
+        if (completed)
+            note_response(server, sink.bytes, false, false, false, false);
+    }
+    pthread_mutex_lock(&server->lock);
+    if (server->soundcloud_parts_active > 0)
+        --server->soundcloud_parts_active;
+    pthread_mutex_unlock(&server->lock);
+
+    if (result == SC_SESSION_OK)
+        return false;
+    if (sink.headers_sent || sink.failed || result == SC_SESSION_ERR_ABORTED)
+        return false;
+    return soundcloud_send_session_error(fd, result, &status, "GET", keep_alive);
+}
+
+static bool soundcloud_handle_session(struct http_server *server, int fd, const char *query,
+                                      bool keep_alive)
+{
+    static const char *const allowed[] = {"session"};
+    soundcloud_query params;
+    if (!soundcloud_query_parse(query, allowed, 1, &params))
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "DELETE", keep_alive);
+    const char *session = soundcloud_param(&params, "session");
+    if (!session || !session[0] || strlen(session) > SOUNDCLOUD_SESSION_PARAM_MAX)
+        return soundcloud_send_error(fd, 400, "bad_request", 0, false, "DELETE", keep_alive);
+    sc_session_close(server->soundcloud_sessions, session);
+    send_status_conn(fd, 204, "No Content", NULL, 0, "Cache-Control: no-store\r\n", keep_alive);
+    return keep_alive;
+}
+
+static bool handle_soundcloud(struct http_server *server, int fd, const char *root,
+                              const char *vpath, const char *method, const char *query,
+                              bool keep_alive)
+{
+    if (strcmp(vpath, "/api/soundcloud/search") == 0) {
+        if (strcmp(method, "GET") != 0)
+            return soundcloud_send_error(fd, 405, "method_not_allowed", 0, false, "GET", keep_alive);
+        return soundcloud_handle_search(server, fd, root, query, keep_alive);
+    }
+    if (strcmp(vpath, "/api/soundcloud/resolve") == 0) {
+        if (strcmp(method, "GET") != 0)
+            return soundcloud_send_error(fd, 405, "method_not_allowed", 0, false, "GET", keep_alive);
+        return soundcloud_handle_resolve(server, fd, root, query, keep_alive);
+    }
+    if (strcmp(vpath, "/api/soundcloud/prepare") == 0) {
+        if (strcmp(method, "GET") != 0)
+            return soundcloud_send_error(fd, 405, "method_not_allowed", 0, false, "GET", keep_alive);
+        return soundcloud_handle_prepare(server, fd, root, query, keep_alive);
+    }
+    if (strcmp(vpath, "/api/soundcloud/part") == 0) {
+        if (strcmp(method, "GET") != 0)
+            return soundcloud_send_error(fd, 405, "method_not_allowed", 0, false, "GET", keep_alive);
+        return soundcloud_handle_part(server, fd, root, query, keep_alive);
+    }
+    if (strcmp(vpath, "/api/soundcloud/cover") == 0) {
+        if (strcmp(method, "GET") != 0)
+            return soundcloud_send_error(fd, 405, "method_not_allowed", 0, false, "GET", keep_alive);
+        return soundcloud_handle_cover(server, fd, root, query, keep_alive);
+    }
+    if (strcmp(vpath, "/api/soundcloud/session") == 0) {
+        if (strcmp(method, "DELETE") != 0)
+            return soundcloud_send_error(fd, 405, "method_not_allowed", 0, false, "DELETE", keep_alive);
+        return soundcloud_handle_session(server, fd, query, keep_alive);
+    }
+    return soundcloud_send_error(fd, 404, "not_found", 0, false, NULL, keep_alive);
+}
+
 #include "torrent_bridge.h"
 
 static bool handle_podcast_download(int fd, const char *root, long long body_length,
@@ -2682,15 +3300,21 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
     bool is_get_or_head = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
     /* Read-only queue, library, USB and status polls run unattended.
      * The torrent worker reports mutations and peer payload separately. */
-    bool user_request = strcmp(vpath, "/api/torrents") &&
-        (strncmp(vpath, "/api/", 5) || !is_get_or_head || !strcmp(vpath, "/api/podcasts/proxy") ||
-         (!strcmp(vpath, "/api/manifest") && query && !strcmp(query, "refresh=1")));
+    bool soundcloud = soundcloud_path(vpath);
+    bool user_request = soundcloud ||
+        (strcmp(vpath, "/api/torrents") &&
+         (strncmp(vpath, "/api/", 5) || !is_get_or_head ||
+          !strcmp(vpath, "/api/podcasts/proxy") ||
+          (!strcmp(vpath, "/api/manifest") && query && !strcmp(query, "refresh=1"))));
     /* Idle WebSockets and dashboard polls must not pin wlan0 awake. */
     if (user_request || !is_get_or_head) {
         power_manager_transfer_begin();
         *transfer_started = true;
     }
     if (user_request) power_network_activity();
+
+    if (soundcloud)
+        return handle_soundcloud(server, fd, root, vpath, method, query, keep_alive);
 
     if (!strcmp(vpath, "/api/board")) {
         board_signal(fd, method, query, request_headers, strtoll(content_length, NULL, 10),
@@ -3186,6 +3810,7 @@ static void *worker_thread(void *argument)
     close(arg->fd);
     free(arg);
     if (last) {
+        sc_sessions_destroy(server->soundcloud_sessions);
         pthread_mutex_destroy(&server->lock);
         free(server);
     }
@@ -3334,10 +3959,24 @@ static http_server *start_listener(const char *root, int port, char *error, size
     }
     snprintf(server->root, sizeof(server->root), "%s", root_real);
     pthread_mutex_init(&server->lock, NULL);
+    server->soundcloud_sessions = sc_sessions_create(NULL);
+    if (!server->soundcloud_sessions) {
+        if (error && error_size)
+            snprintf(error, error_size, "out of memory");
+        pthread_mutex_destroy(&server->lock);
+        if (server->wake_pipe[0] >= 0)
+            close(server->wake_pipe[0]);
+        if (server->wake_pipe[1] >= 0)
+            close(server->wake_pipe[1]);
+        free(server);
+        close(fd);
+        return NULL;
+    }
 
     if (pthread_create(&server->accept_thread, NULL, accept_thread, server) != 0) {
         if (error && error_size)
             snprintf(error, error_size, "thread: %s", strerror(errno));
+        sc_sessions_destroy(server->soundcloud_sessions);
         pthread_mutex_destroy(&server->lock);
         if (server->wake_pipe[0] >= 0)
             close(server->wake_pipe[0]);
@@ -3403,6 +4042,7 @@ void http_server_stop(http_server *server)
         shutdown(server->clients[i].fd, SHUT_RDWR);
     pthread_mutex_unlock(&server->lock);
     if (last) {
+        sc_sessions_destroy(server->soundcloud_sessions);
         pthread_mutex_destroy(&server->lock);
         free(server);
     }

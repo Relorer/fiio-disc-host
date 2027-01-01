@@ -17,8 +17,13 @@ keeps a whole track in RAM and the device does not need Python or ffmpeg.
 
 All endpoints are under `/api/soundcloud/` on the Host, use the same Basic
 authentication as the other `/api/*` routes when a PIN is enabled, and accept
-`GET` only. Query values are UTF-8, percent-encoded. JSON responses are UTF-8
-with `Content-Type: application/json; charset=utf-8`; `part` and `cover`
+`GET` only, except `DELETE /api/soundcloud/session` which closes a session.
+Wrong methods return `405` `{"code":"method_not_allowed"}` with an `Allow`
+header. Query values are UTF-8, percent-encoded (`+` decodes as a space);
+unknown, repeated, empty or malformed percent-encoded parameters and invalid
+UTF-8 are rejected with `400` `{"code":"bad_request"}` before any upstream
+request. All responses carry `Cache-Control: no-store`. JSON responses are
+UTF-8 with `Content-Type: application/json; charset=utf-8`; `part` and `cover`
 return raw bytes.
 
 ### Types
@@ -208,6 +213,15 @@ fields.
   id returns `404` `{"code":"not_found"}`. Upstream failures use
   `502`/`503` as above.
 
+#### `DELETE /api/soundcloud/session?session=<id>`
+
+- `session` is required (1–128 decoded bytes); missing/empty/oversized or
+  unknown query parameters return `400` `{"code":"bad_request"}`.
+- Removes the prepared session and returns `204` with an empty body and
+  `Cache-Control: no-store`. Unknown or already-closed session ids are
+  idempotent and also return `204`. An in-flight part transfer keeps its own
+  reference until it finishes.
+
 ### Error codes
 
 | HTTP | `code` | When |
@@ -217,11 +231,17 @@ fields.
 | 404 | `not_found` | upstream track/URL does not exist |
 | 404 | `no_cover` | requested track has no `artwork_url` |
 | 404 | `session_not_found` | unknown or expired `part` session |
+| 405 | `method_not_allowed` | wrong HTTP method for a SoundCloud route |
 | 410 | `session_expired` | upstream rejected the session's signed playback URL (`401`/`403`/`410`); restart with `prepare` |
 | 422 | `unavailable` | `prepare` on a track with a non-null `unavailableReason` or no usable AAC HLS |
 | 429 | `rate_limited` | upstream 429 or Host pacing; `retryAfterSec` present |
 | 502 | `upstream_error` | unexpected upstream status, malformed JSON/HLS, expired signed playlist URL, range mismatch or oversized media |
-| 503 | `upstream_unavailable` | DNS/connect/TLS/timeout or upstream 5xx after bounded retries; `retryAfterSec` optional |
+| 503 | `upstream_unavailable` | DNS/connect/TLS/timeout or upstream 5xx after bounded retries; `retryAfterSec` optional. Also used when the Host part-transfer concurrency limit (4 simultaneous `/part` responses) is reached, with `retryAfterSec: 1` |
+
+On `429` the JSON always contains a positive `retryAfterSec` (the upstream
+`Retry-After` value, or `1` when the upstream omitted it) and the same value is
+sent in the HTTP `Retry-After` header. On `503` the header/value are sent when
+the upstream provided a value or the Host limit supplied `1`.
 
 ## Upstream SoundCloud API
 
@@ -618,6 +638,40 @@ Implemented in `soundcloud_session.c` as a thread-safe in-RAM session manager
   the table entry but the in-flight transfer keeps its parts until it
   releases the reference, so concurrent deletion cannot free memory under it.
 
+### Host HTTP wiring (S8)
+
+Implemented in `http_server.c` after the shared `access_required()` Basic /
+`X-Disc-USB` gate: unauthenticated requests return the usual local `401`
+challenge and never reach the SoundCloud transport. The six fixed routes above
+are dispatched explicitly; there is no URL proxy. Sessions are owned by the
+HTTP server (`sc_sessions_create(NULL)` at listener start and
+`sc_sessions_destroy` after the last worker stops on shutdown).
+
+- All browser-visible SoundCloud GET/DELETE routes are classified as user
+  requests: `power_manager_transfer_begin()` / `power_manager_transfer_end()`
+  bracket every response (including local 400/405 errors and upstream errors)
+  and `power_network_activity()` is called at request start and for each
+  streamed part chunk.
+- `/part` streams chunked (`Transfer-Encoding: chunked`) with no whole-part
+  buffering: HTTP headers are written only when the first bytes arrive, each
+  sink chunk is framed as an HTTP chunk and the terminating `0` chunk is sent
+  only on `SC_SESSION_OK`. If `sc_session_send_part` fails after bytes were
+  sent (upstream truncation, BYTERANGE `200`/mismatch, sink abort), the
+  connection is closed without the final chunk so clients cannot mistake the
+  partial body for a complete part. Errors before the first byte return the
+  normal JSON error and keep-alive. Client `Range` on `/part` is ignored; parts
+  are delivered as produced by the session index. At most 4 part transfers run
+  at once; a request over the limit gets `503 upstream_unavailable` with
+  `retryAfterSec: 1`.
+- Streaming part connections use `Connection: close`; JSON and cover
+  responses keep the normal HTTP keep-alive behaviour. All SoundCloud
+  responses include `Cache-Control: no-store`.
+- `sc_http_set_default_transport()` / `sc_http_default_transport()` in
+  `soundcloud_http.{h,c}` are a test-only hook pair used by the offline server
+  harness; the HTTP handlers pass the getter result (NULL in production) so
+  the built-in libcurl transport is used and the fixture test-host opt-in is
+  honoured only by the injected mock transport.
+
 ### Confirmed vs assumptions
 
 Confirmed by the live anonymous sample on 2027-01-01 and the public yt-dlp
@@ -739,6 +793,24 @@ are 2.113016 s, 2.089796 s and 1.820408 s (sum 6.023220 s) and concatenate
 with the init to a decodable fragmented MP4.
 
 ## Tests
+
+`bash scripts/tests/run_server_tests.sh` compiles `http_server.c` with the
+offline mock SoundCloud transport (`test_servers.c` installs it through
+`sc_http_set_default_transport` and records the upstream call count in the
+temporary share). The SoundCloud server tests
+(`scripts/tests/test_soundcloud_http.py`) cover: no-PIN full flow
+search → resolve → prepare → part 0..3 → cover → DELETE; search pagination and
+UTF-8/`+`/trimmed queries; all local 400 validation (missing/blank/too-long/
+invalid-UTF-8 `q`, offset, ids, index, session, unknown/duplicate parameters,
+malformed percent escapes, unknown route); 405 + `Allow` on wrong methods;
+404 `not_found`/`no_cover`/`session_not_found`; 410 `session_expired` dropping
+the session; 422 `unavailable`; 429 with `Retry-After`/`retryAfterSec`;
+502 corrupt cover; 503 upstream failure; exact part bytes and headers;
+truncated upstream after partial bytes closing the chunked response without a
+final chunk; repeat/unknown DELETE idempotency; and PIN-protected phase checks
+that unauthenticated and wrong-password requests get the local Basic `401`
+with zero mock-transport calls while authorized search → prepare → part →
+cover → DELETE works.
 
 `bash scripts/tests/run_soundcloud_tests.sh` (SC-C) compiles
 `scripts/tests/test_soundcloud.c` with the mock transport, `soundcloud_api.c`,

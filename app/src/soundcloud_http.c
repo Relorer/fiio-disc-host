@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -484,6 +485,18 @@ static const sc_http_transport builtin_transport = {
 };
 #endif
 
+static _Atomic(const sc_http_transport *) g_default_transport;
+
+void sc_http_set_default_transport(const sc_http_transport *transport)
+{
+    atomic_store(&g_default_transport, transport);
+}
+
+const sc_http_transport *sc_http_default_transport(void)
+{
+    return atomic_load(&g_default_transport);
+}
+
 sc_http_result sc_http_get(const sc_http_transport *transport, const sc_http_request *request,
                            const sc_http_sink *sink, sc_http_response *response)
 {
@@ -499,6 +512,8 @@ sc_http_result sc_http_get(const sc_http_transport *transport, const sc_http_req
         return SC_HTTP_ERR_ARGUMENT;
     if (sink && !sink->write)
         return SC_HTTP_ERR_ARGUMENT;
+    if (!transport)
+        transport = sc_http_default_transport();
     if (!transport) {
 #ifdef UPDATES_HAVE_CURL
         transport = &builtin_transport;

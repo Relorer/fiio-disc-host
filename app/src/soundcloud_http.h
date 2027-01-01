@@ -95,7 +95,15 @@ typedef struct {
     sc_http_result (*resolve)(void *ctx, const char *host, char *ip, size_t ip_size);
 } sc_http_transport;
 
-/* transport == NULL selects the built-in libcurl transport (when compiled in).
+/* Offline test hook: replaces the transport used when sc_http_get() is called
+ * with transport == NULL. Passing NULL restores the built-in libcurl transport.
+ * Set it before starting requests (the value is read atomically per call). */
+void sc_http_set_default_transport(const sc_http_transport *transport);
+const sc_http_transport *sc_http_default_transport(void);
+
+/* transport == NULL selects the default transport installed by
+ * sc_http_set_default_transport(), or the built-in libcurl transport (when
+ * compiled in) if none was installed.
  * 3xx redirects are followed, at most SC_HTTP_MAX_REDIRECTS (3), and every hop
  * is validated again against the purpose allowlist and address policy.
  * Non-2xx final status returns SC_HTTP_ERR_STATUS with response->status set. */
