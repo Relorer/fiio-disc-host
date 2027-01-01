@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "soundcloud_api.h"
+#include "json_util.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -306,6 +307,8 @@ const char *sc_api_result_name(sc_api_result result)
         return "ok";
     case SC_API_ERR_ARGUMENT:
         return "argument";
+    case SC_API_ERR_UNSUPPORTED_URL:
+        return "unsupported_url";
     case SC_API_ERR_NOT_FOUND:
         return "not_found";
     case SC_API_ERR_RATE_LIMITED:
@@ -329,6 +332,8 @@ const char *sc_api_error_code(sc_api_result result)
         return "ok";
     case SC_API_ERR_ARGUMENT:
         return "bad_request";
+    case SC_API_ERR_UNSUPPORTED_URL:
+        return "unsupported_url";
     case SC_API_ERR_NOT_FOUND:
         return "not_found";
     case SC_API_ERR_RATE_LIMITED:
@@ -695,4 +700,736 @@ sc_api_result sc_api_get(const sc_http_transport *transport, const char *root,
     if (status)
         status->result = SC_API_ERR_SERVICE_UNAVAILABLE;
     return SC_API_ERR_SERVICE_UNAVAILABLE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Search and resolve normalization (S4)                                */
+/* ------------------------------------------------------------------ */
+
+static void set_api_status_error(sc_api_status *status, sc_api_result result)
+{
+    if (!status)
+        return;
+    memset(status, 0, sizeof(*status));
+    status->result = result;
+}
+
+void sc_track_free(sc_track *track)
+{
+    if (!track)
+        return;
+    free(track->title);
+    free(track->artist);
+    free(track->permalink);
+    memset(track, 0, sizeof(*track));
+}
+
+void sc_page_free(sc_page *page)
+{
+    if (!page)
+        return;
+    for (size_t i = 0; i < page->count; ++i)
+        sc_track_free(&page->items[i]);
+    free(page->items);
+    memset(page, 0, sizeof(*page));
+}
+
+static bool is_ascii_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+/* Strict UTF-8 (no overlongs, surrogates or values above U+10FFFF). */
+static bool utf8_valid_count(const char *text, size_t len, size_t *out_chars)
+{
+    size_t i = 0;
+    size_t chars = 0;
+    const unsigned char *s = (const unsigned char *)text;
+    while (i < len) {
+        unsigned char c = s[i];
+        if (c < 0x80) {
+            i++;
+        } else if (c >= 0xC2 && c <= 0xDF) {
+            if (i + 1 >= len || (s[i + 1] & 0xC0) != 0x80)
+                return false;
+            i += 2;
+        } else if (c == 0xE0) {
+            if (i + 2 >= len || s[i + 1] < 0xA0 || s[i + 1] > 0xBF ||
+                (s[i + 2] & 0xC0) != 0x80)
+                return false;
+            i += 3;
+        } else if ((c >= 0xE1 && c <= 0xEC) || (c >= 0xEE && c <= 0xEF)) {
+            if (i + 2 >= len || (s[i + 1] & 0xC0) != 0x80 ||
+                (s[i + 2] & 0xC0) != 0x80)
+                return false;
+            i += 3;
+        } else if (c == 0xED) {
+            if (i + 2 >= len || s[i + 1] < 0x80 || s[i + 1] > 0x9F ||
+                (s[i + 2] & 0xC0) != 0x80)
+                return false;
+            i += 3;
+        } else if (c == 0xF0) {
+            if (i + 3 >= len || s[i + 1] < 0x90 || s[i + 1] > 0xBF ||
+                (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80)
+                return false;
+            i += 4;
+        } else if (c >= 0xF1 && c <= 0xF3) {
+            if (i + 3 >= len || (s[i + 1] & 0xC0) != 0x80 ||
+                (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80)
+                return false;
+            i += 4;
+        } else if (c == 0xF4) {
+            if (i + 3 >= len || s[i + 1] < 0x80 || s[i + 1] > 0x8F ||
+                (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80)
+                return false;
+            i += 4;
+        } else {
+            return false;
+        }
+        chars++;
+    }
+    if (out_chars)
+        *out_chars = chars;
+    return true;
+}
+
+static bool parse_offset_value(const char *text, uint64_t *out)
+{
+    if (!text || !text[0])
+        return false;
+    uint64_t value = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p < '0' || *p > '9')
+            return false;
+        unsigned digit = (unsigned)(*p - '0');
+        if (value > (UINT64_MAX - digit) / 10)
+            return false;
+        value = value * 10 + digit;
+    }
+    if (value > SC_SEARCH_MAX_OFFSET)
+        return false;
+    *out = value;
+    return true;
+}
+
+static char *dup_cstring_range(const char *text, size_t len)
+{
+    char *copy = malloc(len + 1);
+    if (!copy)
+        return NULL;
+    memcpy(copy, text, len);
+    copy[len] = '\0';
+    return copy;
+}
+
+static bool json_nonempty_string(const json_val *value)
+{
+    return value && value->type == JV_STR && value->str && value->str[0];
+}
+
+static bool json_starts_https(const json_val *value)
+{
+    if (!value || value->type != JV_STR || !value->str)
+        return false;
+    const char *url = value->str;
+    size_t len = strlen(url);
+    if (len <= 8)
+        return false;
+    static const char prefix[] = "https://";
+    for (size_t i = 0; i < 8; ++i)
+        if (ascii_lower(url[i]) != prefix[i])
+            return false;
+    for (size_t i = 8; i < len; ++i) {
+        unsigned char c = (unsigned char)url[i];
+        if (c <= 0x20 || c == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+/* Extracts the exact decimal id from either a JSON integer token or a JSON
+ * string. The raw token range is used so integers above 2^53 keep all digits. */
+static bool extract_track_id(const json_val *value, char out[SC_TRACK_ID_MAX + 1])
+{
+    if (!value)
+        return false;
+    const char *raw = NULL;
+    size_t len = 0;
+    if (value->type == JV_NUM) {
+        if (!value->start || !value->end || value->end <= value->start)
+            return false;
+        raw = value->start;
+        len = (size_t)(value->end - value->start);
+    } else if (value->type == JV_STR) {
+        raw = value->str;
+        len = raw ? strlen(raw) : 0;
+    } else {
+        return false;
+    }
+    if (len == 0 || len > SC_TRACK_ID_MAX)
+        return false;
+    for (size_t i = 0; i < len; ++i)
+        if (raw[i] < '0' || raw[i] > '9')
+            return false;
+    if (len > 1 && raw[0] == '0')
+        return false;
+    memcpy(out, raw, len);
+    out[len] = '\0';
+    return true;
+}
+
+static bool text_equals_ci(const char *text, const char *needle)
+{
+    if (!text)
+        return false;
+    size_t len = strlen(needle);
+    if (strlen(text) != len)
+        return false;
+    for (size_t i = 0; i < len; ++i)
+        if (ascii_lower(text[i]) != ascii_lower(needle[i]))
+            return false;
+    return true;
+}
+
+static bool text_contains_ci(const char *text, const char *needle)
+{
+    if (!text)
+        return false;
+    size_t nlen = strlen(needle);
+    if (nlen == 0)
+        return true;
+    for (const char *p = text; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               ascii_lower(p[i]) == ascii_lower(needle[i]))
+            i++;
+        if (i == nlen)
+            return true;
+    }
+    return false;
+}
+
+static bool json_bool_true(const json_val *object, const char *key)
+{
+    const json_val *value = json_get(object, key);
+    return value && value->type == JV_BOOL && value->boolean;
+}
+
+static const json_val *transcoding_format(const json_val *transcoding)
+{
+    const json_val *format = json_get(transcoding, "format");
+    return format && format->type == JV_OBJ ? format : NULL;
+}
+
+static bool transcoding_is_drm(const json_val *transcoding)
+{
+    if (json_bool_true(transcoding, "encrypted") ||
+        json_bool_true(transcoding, "drm") ||
+        json_bool_true(transcoding, "is_drm"))
+        return true;
+    const json_val *format = transcoding_format(transcoding);
+    if (!format)
+        return false;
+    const json_val *protocol = json_get(format, "protocol");
+    const json_val *mime = json_get(format, "mime_type");
+    const char *protocol_str = protocol && protocol->type == JV_STR ? protocol->str : NULL;
+    const char *mime_str = mime && mime->type == JV_STR ? mime->str : NULL;
+    return text_contains_ci(protocol_str, "drm") ||
+           text_contains_ci(protocol_str, "encrypt") ||
+           text_contains_ci(protocol_str, "widevine") ||
+           text_contains_ci(protocol_str, "fairplay") ||
+           text_contains_ci(mime_str, "drm") ||
+           text_contains_ci(mime_str, "encrypt") ||
+           text_contains_ci(mime_str, "widevine") ||
+           text_contains_ci(mime_str, "fairplay") ||
+           text_contains_ci(mime_str, "enca");
+}
+
+static bool transcoding_is_aac_hls(const json_val *transcoding)
+{
+    const json_val *format = transcoding_format(transcoding);
+    if (!format)
+        return false;
+    const json_val *protocol = json_get(format, "protocol");
+    const json_val *mime = json_get(format, "mime_type");
+    return protocol && protocol->type == JV_STR &&
+           text_equals_ci(protocol->str, "hls") &&
+           mime && mime->type == JV_STR &&
+           text_contains_ci(mime->str, "mp4a.40.2");
+}
+
+static const char *track_unavailable_reason(const json_val *track)
+{
+    const json_val *policy = json_get(track, "policy");
+    if (policy && policy->type == JV_STR && policy->str &&
+        !strcmp(policy->str, "BLOCK"))
+        return "blocked";
+    const json_val *streamable = json_get(track, "streamable");
+    if (streamable && streamable->type == JV_BOOL && !streamable->boolean)
+        return "blocked";
+
+    const json_val *media = json_get(track, "media");
+    const json_val *transcodings =
+        media && media->type == JV_OBJ ? json_get(media, "transcodings") : NULL;
+    if (!transcodings || transcodings->type != JV_ARR || transcodings->count == 0)
+        return "no_audio";
+
+    size_t total = 0;
+    size_t drm_count = 0;
+    size_t snipped_count = 0;
+    for (int i = 0; i < transcodings->count; ++i) {
+        const json_val *transcoding = &transcodings->children[i];
+        if (transcoding->type != JV_OBJ)
+            continue;
+        total++;
+        bool snipped = false;
+        const json_val *snipped_val = json_get(transcoding, "snipped");
+        if (snipped_val && snipped_val->type == JV_BOOL && snipped_val->boolean)
+            snipped = true;
+        if (snipped)
+            snipped_count++;
+        if (transcoding_is_drm(transcoding))
+            drm_count++;
+        if (transcoding_is_aac_hls(transcoding) && !snipped && !transcoding_is_drm(transcoding))
+            return NULL;
+    }
+    if (total == 0)
+        return "no_audio";
+    if (drm_count == total)
+        return "drm";
+    if (snipped_count == total)
+        return "preview_only";
+    return "no_audio";
+}
+
+static bool normalize_track(const json_val *object, sc_track *out, sc_api_result *error)
+{
+    memset(out, 0, sizeof(*out));
+    *error = SC_API_ERR_UPSTREAM_ERROR;
+    if (!object || object->type != JV_OBJ)
+        return false;
+    if (!extract_track_id(json_get(object, "id"), out->id))
+        return false;
+
+    const json_val *title = json_get(object, "title");
+    const json_val *user = json_get(object, "user");
+    const json_val *username = user && user->type == JV_OBJ ? json_get(user, "username") : NULL;
+    const json_val *permalink = json_get(object, "permalink_url");
+    if (!json_nonempty_string(title) || !json_nonempty_string(username) ||
+        !json_starts_https(permalink))
+        return false;
+
+    const json_val *duration = json_get(object, "duration");
+    if (!duration || duration->type != JV_NUM || !(duration->num >= 0.0) ||
+        duration->num > 9.0e15)
+        return false;
+    int64_t duration_ms = (int64_t)duration->num;
+    if ((double)duration_ms != duration->num)
+        return false;
+
+    char *title_copy = dup_cstring_range(title->str, strlen(title->str));
+    char *artist_copy = dup_cstring_range(username->str, strlen(username->str));
+    char *permalink_copy = dup_cstring_range(permalink->str, strlen(permalink->str));
+    if (!title_copy || !artist_copy || !permalink_copy) {
+        free(title_copy);
+        free(artist_copy);
+        free(permalink_copy);
+        *error = SC_API_ERR_NO_MEMORY;
+        return false;
+    }
+    out->title = title_copy;
+    out->artist = artist_copy;
+    out->permalink = permalink_copy;
+    out->duration_ms = duration_ms;
+    out->has_cover = json_starts_https(json_get(object, "artwork_url"));
+    out->unavailable_reason = track_unavailable_reason(object);
+    *error = SC_API_OK;
+    return true;
+}
+
+static bool parse_next_offset(const char *href, uint64_t current_offset, bool *has_next,
+                              uint64_t *next_offset)
+{
+    *has_next = false;
+    *next_offset = 0;
+    if (!href)
+        return true;
+    const char *fragment = strchr(href, '#');
+    const char *question = strchr(href, '?');
+    if (!question || (fragment && fragment < question))
+        return true;
+    const char *cursor = question + 1;
+    while (*cursor) {
+        const char *end = cursor;
+        while (*end && *end != '&' && *end != '#')
+            end++;
+        const char *eq = memchr(cursor, '=', (size_t)(end - cursor));
+        if (eq && (size_t)(eq - cursor) == 6 && !memcmp(cursor, "offset", 6)) {
+            const char *value = eq + 1;
+            size_t value_len = (size_t)(end - value);
+            if (value_len == 0 || value_len > 20)
+                return true;
+            char buffer[21];
+            memcpy(buffer, value, value_len);
+            buffer[value_len] = '\0';
+            uint64_t parsed = 0;
+            if (parse_offset_value(buffer, &parsed) && parsed > current_offset) {
+                *has_next = true;
+                *next_offset = parsed;
+            }
+            return true;
+        }
+        if (*end != '&')
+            return true;
+        cursor = end + 1;
+    }
+    return true;
+}
+
+static bool parse_json_document(const char *body, size_t body_len, json_val *doc)
+{
+    memset(doc, 0, sizeof(*doc));
+    if (!body || strlen(body) != body_len)
+        return false;
+    const char *end = json_value(doc, body);
+    if (!end) {
+        json_free(doc);
+        memset(doc, 0, sizeof(*doc));
+        return false;
+    }
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
+        ++end;
+    if (*end) {
+        json_free(doc);
+        memset(doc, 0, sizeof(*doc));
+        return false;
+    }
+    return true;
+}
+
+static sc_api_result parse_search_page(const char *body, size_t body_len,
+                                       uint64_t current_offset, sc_page *out_page)
+{
+    json_val doc;
+    if (!parse_json_document(body, body_len, &doc))
+        return SC_API_ERR_UPSTREAM_ERROR;
+    if (doc.type != JV_OBJ) {
+        json_free(&doc);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    const json_val *collection = json_get(&doc, "collection");
+    if (!collection || collection->type != JV_ARR) {
+        json_free(&doc);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    if (collection->count > 0) {
+        out_page->items = calloc((size_t)collection->count, sizeof(*out_page->items));
+        if (!out_page->items) {
+            json_free(&doc);
+            return SC_API_ERR_NO_MEMORY;
+        }
+    }
+    size_t count = 0;
+    for (int i = 0; i < collection->count; ++i) {
+        const json_val *entry = &collection->children[i];
+        if (!entry || entry->type != JV_OBJ)
+            continue;
+        const json_val *kind = json_get(entry, "kind");
+        if (!kind || kind->type != JV_STR || !kind->str || strcmp(kind->str, "track") != 0)
+            continue;
+        sc_api_result track_error = SC_API_OK;
+        if (!normalize_track(entry, &out_page->items[count], &track_error)) {
+            out_page->count = count + 1;
+            sc_page_free(out_page);
+            json_free(&doc);
+            return track_error;
+        }
+        count++;
+    }
+    out_page->count = count;
+    const json_val *next_href = json_get(&doc, "next_href");
+    if (next_href && next_href->type == JV_STR && next_href->str)
+        parse_next_offset(next_href->str, current_offset, &out_page->has_next_offset,
+                          &out_page->next_offset);
+    json_free(&doc);
+    return SC_API_OK;
+}
+
+sc_api_result sc_search_tracks(const sc_http_transport *transport, const char *root,
+                               const char *query, const char *offset,
+                               sc_page *out_page, sc_api_status *status)
+{
+    if (out_page)
+        memset(out_page, 0, sizeof(*out_page));
+    set_api_status_error(status, SC_API_ERR_ARGUMENT);
+    if (!out_page || !query)
+        return SC_API_ERR_ARGUMENT;
+
+    size_t query_len = strlen(query);
+    size_t begin = 0;
+    while (begin < query_len && is_ascii_space(query[begin]))
+        begin++;
+    size_t end = query_len;
+    while (end > begin && is_ascii_space(query[end - 1]))
+        end--;
+    if (end == begin)
+        return SC_API_ERR_ARGUMENT;
+    size_t trimmed_len = end - begin;
+    size_t chars = 0;
+    if (!utf8_valid_count(query + begin, trimmed_len, &chars) || chars == 0 ||
+        chars > SC_SEARCH_QUERY_MAX_CHARS)
+        return SC_API_ERR_ARGUMENT;
+
+    uint64_t offset_value = 0;
+    if (offset) {
+        if (!parse_offset_value(offset, &offset_value))
+            return SC_API_ERR_ARGUMENT;
+    }
+    char offset_text[24];
+    snprintf(offset_text, sizeof(offset_text), "%llu",
+             (unsigned long long)offset_value);
+
+    char *trimmed = dup_cstring_range(query + begin, trimmed_len);
+    if (!trimmed) {
+        set_api_status_error(status, SC_API_ERR_NO_MEMORY);
+        return SC_API_ERR_NO_MEMORY;
+    }
+    char limit_text[16];
+    snprintf(limit_text, sizeof(limit_text), "%u", SC_SEARCH_LIMIT);
+    sc_api_param params[] = {
+        {"q", trimmed},
+        {"offset", offset_text},
+        {"limit", limit_text},
+        {"linked_partitioning", "1"},
+    };
+    char *body = NULL;
+    size_t body_len = 0;
+    sc_api_status local_status;
+    sc_api_status *use_status = status ? status : &local_status;
+    sc_api_result result = sc_api_get(transport, root, "/search/tracks", params, 4, 0,
+                                      &body, &body_len, use_status);
+    free(trimmed);
+    if (result != SC_API_OK) {
+        free(body);
+        return result;
+    }
+    result = parse_search_page(body, body_len, offset_value, out_page);
+    free(body);
+    if (result != SC_API_OK)
+        sc_page_free(out_page);
+    if (status)
+        status->result = result;
+    return result;
+}
+
+static bool valid_url_segment(const char *segment, size_t len)
+{
+    if (len == 0)
+        return false;
+    if ((len == 1 && segment[0] == '.') ||
+        (len == 2 && segment[0] == '.' && segment[1] == '.'))
+        return false;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)segment[i];
+        if (c <= 0x20 || c == 0x7f || c == '/' || c == '\\' || c == '%')
+            return false;
+    }
+    return true;
+}
+
+static int hex_value(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+static bool decoded_key_is_secret(const char *key, size_t len)
+{
+    char decoded[64];
+    size_t used = 0;
+    for (size_t i = 0; i < len && used + 1 < sizeof(decoded); ++i) {
+        char c = key[i];
+        if (c == '%' && i + 2 < len) {
+            int hi = hex_value(key[i + 1]);
+            int lo = hex_value(key[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                decoded[used++] = (char)((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        } else if (c == '+') {
+            c = ' ';
+        }
+        decoded[used++] = c;
+    }
+    decoded[used] = '\0';
+    return text_equals_ci(decoded, "secret_token") ||
+           text_equals_ci(decoded, "secret-token") ||
+           text_equals_ci(decoded, "secret");
+}
+
+static bool query_has_secret_token(const char *query, const char *query_end)
+{
+    const char *cursor = query;
+    while (cursor < query_end) {
+        const char *part_end = cursor;
+        while (part_end < query_end && *part_end != '&')
+            part_end++;
+        const char *eq = memchr(cursor, '=', (size_t)(part_end - cursor));
+        size_t key_len = eq ? (size_t)(eq - cursor) : (size_t)(part_end - cursor);
+        if (decoded_key_is_secret(cursor, key_len))
+            return true;
+        if (part_end >= query_end)
+            break;
+        cursor = part_end + 1;
+    }
+    return false;
+}
+
+static bool normalize_track_url(const char *input, char *out, size_t out_size)
+{
+    if (!input || !input[0])
+        return false;
+    size_t len = strlen(input);
+    if (len < 8 || len > 1024)
+        return false;
+    size_t chars = 0;
+    if (!utf8_valid_count(input, len, &chars))
+        return false;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)input[i];
+        if (c <= 0x20 || c == 0x7f)
+            return false;
+    }
+    if (!prefix_ci(input, 8, "https://"))
+        return false;
+    const char *authority = input + 8;
+    const char *cursor = authority;
+    while (*cursor && *cursor != '/' && *cursor != '?' && *cursor != '#')
+        cursor++;
+    size_t authority_len = (size_t)(cursor - authority);
+    bool host_ok =
+        (authority_len == strlen("soundcloud.com") &&
+         prefix_ci(authority, authority_len, "soundcloud.com")) ||
+        (authority_len == strlen("www.soundcloud.com") &&
+         prefix_ci(authority, authority_len, "www.soundcloud.com"));
+    if (!host_ok)
+        return false;
+    if (*cursor != '/')
+        return false;
+
+    const char *path = cursor;
+    const char *path_end = path;
+    while (*path_end && *path_end != '?' && *path_end != '#')
+        path_end++;
+    size_t path_len = (size_t)(path_end - path);
+    if (path_len > 1 && path[path_len - 1] == '/')
+        path_len--;
+    if (path_len < 2 || path[0] != '/')
+        return false;
+    const char *slash = memchr(path + 1, '/', path_len - 1);
+    if (!slash)
+        return false; /* profile or root, not a track */
+    size_t user_len = (size_t)(slash - (path + 1));
+    const char *slug = slash + 1;
+    const char *path_stop = path + path_len;
+    size_t slug_len = (size_t)(path_stop - slug);
+    if (user_len == 0 || slug_len == 0)
+        return false;
+    if (memchr(slug, '/', slug_len))
+        return false; /* sets/playlists, extra or secret path segments */
+    if (!valid_url_segment(path + 1, user_len) || !valid_url_segment(slug, slug_len))
+        return false;
+    if (slug_len == strlen("sets")) {
+        char lower[5];
+        for (size_t i = 0; i < 4; ++i)
+            lower[i] = ascii_lower(slug[i]);
+        lower[4] = '\0';
+        if (!strcmp(lower, "sets"))
+            return false;
+    }
+
+    if (*path_end == '?') {
+        const char *query = path_end + 1;
+        const char *query_end = query;
+        while (*query_end && *query_end != '#')
+            query_end++;
+        if (query_has_secret_token(query, query_end))
+            return false;
+    }
+
+    int written = snprintf(out, out_size, "https://soundcloud.com/%.*s/%.*s",
+                           (int)user_len, path + 1, (int)slug_len, slug);
+    if (written < 0 || (size_t)written >= out_size ||
+        (size_t)written > SC_RESOLVE_URL_MAX)
+        return false;
+    return true;
+}
+
+static sc_api_result parse_resolve_track(const char *body, size_t body_len, sc_track *out_track)
+{
+    json_val doc;
+    if (!parse_json_document(body, body_len, &doc))
+        return SC_API_ERR_UPSTREAM_ERROR;
+    if (doc.type != JV_OBJ) {
+        json_free(&doc);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    const json_val *kind = json_get(&doc, "kind");
+    if (!kind || kind->type != JV_STR || !kind->str) {
+        json_free(&doc);
+        return SC_API_ERR_UPSTREAM_ERROR;
+    }
+    if (strcmp(kind->str, "track") != 0) {
+        json_free(&doc);
+        return SC_API_ERR_UNSUPPORTED_URL;
+    }
+    sc_api_result result = SC_API_OK;
+    bool ok = normalize_track(&doc, out_track, &result);
+    json_free(&doc);
+    if (!ok) {
+        sc_track_free(out_track);
+        return result;
+    }
+    return SC_API_OK;
+}
+
+sc_api_result sc_resolve_track(const sc_http_transport *transport, const char *root,
+                               const char *url, sc_track *out_track,
+                               sc_api_status *status)
+{
+    if (out_track)
+        memset(out_track, 0, sizeof(*out_track));
+    set_api_status_error(status, SC_API_ERR_ARGUMENT);
+    if (!out_track)
+        return SC_API_ERR_ARGUMENT;
+    char canonical[SC_RESOLVE_URL_MAX + 1];
+    if (!normalize_track_url(url, canonical, sizeof(canonical))) {
+        if (status)
+            status->result = SC_API_ERR_UNSUPPORTED_URL;
+        return SC_API_ERR_UNSUPPORTED_URL;
+    }
+    sc_api_param params[] = {{"url", canonical}};
+    char *body = NULL;
+    size_t body_len = 0;
+    sc_api_status local_status;
+    sc_api_status *use_status = status ? status : &local_status;
+    sc_api_result result = sc_api_get(transport, root, "/resolve", params, 1, 0,
+                                      &body, &body_len, use_status);
+    if (result != SC_API_OK) {
+        free(body);
+        return result;
+    }
+    result = parse_resolve_track(body, body_len, out_track);
+    free(body);
+    if (result != SC_API_OK)
+        sc_track_free(out_track);
+    if (status)
+        status->result = result;
+    return result;
 }

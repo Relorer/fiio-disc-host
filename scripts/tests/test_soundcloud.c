@@ -1906,6 +1906,677 @@ static void test_api_transport_errors(void)
     sc_client_id_cache_reset();
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Search and direct-link resolution (S4)                               */
+/* ------------------------------------------------------------------ */
+
+static void warm_fixture_client_id(void)
+{
+    sc_client_id_cache_reset();
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, CLIENT_PAGE_HTML, "text/html", 0);
+    script_step_set(&script, 1, 200,
+                    "var a={client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    sc_http_transport transport = script_transport(&script);
+    char id[SC_CLIENT_ID_LEN + 1];
+    memset(id, 0, sizeof(id));
+    sc_api_result res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, TEST_CLIENT_ID_A) && script.calls == 2,
+           "warm client_id cache for S4 custom tests");
+}
+
+static sc_api_result search_custom(const char *query, const char *offset,
+                                   const char *body, sc_page *page,
+                                   sc_api_status *status, script_ctx *script)
+{
+    memset(script, 0, sizeof(*script));
+    script->count = 1;
+    script_step_set(script, 0, 200, body, "application/json; charset=utf-8", 0);
+    sc_http_transport transport = script_transport(script);
+    return sc_search_tracks(&transport, NULL, query, offset, page, status);
+}
+
+static sc_api_result resolve_custom(const char *url, const char *body,
+                                    sc_track *track, sc_api_status *status,
+                                    script_ctx *script)
+{
+    memset(script, 0, sizeof(*script));
+    script->count = 1;
+    script_step_set(script, 0, 200, body, "application/json; charset=utf-8", 0);
+    sc_http_transport transport = script_transport(script);
+    return sc_resolve_track(&transport, NULL, url, track, status);
+}
+
+static bool text_leaks_client_id(const char *text)
+{
+    if (!text)
+        return false;
+    return strstr(text, FIXTURE_CLIENT_ID) || strstr(text, TEST_CLIENT_ID_A) ||
+           strstr(text, TEST_CLIENT_ID_B) || strstr(text, "client_id");
+}
+
+static bool track_matches_expected(const sc_track *got, const json_val *exp,
+                                   const char *label)
+{
+    char what[256];
+    if (!exp || exp->type != JV_OBJ) {
+        snprintf(what, sizeof(what), "%s: expected Track object", label);
+        expect(false, what);
+        return false;
+    }
+    const char *id = str_field(exp, "id");
+    const char *title = str_field(exp, "title");
+    const char *artist = str_field(exp, "artist");
+    const char *permalink = str_field(exp, "permalink");
+    const json_val *duration = field(exp, "durationMs");
+    const json_val *cover = field(exp, "hasCover");
+    const json_val *reason = field(exp, "unavailableReason");
+    bool ok = id && title && artist && permalink && duration && duration->type == JV_NUM &&
+              cover && cover->type == JV_BOOL && reason &&
+              !strcmp(got->id, id) && got->title && !strcmp(got->title, title) &&
+              got->artist && !strcmp(got->artist, artist) && got->permalink &&
+              !strcmp(got->permalink, permalink) &&
+              fabs((double)got->duration_ms - duration->num) < 0.5 &&
+              got->has_cover == cover->boolean;
+    if (reason->type == JV_NULL)
+        ok = ok && got->unavailable_reason == NULL;
+    else if (reason->type == JV_STR)
+        ok = ok && got->unavailable_reason &&
+             !strcmp(got->unavailable_reason, reason->str);
+    else
+        ok = false;
+    ok = ok && !text_leaks_client_id(got->id) && !text_leaks_client_id(got->title) &&
+         !text_leaks_client_id(got->artist) && !text_leaks_client_id(got->permalink) &&
+         !text_leaks_client_id(got->unavailable_reason);
+    snprintf(what, sizeof(what), "%s: matches expected Track contract", label);
+    expect(ok, what);
+    return ok;
+}
+
+static bool page_matches_expected(const sc_page *page, const char *name)
+{
+    json_val doc;
+    char *raw = load_fixture(name, &doc);
+    const json_val *items = field(&doc, "items");
+    const json_val *next = field(&doc, "nextOffset");
+    bool ok = doc.type == JV_OBJ && items && items->type == JV_ARR &&
+              next && (next->type == JV_NULL || next->type == JV_NUM) &&
+              page->count == (size_t)items->count;
+    if (ok) {
+        if (next->type == JV_NULL)
+            ok = !page->has_next_offset;
+        else
+            ok = page->has_next_offset &&
+                 page->next_offset == (uint64_t)next->num;
+    }
+    char what[256];
+    snprintf(what, sizeof(what), "%s: count and nextOffset", name);
+    expect(ok, what);
+    if (ok) {
+        for (size_t i = 0; i < page->count; ++i) {
+            char label[256];
+            snprintf(label, sizeof(label), "%s item %zu", name, i);
+            ok = track_matches_expected(&page->items[i], &items->children[i], label) && ok;
+        }
+    }
+    release_fixture(raw, &doc);
+    return ok;
+}
+
+static void test_search_tracks(void)
+{
+    sc_mock_transport *mock = sc_mock_transport_load(fixture_dir);
+    expect(mock != NULL, "mock transport loads for search tests");
+    if (!mock)
+        return;
+    mock_http_ctx mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.mock = mock;
+    mctx.resolver_result = SC_HTTP_OK;
+    sc_http_transport transport = {
+        .perform = mock_http_perform,
+        .ctx = &mctx,
+        .allow_test_hosts = true,
+        .resolve = NULL,
+    };
+    sc_client_id_cache_reset();
+    char id[SC_CLIENT_ID_LEN + 1];
+    sc_api_result res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, FIXTURE_CLIENT_ID),
+           "client_id cached for search fixture tests");
+
+    sc_page page;
+    sc_api_status st;
+    int calls_before = mctx.calls;
+    res = sc_search_tracks(&transport, NULL, "daylight", NULL, &page, &st);
+    expect(res == SC_API_OK && st.result == SC_API_OK && st.status == 200,
+           "search page 1 succeeds");
+    expect(mctx.calls == calls_before + 1 &&
+               strstr(mctx.last_url,
+                      "/search/tracks?q=daylight&offset=0&limit=20"
+                      "&linked_partitioning=1&client_id=" FIXTURE_CLIENT_ID) != NULL,
+           "search requests limit=20, default offset=0 and linked_partitioning=1");
+    expect(page.count == 2 && page.has_next_offset && page.next_offset == 2,
+           "search page 1 exposes only nextOffset=2");
+    page_matches_expected(&page, "expected/search_page1.json");
+    sc_page_free(&page);
+    expect(page.items == NULL && page.count == 0 && !page.has_next_offset &&
+               page.next_offset == 0,
+           "sc_page_free resets the Page");
+
+    calls_before = mctx.calls;
+    res = sc_search_tracks(&transport, NULL, "daylight", "2", &page, &st);
+    expect(res == SC_API_OK && st.status == 200 && mctx.calls == calls_before + 1 &&
+               strstr(mctx.last_url, "q=daylight&offset=2&limit=20") != NULL,
+           "search page 2 requests offset=2");
+    expect(page.count == 1 && !page.has_next_offset && page.items &&
+               page.items[0].unavailable_reason &&
+               !strcmp(page.items[0].unavailable_reason, "blocked"),
+           "last search page has null nextOffset and blocked track");
+    page_matches_expected(&page, "expected/search_page2.json");
+    sc_page_free(&page);
+
+    calls_before = mctx.calls;
+    res = sc_search_tracks(&transport, NULL,
+                           "\xD1\x82\xD0\xB5\xD1\x81\xD1\x82 \xD0\xBC\xD0\xB8\xD1\x80",
+                           "0", &page, &st);
+    expect(res == SC_API_OK && mctx.calls == calls_before + 1 &&
+               strstr(mctx.last_url,
+                      "q=%D1%82%D0%B5%D1%81%D1%82%20%D0%BC%D0%B8%D1%80"
+                      "&offset=0&limit=20&linked_partitioning=1") != NULL,
+           "Cyrillic search query is percent-encoded and routed");
+    page_matches_expected(&page, "expected/search_page1.json");
+    sc_page_free(&page);
+
+    calls_before = mctx.calls;
+    res = sc_search_tracks(&transport, NULL, "  daylight \t", NULL, &page, &st);
+    expect(res == SC_API_OK && mctx.calls == calls_before + 1 &&
+               strstr(mctx.last_url, "q=daylight&offset=0") != NULL,
+           "search trims surrounding whitespace before the request");
+    sc_page_free(&page);
+
+    res = sc_search_tracks(&transport, NULL, "ratelimit", NULL, &page, &st);
+    expect(res == SC_API_ERR_RATE_LIMITED && st.result == SC_API_ERR_RATE_LIMITED &&
+               st.status == 429 && st.retry_after == 7 && page.count == 0 &&
+               page.items == NULL &&
+               !strcmp(sc_api_error_code(res), "rate_limited"),
+           "search propagates rate limit with retry_after");
+
+    sc_mock_transport_free(mock);
+    sc_client_id_cache_reset();
+}
+
+static void test_search_validation(void)
+{
+    sc_client_id_cache_reset();
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 0;
+    sc_http_transport transport = script_transport(&script);
+    sc_page page;
+    sc_api_status st;
+
+    char query_201[202];
+    memset(query_201, 'a', 201);
+    query_201[201] = '\0';
+    char query_200[201];
+    memset(query_200, 'a', 200);
+    query_200[200] = '\0';
+
+    const char *bad_queries[] = {
+        NULL,
+        "",
+        "   \t\n",
+        "\xD0",
+        "\xFF",
+        "\xC0\xAF",
+        "\xED\xA0\x80",
+        query_201,
+    };
+    for (size_t i = 0; i < sizeof(bad_queries) / sizeof(bad_queries[0]); ++i) {
+        memset(&page, 0xAA, sizeof(page));
+        script.calls = 0;
+        sc_api_result res = sc_search_tracks(&transport, NULL, bad_queries[i], "0",
+                                             &page, &st);
+        char what[160];
+        snprintf(what, sizeof(what),
+                 "reject invalid search query case %zu before network", i);
+        expect(res == SC_API_ERR_ARGUMENT && st.result == SC_API_ERR_ARGUMENT &&
+                   page.items == NULL && page.count == 0 && script.calls == 0 &&
+                   !strcmp(sc_api_error_code(res), "bad_request"),
+               what);
+    }
+
+    const char *bad_offsets[] = {
+        "-1", "abc", "1x", " 1", "1 ", "+1", "", "100001",
+        "99999999999999999999", "1.0",
+    };
+    for (size_t i = 0; i < sizeof(bad_offsets) / sizeof(bad_offsets[0]); ++i) {
+        memset(&page, 0xAA, sizeof(page));
+        script.calls = 0;
+        sc_api_result res = sc_search_tracks(&transport, NULL, "daylight",
+                                             bad_offsets[i], &page, &st);
+        char what[160];
+        snprintf(what, sizeof(what),
+                 "reject invalid search offset case %zu before network", i);
+        expect(res == SC_API_ERR_ARGUMENT && st.result == SC_API_ERR_ARGUMENT &&
+                   page.items == NULL && page.count == 0 && script.calls == 0,
+               what);
+    }
+
+    script.calls = 0;
+    expect(sc_search_tracks(&transport, NULL, "daylight", "0", NULL, &st) ==
+               SC_API_ERR_ARGUMENT &&
+               script.calls == 0,
+           "reject NULL search output before network");
+
+    script.calls = 0;
+    sc_api_result res = sc_search_tracks(&transport, NULL, query_200, "100000",
+                                         &page, &st);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE && script.calls == 1 &&
+               page.items == NULL,
+           "accept 200-character query and max offset 100000");
+    script.calls = 0;
+    res = sc_search_tracks(&transport, NULL, "daylight", NULL, &page, &st);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE && script.calls == 1,
+           "accept NULL offset as default 0");
+
+    sc_page_free(&page);
+    sc_client_id_cache_reset();
+}
+
+static void expect_search_next(const char *offset, const char *next_href_json,
+                               bool expected_has_next, uint64_t expected_next,
+                               const char *label)
+{
+    char body[512];
+    snprintf(body, sizeof(body), "{\"collection\":[],\"next_href\":%s}",
+             next_href_json);
+    script_ctx script;
+    sc_page page;
+    sc_api_status st;
+    sc_api_result res = search_custom("x", offset, body, &page, &st, &script);
+    char what[256];
+    snprintf(what, sizeof(what), "%s", label);
+    expect(res == SC_API_OK && st.result == SC_API_OK && script.calls == 1 &&
+               page.count == 0 &&
+               page.has_next_offset == expected_has_next &&
+               (!expected_has_next || page.next_offset == expected_next),
+           what);
+    sc_page_free(&page);
+}
+
+static void expect_search_body_error(const char *body, const char *label)
+{
+    script_ctx script;
+    sc_page page;
+    sc_api_status st;
+    sc_api_result res = search_custom("x", "0", body, &page, &st, &script);
+    char what[256];
+    snprintf(what, sizeof(what), "%s", label);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && st.result == SC_API_ERR_UPSTREAM_ERROR &&
+               script.calls == 1 && page.items == NULL && page.count == 0 &&
+               !page.has_next_offset && !strcmp(sc_api_error_code(res), "upstream_error"),
+           what);
+}
+
+static void test_search_normalization(void)
+{
+    warm_fixture_client_id();
+
+    expect_search_next("0",
+        "\"https://api-v2.soundcloud.com/search/tracks?q=x&offset=4&limit=20"
+        "&client_id=" TEST_CLIENT_ID_A "\"",
+        true, 4, "next_href yields nextOffset and drops client_id");
+    expect_search_next("0",
+        "\"https://api-v2.soundcloud.com/search/tracks?limit=20&offset=7&client_id="
+        TEST_CLIENT_ID_A "\"",
+        true, 7, "next_href offset is read among other query parameters");
+    expect_search_next("5",
+        "\"https://api-v2.soundcloud.com/search/tracks?offset=5\"",
+        false, 0, "next_href offset equal to current does not progress");
+    expect_search_next("5",
+        "\"https://api-v2.soundcloud.com/search/tracks?offset=3\"",
+        false, 0, "next_href offset below current does not progress");
+    expect_search_next("0",
+        "\"https://api-v2.soundcloud.com/search/tracks?q=x\"",
+        false, 0, "next_href without offset has no next page");
+    expect_search_next("0", "null", false, 0, "null next_href has no next page");
+    expect_search_next("0", "12", false, 0, "non-string next_href is ignored");
+    expect_search_next("0",
+        "\"https://api-v2.soundcloud.com/search/tracks?offset=abc\"",
+        false, 0, "malformed next_href offset has no next page");
+    expect_search_next("0",
+        "\"https://api-v2.soundcloud.com/search/tracks?offset=100001\"",
+        false, 0, "next_href offset above range has no next page");
+    expect_search_next("0",
+        "\"https://api-v2.soundcloud.com/search/tracks?offset=100000\"",
+        true, 100000, "next_href offset at max range is accepted");
+
+    const char *empty_body = "{\"collection\":[],\"next_href\":null}";
+    script_ctx script;
+    sc_page page;
+    sc_api_status st;
+    sc_api_result res = search_custom("rock & roll = 100% / #1?", "0", empty_body,
+                                      &page, &st, &script);
+    expect(res == SC_API_OK && page.count == 0 && !page.has_next_offset &&
+               script.calls == 1 &&
+               strstr(script.urls[0],
+                      "q=rock%20%26%20roll%20%3D%20100%25%20%2F%20%231%3F"
+                      "&offset=0&limit=20&linked_partitioning=1&client_id="
+                      TEST_CLIENT_ID_A) != NULL,
+           "search percent-encodes spaces and reserved query characters");
+    bool ascii_url = true;
+    for (const unsigned char *p = (const unsigned char *)script.urls[0]; *p; ++p)
+        if (*p >= 0x7f)
+            ascii_url = false;
+    expect(ascii_url, "search request URL stays ASCII after encoding");
+    sc_page_free(&page);
+
+    const char *mixed_body =
+        "{\"collection\":["
+        "{\"id\":\"not-a-track\",\"kind\":\"playlist\"},"
+        "{\"id\":9},123,"
+        "{\"id\":12345678901234567890,\"kind\":\"track\",\"title\":\"Big & Loud\","
+        "\"permalink_url\":\"https://soundcloud.com/big-artist/big-loud\","
+        "\"duration\":1234,\"artwork_url\":\"http://insecure.test/x.jpg\","
+        "\"user\":{\"username\":\"Big Artist\"},\"streamable\":true,"
+        "\"policy\":\"ALLOW\",\"media\":{\"transcodings\":[{\"snipped\":false,"
+        "\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}},"
+        "{\"id\":42,\"kind\":\"track\",\"title\":\"Snipped\","
+        "\"permalink_url\":\"https://soundcloud.com/a/snipped\",\"duration\":10,"
+        "\"artwork_url\":\"https://i1.sndcdn.com/art.jpg\","
+        "\"user\":{\"username\":\"Artist B\"},\"streamable\":true,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":[{\"snipped\":true,"
+        "\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}},"
+        "{\"id\":43,\"kind\":\"track\",\"title\":\"Encrypted\","
+        "\"permalink_url\":\"https://soundcloud.com/a/encrypted\",\"duration\":11,"
+        "\"artwork_url\":null,\"user\":{\"username\":\"Artist C\"},"
+        "\"streamable\":true,\"policy\":\"ALLOW\",\"media\":{\"transcodings\":["
+        "{\"snipped\":false,\"encrypted\":true,\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}},"
+        "{\"id\":44,\"kind\":\"track\",\"title\":\"No Audio\","
+        "\"permalink_url\":\"https://soundcloud.com/a/no-audio\",\"duration\":12,"
+        "\"user\":{\"username\":\"Artist D\"},\"streamable\":true,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":[]}},"
+        "{\"id\":45,\"kind\":\"track\",\"title\":\"Blocked\","
+        "\"permalink_url\":\"https://soundcloud.com/a/blocked\",\"duration\":13,"
+        "\"user\":{\"username\":\"Artist E\"},\"streamable\":false,\"policy\":\"ALLOW\","
+        "\"media\":{\"transcodings\":[{\"snipped\":false,"
+        "\"format\":{\"protocol\":\"hls\","
+        "\"mime_type\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}}]}}"
+        "],\"next_href\":null}";
+    res = search_custom("x", "0", mixed_body, &page, &st, &script);
+    expect(res == SC_API_OK && page.count == 5 && !page.has_next_offset,
+           "search skips non-track entries and normalizes tracks");
+    if (res == SC_API_OK && page.count == 5) {
+        expect(!strcmp(page.items[0].id, "12345678901234567890") &&
+                   !strcmp(page.items[0].title, "Big & Loud") &&
+                   !strcmp(page.items[0].artist, "Big Artist") &&
+                   !strcmp(page.items[0].permalink,
+                           "https://soundcloud.com/big-artist/big-loud") &&
+                   page.items[0].duration_ms == 1234 && !page.items[0].has_cover &&
+                   page.items[0].unavailable_reason == NULL,
+               "large numeric id keeps all digits and HTTP artwork is not a cover");
+        expect(!strcmp(page.items[1].id, "42") && page.items[1].has_cover &&
+                   page.items[1].unavailable_reason &&
+                   !strcmp(page.items[1].unavailable_reason, "preview_only"),
+               "snipped-only track is preview_only and HTTPS artwork is a cover");
+        expect(page.items[2].unavailable_reason &&
+                   !strcmp(page.items[2].unavailable_reason, "drm") &&
+                   !page.items[2].has_cover,
+               "encrypted-only track is drm and null artwork is not a cover");
+        expect(page.items[3].unavailable_reason &&
+                   !strcmp(page.items[3].unavailable_reason, "no_audio"),
+               "empty transcodings track is no_audio");
+        expect(page.items[4].unavailable_reason &&
+                   !strcmp(page.items[4].unavailable_reason, "blocked"),
+               "non-streamable track is blocked");
+        bool clean = true;
+        for (size_t i = 0; i < page.count; ++i) {
+            if (text_leaks_client_id(page.items[i].id) ||
+                text_leaks_client_id(page.items[i].title) ||
+                text_leaks_client_id(page.items[i].artist) ||
+                text_leaks_client_id(page.items[i].permalink))
+                clean = false;
+        }
+        expect(clean, "normalized search page exposes no client_id or raw upstream URL");
+    }
+    sc_page_free(&page);
+
+    expect_search_body_error("not json", "search rejects malformed JSON body");
+    expect_search_body_error("{\"collection\":[", "search rejects truncated JSON body");
+    expect_search_body_error("{}", "search rejects body without collection");
+    expect_search_body_error("{\"collection\":{}}",
+                             "search rejects non-array collection");
+    expect_search_body_error(
+        "{\"collection\":[{\"id\":1,\"kind\":\"track\"}]}",
+        "search rejects track entry with missing fields");
+    expect_search_body_error(
+        "{\"collection\":[{\"id\":-5,\"kind\":\"track\",\"title\":\"X\","
+        "\"permalink_url\":\"https://soundcloud.com/a/x\",\"duration\":1,"
+        "\"user\":{\"username\":\"A\"}}]}",
+        "search rejects negative track id");
+    expect_search_body_error(
+        "{\"collection\":[{\"id\":123456789012345678901,\"kind\":\"track\","
+        "\"title\":\"X\",\"permalink_url\":\"https://soundcloud.com/a/x\","
+        "\"duration\":1,\"user\":{\"username\":\"A\"}}]}",
+        "search rejects track id longer than 20 digits");
+    expect_search_body_error(
+        "{\"collection\":[{\"id\":1,\"kind\":\"track\",\"title\":\"X\","
+        "\"permalink_url\":\"https://soundcloud.com/a/x\",\"duration\":-1,"
+        "\"user\":{\"username\":\"A\"}}]}",
+        "search rejects negative duration");
+
+    sc_client_id_cache_reset();
+}
+
+static void test_resolve_track(void)
+{
+    sc_mock_transport *mock = sc_mock_transport_load(fixture_dir);
+    expect(mock != NULL, "mock transport loads for resolve tests");
+    if (!mock)
+        return;
+    mock_http_ctx mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.mock = mock;
+    mctx.resolver_result = SC_HTTP_OK;
+    sc_http_transport transport = {
+        .perform = mock_http_perform,
+        .ctx = &mctx,
+        .allow_test_hosts = true,
+        .resolve = NULL,
+    };
+    sc_client_id_cache_reset();
+    char id[SC_CLIENT_ID_LEN + 1];
+    sc_api_result res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, FIXTURE_CLIENT_ID),
+           "client_id cached for resolve fixture tests");
+
+    sc_track track;
+    sc_api_status st;
+    int calls_before = mctx.calls;
+    res = sc_resolve_track(&transport, NULL,
+                           "https://soundcloud.com/synthetic-artist/daylight-test-tone",
+                           &track, &st);
+    expect(res == SC_API_OK && st.result == SC_API_OK && st.status == 200 &&
+               mctx.calls == calls_before + 1 &&
+               strstr(mctx.last_url,
+                      "/resolve?url=https%3A%2F%2Fsoundcloud.com%2Fsynthetic-artist%2F"
+                      "daylight-test-tone&client_id=" FIXTURE_CLIENT_ID) != NULL,
+           "resolve sends the canonical URL percent-encoded");
+    {
+        json_val exp;
+        char *raw = load_fixture("expected/resolve_track.json", &exp);
+        track_matches_expected(&track, &exp, "resolve track");
+        release_fixture(raw, &exp);
+    }
+    sc_track_free(&track);
+    expect(track.title == NULL && track.artist == NULL && track.permalink == NULL &&
+               track.id[0] == '\0',
+           "sc_track_free resets the Track");
+
+    calls_before = mctx.calls;
+    res = sc_resolve_track(&transport, NULL,
+                           "https://WWW.SoundCloud.com/synthetic-artist/"
+                           "daylight-test-tone/?si=tracking&utm_source=x#frag",
+                           &track, &st);
+    expect(res == SC_API_OK && mctx.calls == calls_before + 1 &&
+               strstr(mctx.last_url, "url=https%3A%2F%2Fsoundcloud.com%2F"
+                                     "synthetic-artist%2Fdaylight-test-tone&") != NULL,
+           "resolve normalizes www host and strips query/tracking/fragment");
+    sc_track_free(&track);
+
+    calls_before = mctx.calls;
+    res = sc_resolve_track(&transport, NULL,
+                           "https://soundcloud.com/synthetic-artist/blocked-region-track",
+                           &track, &st);
+    expect(res == SC_API_OK && mctx.calls == calls_before + 1,
+           "resolve blocked track succeeds");
+    {
+        json_val exp;
+        char *raw = load_fixture("expected/track_blocked.json", &exp);
+        track_matches_expected(&track, &exp, "resolve blocked track");
+        release_fixture(raw, &exp);
+    }
+    sc_track_free(&track);
+
+    res = sc_resolve_track(&transport, NULL,
+                           "https://soundcloud.com/synthetic-artist/missing-track",
+                           &track, &st);
+    expect(res == SC_API_ERR_NOT_FOUND && st.result == SC_API_ERR_NOT_FOUND &&
+               st.status == 404 && track.title == NULL && track.id[0] == '\0' &&
+               !strcmp(sc_api_error_code(res), "not_found"),
+           "resolve missing track maps to not_found");
+
+    sc_mock_transport_free(mock);
+    sc_client_id_cache_reset();
+}
+
+static void test_resolve_validation(void)
+{
+    sc_client_id_cache_reset();
+    script_ctx script;
+    memset(&script, 0, sizeof(script));
+    script.count = 0;
+    sc_http_transport transport = script_transport(&script);
+    sc_api_status st;
+
+    char long_url[800];
+    size_t used = (size_t)snprintf(long_url, sizeof(long_url),
+                                   "https://soundcloud.com/");
+    for (int i = 0; i < 250 && used + 2 < sizeof(long_url); ++i)
+        long_url[used++] = 'a';
+    long_url[used++] = '/';
+    for (int i = 0; i < 250 && used + 1 < sizeof(long_url); ++i)
+        long_url[used++] = 'b';
+    long_url[used] = '\0';
+
+    const char *bad_urls[] = {
+        NULL,
+        "",
+        "soundcloud.com/user/slug",
+        "http://soundcloud.com/user/slug",
+        "ftp://soundcloud.com/user/slug",
+        "https://on.soundcloud.com/abc",
+        "https://evil.example/user/slug",
+        "https://soundcloud.com.evil.example/user/slug",
+        "https://m.soundcloud.com/user/slug",
+        "https://user:pass@soundcloud.com/user/slug",
+        "https://soundcloud.com:443/user/slug",
+        "https://soundcloud.com/",
+        "https://soundcloud.com/user",
+        "https://soundcloud.com/user/",
+        "https://soundcloud.com/user/sets/synthetic-set",
+        "https://soundcloud.com/user/sets",
+        "https://soundcloud.com/user/slug/s-secret",
+        "https://soundcloud.com/user/slug/extra",
+        "https://soundcloud.com//slug",
+        "https://soundcloud.com/user//slug",
+        "https://soundcloud.com/./slug",
+        "https://soundcloud.com/user/..",
+        "https://soundcloud.com/user/slug?secret_token=s-abc",
+        "https://soundcloud.com/user/slug?si=1&secret_token=s-abc",
+        "https://soundcloud.com/user/slug?%73ecret_token=s-abc",
+        "https://soundcloud.com/user/sl%75g",
+        "https://soundcloud.com/user\\slug",
+        "https://soundcloud.com/user/slug\xD0",
+        "not a url",
+        long_url,
+    };
+    for (size_t i = 0; i < sizeof(bad_urls) / sizeof(bad_urls[0]); ++i) {
+        sc_track track;
+        memset(&track, 0xAA, sizeof(track));
+        sc_api_status st;
+        script.calls = 0;
+        sc_api_result res = sc_resolve_track(&transport, NULL, bad_urls[i], &track, &st);
+        char what[160];
+        snprintf(what, sizeof(what),
+                 "reject non-canonical resolve URL case %zu before network", i);
+        expect(res == SC_API_ERR_UNSUPPORTED_URL &&
+                   st.result == SC_API_ERR_UNSUPPORTED_URL && script.calls == 0 &&
+                   track.title == NULL && track.artist == NULL &&
+                   track.permalink == NULL && track.id[0] == '\0' &&
+                   !strcmp(sc_api_error_code(res), "unsupported_url") &&
+                   !strcmp(sc_api_result_name(res), "unsupported_url"),
+               what);
+    }
+
+    script.calls = 0;
+    expect(sc_resolve_track(&transport, NULL,
+                            "https://soundcloud.com/user/slug", NULL, &st) ==
+               SC_API_ERR_ARGUMENT &&
+               script.calls == 0,
+           "reject NULL resolve output before network");
+
+    warm_fixture_client_id();
+    json_val playlist;
+    char *playlist_raw = load_fixture("resolve_playlist.json", &playlist);
+    sc_track track;
+    sc_api_result res = resolve_custom("https://soundcloud.com/user/slug", playlist_raw,
+                                       &track, &st, &script);
+    expect(res == SC_API_ERR_UNSUPPORTED_URL &&
+               st.result == SC_API_ERR_UNSUPPORTED_URL && script.calls == 1 &&
+               track.title == NULL && !strcmp(sc_api_error_code(res), "unsupported_url"),
+           "resolve rejects a playlist response kind");
+    release_fixture(playlist_raw, &playlist);
+
+    res = resolve_custom("https://soundcloud.com/user/slug",
+                         "{\"kind\":\"user\",\"id\":1}", &track, &st, &script);
+    expect(res == SC_API_ERR_UNSUPPORTED_URL && script.calls == 1 &&
+               track.title == NULL,
+           "resolve rejects a user response kind");
+
+    res = resolve_custom("https://soundcloud.com/user/slug", "{\"id\":1}",
+                         &track, &st, &script);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && st.result == SC_API_ERR_UPSTREAM_ERROR &&
+               script.calls == 1 && track.title == NULL,
+           "resolve rejects response without kind as upstream error");
+
+    res = resolve_custom("https://soundcloud.com/user/slug", "not json",
+                         &track, &st, &script);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && st.result == SC_API_ERR_UPSTREAM_ERROR &&
+               script.calls == 1 && track.title == NULL,
+           "resolve rejects malformed JSON body");
+
+    res = resolve_custom("https://soundcloud.com/user/slug",
+                         "{\"id\":1,\"kind\":\"track\",\"title\":\"X\","
+                         "\"permalink_url\":\"https://soundcloud.com/user/slug\","
+                         "\"duration\":1000}",
+                         &track, &st, &script);
+    expect(res == SC_API_ERR_UPSTREAM_ERROR && st.result == SC_API_ERR_UPSTREAM_ERROR &&
+               script.calls == 1 && track.title == NULL,
+           "resolve rejects track response without user");
+
+    sc_client_id_cache_reset();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -1929,6 +2600,16 @@ int main(int argc, char **argv)
     test_api_auth_refresh();
     printf("== API transport errors ==\n");
     test_api_transport_errors();
+    printf("== search tracks ==\n");
+    test_search_tracks();
+    printf("== search validation ==\n");
+    test_search_validation();
+    printf("== search normalization ==\n");
+    test_search_normalization();
+    printf("== resolve track ==\n");
+    test_resolve_track();
+    printf("== resolve validation ==\n");
+    test_resolve_validation();
     printf("PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }

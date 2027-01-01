@@ -129,12 +129,13 @@ fields.
 
 #### `GET /api/soundcloud/search?q=<query>&offset=<int>`
 
-- `q` is required after trimming, 1–200 UTF-8 characters.
-- `offset` is optional, decimal, non-negative, default `0`.
+- `q` is required after trimming, 1–200 valid UTF-8 characters.
+- `offset` is optional, decimal, non-negative, default `0`, accepted range
+  `0..100000`.
 - The Host requests upstream page size 20 (`limit=20`, `offset=<offset>`,
   `linked_partitioning=1`) and returns `Page` with `200`.
-- Missing/blank/too-long `q` or malformed `offset` returns `400`
-  `{"code":"bad_request"}`.
+- Missing/blank/too-long/invalid-UTF-8 `q` or malformed/out-of-range `offset`
+  returns `400` `{"code":"bad_request"}` before any upstream request.
 - Upstream rate limit returns `429` with `retryAfterSec`; transport/timeout
   or upstream 5xx returns `502` `upstream_error` or `503`
   `upstream_unavailable` (the latter may carry `retryAfterSec`).
@@ -142,10 +143,15 @@ fields.
 
 #### `GET /api/soundcloud/resolve?url=<encoded track url>`
 
-- `url` is required and must be an absolute `https://` track URL on
-  `soundcloud.com` or `www.soundcloud.com` (including its optional secret
-  path segment). Anything else, or a resolved object whose `kind` is not
-  `"track"` (playlist, user, ...), returns `400`
+- `url` is required and must be a canonical public `https://` track URL of
+  the form `https://soundcloud.com/<user>/<slug>` (`www.soundcloud.com` and a
+  single trailing slash are accepted; the host is normalized to
+  `soundcloud.com`). Query/tracking parameters and fragments are discarded.
+  Profiles, `/sets` playlists, extra or secret path segments
+  (`/<user>/<slug>/s-...`), `secret_token` query parameters,
+  `on.soundcloud.com` short links and other hosts/schemes/ports/userinfo are
+  rejected before any upstream request. Anything rejected, or a resolved
+  object whose `kind` is not `"track"` (playlist, user, ...), returns `400`
   `{"code":"unsupported_url"}`.
 - A successful resolve returns `Track` directly with `200`, including a
   track whose `unavailableReason` is non-null.
@@ -273,7 +279,16 @@ Observed response shape:
 ```
 
 `next_href` is `null`/absent on the last page. Each collection entry has the
-track fields below (`kind == "track"`).
+track fields below (`kind == "track"`); non-track collection entries are skipped.
+
+Implemented search normalization (`sc_search_tracks` in `soundcloud_api.c`):
+the trimmed query is validated as 1–200 UTF-8 characters before any network
+call, `offset` must be decimal in `0..100000`, and values are percent-encoded
+by `sc_api_get`. Only the numeric `offset` query parameter of `next_href` is
+read (`nextOffset`); the URL itself is never copied or returned, so any
+`client_id` inside the raw upstream `next_href` does not leak into `Page`.
+A missing/malformed offset, a value above the range, or a value `<=` the
+requested offset ends pagination (`nextOffset: null`).
 
 ### Resolve and details
 
@@ -286,6 +301,36 @@ track fields below (`kind == "track"`).
   no track audio; the Host rejects it as `unsupported_url`.
 - A missing track/URL returned HTTP 404 with body `{}` in the observed
   sample. An invalid `client_id` returned HTTP 401 with an empty body.
+
+Implemented resolve normalization (`sc_resolve_track`): only a canonical
+`https://soundcloud.com/<user>/<slug>` URL (case-insensitive host, optional
+`www.`, optional single trailing slash) is accepted; tracking query/fragment
+are stripped and the canonical URL is sent percent-encoded. Playlist
+(`/<user>/sets/<slug>`), profile, extra/secret path segment, `secret_token`,
+`on.soundcloud.com` and non-SoundCloud hosts are rejected with
+`unsupported_url` before any transport/client_id request. Responses are parsed
+only when `kind == "track"`; any other string kind is `unsupported_url`,
+missing `kind` or malformed JSON is `upstream_error`, and upstream 404 is
+`not_found`.
+
+Track normalization rules implemented in S4:
+
+- `id` is copied from the raw JSON number token when it is a number (so
+  integers above 2^53 do not lose digits through the parser's `double`), or
+  from a decimal string; output is 1–20 digits without leading zeros.
+- `title`, `user.username`, `permalink_url` (must be `https://...`) and
+  `duration` (non-negative integer ms) are required; missing/malformed fields
+  make the page/resolve response `upstream_error`.
+- `hasCover` is true only for a non-empty `https://` `artwork_url`; `null` or
+  non-HTTPS artwork is false.
+- `unavailableReason`: `blocked` when `policy == "BLOCK"` or
+  `streamable == false`; otherwise `null` when a non-snipped, non-DRM AAC HLS
+  transcoding (`protocol == "hls"`, `mime_type` containing `mp4a.40.2`) is
+  present. If none is usable: `drm` when every transcoding looks
+  DRM/encrypted (`encrypted`/`drm`/`is_drm: true`, or protocol/mime containing
+  `drm`, `encrypt`, `widevine`, `fairplay` or mime codec `enca`),
+  `preview_only` when every transcoding is `snipped: true`, otherwise
+  `no_audio` (including missing/empty `media.transcodings`).
 
 Track fields used by the Host:
 
@@ -387,7 +432,13 @@ Assumptions or open points (not observed in the single sample):
   AAC transcodings, snipped previews, DRM/encrypted HLS, `#EXT-X-BYTERANGE`
   or ID3 metadata, or require `track_authorization`. The contract supports
   `hasInit` and rejects unsupported/encrypted media as unavailable, but real
-  fixtures for such cases do not exist yet.
+  fixtures for such cases do not exist yet. The S4 `drm`/`preview_only`
+  detection above is therefore a defensive heuristic over synthetic fields,
+  not an observed SoundCloud response shape.
+- Search pagination in S4 assumes `next_href` carries the next value as the
+  `offset` query parameter; `limit=20`/`linked_partitioning=1` match the
+  accepted S1 fixtures (the stage note mentioned a different page size, but
+  the fixture route table and contract use 20).
 - An HLS playlist without `#EXT-X-MAP` (ADTS AAC) is supported by the
   contract via `hasInit: false`; `hls_adts_synthetic.m3u8` is a synthetic
   parser guard, not a SoundCloud response.
@@ -466,7 +517,16 @@ and cached client_id fetches, extraction variants, bounded script count,
 missing template error, concurrent single-fetch access, UTF-8/reserved
 percent-encoding, 401 invalidation + refresh + success, two 401s ->
 `service_unavailable`, 429 with `Retry-After`, 404/503, timeout and absence of
-`state.json` writes or client_id leakage. It does not require ffprobe or
+`state.json` writes or client_id leakage. S4 search/resolve tests add:
+Cyrillic and reserved-character percent-encoding, trimmed/empty/too-long/
+invalid-UTF-8 query rejection before transport, offset range/format
+rejection before transport, empty results, two-page `next_href` offset
+handling (including no-progress/malformed/out-of-range/`client_id` carrying
+hrefs), large numeric ids, artwork/cover variants, unavailableReason
+variants, malformed JSON/track errors, canonical resolve URLs with
+www/query/fragment normalization, blocked/missing tracks, and rejection of
+profiles, playlists, secret links/`secret_token`, `on.soundcloud.com` and
+foreign URLs without any transport call. It does not require ffprobe or
 ffmpeg.
 
 Audio fixture verification (run once when the fixture was created, with the

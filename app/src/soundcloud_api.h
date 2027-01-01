@@ -19,9 +19,16 @@ extern "C" {
 #define SC_CLIENT_ID_SCRIPT_MAX_BYTES (4u * 1024u * 1024u)
 #define SC_API_DEFAULT_MAX_BYTES (2u * 1024u * 1024u)
 
+#define SC_SEARCH_LIMIT 20u
+#define SC_SEARCH_QUERY_MAX_CHARS 200u
+#define SC_SEARCH_MAX_OFFSET 100000u
+#define SC_TRACK_ID_MAX 20u
+#define SC_RESOLVE_URL_MAX 512u
+
 typedef enum {
     SC_API_OK = 0,
     SC_API_ERR_ARGUMENT,
+    SC_API_ERR_UNSUPPORTED_URL,  /* resolve URL/kind not a canonical public track */
     SC_API_ERR_NOT_FOUND,        /* upstream 404 */
     SC_API_ERR_RATE_LIMITED,     /* upstream 429, retry_after when present */
     SC_API_ERR_SERVICE_UNAVAILABLE, /* transport/5xx or second 401/403 */
@@ -34,8 +41,8 @@ typedef enum {
 const char *sc_api_result_name(sc_api_result result);
 
 /* Host contract error `code` from docs/soundcloud.md for this result:
- * bad_request, not_found, rate_limited, upstream_unavailable, upstream_error;
- * "ok" for SC_API_OK. */
+ * bad_request, unsupported_url, not_found, rate_limited, upstream_unavailable,
+ * upstream_error; "ok" for SC_API_OK. */
 const char *sc_api_error_code(sc_api_result result);
 
 typedef struct {
@@ -78,6 +85,55 @@ sc_api_result sc_api_get(const sc_http_transport *transport, const char *root,
                          size_t max_bytes,
                          char **out_body, size_t *out_len,
                          sc_api_status *status);
+
+/* Normalized Host contract Track (docs/soundcloud.md). Owned strings are
+ * released with sc_track_free(). `unavailable_reason` is NULL or a static
+ * contract token: "blocked", "drm", "no_audio", "preview_only". */
+typedef struct {
+    char id[SC_TRACK_ID_MAX + 1]; /* decimal digits, no leading zeros */
+    char *title;
+    char *artist;
+    char *permalink;
+    int64_t duration_ms;
+    bool has_cover;
+    const char *unavailable_reason;
+} sc_track;
+
+/* Normalized Host contract Page. `next_offset` is meaningful only when
+ * has_next_offset is true; upstream next_href URLs are never exposed. */
+typedef struct {
+    sc_track *items;
+    size_t count;
+    bool has_next_offset;
+    uint64_t next_offset;
+} sc_page;
+
+void sc_track_free(sc_track *track);
+void sc_page_free(sc_page *page);
+
+/* GETs /search/tracks with limit=SC_SEARCH_LIMIT, linked_partitioning=1 and
+ * validated query/offset. `query` is trimmed, must be 1..200 valid UTF-8
+ * characters and is percent-encoded. `offset` is NULL for default 0 or a
+ * decimal 0..SC_SEARCH_MAX_OFFSET; malformed input returns SC_API_ERR_ARGUMENT
+ * before any transport/client_id request. On success *out_page is filled with
+ * normalized tracks (non-track collection entries skipped) and nextOffset
+ * derived only from next_href's offset query parameter, dropping next_href
+ * itself (and any client_id in it). On failure *out_page is zeroed. */
+sc_api_result sc_search_tracks(const sc_http_transport *transport, const char *root,
+                               const char *query, const char *offset,
+                               sc_page *out_page, sc_api_status *status);
+
+/* GETs /resolve for a canonical public track URL
+ * https://soundcloud.com/<user>/<slug> (www host accepted and normalized,
+ * query/tracking/fragment discarded, trailing slash optional). Non-canonical
+ * URLs (profiles, sets/playlists, extra/secret path segments, secret_token,
+ * on.soundcloud.com and other hosts, http/non-default ports/userinfo) return
+ * SC_API_ERR_UNSUPPORTED_URL before any request. A successful response whose
+ * kind is not "track" also returns SC_API_ERR_UNSUPPORTED_URL; upstream 404
+ * maps to SC_API_ERR_NOT_FOUND. On failure *out_track is zeroed. */
+sc_api_result sc_resolve_track(const sc_http_transport *transport, const char *root,
+                               const char *url, sc_track *out_track,
+                               sc_api_status *status);
 
 #ifdef __cplusplus
 }
