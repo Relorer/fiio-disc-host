@@ -61,6 +61,78 @@ const GRID_MIN_TILE = 104
 const GRID_TILE_HEIGHT = 140
 const GRID_ROW_STEP = GRID_TILE_HEIGHT + GRID_GAP
 
+interface HostScrollAnchor {
+  /** First visible item index (first cell of the first visible grid row). */
+  index: number
+  /** Vertical scroll offset within that row, scaled approximately across layouts. */
+  offset: number
+  /** Row height when the anchor was captured. */
+  rowHeight: number
+}
+
+interface LayoutMetrics {
+  columns: number
+  rowHeight: number
+  rowStep: number
+  padding: number
+  rows: number
+  totalHeight: number
+}
+
+function gridColumns(width: number): number {
+  const usable = Math.max(1, width - GRID_PADDING * 2)
+  return Math.max(1, Math.floor((usable + GRID_GAP) / (GRID_MIN_TILE + GRID_GAP)))
+}
+
+function layoutFor(view: HostFileView, width: number, count: number): LayoutMetrics {
+  if (view === 'list') {
+    return {
+      columns: 1,
+      rowHeight: HOST_ROW_HEIGHT,
+      rowStep: HOST_ROW_HEIGHT,
+      padding: 0,
+      rows: count,
+      totalHeight: count * HOST_ROW_HEIGHT,
+    }
+  }
+  const columns = gridColumns(width)
+  const rows = Math.ceil(count / columns)
+  return {
+    columns,
+    rowHeight: GRID_TILE_HEIGHT,
+    rowStep: GRID_ROW_STEP,
+    padding: GRID_PADDING,
+    rows,
+    totalHeight: rows > 0 ? GRID_PADDING * 2 + rows * GRID_TILE_HEIGHT + (rows - 1) * GRID_GAP : 0,
+  }
+}
+
+/** First visible row starts at this item index, with its vertical scroll offset. */
+function anchorAt(top: number, metrics: LayoutMetrics, count: number): HostScrollAnchor {
+  if (count <= 0) return { index: 0, offset: 0, rowHeight: metrics.rowHeight }
+  const firstRow = Math.min(
+    Math.max(0, Math.floor((top - metrics.padding - metrics.rowHeight) / metrics.rowStep) + 1),
+    Math.max(0, metrics.rows - 1),
+  )
+  const index = Math.min(firstRow * metrics.columns, count - 1)
+  const rowTop = metrics.padding + firstRow * metrics.rowStep
+  return { index, offset: top - rowTop, rowHeight: metrics.rowHeight }
+}
+
+/** Scroll offset that keeps the anchored item row in view in the target layout. */
+function topForAnchor(anchor: HostScrollAnchor, metrics: LayoutMetrics, count: number, viewHeight: number): number {
+  if (count <= 0) return 0
+  const index = Math.min(Math.max(0, Math.floor(anchor.index)), count - 1)
+  const row = Math.floor(index / metrics.columns)
+  const rowTop = metrics.padding + row * metrics.rowStep
+  const scale = metrics.rowHeight / Math.max(1, anchor.rowHeight)
+  const minOffset = -(metrics.rowStep - metrics.rowHeight)
+  const maxOffset = Math.max(minOffset, metrics.rowHeight - 0.001)
+  const offset = Math.min(maxOffset, Math.max(minOffset, anchor.offset * scale))
+  const maxTop = Math.max(0, metrics.totalHeight - viewHeight)
+  return Math.min(maxTop, Math.max(0, rowTop + offset))
+}
+
 const container = ref<HTMLElement | null>(null)
 const scrollTop = ref(0)
 const viewportWidth = ref(DEFAULT_WIDTH)
@@ -70,18 +142,11 @@ const dragOverState = ref<HostDropState | null>(null)
 const focusIndex = ref(0)
 
 const isGrid = computed(() => props.view !== 'list')
-const columns = computed(() => {
-  if (!isGrid.value) return 1
-  const usable = Math.max(1, viewportWidth.value - GRID_PADDING * 2)
-  return Math.max(1, Math.floor((usable + GRID_GAP) / (GRID_MIN_TILE + GRID_GAP)))
-})
-const rowStep = computed(() => (isGrid.value ? GRID_ROW_STEP : HOST_ROW_HEIGHT))
-const rowCount = computed(() => (isGrid.value ? Math.ceil(props.entries.length / columns.value) : props.entries.length))
-const totalHeight = computed(() => {
-  if (!isGrid.value) return props.entries.length * HOST_ROW_HEIGHT
-  if (!rowCount.value) return 0
-  return GRID_PADDING * 2 + rowCount.value * GRID_TILE_HEIGHT + (rowCount.value - 1) * GRID_GAP
-})
+const layout = computed(() => layoutFor(props.view, viewportWidth.value, props.entries.length))
+const columns = computed(() => layout.value.columns)
+const rowStep = computed(() => layout.value.rowStep)
+const rowCount = computed(() => layout.value.rows)
+const totalHeight = computed(() => layout.value.totalHeight)
 const overscanRows = computed(() => (isGrid.value ? 2 : 8))
 const startRow = computed(() => Math.max(0, Math.floor(scrollTop.value / rowStep.value) - overscanRows.value))
 const endRow = computed(() =>
@@ -111,8 +176,34 @@ const visibleRows = computed(() => {
   return result
 })
 
+let anchor = anchorAt(0, layout.value, props.entries.length)
+let restoreToken = 0
+let restoring = false
+
 function syncScrollTop(top: number): void {
   scrollTop.value = top
+  anchor = anchorAt(top, layout.value, props.entries.length)
+}
+
+function applyAnchorRestore(source: HostScrollAnchor): void {
+  const element = container.value
+  const metrics = layout.value
+  const max = Math.max(0, metrics.totalHeight - viewportHeight.value)
+  const next = Math.min(max, Math.max(0, topForAnchor(source, metrics, props.entries.length, viewportHeight.value)))
+  scrollTop.value = next
+  anchor = anchorAt(next, metrics, props.entries.length)
+  if (element) element.scrollTop = next
+  emit('scroll', next)
+}
+
+function scheduleAnchorRestore(source: HostScrollAnchor): void {
+  const token = ++restoreToken
+  restoring = true
+  void nextTick(() => {
+    if (token !== restoreToken) return
+    restoring = false
+    applyAnchorRestore(source)
+  })
 }
 
 function measure(): void {
@@ -120,30 +211,40 @@ function measure(): void {
   if (!element) return
   const width = element.clientWidth
   const height = element.clientHeight
-  const top = element.scrollTop
   const widthChanged = width > 0 && width !== viewportWidth.value
+  const heightChanged = height > 0 && height !== viewportHeight.value
+  if (!widthChanged && !heightChanged) return
+  const source = restoring ? anchor : anchorAt(element.scrollTop, layout.value, props.entries.length)
   if (width > 0) viewportWidth.value = width
   if (height > 0) viewportHeight.value = height
-  if (widthChanged || height) {
-    const max = Math.max(0, totalHeight.value - viewportHeight.value)
-    if (top > max) {
-      scrollTo(max)
-      emit('scroll', scrollTop.value)
-    }
-  }
+  scheduleAnchorRestore(source)
+}
+
+function restoreScroll(): void {
+  const element = container.value
+  if (!element) return
+  const width = element.clientWidth
+  const height = element.clientHeight
+  if (width > 0) viewportWidth.value = width
+  if (height > 0) viewportHeight.value = height
+  scheduleAnchorRestore(anchor)
 }
 
 function onScroll(): void {
   const element = container.value
-  if (!element) return
-  scrollTop.value = element.scrollTop
-  emit('scroll', element.scrollTop)
+  if (!element || restoring) return
+  const top = element.scrollTop
+  scrollTop.value = top
+  anchor = anchorAt(top, layout.value, props.entries.length)
+  emit('scroll', top)
 }
 
 function scrollTo(top: number): void {
-  const max = Math.max(0, totalHeight.value - viewportHeight.value)
+  const metrics = layout.value
+  const max = Math.max(0, metrics.totalHeight - viewportHeight.value)
   const next = Math.min(Math.max(0, top), max)
   scrollTop.value = next
+  anchor = anchorAt(next, metrics, props.entries.length)
   const element = container.value
   if (element) element.scrollTop = next
 }
@@ -184,6 +285,7 @@ function metaText(entry: ManifestEntry): string {
 const LONG_PRESS_MS = 500
 const LONG_PRESS_SLOP = 10
 const DOUBLE_TAP_MS = 350
+const DUPLICATE_OPEN_MS = 600
 let pressTimer: ReturnType<typeof setTimeout> | null = null
 let pressPath: string | null = null
 let pressStart: { x: number; y: number } | null = null
@@ -192,6 +294,20 @@ let suppressClickTimer: ReturnType<typeof setTimeout> | null = null
 let lastPointerType: string | null = null
 let lastTapPath: string | null = null
 let lastTapAt = 0
+let touchOpenPath: string | null = null
+let touchOpenAt = 0
+
+// A touch double tap and the browser's native dblclick can both fire for the
+// same gesture; keep only the touch tap's open in that case.
+function onRowDblclick(entry: ManifestEntry): void {
+  const now = Date.now()
+  if (touchOpenPath === entry.path && now - touchOpenAt < DUPLICATE_OPEN_MS) {
+    touchOpenPath = null
+    touchOpenAt = 0
+    return
+  }
+  emit('row-open', entry)
+}
 
 function cancelLongPress(): void {
   if (pressTimer !== null) clearTimeout(pressTimer)
@@ -209,6 +325,10 @@ function onRowPointerDown(entry: ManifestEntry, event: PointerEvent): void {
   suppressClickTimer = null
   suppressClickPath = null
   lastPointerType = event.pointerType || 'mouse'
+  if (lastPointerType === 'mouse') {
+    touchOpenPath = null
+    touchOpenAt = 0
+  }
   if (event.target instanceof Element && event.target.closest('button')) return
   if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
   if (!event.isPrimary) return
@@ -250,6 +370,8 @@ function onRowClick(entry: ManifestEntry, event: MouseEvent): void {
   if (touch && lastTapPath === entry.path && now - lastTapAt <= DOUBLE_TAP_MS) {
     lastTapPath = null
     lastTapAt = 0
+    touchOpenPath = entry.path
+    touchOpenAt = now
     emit('row-open', entry)
     return
   }
@@ -282,7 +404,7 @@ function focusRow(index: number): void {
     else if (top + height > nextScroll + visible) nextScroll = top + height - visible
     if (nextScroll !== element.scrollTop) {
       element.scrollTop = nextScroll
-      scrollTop.value = element.scrollTop
+      syncScrollTop(element.scrollTop)
       emit('scroll', element.scrollTop)
     }
   }
@@ -437,17 +559,16 @@ watch(
 
 watch(
   () => props.view,
-  () => {
+  (next, previous) => {
+    const oldView = previous
+    const oldLayout = layoutFor(oldView, viewportWidth.value, props.entries.length)
     const top = container.value?.scrollTop ?? scrollTop.value
-    void nextTick(() => {
-      measure()
-      scrollTo(top)
-      emit('scroll', scrollTop.value)
-    })
+    const source = restoring ? anchor : anchorAt(top, oldLayout, props.entries.length)
+    scheduleAnchorRestore(source)
   },
 )
 
-defineExpose({ scrollTo, getScrollTop, measure })
+defineExpose({ scrollTo, getScrollTop, measure, restoreScroll })
 </script>
 
 <template>
@@ -509,7 +630,7 @@ defineExpose({ scrollTo, getScrollTop, measure })
           @pointercancel="cancelLongPress"
           @contextmenu.prevent
           @click="onRowClick(cell.entry, $event)"
-          @dblclick="emit('row-open', cell.entry)"
+          @dblclick="onRowDblclick(cell.entry)"
           @focus="onRowFocus(cell.index)"
           @keydown="onRowKey(cell.entry, cell.index, $event)"
           @dragstart="onDragStart(cell.entry, $event)"
@@ -557,13 +678,14 @@ defineExpose({ scrollTo, getScrollTop, measure })
             <UiIconButton
               icon="arrow"
               small
-              class="absolute top-4 right-4 z-1 shrink-0 bg-surface"
+              class="host-grid-open absolute top-4 right-4 z-1 shrink-0 bg-surface transition-opacity duration-150 motion-reduce:transition-none"
               :label="
                 cell.entry.is_dir
                   ? t('host_open_folder', { name: cell.entry.name })
                   : t('host_open_file', { name: cell.entry.name })
               "
               @click.stop="emit('row-open', cell.entry)"
+              @dblclick.stop
             />
           </template>
           <template v-else>
@@ -594,6 +716,7 @@ defineExpose({ scrollTo, getScrollTop, measure })
                   : t('host_open_file', { name: cell.entry.name })
               "
               @click.stop="emit('row-open', cell.entry)"
+              @dblclick.stop
             />
           </template>
         </div>
@@ -602,3 +725,18 @@ defineExpose({ scrollTo, getScrollTop, measure })
     <p v-else-if="loading" class="m-0 p-16 text-center text-footnote text-muted">{{ t('host_loading') }}</p>
   </div>
 </template>
+
+<style scoped>
+.host-grid-open {
+  opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .host-grid-open {
+    opacity: 0;
+  }
+  [role='option']:hover .host-grid-open,
+  [role='option']:focus-within .host-grid-open {
+    opacity: 1;
+  }
+}
+</style>

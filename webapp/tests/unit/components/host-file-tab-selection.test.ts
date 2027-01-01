@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import HostFileTab from '../../../src/views/HostFileTab.vue'
+import { ICON_PATHS } from '../../../src/ui/icons'
 import { invalidateHostFolders } from '../../../src/stores/hostFolders'
 import type { ManifestEntry } from '../../../src/cardmode/scan'
 import {
@@ -206,8 +207,10 @@ it('defaults each tab to the grid and switches grid/list via accessible controls
     expect(wrapper.find('[role="group"][aria-label="View"]').exists()).toBe(true)
     expect(gridButton.attributes('aria-label')).toBe('Grid view')
     expect(gridButton.attributes('aria-pressed')).toBe('true')
+    expect(gridButton.get('path').attributes('d')).toBe(ICON_PATHS.grid)
     expect(listButton.attributes('aria-label')).toBe('List view')
     expect(listButton.attributes('aria-pressed')).toBe('false')
+    expect(listButton.get('path').attributes('d')).toBe(ICON_PATHS.list)
 
     await wrapper.get('[data-path="/image.png"]').trigger('click')
     expect(selectedPaths(wrapper)).toEqual(['/image.png'])
@@ -237,7 +240,7 @@ it('defaults each tab to the grid and switches grid/list via accessible controls
   }
 })
 
-it('keeps scroll position after switching views in a long folder', async () => {
+it('anchors the first visible file after switching views in a long folder', async () => {
   const many: ManifestEntry[] = Array.from({ length: 120 }, (_, index) => ({
     name: `note-${String(index).padStart(3, '0')}.txt`,
     path: `/note-${String(index).padStart(3, '0')}.txt`,
@@ -254,11 +257,40 @@ it('keeps scroll position after switching views in a long folder', async () => {
     await wrapper.get('[data-testid="host-view-list"]').trigger('click')
     await flushPromises()
     expect(list.attributes('data-view')).toBe('list')
-    expect(list.element.scrollTop).toBe(700)
+    // Grid row 4 starts at file 20; its 100 px offset scales into a list row.
+    expect(Math.floor(list.element.scrollTop / 52)).toBe(20)
+    expect(list.element.scrollTop).toBeCloseTo(1077.1429, 3)
+    expect(list.find('[data-index="20"]').exists()).toBe(true)
     await wrapper.get('[data-testid="host-view-grid"]').trigger('click')
     await flushPromises()
     expect(list.attributes('data-view')).toBe('grid')
-    expect(list.element.scrollTop).toBe(700)
+    expect(list.element.scrollTop).toBeCloseTo(700)
+    expect(list.find('[data-index="20"]').exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('restores the anchored file when a tab becomes active again', async () => {
+  const many: ManifestEntry[] = Array.from({ length: 120 }, (_, index) => ({
+    name: `note-${String(index).padStart(3, '0')}.txt`,
+    path: `/note-${String(index).padStart(3, '0')}.txt`,
+    is_dir: 0,
+    size: index,
+    mtime: 100 + index,
+  }))
+  const wrapper = mountTab(many)
+  try {
+    await flushPromises()
+    const list = wrapper.get('[role="listbox"]')
+    list.element.scrollTop = 700
+    await list.trigger('scroll')
+    list.element.scrollTop = 0
+    await wrapper.setProps({ active: false })
+    await wrapper.setProps({ active: true })
+    await flushPromises()
+    expect(list.element.scrollTop).toBeCloseTo(700)
+    expect(list.find('[data-index="20"]').exists()).toBe(true)
   } finally {
     wrapper.unmount()
   }

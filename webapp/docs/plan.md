@@ -8,7 +8,9 @@
       component tests.
 - [x] **Grid and list.** Open each tab in a virtualized grid and switch
       views independently. Host list and tab tests exercise resizing,
-      keyboard navigation, selection and scroll offsets in both views.
+      keyboard navigation and selection. In a Chromium check with 5,000
+      synthetic entries, the selected item at index 2,000 remained visible
+      through list and grid switches, a window resize and a pane split.
 - [x] **Pane layout.** Drag tabs to split or merge panes and resize each
       divider by pointer or keyboard. Layout and manager tests cover nested
       splits, narrow screens and tab state after a move or collapse.

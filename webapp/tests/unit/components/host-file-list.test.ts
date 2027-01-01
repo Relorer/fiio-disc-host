@@ -111,7 +111,10 @@ it('emits selection and open intents from rows without checkboxes', async () => 
     await fileRow.trigger('dblclick')
     expect(wrapper.emitted('row-open')?.[0]?.[0]).toMatchObject({ path: '/note.txt' })
 
-    await wrapper.get('[data-path="/Album"] button').trigger('click')
+    const openButton = wrapper.get('[data-path="/Album"] button')
+    expect(openButton.classes()).toContain('host-grid-open')
+    expect(openButton.attributes('aria-label')).toBe('Open folder Album')
+    await openButton.trigger('click')
     expect(wrapper.emitted('row-open')).toHaveLength(2)
   } finally {
     wrapper.unmount()
@@ -130,7 +133,10 @@ it('keeps the open button accessible in the list view too', async () => {
     const row = wrapper.get('[data-path="/Album"]')
     expect(row.attributes('aria-selected')).toBe('true')
     expect(row.classes()).toContain('bg-selected')
-    await row.get('button').trigger('click')
+    const button = row.get('button')
+    expect(button.classes()).not.toContain('host-grid-open')
+    expect(button.attributes('aria-label')).toBe('Open folder Album')
+    await button.trigger('click')
     expect(wrapper.emitted('row-open')?.[0]?.[0]).toMatchObject({ path: '/Album' })
   } finally {
     wrapper.unmount()
@@ -193,7 +199,10 @@ it('opens a tile on a touch double tap after selecting it', async () => {
     expect(wrapper.emitted('row-click')).toHaveLength(1)
     expect(wrapper.emitted('row-open')).toBeUndefined()
     await tap()
+    expect(wrapper.emitted('row-open')).toHaveLength(1)
     expect(wrapper.emitted('row-open')?.[0]?.[0]).toMatchObject({ path: '/Album' })
+    await row.trigger('dblclick')
+    expect(wrapper.emitted('row-open')).toHaveLength(1)
   } finally {
     wrapper.unmount()
   }
@@ -282,15 +291,18 @@ it('recomputes grid columns from the observed pane width and keeps scroll positi
     await container.trigger('scroll')
     await resize(1200)
     expect(Number(container.attributes('data-columns'))).toBeGreaterThan(2)
-    expect(container.element.scrollTop).toBe(1480)
+    expect(container.element.scrollTop).toBeCloseTo(296)
+    expect(wrapper.find('[data-index="20"]').exists()).toBe(true)
     expect(wrapper.findAll('[role="option"]').length).toBeLessThan(100)
 
     await resize(320)
+    expect(container.element.scrollTop).toBeCloseTo(1480)
     container.element.scrollTop = 14000
     await container.trigger('scroll')
     await resize(1200)
+    expect(container.element.scrollTop).toBeCloseTo(2568)
     expect(container.element.scrollTop).toBeLessThan(14000)
-    expect(container.element.scrollTop).toBeGreaterThan(0)
+    expect(wrapper.find('[data-index="188"]').exists()).toBe(true)
     expect(wrapper.find('[data-index="199"]').exists()).toBe(true)
   } finally {
     vi.unstubAllGlobals()
@@ -298,24 +310,44 @@ it('recomputes grid columns from the observed pane width and keeps scroll positi
   }
 })
 
-it('keeps scroll position across grid and list switches', async () => {
+it('anchors the first visible file across grid and list switches', async () => {
   const entries = makeEntries(200)
   const wrapper = mount(HostFileList, { props: { entries, selected: new Set<string>(), fileUrl } })
   try {
     const container = wrapper.get('[role="listbox"]')
     container.element.scrollTop = 1000
     await container.trigger('scroll')
+    // 5 columns: row 6 starts at index 30 and is scrolled 104 px into view.
     await wrapper.setProps({ view: 'list' })
     await nextTick()
     expect(container.attributes('data-view')).toBe('list')
     expect(container.attributes('data-columns')).toBe('1')
-    expect(container.element.scrollTop).toBe(1000)
+    expect(Math.floor(container.element.scrollTop / 52)).toBe(30)
+    expect(container.element.scrollTop).toBeCloseTo(1598.6286, 3)
+    expect(wrapper.find('[data-index="30"]').exists()).toBe(true)
     expect(wrapper.findAll('[role="option"]').length).toBeLessThan(80)
     await wrapper.setProps({ view: 'grid' })
     await nextTick()
     expect(container.attributes('data-view')).toBe('grid')
-    expect(container.element.scrollTop).toBe(1000)
+    expect(container.element.scrollTop).toBeCloseTo(1000)
     expect(wrapper.findAll('[role="option"]').length).toBeLessThan(80)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('restores the anchored row after a hidden pane loses its scroll offset', async () => {
+  const entries = makeEntries(200)
+  const wrapper = mount(HostFileList, { props: { entries, selected: new Set<string>(), fileUrl } })
+  try {
+    const container = wrapper.get('[role="listbox"]')
+    container.element.scrollTop = 1000
+    await container.trigger('scroll')
+    container.element.scrollTop = 0
+    ;(wrapper.vm as unknown as { restoreScroll: () => void }).restoreScroll()
+    await nextTick()
+    expect(container.element.scrollTop).toBeCloseTo(1000)
+    expect(wrapper.find('[data-index="30"]').exists()).toBe(true)
   } finally {
     wrapper.unmount()
   }

@@ -53,8 +53,7 @@ const emit = defineEmits<{
 
 interface ListApi {
   scrollTo(top: number): void
-  getScrollTop(): number
-  measure(): void
+  restoreScroll(): void
 }
 
 const folder = ref(normalizeHostPath(props.initialFolder))
@@ -65,7 +64,6 @@ const lastClickedPath = ref<string | null>(null)
 const filter = ref('')
 const sortKey = ref<HostSortKey>('name')
 const sortDir = ref<HostSortDirection>('asc')
-const savedScrollTop = ref(0)
 const rootDropState = ref<HostDropState | null>(null)
 const view = ref<'grid' | 'list'>('grid')
 const list = ref<ListApi | null>(null)
@@ -113,6 +111,7 @@ onDeactivated(() => {
 onActivated(() => {
   if (returning && props.active) void refresh()
   returning = false
+  void nextTick(() => list.value?.restoreScroll())
 })
 
 watch([entries, loading], () => {
@@ -123,7 +122,6 @@ watch([entries, loading], () => {
 })
 
 function scrollListTo(top: number): void {
-  savedScrollTop.value = top
   void nextTick(() => list.value?.scrollTo(top))
 }
 
@@ -131,10 +129,7 @@ watch(
   () => props.active,
   (active) => {
     if (!active) return
-    void nextTick(() => {
-      list.value?.measure()
-      list.value?.scrollTo(savedScrollTop.value)
-    })
+    void nextTick(() => list.value?.restoreScroll())
   },
 )
 
@@ -144,13 +139,7 @@ watch([filter, sortKey, sortDir], () => {
 
 function setView(next: 'grid' | 'list'): void {
   if (view.value === next) return
-  const top = list.value?.getScrollTop() ?? savedScrollTop.value
-  savedScrollTop.value = top
   view.value = next
-  void nextTick(() => {
-    list.value?.measure()
-    list.value?.scrollTo(savedScrollTop.value)
-  })
 }
 
 function navigate(path: string): void {
@@ -493,7 +482,7 @@ defineExpose(api)
       >
         <UiIconButton
           small
-          icon="board"
+          icon="grid"
           :label="t('host_view_grid')"
           :pressed="view === 'grid'"
           data-testid="host-view-grid"
@@ -501,7 +490,7 @@ defineExpose(api)
         />
         <UiIconButton
           small
-          icon="queue"
+          icon="list"
           :label="t('host_view_list')"
           :pressed="view === 'list'"
           data-testid="host-view-list"
@@ -541,7 +530,6 @@ defineExpose(api)
         @row-open="openEntry"
         @toggle="toggleEntry"
         @folder-drop="onFolderDrop"
-        @scroll="savedScrollTop = $event"
       />
       <p v-if="loading && entries.length" role="status" class="m-0 text-caption text-muted">
         {{ t('host_loading') }}
