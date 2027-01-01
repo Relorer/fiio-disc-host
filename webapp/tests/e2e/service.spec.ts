@@ -323,11 +323,12 @@ test('says when the service cannot write plays, and why', async ({ page, request
     const diagnostics = (await openConnection(page)).getByTestId('diagnostics')
     await diagnostics.getByText('Diagnostics', { exact: true }).click()
     await expect(diagnostics.getByTestId('about-writes')).toHaveText('2 plays not written: the card is full')
-    await page.keyboard.press('Escape')
   } finally {
     await request.post('/__mock/history-failing?on=0')
   }
-  await page.reload()
+  // Diagnostics now lives on the Settings route. Reload Home to check
+  // the warning where we first saw it.
+  await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Recently played' })).toBeVisible()
   await expect(page.getByTestId('history-failing')).toBeHidden()
 })

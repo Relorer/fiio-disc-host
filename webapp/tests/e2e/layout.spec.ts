@@ -1928,6 +1928,7 @@ test('My Wave and Stats share the library heading position in Russian', async ({
       await page.goto('/#/' + path)
       const heading = page.locator('main .ui-title h1')
       await expect(heading).toHaveText(name)
+      await expect(heading).toBeVisible()
       const box = await heading.evaluate((el) => {
         const { x, y, height } = el.getBoundingClientRect()
         return [x, y, height]

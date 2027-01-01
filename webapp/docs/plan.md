@@ -51,6 +51,7 @@ folder latency from library convergence and keeps the stock gateway flow.
       1.923 ms versus 37.415 ms on macOS (19.5×). A flat folder of 19,951
       entries still took 54.879 ms on Linux to refresh. These are development
       machine results excluding network and UI time.
+
 - [x] **Browser index.** Decouple mutations from background library work.
       Coalesce changes across overlapping batches, reuse metadata for unchanged
       tracks and moves, and handle USB writes. Keep sidecars, playlists and
@@ -60,13 +61,37 @@ folder latency from library convergence and keeps the stock gateway flow.
       and USB conflict handling. Moving an album read its two parents and
       zero audio headers. Metadata reads and directory reads run in bounded
       batches. Text-only edits reuse the track table.
-- [ ] **Acceptance.** Use temporary shares and fictional data. Compare a warm
+- [x] **File manager acceptance.** Use temporary shares and fictional data. Compare a warm
       single-file update with a full walk on a large tree. Count folder and
       manifest requests, bytes and audio header reads. Verify a stalled index
       never blocks browsing. Exercise both split directions, tab state, drag
       and drop, conflict handling and keyboard/touch controls in Playwright.
       Check desktop and phone, light and dark, English and Russian. Run native
-      tests, npm run check and npm run e2e. Record results here.
+      tests, npm run check and npm run e2e.
+
+      The production UI on a disposable Linux C server created a folder and
+      a file, saved it twice with changing ETags, refused a duplicate upload
+      with 412, moved the file both ways, downloaded a readable TAR and
+      removed the test tree. The trace contained one startup manifest and
+      no forced refresh. A seven-entry root response was 556 bytes versus
+      510,849 for the manifest. The 5,000-file folder was 510,013 bytes
+      on first load and zero body bytes on conditional refresh (304).
+      Chromium initially rendered 18 rows, reached file 5,000 on scroll
+      and showed the first file in 105 ms including the double click.
+
+      npm run check passed 557 tests, formatting, lint, type checks, origins
+      and the production bundle check. All eight Host file browser cases
+      passed against the final bundle. Two existing suite checks now wait
+      for visible headings before measuring them and return from Settings
+      to Home before checking history recovery. The focused run passed 14
+      cases on desktop and phone with two stock-only skips. On 2027-01-01
+      all eight file manager cases passed again in a separate run.
+
+      Across both Playwright projects and retries, 376 cases passed, 127
+      were skipped and one unrelated desktop visualizer test failed. The
+      same failure reproduced on the pre-change build at `2e2baab`. The
+      test expects a dialog named Visualizer while the current dialog uses
+      the track title. Hardware acceptance and deployment remain separate.
 
 ## Previous work
 
