@@ -1,5 +1,8 @@
 import { computed, ref, watch } from 'vue'
 import { clapSimilarityToWeight } from '../domain/clap'
+import { extractWaveFeatures, type WaveFeatures } from '../domain/waveFeatures'
+import { DEFAULT_WAVE_PREFERENCES } from '../domain/wavePreferences'
+import { buildWaveArtistAggregates, waveCandidateMultiplier, type WaveArtistAggregates } from '../domain/waveTuning'
 import type { LibraryTrack } from '../domain/track'
 import {
   browserCanPlay,
@@ -16,6 +19,7 @@ import {
 import { clapStats, createWaveScorer, hydrateClapIndex } from './clap'
 import { dislikedSet, hostState, likedSet, toggleDislike } from './hostState'
 import { tracks } from './library'
+import { wavePreferences } from './wavePreferences'
 
 const recentPaths = ref<string[]>([])
 const lastTrack = ref<LibraryTrack | null>(null)
@@ -50,6 +54,53 @@ export const current = computed(() => {
   return path ? (playableMusic.value.find((t) => t.path === path) ?? lastTrack.value) : lastTrack.value
 })
 
+function isNeutralWaveProfile(preferences: typeof wavePreferences.value): boolean {
+  return (
+    preferences.mood === DEFAULT_WAVE_PREFERENCES.mood &&
+    preferences.language === DEFAULT_WAVE_PREFERENCES.language &&
+    preferences.familiarity === DEFAULT_WAVE_PREFERENCES.familiarity &&
+    preferences.activity === DEFAULT_WAVE_PREFERENCES.activity
+  )
+}
+
+interface CachedWaveFeatures {
+  source: string
+  features: WaveFeatures
+}
+
+// Features are computed only for candidates that are weighed while a non-neutral profile is active.
+// There is no synchronous per-path lyric access in the app, so lyrics are not passed here.
+const waveFeaturesByPath = new Map<string, CachedWaveFeatures>()
+watch(tracks, () => waveFeaturesByPath.clear())
+
+function waveFeaturesFor(track: LibraryTrack): WaveFeatures {
+  const key = `${track.path ?? ''}\u0000${track.title}`
+  const source = track.genre ?? ''
+  const cached = waveFeaturesByPath.get(key)
+  if (cached && cached.source === source) return cached.features
+  const features = extractWaveFeatures({ title: track.title, genre: track.genre, artist: track.artist })
+  waveFeaturesByPath.set(key, { source, features })
+  return features
+}
+
+// One lazy pass over the music library; rebuilt only when the library, likes or listening stats change.
+const waveArtistAggregates = computed<WaveArtistAggregates>(() => {
+  const liked = likedSet.value
+  const statsByPath = hostState.listeningStats?.byPath
+  return buildWaveArtistAggregates(
+    tracks.value.map((track) => {
+      const path = track.path ?? ''
+      const stats = path ? statsByPath?.[path] : undefined
+      return {
+        artist: track.artist,
+        liked: path ? liked.has(path) : false,
+        plays: stats?.plays,
+        lastPlayedAt: stats?.lastPlayedAt,
+      }
+    }),
+  )
+})
+
 function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> = new Set()): LibraryTrack | null {
   const all = playableMusic.value
   if (!all.length) return null
@@ -68,6 +119,10 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
   const statsByPath = hostState.listeningStats?.byPath
   const nowMs = Date.now()
   const HOUR_MS = 3_600_000
+  const preferences = wavePreferences.value
+  const tuning = !isNeutralWaveProfile(preferences)
+  const aggregates =
+    tuning && preferences.familiarity !== DEFAULT_WAVE_PREFERENCES.familiarity ? waveArtistAggregates.value : null
 
   // Only the best twelve participate in the draw. Avoid sorting the whole card.
   const top: { track: LibraryTrack; weight: number }[] = []
@@ -102,6 +157,18 @@ function pickNext(seedTrack: LibraryTrack | null, exclude: ReadonlySet<string> =
     }
 
     if (path && liked.has(path)) weight *= 1.6
+    if (tuning) {
+      const trackStats = path ? statsByPath?.[path] : undefined
+      weight *= waveCandidateMultiplier({
+        preferences,
+        features: waveFeaturesFor(track),
+        liked: path ? liked.has(path) : false,
+        plays: trackStats?.plays,
+        lastPlayedAt: trackStats?.lastPlayedAt,
+        artist: track.artist,
+        aggregates,
+      })
+    }
     // Apply live session feedback from skips and long listens / finishes.
     const posG = genre ? (positiveGenres.value.get(genre) ?? 0) : 0
     const negG = genre ? (negativeGenres.value.get(genre) ?? 0) : 0
