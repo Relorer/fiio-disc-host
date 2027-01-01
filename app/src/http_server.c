@@ -2883,6 +2883,16 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         }
         return send_json_buf(fd, 200, "OK", snapshot, !strcmp(method, "HEAD"), keep_alive);
     }
+    if (!strcmp(vpath, "/api/playback/ping")) {
+        if (strcmp(method, "POST")) {
+            send_simple_conn(fd, 405, "Method Not Allowed", "Use POST.", reject_keep_alive);
+            return reject_keep_alive;
+        }
+        if (content_length[0] && strtoll(content_length, NULL, 10) != 0) {
+            send_simple_conn(fd, 400, "Bad Request", "Ping takes no body.", false);
+            return false;
+        }
+    }
     bool is_get_or_head = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
     bool is_books_api = !strcmp(vpath, "/api/books") || !strncmp(vpath, "/api/books/", 11);
     bool is_opds_route = !strcmp(vpath, "/opds") || !strncmp(vpath, "/opds/", 6);
@@ -2898,6 +2908,11 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         *transfer_started = true;
     }
     if (user_request) power_network_activity();
+
+    if (!strcmp(vpath, "/api/playback/ping")) {
+        send_status_conn(fd, 204, "No Content", NULL, 0, NULL, keep_alive);
+        return keep_alive;
+    }
 
     if (is_books_api || is_opds_route) {
         books_response_t br;

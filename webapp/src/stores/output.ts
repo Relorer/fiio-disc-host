@@ -8,7 +8,7 @@
 import { computed, reactive, readonly } from 'vue'
 import type { Playback } from '../domain/playback'
 import type { Track } from '../domain/track'
-import { browserPlayback, browserTrack } from './browser'
+import { browserPlayback, browserTrack, stopBrowserPing } from './browser'
 import { isFavorite } from './favorites'
 import { observations } from './observations'
 import { isPlaying, playback } from './playback'
@@ -21,6 +21,7 @@ export const output = readonly(state)
 /** Only the switch changes the side. */
 export function setSide(side: Side): void {
   state.side = side
+  if (side !== 'browser') stopBrowserPing()
 }
 
 export function setSwitching(switching: boolean): void {

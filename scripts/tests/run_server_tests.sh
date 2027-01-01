@@ -407,6 +407,10 @@ echo "== http: /api/clap/index =="
 python3 "$ROOT_DIR/scripts/tests/test_clap_index.py" "$H" "$SHARE"
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
+echo "== http: /api/playback/ping =="
+python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H"
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
 echo "== auth phase =="
 printf 'http=1\nmdns=0\npin_on=1\npin=4321\n' > "$DATA/link_settings"
 kill "$SERVER_PID" 2>/dev/null
@@ -503,6 +507,10 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-h
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-host/")
 { [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } &&
     ok "hidden host folder stays closed under /files" || bad "hidden host folder under /files (got $CODE)"
+
+echo "== auth: /api/playback/ping =="
+python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H" --auth pin:4321
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"
