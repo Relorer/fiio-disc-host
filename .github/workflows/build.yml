@@ -78,6 +78,8 @@ jobs:
           sh scripts/check_sources.sh
           gcc -Wall -Werror -Iapp/src scripts/tests/test_network_idle.c -o "$RUNNER_TEMP/idle"
           "$RUNNER_TEMP/idle"
+          gcc -Wall -Werror -Iapp/src scripts/tests/test_external_power.c -o "$RUNNER_TEMP/test_external_power"
+          "$RUNNER_TEMP/test_external_power"
           bash scripts/tests/run_web_bundle_tests.sh
           bash scripts/tests/run_updates_parser_tests.sh
           bash scripts/tests/run_server_tests.sh
