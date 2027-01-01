@@ -207,22 +207,14 @@ function runYouTubeQueued(
       }
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), YOUTUBE_TIMEOUT_MS)
-      let onAbort!: () => void
-      const aborted = new Promise<null>((resolve) => {
-        onAbort = () => resolve(null)
-        if (controller.signal.aborted) onAbort()
-        else controller.signal.addEventListener('abort', onAbort, { once: true })
-      })
       try {
-        const match = await Promise.race([
-          findYouTubeCover(mirrors, track, controller.signal).catch(() => null),
-          aborted,
-        ])
+        // Keep the queue slot until the search has actually stopped: abort
+        // makes failover reject without trying another mirror or picture.
+        const match = await findYouTubeCover(mirrors, track, controller.signal).catch(() => null)
         if (coverVersion(path) !== version) settle('stale')
         else settle(match?.blob ?? null)
       } finally {
         clearTimeout(timer)
-        controller.signal.removeEventListener('abort', onAbort)
       }
     })
     .catch(() => settle(null))

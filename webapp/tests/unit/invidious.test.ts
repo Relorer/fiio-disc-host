@@ -7,6 +7,7 @@ import {
   parseYouTubeTarget,
   pickThumbnailUrl,
   sanitizeFilename,
+  searchInvidious,
   youtubePlaylistUrl,
   youtubeVideoUrl,
 } from '../../src/lib/invidious'
@@ -70,6 +71,42 @@ describe('invidious helpers', () => {
     const controller = new AbortController()
     controller.abort()
     await expect(fetchCoverImage(['https://inv.example/cover'], controller.signal)).rejects.toThrow()
+  })
+
+  it('stops mirror failover at abort without starting the next mirror request', async () => {
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(new URL(url).origin)
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+            once: true,
+          })
+        })
+      }),
+    )
+
+    const controller = new AbortController()
+    const search = searchInvidious(
+      ['https://m1.example', 'https://m2.example'],
+      'Northline Night Drive',
+      'video',
+      controller.signal,
+    )
+    await Promise.resolve()
+    expect(asked).toEqual(['https://m1.example'])
+    controller.abort()
+    await expect(search).rejects.toThrow()
+    expect(asked).toEqual(['https://m1.example'])
+
+    const alreadyAborted = new AbortController()
+    alreadyAborted.abort()
+    await expect(
+      searchInvidious(['https://m1.example', 'https://m2.example'], 'query', 'video', alreadyAborted.signal),
+    ).rejects.toThrow()
+    expect(asked).toEqual(['https://m1.example'])
   })
 
   it('normalizes mirror URLs and rejects invalid schemes', () => {

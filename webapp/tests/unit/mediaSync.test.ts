@@ -629,6 +629,71 @@ describe('cooldown, retry and timing', () => {
     expect(host.puts()).toEqual(['/Music/Song.jpg'])
   })
 
+  it('stops failover and holds the queue when the 30-second abort fires during a mirror attempt', async () => {
+    const a = '/Music/A.wav'
+    const b = '/Music/B.wav'
+    await setup({ [a]: wavBytes(), [b]: wavBytes() })
+    await configure({
+      invidiousMirrors: ['https://m1.example', 'https://m2.example', 'https://m3.example', 'https://m4.example'],
+      autoSaveOnlineMedia: true,
+    })
+    const asked: string[] = []
+    let active = 0
+    let maxActive = 0
+    external({
+      mbReleases: [],
+      invidious: (url, init) => {
+        const query = url.searchParams.get('q') ?? ''
+        asked.push(`${url.origin} ${query}`)
+        active++
+        maxActive = Math.max(maxActive, active)
+        if (!query.includes('First Song')) {
+          active--
+          return Promise.resolve(Response.json([video('vid2')]))
+        }
+        return new Promise<Response>((_, reject) => {
+          const fail = () => {
+            active--
+            reject(new DOMException('Aborted', 'AbortError'))
+          }
+          if (init?.signal?.aborted) fail()
+          else init?.signal?.addEventListener('abort', fail, { once: true })
+        })
+      },
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const first = mediaSync.lookupTrackMedia({ ...track(a), title: 'First Song' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toEqual(['https://m1.example Northline First Song'])
+    const second = mediaSync.lookupTrackMedia({ ...track(b), title: 'Night Drive' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(asked).toEqual(['https://m1.example Northline First Song', 'https://m2.example Northline First Song'])
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(asked).toEqual([
+      'https://m1.example Northline First Song',
+      'https://m2.example Northline First Song',
+      'https://m3.example Northline First Song',
+    ])
+    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(0)
+    const [firstRes, secondRes] = await Promise.all([first, second])
+
+    expect(firstRes.coverFound).toBe(false)
+    expect(secondRes.coverFound).toBe(true)
+    expect(asked).toEqual([
+      'https://m1.example Northline First Song',
+      'https://m2.example Northline First Song',
+      'https://m3.example Northline First Song',
+      'https://m1.example Northline Night Drive',
+    ])
+    expect(maxActive).toBe(1)
+    expect(mediaLookup.lookupRecord('cover', a)?.status).toBe('miss')
+  })
+
   it('serializes the YouTube queue and rechecks the cover version when dequeued', async () => {
     const a = '/Music/A.wav'
     const b = '/Music/B.wav'
