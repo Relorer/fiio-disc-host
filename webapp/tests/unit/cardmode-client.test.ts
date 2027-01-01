@@ -231,6 +231,40 @@ describe('card-mode client transport', () => {
     ])
   })
 
+  it('passes only the exact playback ping path to the Host with headers and signal intact', async () => {
+    stubCard()
+    const calls: { url: string; init: RequestInit }[] = []
+    const localFetch = globalThis.fetch
+    globalThis.fetch = (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = input instanceof Request ? input.url : String(input)
+      const path = new URL(url, 'http://card.local').pathname
+      if (path === '/api/playback/ping') {
+        calls.push({ url, init })
+        return Promise.resolve(new Response(null, { status: 204 }))
+      }
+      return localFetch(input, init)
+    }
+    const controller = new AbortController()
+    const headers = { 'X-Test': 'keep' }
+    const response = await cardFetch('/api/playback/ping', {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+    })
+    expect(response.status).toBe(204)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.url).toBe('/api/playback/ping')
+    expect(calls[0]?.init.method).toBe('POST')
+    expect(calls[0]?.init.headers).toBe(headers)
+    expect(calls[0]?.init.signal).toBe(controller.signal)
+
+    // Neighbouring paths stay local: they are not proxied to the Host.
+    for (const path of ['/api/playback/ping/extra', '/api/playback/pingx', '/api/playback']) {
+      expect((await cardFetch(path, { method: 'POST' })).status).toBe(404)
+    }
+    expect(calls).toHaveLength(1)
+  })
+
   it('refuses unknown API routes but passes the Host files through', async () => {
     stubCard()
     expect((await cardFetch('/api/unknown')).status).toBe(404)
