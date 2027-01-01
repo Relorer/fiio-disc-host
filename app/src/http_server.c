@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "app.h"
+#include "books.h"
 #include "link_settings.h"
 #include "manifest_cache.h"
 #include "net_info.h"
@@ -307,6 +308,8 @@ static const char *content_type(const char *path)
         {".avi", "video/x-msvideo"},
         {".mov", "video/quicktime"},
         {".pdf", "application/pdf"},
+        {".epub", "application/epub+zip"},
+        {".fb2", "application/fb2+xml"},
         {".zip", "application/zip"},
     };
     const char *dot = strrchr(path, '.');
@@ -2582,10 +2585,13 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         return send_json_buf(fd, 200, "OK", snapshot, !strcmp(method, "HEAD"), keep_alive);
     }
     bool is_get_or_head = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
+    bool is_books_api = !strcmp(vpath, "/api/books") || !strncmp(vpath, "/api/books/", 11);
+    bool is_opds_route = !strcmp(vpath, "/opds") || !strncmp(vpath, "/opds/", 6);
     /* Read-only queue, library, USB and status polls run unattended.
      * The torrent worker reports mutations and peer payload separately. */
     bool user_request = strcmp(vpath, "/api/torrents") &&
-        (strncmp(vpath, "/api/", 5) || !is_get_or_head || !strcmp(vpath, "/api/podcasts/proxy") ||
+        (strncmp(vpath, "/api/", 5) || !is_get_or_head || is_books_api || is_opds_route ||
+         !strcmp(vpath, "/api/podcasts/proxy") ||
          (!strcmp(vpath, "/api/manifest") && query && !strcmp(query, "refresh=1")));
     /* Idle WebSockets and dashboard polls must not pin wlan0 awake. */
     if (user_request || !is_get_or_head) {
@@ -2593,6 +2599,65 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
         *transfer_started = true;
     }
     if (user_request) power_network_activity();
+
+    if (is_books_api || is_opds_route) {
+        books_response_t br;
+        memset(&br, 0, sizeof(br));
+        bool books_head = strcmp(method, "HEAD") == 0;
+        if (is_books_api) {
+            long long body_len = content_length[0] ? strtoll(content_length, NULL, 10) : 0;
+            const char *body_ptr = NULL;
+            size_t body_size = 0;
+            char *body_buf = NULL;
+            if (body_len < 0 || body_len > 65536) {
+                send_simple(fd, 413, "Payload Too Large", "Book edit body exceeds 64 KiB.");
+                return false;
+            }
+            if (body_len > 0) {
+                body_buf = malloc((size_t)body_len + 1);
+                if (!body_buf) {
+                    send_simple(fd, 500, "Internal Server Error", "Out of memory.");
+                    return false;
+                }
+                if (!read_request_body_buf(fd, body_len, buffered_body, buffered_body_length,
+                                           consumed_body, body_buf, (size_t)body_len + 1)) {
+                    free(body_buf);
+                    send_simple(fd, 400, "Bad Request", "Incomplete request body.");
+                    return false;
+                }
+                body_ptr = body_buf;
+                body_size = (size_t)body_len;
+            }
+            books_handle_api(root, method, vpath, query, body_ptr, body_size, books_head, &br);
+            free(body_buf);
+        } else {
+            books_handle_opds(root, method, vpath, query, books_head, &br);
+        }
+        bool result = keep_alive;
+        if (br.kind == BOOKS_RESPONSE_FILE) {
+            serve_opts_t opts = {
+                .range = range,
+                .if_none_match = if_none_match,
+                .extra_headers = br.extra_headers,
+                .cache_control = "no-store",
+                .head_only = books_head,
+                .keep_alive = keep_alive,
+                .allow_gzip = false,
+                .client_accepts_gzip = false,
+            };
+            result = serve_file_ex(server, fd, br.file_path, &opts);
+        } else if (br.kind == BOOKS_RESPONSE_BUFFER) {
+            send_status_conn(fd, br.status, br.reason, br.content_type,
+                             (long long)br.length, br.extra_headers, keep_alive);
+            if (!books_head && br.length > 0 && br.data &&
+                send_all(fd, br.data, br.length) < 0)
+                result = false;
+            else
+                note_response(server, (uint64_t)br.length, false, false, false, false);
+        }
+        books_response_free(&br);
+        return result;
+    }
 
     if (!strcmp(vpath, "/api/board")) {
         board_signal(fd, method, query, request_headers, strtoll(content_length, NULL, 10),
@@ -2772,8 +2837,11 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             }
             mkdir(dir_path, 0755);
             bool dummy = false;
-            return handle_put(fd, state_path, body, buffered_body, buffered_body_length,
-                              consumed_body, keep_alive, &dummy);
+            bool result = handle_put(fd, state_path, body, buffered_body, buffered_body_length,
+                                     consumed_body, keep_alive, &dummy);
+            if (dummy)
+                books_catalog_invalidate();
+            return result;
         }
         send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or PUT.", keep_alive);
         return keep_alive;

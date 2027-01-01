@@ -59,6 +59,7 @@ jobs:
           bash scripts/tests/run_web_bundle_tests.sh
           bash scripts/tests/run_updates_parser_tests.sh
           bash scripts/tests/run_server_tests.sh
+          bash scripts/tests/run_books_tests.sh
           bash scripts/tests/run_podcast_tests.sh
 
       - name: Test HTTPS certificate and WebUSB receiver
