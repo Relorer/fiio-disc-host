@@ -12,6 +12,10 @@ import {
   cardFetch,
   ensureScan,
   forgetCardCover,
+  getCardScanState,
+  onCardIndexApplied,
+  onCardScanState,
+  refreshCardIndex,
   resolveCardCover,
 } from '../../src/cardmode/client'
 import { clearCoverRemoved, markCoverRemoved } from '../../src/lib/mediaLookup'
@@ -480,5 +484,34 @@ describe('card-mode client transport', () => {
     const cover = await fresh.cardFetch(`/api/media/cover${ENCODED}`)
     expect(cover.status).toBe(200)
     expect(new Uint8Array(await cover.arrayBuffer())).toEqual(FILES['/files/Music/folder.jpg'])
+  })
+
+  it('notifies after an incremental index applies a new track while full scans keep their ready transition', async () => {
+    const added = '/Music/Track 02.wav'
+    const entries: StubEntry[] = [...BASE_ENTRIES]
+    stubCard({
+      entries,
+      files: { [`/files${added.split('/').map(encodeURIComponent).join('/')}`]: wavBytes() },
+    })
+    const applied = vi.fn()
+    const scanPhases: string[] = []
+    const stopScan = onCardScanState((state) => scanPhases.push(state.phase))
+    const stopApplied = onCardIndexApplied(applied)
+    try {
+      await ensureScan(true)
+      expect(scanPhases.slice(-2)).toEqual(['scanning', 'ready'])
+      expect(applied).not.toHaveBeenCalled()
+
+      entries.push(entry(added, wavBytes().byteLength, 300))
+      await refreshCardIndex(new Set([added]))
+
+      expect(applied).toHaveBeenCalledTimes(1)
+      expect(getCardScanState()).toMatchObject({ phase: 'ready', total: 2 })
+      const tracks = (await (await cardFetch('/api/data/tracks?limit=10&offset=0')).json()) as DataResult
+      expect(tracks.rows.map((row) => row[1])).toContain(added)
+    } finally {
+      stopApplied()
+      stopScan()
+    }
   })
 })

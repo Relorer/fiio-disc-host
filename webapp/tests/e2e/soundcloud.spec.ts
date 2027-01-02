@@ -538,14 +538,19 @@ test('SoundCloud search, pagination, download to the card and library', async ({
   expect(cover?.path).toBe('/Music/SoundCloud/Synthetic Artist - Daylight Test Tone [1000001].png')
   expect(cover?.bytes.equals(COVER_PNG)).toBe(true)
 
-  // The card index refresh reads the new folder before the library is reopened.
+  // The card index refresh reads the new folder and the open tab reloads the
+  // collection after the incremental index applies, without a page reload.
   await expect.poll(() => mock.listingCalls).toContain('/Music/SoundCloud')
-
-  await page.reload()
-  await page.goto('/#/tracks')
+  await page.evaluate(() => {
+    ;(window as unknown as { __soundCloudNoReload?: boolean }).__soundCloudNoReload = true
+    window.location.hash = '#/tracks'
+  })
   const libraryRow = page.locator('main [role=row]').filter({ hasText: DAYLIGHT.title })
   await expect(libraryRow).toBeVisible({ timeout: 30_000 })
   await expect(libraryRow).toContainText(DAYLIGHT.artist)
+  expect(
+    await page.evaluate(() => (window as unknown as { __soundCloudNoReload?: boolean }).__soundCloudNoReload),
+  ).toBe(true)
   expect(mock.externalRequests).toEqual([])
 })
 

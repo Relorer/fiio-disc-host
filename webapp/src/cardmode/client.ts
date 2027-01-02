@@ -60,6 +60,7 @@ let scanState: CardScanState = {
   revision: '',
 }
 const scanListeners = new Set<(state: CardScanState) => void>()
+const indexAppliedListeners = new Set<() => void>()
 
 function updateScanState(patch: Partial<CardScanState>): void {
   scanState = { ...scanState, ...patch }
@@ -74,6 +75,20 @@ export function onCardScanState(listener: (state: CardScanState) => void): () =>
   scanListeners.add(listener)
   listener(scanState)
   return () => scanListeners.delete(listener)
+}
+
+/**
+ * Notified after an incremental batch has replaced the live card library.
+ * Full scans keep announcing completion through onCardScanState
+ * (scanning -> ready with a new revision).
+ */
+export function onCardIndexApplied(listener: () => void): () => void {
+  indexAppliedListeners.add(listener)
+  return () => indexAppliedListeners.delete(listener)
+}
+
+function notifyIndexApplied(): void {
+  for (const listener of indexAppliedListeners) listener()
 }
 
 /** Bounded LRU-ish Object URL cache for covers (prevents unbounded RAM growth). */
@@ -351,8 +366,9 @@ async function processIndexBatch(batch: PendingIndexBatch): Promise<'done' | 're
     cardId: nextSnapshot.cardId,
     revision: scanState.revision || base.revision,
   })
-  await saveLibrarySnapshot(nextSnapshot)
   remapCoverUrls(batch.moves)
+  notifyIndexApplied()
+  await saveLibrarySnapshot(nextSnapshot)
   return 'done'
 }
 
