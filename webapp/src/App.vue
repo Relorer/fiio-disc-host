@@ -27,7 +27,7 @@ import './stores/pins'
 import { onCardScanState, type CardScanState } from './cardmode/client'
 import { lookupTrackMedia } from './cardmode/mediaSync'
 import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/podcasts'
-import { browserTrack, restoreBrowserSession } from './stores/browser'
+import { browserLookupDurationMs, browserTrack, restoreBrowserSession } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { coverFor, loadEnrichment } from './stores/enrichment'
 import { checkSubscriptions } from './stores/podcastDownloads'
@@ -77,7 +77,7 @@ watch(
       title: track.title,
       artist: track.artist,
       album: track.album,
-      durationMs: track.durationMs,
+      durationMs: browserLookupDurationMs(track),
     }
     // A cached cover is only a positive hint: lookupTrackMedia checks the
     // store and card before any network request.

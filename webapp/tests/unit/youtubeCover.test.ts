@@ -134,6 +134,21 @@ describe('rankCoverVideos', () => {
     expect(unknownTrackDuration[0]?.score).toBeCloseTo(100)
   })
 
+  it('uses a 180000 ms tag duration to exclude a 300 s video and ranks by text when the length is unknown', () => {
+    const timed = { artist: 'Northline', title: 'Night Drive', durationMs: 180_000 }
+    expect(rankCoverVideos([video({ id: 'long', lengthSeconds: 300 })], timed)).toEqual([])
+    const matched = rankCoverVideos([video({ id: 'right', lengthSeconds: 180 })], timed)
+    expect(matched).toHaveLength(1)
+    expect(matched[0]?.deltaSeconds).toBe(0)
+    expect(matched[0]?.score).toBeCloseTo(100)
+
+    const unknown = { artist: 'Northline', title: 'Night Drive', durationMs: null }
+    const byText = rankCoverVideos([video({ id: 'long', lengthSeconds: 300 })], unknown)
+    expect(byText).toHaveLength(1)
+    expect(byText[0]?.durationScore).toBeNull()
+    expect(byText[0]?.score).toBeCloseTo(100)
+  })
+
   it('cuts off a duration mismatch over max(30 s, 20%)', () => {
     const track200 = { artist: 'Northline', title: 'Night Drive', lengthSeconds: 200 }
     const atLimit = rankCoverVideos([video({ lengthSeconds: 230 })], track200)
@@ -281,6 +296,41 @@ describe('YouTube cover thumbnails', () => {
     expect(search.searchParams.get('type')).toBe('video')
     expect(asked.some((url) => url.includes('/vi/v3/'))).toBe(false)
     expect(asked.some((url) => url.includes('/api/v1/videos/'))).toBe(false)
+  })
+
+  it('excludes a 300 s video for a 180 s track in cover search and matches it when the length is unknown', async () => {
+    const asked: string[] = []
+    const rawItems = [
+      {
+        type: 'video',
+        videoId: 'long',
+        title: 'Northline - Night Drive (Official Video)',
+        author: 'Northline - Topic',
+        lengthSeconds: 300,
+        videoThumbnails: [{ quality: 'maxresdefault', url: '/vi/long/maxresdefault.jpg' }],
+        liveNow: false,
+      },
+    ]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        if (url.includes('/api/v1/search')) return Promise.resolve(Response.json(rawItems))
+        if (url.includes('/vi/long/')) {
+          return Promise.resolve(new Response(JPEG, { headers: { 'content-type': 'image/jpeg' } }))
+        }
+        return Promise.resolve(new Response(null, { status: 404 }))
+      }),
+    )
+
+    const timed = { artist: 'Northline', title: 'Night Drive', durationMs: 180_000 }
+    expect(await findYouTubeCover(['https://inv.example'], timed)).toBeNull()
+    expect(asked.some((url) => url.includes('/vi/long/'))).toBe(false)
+
+    const match = await findYouTubeCover(['https://inv.example'], { artist: 'Northline', title: 'Night Drive' })
+    expect(match?.id).toBe('long')
+    expect(match?.blob.type).toBe('image/jpeg')
   })
 
   it('returns null when both of the first two passing videos have no usable thumbnail', async () => {
