@@ -226,6 +226,15 @@ export const en = {
   wave_indexing_current: 'Now analyzing: {title}',
   wave_indexing_text_note:
     'Uses lyrics already loaded in this session, then Host lyrics or (over USB) the neighbouring .lrc and embedded tags. It never starts online lyric searches.',
+  wave_indexing_error_manifest_404: 'The Wave model package manifest was not found (HTTP 404): {url}',
+  wave_indexing_error_manifest_http: 'The Wave model package manifest could not be loaded (HTTP {status}): {url}',
+  wave_indexing_error_manifest_network: 'The Wave model package manifest could not be requested: {url}',
+  wave_indexing_error_manifest_not_json: 'The Wave model package manifest at {url} is not valid JSON.',
+  wave_indexing_error_manifest_invalid: 'The Wave model package manifest at {url} is damaged or not compatible.',
+  wave_indexing_error_recovery_zip:
+    'Restore the package from the release ZIP: stop Host, extract models/wave-classifiers/v1 (with licenses) into apps/fiio-disc-host/models/wave-classifiers/v1 on the player card, start Host again and press Retry.',
+  wave_indexing_error_recovery_dev: 'For local development, from the webapp folder:',
+  wave_indexing_retry_package: 'Retry package check',
   document_title: 'DISC — your music',
   skip_to_content: 'Skip to content',
   main_navigation: 'Main navigation',

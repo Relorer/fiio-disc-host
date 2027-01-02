@@ -84,6 +84,39 @@ const wavePrimaryLabel = computed(() =>
 const waveDownloadLabel = computed(() =>
   t('wave_indexing_download', { size: formatBytes(waveIndexingState.downloadBytes) }),
 )
+const isDev = import.meta.env.DEV
+const waveErrorUrl = computed(() => waveIndexingState.lastErrorUrl || 'manifest.json')
+const wavePackageError = computed(
+  () =>
+    waveIndexingState.lastErrorCode === 'package-missing' ||
+    waveIndexingState.lastErrorCode === 'package-invalid' ||
+    waveIndexingState.lastErrorReason !== '',
+)
+const waveErrorSummary = computed(() => {
+  const state = waveIndexingState
+  if (!state.lastError) return ''
+  if (state.lastErrorReason === 'manifest-not-found')
+    return t('wave_indexing_error_manifest_404', { url: waveErrorUrl.value })
+  if (state.lastErrorReason === 'manifest-http-error')
+    return t('wave_indexing_error_manifest_http', {
+      status: state.lastErrorStatus || '?',
+      url: waveErrorUrl.value,
+    })
+  if (state.lastErrorReason === 'manifest-network-error')
+    return t('wave_indexing_error_manifest_network', { url: waveErrorUrl.value })
+  if (state.lastErrorReason === 'manifest-invalid-json')
+    return t('wave_indexing_error_manifest_not_json', { url: waveErrorUrl.value })
+  if (state.lastErrorCode === 'package-invalid' || state.lastErrorReason === 'manifest-invalid')
+    return t('wave_indexing_error_manifest_invalid', { url: waveErrorUrl.value })
+  if (state.lastErrorCode === 'package-missing' && state.lastErrorStatus === 404)
+    return t('wave_indexing_error_manifest_404', { url: waveErrorUrl.value })
+  if (state.lastErrorCode === 'package-missing' && state.lastErrorStatus > 0)
+    return t('wave_indexing_error_manifest_http', {
+      status: state.lastErrorStatus,
+      url: waveErrorUrl.value,
+    })
+  return state.lastError
+})
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '—'
@@ -777,8 +810,30 @@ async function onImportFile(event: Event): Promise<void> {
     <div
       v-if="waveIndexingState.lastError"
       class="border-danger/30 bg-danger/10 text-danger mt-10 rounded-10 border px-12 py-8 text-caption"
+      data-testid="wave-indexing-error"
     >
-      {{ waveIndexingState.lastError }}
+      <div class="flex flex-wrap items-start justify-between gap-8">
+        <span class="min-w-0 flex-1 break-words">{{ waveErrorSummary }}</span>
+        <button
+          type="button"
+          data-testid="wave-indexing-retry-package"
+          :disabled="!waveIndexingState.enabled || waveBusy"
+          class="ui-action shrink-0 disabled:opacity-40"
+          @click="onWaveRetry"
+        >
+          <UiIcon name="refresh" class="size-14" />
+          <span>{{ t('wave_indexing_retry_package') }}</span>
+        </button>
+      </div>
+      <template v-if="wavePackageError">
+        <p class="mt-6 mb-0 break-words">{{ t('wave_indexing_error_recovery_zip') }}</p>
+        <p v-if="isDev" class="mt-6 mb-0 break-words">
+          {{ t('wave_indexing_error_recovery_dev') }}
+          <code class="mt-4 block overflow-x-auto rounded-6 bg-black/10 px-8 py-6 font-mono text-caption"
+            >npm run prepare:wave-models -- --out public/models/wave-classifiers/v1 --profile lite</code
+          >
+        </p>
+      </template>
     </div>
   </section>
 

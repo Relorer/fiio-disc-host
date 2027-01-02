@@ -85,12 +85,27 @@ export type WaveModelErrorCode =
   | 'load-failed'
   | 'run-failed'
 
+export type WaveModelErrorReason =
+  'manifest-not-found' | 'manifest-http-error' | 'manifest-network-error' | 'manifest-invalid-json' | 'manifest-invalid'
+
+export interface WaveModelErrorDetails {
+  reason?: WaveModelErrorReason
+  httpStatus?: number
+  manifestUrl?: string
+}
+
 export class WaveModelError extends Error {
   readonly code: WaveModelErrorCode
-  constructor(code: WaveModelErrorCode, message: string) {
+  readonly reason?: WaveModelErrorReason
+  readonly httpStatus?: number
+  readonly manifestUrl?: string
+  constructor(code: WaveModelErrorCode, message: string, details: WaveModelErrorDetails = {}) {
     super(message)
     this.name = 'WaveModelError'
     this.code = code
+    this.reason = details.reason
+    this.httpStatus = details.httpStatus
+    this.manifestUrl = details.manifestUrl
   }
 }
 
@@ -105,12 +120,16 @@ export interface WaveBackendProbe {
 export interface WaveModelsStatus extends WaveBackendProbe {
   available: boolean
   packageBase: string
+  manifestUrl?: string
   packageVersion?: number
   profile?: string
   defaultLidAdapter?: WaveLidAdapterId | null
   warnings?: string[]
   models: string[]
   detail?: string
+  errorCode?: WaveModelErrorCode
+  errorReason?: WaveModelErrorReason
+  httpStatus?: number
 }
 
 export interface WaveModelAdapterHandle {
@@ -266,21 +285,50 @@ export async function probeWaveBackend(): Promise<WaveBackendProbe> {
 async function fetchManifest(): Promise<PackageManifest> {
   const base = wavePackageBase()
   const url = sameOriginUrl(base, 'manifest.json')
+  const manifestUrl = url.href
   let response: Response
   try {
     response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
   } catch (error) {
-    throw new WaveModelError('package-missing', `Wave model package is unavailable: ${errorMessage(error)}`)
+    throw new WaveModelError('package-missing', `Wave model package is unavailable: ${errorMessage(error)}`, {
+      reason: 'manifest-network-error',
+      manifestUrl,
+    })
   }
+  if (response.status === 404)
+    throw new WaveModelError('package-missing', `Wave model package manifest is missing (404): ${manifestUrl}`, {
+      reason: 'manifest-not-found',
+      httpStatus: 404,
+      manifestUrl,
+    })
   if (!response.ok)
-    throw new WaveModelError('package-missing', `Wave model package manifest is missing (${response.status}).`)
+    throw new WaveModelError(
+      'package-missing',
+      `Wave model package manifest request failed (${response.status}): ${manifestUrl}`,
+      { reason: 'manifest-http-error', httpStatus: response.status, manifestUrl },
+    )
   let data: unknown
   try {
     data = await response.json()
   } catch {
-    throw new WaveModelError('package-invalid', 'Wave model package manifest is not JSON.')
+    throw new WaveModelError('package-invalid', `Wave model package manifest is not JSON: ${manifestUrl}`, {
+      reason: 'manifest-invalid-json',
+      httpStatus: response.status,
+      manifestUrl,
+    })
   }
-  const manifest = validateManifest(data)
+  let manifest: PackageManifest
+  try {
+    manifest = validateManifest(data)
+  } catch (error) {
+    if (error instanceof WaveModelError)
+      throw new WaveModelError(error.code, error.message, {
+        reason: error.reason ?? 'manifest-invalid',
+        httpStatus: error.httpStatus ?? response.status,
+        manifestUrl: error.manifestUrl ?? manifestUrl,
+      })
+    throw error
+  }
   activeManifest = manifest
   return manifest
 }
@@ -745,12 +793,14 @@ export async function disposeWaveModels(id?: WaveClassifierAdapterId): Promise<v
 /** Probes CSP/WASM/WebGPU and the same-origin package manifest without loading weights. */
 export async function waveModelsStatus(): Promise<WaveModelsStatus> {
   const base = wavePackageBase()
+  const manifestUrl = new URL('manifest.json', base).href
   const backend = await probeWaveBackend()
   if (backend.backend === 'unavailable') {
     return {
       ...backend,
       available: false,
       packageBase: base.href,
+      manifestUrl,
       models: [],
       detail: backend.detail,
     }
@@ -761,6 +811,7 @@ export async function waveModelsStatus(): Promise<WaveModelsStatus> {
       ...backend,
       available: true,
       packageBase: base.href,
+      manifestUrl,
       packageVersion: manifest.version,
       profile: manifest.profile,
       defaultLidAdapter: manifest.defaultLidAdapter ?? null,
@@ -768,12 +819,17 @@ export async function waveModelsStatus(): Promise<WaveModelsStatus> {
       models: (manifest.models ?? []).map((entry) => entry.id),
     }
   } catch (error) {
+    const waveError = error instanceof WaveModelError ? error : null
     return {
       ...backend,
       available: false,
       packageBase: base.href,
+      manifestUrl: waveError?.manifestUrl ?? manifestUrl,
       models: [],
       detail: errorMessage(error),
+      ...(waveError?.code ? { errorCode: waveError.code } : {}),
+      ...(waveError?.reason ? { errorReason: waveError.reason } : {}),
+      ...(waveError?.httpStatus !== undefined ? { httpStatus: waveError.httpStatus } : {}),
     }
   }
 }
