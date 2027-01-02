@@ -921,6 +921,43 @@ describe('path-only cover links', () => {
   })
 })
 
+describe('private stem sidecar recovery', () => {
+  it('restores a solo stem sidecar as path-only on a cold load without giving it to the album', async () => {
+    const track = '/Music/Album/Song.wav'
+    const neighbour = '/Music/Album/Other.wav'
+    await setup(
+      {
+        [track]: wavBytes(),
+        [neighbour]: wavBytes(),
+        '/Music/Album/Song.jpg': JPEG,
+      },
+      true,
+    )
+    await enrichment.loadEnrichment()
+    const info = { path: track, album: 'Album', artist: 'Artist' }
+    const other = { path: neighbour, album: 'Album', artist: 'Artist' }
+    expect(enrichment.coverFor(info)).toBeNull()
+    await waitFor(() => Boolean(enrichment.enrichment.covers[track]))
+    expect(enrichment.enrichment.albumCovers).toEqual({})
+    expect(enrichment.enrichment.scopedCovers).toEqual({})
+    expect(enrichment.enrichment.covers[neighbour]).toBeUndefined()
+    expect(enrichment.coverFor(other)).toBeNull()
+    await flush(10)
+    expect(enrichment.enrichment.albumCovers).toEqual({})
+    expect(enrichment.enrichment.scopedCovers).toEqual({})
+    expect(enrichment.enrichment.covers[neighbour]).toBeUndefined()
+    expect(idbMock.store.get('enrichment:track-covers')).toEqual([track])
+
+    vi.resetModules()
+    enrichment = await import('../../src/stores/enrichment')
+    await enrichment.loadEnrichment()
+    expect(enrichment.coverFor(info)).not.toBeNull()
+    expect(enrichment.enrichment.albumCovers).toEqual({})
+    expect(enrichment.enrichment.scopedCovers).toEqual({})
+    expect(enrichment.coverFor(other)).toBeNull()
+  })
+})
+
 describe('removed status and late responses', () => {
   it('discards a late wantCover response after a removal and lets a neighbour fetch the shared file', async () => {
     const track = '/Music/Late.wav'

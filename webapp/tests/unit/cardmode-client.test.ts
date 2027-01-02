@@ -368,6 +368,12 @@ describe('card-mode client transport', () => {
       path: '/Music/Cover/cover.jpg',
       shared: true,
     })
+    const sharedCover = await cardFetch('/api/media/cover/Music/Same/Song.ogg')
+    expect(sharedCover.status).toBe(200)
+    expect(sharedCover.headers.get('X-Cover-Scope')).toBeNull()
+    const soloCover = await cardFetch('/api/media/cover/Music/Solo/Song.ogg')
+    expect(soloCover.status).toBe(200)
+    expect(soloCover.headers.get('X-Cover-Scope')).toBe('track')
   })
 
   it('reads a fresh folder listing for mutations and stays unknown when it fails', async () => {
