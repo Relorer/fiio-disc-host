@@ -14,7 +14,7 @@ import ViewHeading from '../components/common/ViewHeading.vue'
 import HostConfirmDialog from '../components/host/HostConfirmDialog.vue'
 import { t } from '../i18n'
 import { isUsbConnected } from '../stores/usb'
-import type { ClapDtype, ClapProfile, ClapWindowCount } from '../domain/clap'
+import { clapPrimaryActionLabel, type ClapDtype, type ClapProfile, type ClapWindowCount } from '../domain/clap'
 import {
   activeProfileLabel,
   clapState,
@@ -250,11 +250,20 @@ const concurrencyBadge = computed(() => {
   return `Parallel: ${clapState.concurrencyMode}×`
 })
 
+const primaryActionLabel = computed(() =>
+  clapPrimaryActionLabel({
+    busy: isClapBusy.value,
+    indexed: clapStats.value.indexed,
+    remaining: clapStats.value.remaining,
+    failed: clapStats.value.failed,
+  }),
+)
+
 function toggleRun(): void {
   if (isClapBusy.value) {
     pauseClapIndexing()
   } else {
-    void startClapIndexing()
+    void startClapIndexing('continue')
   }
 }
 
@@ -428,11 +437,15 @@ async function onImportFile(event: Event): Promise<void> {
           @click="toggleRun"
         >
           <UiIcon :name="isClapBusy ? 'pause' : 'play'" filled class="size-15" />
-          <span>{{
-            isClapBusy ? 'Pause' : clapStats.indexed > 0 && clapStats.remaining > 0 ? 'Resume' : 'Start indexing'
-          }}</span>
+          <span>{{ primaryActionLabel }}</span>
         </button>
-        <button v-if="clapStats.failed > 0" type="button" class="ui-action" @click="onRetryFailed">
+        <button
+          v-if="clapStats.failed > 0"
+          type="button"
+          :disabled="isClapBusy"
+          class="ui-action disabled:opacity-40"
+          @click="onRetryFailed"
+        >
           <UiIcon name="refresh" class="size-15" />
           <span>Retry failed ({{ clapStats.failed }})</span>
         </button>

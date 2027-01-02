@@ -327,6 +327,24 @@ export function clapSimilarityToWeight(sim: number): number {
   return Math.max(0.15, Math.exp(3.2 * (clamped - 0.45)))
 }
 
+export interface ClapPrimaryActionState {
+  busy: boolean
+  indexed: number
+  remaining: number
+  failed: number
+}
+
+/**
+ * Label for the main run button on the CLAP page. Failed-only indexes retry
+ * those tracks because continue mode clears the failed set and picks them up.
+ */
+export function clapPrimaryActionLabel(state: ClapPrimaryActionState): string {
+  if (state.busy) return 'Pause'
+  if (state.indexed > 0 && state.remaining > 0) return 'Resume'
+  if (state.remaining === 0 && state.failed > 0) return 'Retry failed'
+  return 'Start indexing'
+}
+
 export const CLAP_MAX_AUTO_CONCURRENCY = 6
 
 export interface AdaptiveConcurrencySnapshot {
