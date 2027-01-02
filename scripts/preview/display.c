@@ -10,6 +10,7 @@
 #include "power_manager.h"
 #include "screen_control.h"
 #include "secure_usb.h"
+#include "updates_backend.h"
 #include "disc_hw.h"
 #include <errno.h>
 #include <stdio.h>
@@ -265,6 +266,22 @@ void ui_preview_updates(int open, int release);
 EXPORT void preview_updates(int open, int release)
 {
     ui_preview_updates(open, release);
+}
+
+void ui_preview_updates_models(int action);
+EXPORT void preview_updates_models(int action)
+{
+    ui_preview_updates_models(action);
+}
+
+EXPORT void preview_updates_models_asset(int present)
+{
+    updates_backend_preview_models_asset(present != 0);
+}
+
+EXPORT void preview_updates_models_fail(int fail)
+{
+    updates_backend_preview_models_fail(fail != 0);
 }
 
 void ui_preview_exit(int open);

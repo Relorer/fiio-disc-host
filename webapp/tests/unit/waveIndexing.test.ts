@@ -41,7 +41,12 @@ const h = vi.hoisted(() => {
       defaultLidAdapter: string | null
       profile: string
       detail?: string
+      errorCode?: string
+      errorReason?: string
+      httpStatus?: number
+      manifestUrl?: string
     }
+    statusCalls: number
     adapters: Map<string, FakeAdapter>
     decodeCalls: number
     audioBuffer: {
@@ -77,6 +82,7 @@ const h = vi.hoisted(() => {
       profile: 'full',
     },
     adapters: new Map(),
+    statusCalls: 0,
     decodeCalls: 0,
     audioBuffer: null,
     failAudioPaths: new Set(),
@@ -121,6 +127,7 @@ function resetHoisted(): void {
     defaultLidAdapter: 'mms-lid',
     profile: 'full',
   }
+  h.statusCalls = 0
   h.adapters.clear()
   h.adapters.set('ast-audioset', {
     loaded: false,
@@ -223,7 +230,10 @@ vi.mock('../../src/cardmode/client', () => ({
 }))
 
 vi.mock('../../src/lib/waveModels', () => ({
-  waveModelsStatus: async () => ({ ...h.status }),
+  waveModelsStatus: async () => {
+    h.statusCalls++
+    return { ...h.status }
+  },
   getWaveAdapter: (id: string) => {
     const state = h.adapters.get(id)
     if (!state) throw new Error(`No fake adapter ${id}`)
@@ -995,5 +1005,114 @@ describe('failures, cancellation, yielding and adapters', () => {
       const index = registry.findIndex((item) => item.id === 'test-emotion-v1')
       if (index >= 0) registry.splice(index, 1)
     }
+  })
+
+  it('reports a missing manifest path without loading models and recovers on explicit retry', async () => {
+    h.status = {
+      available: false,
+      backend: 'wasm',
+      wasmCompile: true,
+      webgpuAdapter: false,
+      packageBase: 'https://example.test/models/wave-classifiers/v1/',
+      manifestUrl: 'https://example.test/models/wave-classifiers/v1/manifest.json',
+      models: [],
+      defaultLidAdapter: null,
+      profile: '',
+      errorCode: 'package-missing',
+      errorReason: 'manifest-not-found',
+      httpStatus: 404,
+      detail:
+        'Wave model package manifest is missing (404): https://example.test/models/wave-classifiers/v1/manifest.json',
+    }
+    const { waveIndexing, library } = await loadStore()
+    setTracks(library, makeTracks(2))
+    waveIndexing.setWaveIndexingEnabled(true)
+    await waveIndexing.hydrateWaveIndexing()
+    await waveIndexing.startWaveIndexing()
+    expect(waveIndexing.waveIndexingState.status).toBe('error')
+    expect(waveIndexing.waveIndexingState.lastError).toContain('missing (404)')
+    expect(waveIndexing.waveIndexingState.lastErrorCode).toBe('package-missing')
+    expect(waveIndexing.waveIndexingState.lastErrorReason).toBe('manifest-not-found')
+    expect(waveIndexing.waveIndexingState.lastErrorStatus).toBe(404)
+    expect(waveIndexing.waveIndexingState.lastErrorUrl).toBe(
+      'https://example.test/models/wave-classifiers/v1/manifest.json',
+    )
+    // No weights or audio are requested while the manifest is missing.
+    expect(h.statusCalls).toBe(1)
+    expect(h.httpAudioCalls).toEqual([])
+    expect(h.decodeCalls).toBe(0)
+    expect(h.adapters.get('ast-audioset')?.loads).toBe(0)
+    expect(h.adapters.get('mms-lid')?.loads).toBe(0)
+
+    // New library changes do not auto-retry the missing package in a loop.
+    setTracks(library, makeTracks(3))
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    expect(h.statusCalls).toBe(1)
+    expect(h.decodeCalls).toBe(0)
+
+    h.status = {
+      available: true,
+      backend: 'wasm',
+      wasmCompile: true,
+      webgpuAdapter: false,
+      packageBase: 'https://example.test/models/wave-classifiers/v1/',
+      manifestUrl: 'https://example.test/models/wave-classifiers/v1/manifest.json',
+      models: ['ast-audioset', 'mms-lid'],
+      defaultLidAdapter: 'mms-lid',
+      profile: 'full',
+    }
+    await waveIndexing.retryFailedWaveIndexing()
+    expect(waveIndexing.waveIndexingState.status).toBe('done')
+    expect(waveIndexing.waveIndexingState.complete).toBe(3)
+    expect(waveIndexing.waveIndexingState.lastError).toBe('')
+    expect(waveIndexing.waveIndexingState.lastErrorCode).toBe('')
+    expect(waveIndexing.waveIndexingState.lastErrorReason).toBe('')
+    expect(waveIndexing.waveIndexingState.lastErrorStatus).toBe(0)
+    expect(waveIndexing.waveIndexingState.lastErrorUrl).toBe('')
+    expect(h.statusCalls).toBe(2)
+    expect(h.decodeCalls).toBe(3)
+  })
+
+  it('keeps HTTP 500 and invalid JSON details from the model status', async () => {
+    h.status = {
+      available: false,
+      backend: 'wasm',
+      wasmCompile: true,
+      webgpuAdapter: false,
+      packageBase: 'https://example.test/models/wave-classifiers/v1/',
+      manifestUrl: 'https://example.test/models/wave-classifiers/v1/manifest.json',
+      models: [],
+      defaultLidAdapter: null,
+      profile: '',
+      errorCode: 'package-missing',
+      errorReason: 'manifest-http-error',
+      httpStatus: 500,
+      detail: 'Wave model package manifest request failed (500)',
+    }
+    const first = await loadStore()
+    setTracks(first.library, makeTracks(1))
+    await enableAndRun(first.waveIndexing)
+    expect(first.waveIndexing.waveIndexingState.lastErrorCode).toBe('package-missing')
+    expect(first.waveIndexing.waveIndexingState.lastErrorReason).toBe('manifest-http-error')
+    expect(first.waveIndexing.waveIndexingState.lastErrorStatus).toBe(500)
+
+    h.status = {
+      ...h.status,
+      errorCode: 'package-invalid',
+      errorReason: 'manifest-invalid-json',
+      httpStatus: 200,
+      detail: 'Wave model package manifest is not JSON',
+    }
+    first.waveIndexing.setWaveIndexingEnabled(false)
+    localStorage.setItem('fiio-disc-host.wave-indexing.v1', '1')
+    const second = await loadStore()
+    setTracks(second.library, makeTracks(1))
+    await enableAndRun(second.waveIndexing)
+    expect(second.waveIndexing.waveIndexingState.lastErrorCode).toBe('package-invalid')
+    expect(second.waveIndexing.waveIndexingState.lastErrorReason).toBe('manifest-invalid-json')
+    expect(second.waveIndexing.waveIndexingState.lastErrorStatus).toBe(200)
+    expect(second.waveIndexing.waveIndexingState.lastErrorUrl).toBe(
+      'https://example.test/models/wave-classifiers/v1/manifest.json',
+    )
   })
 })

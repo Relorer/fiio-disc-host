@@ -21,11 +21,20 @@
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
-#ifndef _WIN32
+#ifdef __linux__
 #include <sys/sendfile.h>
 #endif
 #include <time.h>
 #include <unistd.h>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+#ifndef SOCK_CLOEXEC
+#define HTTP_SOCK_CLOEXEC 0
+#else
+#define HTTP_SOCK_CLOEXEC SOCK_CLOEXEC
+#endif
 
 #include "app.h"
 #include "books.h"
@@ -50,6 +59,9 @@
 #define HTTP_MAX_WEBSOCKETS 8
 /* Serialize HTTP publishers on older kernels without RENAME_NOREPLACE. */
 static pthread_mutex_t publish_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Model package folder swap gate: /models requests take the read side, the
+ * update backend takes the write side across the non-atomic two renames. */
+static pthread_rwlock_t models_swap_lock = PTHREAD_RWLOCK_INITIALIZER;
 #define HTTP_HEADER_LIMIT (16 * 1024)
 #define HTTP_COPY_SIZE (64 * 1024)
 #define HTTP_TIMEOUT_SEC 300
@@ -1447,7 +1459,7 @@ static bool send_file_range(int fd, int file, off_t start, long long length,
     off_t offset = start;
     uint64_t sent_total = 0;
 
-#ifndef _WIN32
+#ifdef __linux__
     /* TLS must pass every byte through SSL_write. */
     while (!tls_active() && remaining > 0) {
         size_t want = remaining > 262144 ? 262144 : (size_t)remaining;
@@ -3346,6 +3358,17 @@ static void board_signal(int fd, const char *method, const char *query, const ch
     free(data);
 }
 
+
+void http_server_models_swap_lock(void)
+{
+    pthread_rwlock_wrlock(&models_swap_lock);
+}
+
+void http_server_models_swap_unlock(void)
+{
+    pthread_rwlock_unlock(&models_swap_lock);
+}
+
 static bool handle_request(struct http_server *server, int fd, const char *root,
                            char *headers, char *request_headers,
                            const char *buffered_body, size_t buffered_body_length,
@@ -4028,31 +4051,35 @@ static bool handle_request(struct http_server *server, int fd, const char *root,
             send_simple_conn(fd, 405, "Method Not Allowed", "Use GET or HEAD.", reject_keep_alive);
             return reject_keep_alive;
         }
+        bool served = reject_keep_alive;
+        pthread_rwlock_rdlock(&models_swap_lock);
         struct stat models_root_info;
         if (stat(MODELS_ROOT, &models_root_info) != 0 || !S_ISDIR(models_root_info.st_mode)) {
             send_simple_conn(fd, 404, "Not Found", "No such file.", reject_keep_alive);
-            return reject_keep_alive;
+        } else {
+            char model_full[PATH_MAX];
+            if (!pathutil_resolve(MODELS_ROOT, vpath + 7, model_full, sizeof(model_full))) {
+                send_simple_conn(fd, 403, "Forbidden", "Path outside the model package.", reject_keep_alive);
+            } else {
+                struct stat model_info;
+                if (stat(model_full, &model_info) != 0 || !S_ISREG(model_info.st_mode)) {
+                    send_simple_conn(fd, 404, "Not Found", "No such file.", reject_keep_alive);
+                } else {
+                    serve_opts_t opts = {
+                        .range = range,
+                        .if_none_match = if_none_match,
+                        .cache_control = "public, max-age=31536000, immutable",
+                        .head_only = head_only,
+                        .keep_alive = keep_alive,
+                        .allow_gzip = false,
+                        .client_accepts_gzip = accept_gz,
+                    };
+                    served = serve_file_ex(server, fd, model_full, &opts);
+                }
+            }
         }
-        char model_full[PATH_MAX];
-        if (!pathutil_resolve(MODELS_ROOT, vpath + 7, model_full, sizeof(model_full))) {
-            send_simple_conn(fd, 403, "Forbidden", "Path outside the model package.", reject_keep_alive);
-            return reject_keep_alive;
-        }
-        struct stat model_info;
-        if (stat(model_full, &model_info) != 0 || !S_ISREG(model_info.st_mode)) {
-            send_simple_conn(fd, 404, "Not Found", "No such file.", reject_keep_alive);
-            return reject_keep_alive;
-        }
-        serve_opts_t opts = {
-            .range = range,
-            .if_none_match = if_none_match,
-            .cache_control = "public, max-age=31536000, immutable",
-            .head_only = head_only,
-            .keep_alive = keep_alive,
-            .allow_gzip = false,
-            .client_accepts_gzip = accept_gz,
-        };
-        return serve_file_ex(server, fd, model_full, &opts);
+        pthread_rwlock_unlock(&models_swap_lock);
+        return served;
     }
 
     /* Anything else at the root is a static asset of the web UI. */
@@ -4246,7 +4273,13 @@ static void *accept_thread(void *argument)
         }
         if (!(fds[0].revents & POLLIN))
             continue;
+#ifdef __linux__
         int fd = accept4(server->listen_fd, NULL, NULL, SOCK_CLOEXEC);
+#else
+        int fd = accept(server->listen_fd, NULL, NULL);
+        if (fd >= 0)
+            fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
+#endif
         if (fd < 0) {
             if (errno == EINTR || errno == EAGAIN)
                 continue;
@@ -4307,7 +4340,11 @@ static http_server *start_listener(const char *root, int port, char *error, size
 
     manifest_cache_init();
 
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int fd = socket(AF_INET, SOCK_STREAM | HTTP_SOCK_CLOEXEC, 0);
+#ifndef SOCK_CLOEXEC
+    if (fd >= 0)
+        fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
+#endif
     if (fd < 0) {
         if (error && error_size)
             snprintf(error, error_size, "socket: %s", strerror(errno));

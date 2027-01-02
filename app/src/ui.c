@@ -140,6 +140,9 @@ static bool servers_failed;
 
 /* Updates screen state (rendered in the updates section below). */
 static lv_obj_t *updates_screen, *updates_list, *updates_title, *updates_check_btn, *updates_back_btn;
+static lv_obj_t *updates_models_btn_primary, *updates_models_btn_secondary;
+static lv_obj_t *updates_models_bar;
+static models_flow_t updates_models_flow;
 static int updates_release_index = -1;
 static bool updates_redraw;
 static int updates_last_percent = -1;
@@ -2359,6 +2362,79 @@ static void install_clicked(lv_event_t *event)
     updates_redraw = true;
 }
 
+static void updates_models_event(models_event_t event)
+{
+    const updates_t *u = updates_backend();
+    models_offer_t offer = updates_backend_models_offer(u);
+    bool start_install = false;
+    models_flow_t next =
+        updates_models_flow_step(updates_models_flow, event, &offer, u, &start_install);
+    if (start_install && !updates_backend_models_install(offer.index))
+        next = MODELS_FLOW_ERROR;
+    updates_models_flow = next;
+    updates_redraw = true;
+}
+
+static void updates_models_open_clicked(lv_event_t *event)
+{
+    (void)event;
+    if (updates_models_flow == MODELS_FLOW_NONE)
+        updates_models_event(MODELS_EVENT_OPEN);
+}
+
+static void updates_models_primary_clicked(lv_event_t *event)
+{
+    (void)event;
+    if (updates_models_flow == MODELS_FLOW_CONFIRM)
+        updates_models_event(MODELS_EVENT_CONFIRM);
+    else if (updates_models_flow == MODELS_FLOW_ERROR)
+        updates_models_event(MODELS_EVENT_RETRY);
+    else if (updates_models_flow == MODELS_FLOW_SUCCESS)
+        updates_models_event(MODELS_EVENT_CLOSE);
+}
+
+static void updates_models_secondary_clicked(lv_event_t *event)
+{
+    (void)event;
+    updates_models_event(MODELS_EVENT_CANCEL);
+}
+
+static lv_obj_t *updates_models_button(lv_obj_t *screen, lv_event_cb_t cb)
+{
+    lv_obj_t *btn = lv_btn_create(screen);
+    lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(btn, 152, 40);
+    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_set_style_pad_all(btn, 0, 0);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *label = lv_label_create(btn);
+    lv_label_set_text(label, "");
+    lv_obj_set_style_text_font(label, font_body, 0);
+    lv_obj_center(label);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
+    return btn;
+}
+
+static void updates_models_button_show(lv_obj_t *btn, const char *text, lv_coord_t y,
+                                       bool primary)
+{
+    if (!btn)
+        return;
+    lv_obj_clear_flag(btn, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_state(btn, LV_STATE_DISABLED);
+    lv_obj_set_pos(btn, 104, y);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(primary ? COL_ACCENT : COL_CARD), 0);
+    lv_obj_set_style_bg_color(btn,
+                              lv_color_hex(primary ? COL_ACCENT_HI : COL_CARD_HI),
+                              LV_STATE_PRESSED);
+    lv_obj_t *label = lv_obj_get_child(btn, 0);
+    if (label) {
+        lv_label_set_text(label, text);
+        lv_obj_set_style_text_color(label, lv_color_hex(primary ? COL_INK : COL_TEXT), 0);
+    }
+}
+
 static void updates_open_action(void)
 {
     if (!updates_screen) {
@@ -2391,6 +2467,10 @@ static void updates_open_action(void)
         lv_obj_set_style_text_font(check_lbl, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(check_lbl, lv_color_hex(COL_ACCENT), 0);
         lv_obj_center(check_lbl);
+        updates_models_btn_secondary =
+            updates_models_button(updates_screen, updates_models_secondary_clicked);
+        updates_models_btn_primary =
+            updates_models_button(updates_screen, updates_models_primary_clicked);
         lv_obj_set_flex_align(updates_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                               LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_row(updates_list, 6, 0);
@@ -2404,6 +2484,7 @@ static void updates_open_action(void)
         ui_add_back_arrow(updates_screen);
     }
     updates_release_index = -1;
+    updates_models_flow = MODELS_FLOW_NONE;
     updates_redraw = true;
     updates_backend_check();
     on_updates_screen = true;
@@ -2419,18 +2500,148 @@ static void updates_open_event(lv_event_t *event)
 
 static void updates_back(void)
 {
+    if (updates_models_flow != MODELS_FLOW_NONE) {
+        updates_models_event(MODELS_EVENT_CANCEL);
+        return;
+    }
     if (updates_release_index >= 0) {
         updates_release_index = -1;
         updates_redraw = true;
     } else {
         on_updates_screen = false;
+        updates_models_flow = MODELS_FLOW_NONE;
         lv_scr_load(main_screen);
+    }
+}
+
+static void updates_format_size(uint64_t bytes, char *out, size_t out_size)
+{
+    if (bytes >= 1024ull * 1024ull * 1024ull)
+        snprintf(out, out_size, "%.2f GB", (double)bytes / (1024.0 * 1024.0 * 1024.0));
+    else if (bytes >= 1024ull * 1024ull)
+        snprintf(out, out_size, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+    else
+        snprintf(out, out_size, "%.0f KB", (double)bytes / 1024.0);
+}
+
+static lv_obj_t *updates_models_label(lv_obj_t *list, const char *text, const lv_font_t *font,
+                                      uint32_t color, lv_coord_t width, lv_coord_t pad_bottom)
+{
+    lv_obj_t *label = lv_label_create(list);
+    lv_label_set_text(label, text);
+    lv_obj_set_width(label, width);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    lv_obj_set_style_pad_top(label, 0, 0);
+    lv_obj_set_style_pad_bottom(label, pad_bottom, 0);
+    return label;
+}
+
+static lv_obj_t *updates_models_badge(lv_obj_t *list, bool ok)
+{
+    lv_obj_t *badge = lv_obj_create(list);
+    lv_obj_remove_style_all(badge);
+    lv_obj_set_size(badge, 76, 76);
+    lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(badge, lv_color_hex(COL_CARD_HI), 0);
+    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(badge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *icon = lv_label_create(badge);
+    lv_label_set_text(icon, ok ? LV_SYMBOL_OK : LV_SYMBOL_WARNING);
+    lv_obj_set_style_text_font(icon, &lv_font_montserrat_40, 0);
+    lv_obj_set_style_text_color(icon, lv_color_hex(ok ? COL_ACCENT : COL_ERR), 0);
+    lv_obj_center(icon);
+    return badge;
+}
+
+static void render_updates_models(const updates_t *u, const models_offer_t *offer,
+                                  const char *status, lv_obj_t **progress_label)
+{
+    lv_obj_set_style_pad_top(updates_list, 0, 0);
+    lv_obj_set_style_pad_bottom(updates_list, 0, 0);
+    if (updates_models_flow == MODELS_FLOW_CONFIRM) {
+        lv_obj_set_size(updates_list, 278, 150);
+        lv_obj_add_flag(updates_list, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(updates_list, LV_SCROLLBAR_MODE_OFF);
+        char text[192], size_text[32], space_text[32];
+        snprintf(text, sizeof(text), T(MODELS_VERSION), APP_VERSION);
+        updates_models_label(updates_list, text, font_body, COL_TEXT, 244, 2);
+        updates_format_size(offer->size, size_text, sizeof(size_text));
+        snprintf(text, sizeof(text), T(MODELS_SIZE), size_text);
+        updates_models_label(updates_list, text, font_body, COL_TEXT, 244, 2);
+        updates_format_size(offer->space, space_text, sizeof(space_text));
+        snprintf(text, sizeof(text), T(MODELS_SPACE), space_text);
+        updates_models_label(updates_list, text, font_body, COL_TEXT, 244, 4);
+        updates_models_label(updates_list, T(MODELS_LICENSE), font_small, COL_MUTED, 244, 0);
+        updates_models_button_show(updates_models_btn_secondary, T(CANCEL), 242, false);
+        updates_models_button_show(updates_models_btn_primary, T(MODELS_INSTALL), 288, true);
+        if (u->busy && updates_models_btn_primary)
+            lv_obj_add_state(updates_models_btn_primary, LV_STATE_DISABLED);
+    } else if (updates_models_flow == MODELS_FLOW_MANUAL) {
+        lv_obj_set_size(updates_list, 278, 180);
+        lv_obj_set_style_pad_top(updates_list, 12, 0);
+        lv_obj_add_flag(updates_list, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(updates_list, LV_SCROLLBAR_MODE_OFF);
+        char text[512];
+        snprintf(text, sizeof(text), T(MODELS_MANUAL),
+                 "fiio-disc-host/models/wave-classifiers/v1",
+                 "apps/fiio-disc-host/models/wave-classifiers/v1");
+        updates_models_label(updates_list, text, font_small, COL_TEXT, 244, 0);
+        updates_models_button_show(updates_models_btn_secondary, T(MODELS_BACK), 288, false);
+    } else if (updates_models_flow == MODELS_FLOW_RUNNING) {
+        lv_obj_set_size(updates_list, 278, 190);
+        lv_obj_clear_flag(updates_list, LV_OBJ_FLAG_SCROLLABLE);
+        updates_models_label(updates_list, T(MODELS_RUNNING), font_body, COL_TEXT, 244, 10);
+        char status_text[160];
+        const char *label = status ? status : T(DOWNLOADING);
+        if (u->percent > 0)
+            snprintf(status_text, sizeof(status_text), "%s %d%%", label, u->percent);
+        else
+            snprintf(status_text, sizeof(status_text), "%s", label);
+        *progress_label =
+            updates_models_label(updates_list, status_text, font_body, COL_ACCENT, 244, 10);
+        lv_obj_t *bar = lv_bar_create(updates_list);
+        lv_obj_set_size(bar, 200, 5);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(COL_CARD_HI), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR);
+        lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+        lv_bar_set_value(bar, u->percent, LV_ANIM_OFF);
+        updates_models_bar = bar;
+    } else if (updates_models_flow == MODELS_FLOW_SUCCESS) {
+        lv_obj_set_size(updates_list, 278, 180);
+        lv_obj_clear_flag(updates_list, LV_OBJ_FLAG_SCROLLABLE);
+        updates_models_badge(updates_list, true);
+        updates_models_label(updates_list, T(MODELS_INSTALLED), font_body, COL_TEXT, 244, 0);
+        updates_models_button_show(updates_models_btn_primary, T(MODELS_DONE), 288, true);
+    } else if (updates_models_flow == MODELS_FLOW_ERROR) {
+        lv_obj_set_size(updates_list, 278, 150);
+        lv_obj_add_flag(updates_list, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(updates_list, LV_SCROLLBAR_MODE_OFF);
+        updates_models_badge(updates_list, false);
+        updates_models_label(updates_list, T(MODELS_FAILED), font_body, COL_ERR, 244, 0);
+        updates_models_button_show(updates_models_btn_secondary, T(MODELS_BACK), 242, false);
+        updates_models_button_show(updates_models_btn_primary, T(MODELS_RETRY), 288, true);
+        if (u->busy && updates_models_btn_primary)
+            lv_obj_add_state(updates_models_btn_primary, LV_STATE_DISABLED);
     }
 }
 
 static void render_updates(void)
 {
     const updates_t *u = updates_backend();
+    models_offer_t offer = updates_backend_models_offer(u);
+    if (updates_models_flow == MODELS_FLOW_RUNNING) {
+        bool ignored = false;
+        models_flow_t next =
+            updates_models_flow_step(updates_models_flow, MODELS_EVENT_TICK, &offer, u, &ignored);
+        if (next != updates_models_flow) {
+            updates_models_flow = next;
+            updates_redraw = true;
+        }
+    }
     const char *status = u->status ? localization_status(u->status) : NULL;
     if (!updates_redraw && updates_last_percent == u->percent &&
         updates_last_status == u->status)
@@ -2440,14 +2651,45 @@ static void render_updates(void)
     if (u->busy && status && updates_last_status == u->status && progress_label &&
         u->percent > 0) {
         lv_label_set_text_fmt(progress_label, "%s %d%%", status, u->percent);
+        if (updates_models_bar)
+            lv_bar_set_value(updates_models_bar, u->percent, LV_ANIM_OFF);
         updates_last_percent = u->percent;
         return;
     }
     progress_label = NULL;
+    updates_models_bar = NULL;
     updates_last_percent = u->percent;
     updates_last_status = u->status;
     lv_obj_clean(updates_list);
     lv_obj_scroll_to_y(updates_list, 0, LV_ANIM_OFF);
+    if (updates_models_btn_primary)
+        lv_obj_add_flag(updates_models_btn_primary, LV_OBJ_FLAG_HIDDEN);
+    if (updates_models_btn_secondary)
+        lv_obj_add_flag(updates_models_btn_secondary, LV_OBJ_FLAG_HIDDEN);
+    if (updates_back_btn) {
+        if (updates_models_flow == MODELS_FLOW_RUNNING)
+            lv_obj_add_flag(updates_back_btn, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_clear_flag(updates_back_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (updates_check_btn) {
+        if (updates_models_flow != MODELS_FLOW_NONE ||
+            (updates_release_index >= 0 && updates_release_index < u->count))
+            lv_obj_add_flag(updates_check_btn, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_clear_flag(updates_check_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (updates_models_flow != MODELS_FLOW_NONE) {
+        if (updates_title) {
+            lv_obj_clear_flag(updates_title, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(updates_title, T(MODELS_TITLE));
+        }
+        render_updates_models(u, &offer, status, &progress_label);
+        return;
+    }
+    lv_obj_set_style_pad_top(updates_list, 0, 0);
+    lv_obj_set_style_pad_bottom(updates_list, 75, 0);
+    lv_obj_set_scrollbar_mode(updates_list, LV_SCROLLBAR_MODE_AUTO);
     bool in_release = updates_release_index >= 0 && updates_release_index < u->count;
     if (updates_check_btn) {
         if (in_release) lv_obj_add_flag(updates_check_btn, LV_OBJ_FLAG_HIDDEN);
@@ -2587,6 +2829,27 @@ static void render_updates(void)
         lv_obj_set_style_text_color(chev, lv_color_hex(COL_ACCENT), 0);
         lv_obj_align(chev, LV_ALIGN_RIGHT_MID, -16, 0);
     }
+    lv_obj_t *models_row =
+        updates_row(updates_list, 42, u->busy ? NULL : updates_models_open_clicked, NULL);
+    if (u->busy)
+        lv_obj_add_state(models_row, LV_STATE_DISABLED);
+    lv_obj_t *models_label = lv_label_create(models_row);
+    lv_label_set_text(models_label, T(MODELS_ACTION));
+    lv_obj_set_style_text_font(models_label, font_small, 0);
+    lv_obj_set_style_text_color(models_label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_center(models_label);
+    if (offer.has_package) {
+        lv_obj_t *mark = lv_label_create(models_row);
+        lv_label_set_text(mark, LV_SYMBOL_DOWNLOAD);
+        lv_obj_set_style_text_font(mark, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(mark, lv_color_hex(COL_ACCENT), 0);
+        lv_obj_align(mark, LV_ALIGN_LEFT_MID, 16, 0);
+    }
+    lv_obj_t *models_chev = lv_label_create(models_row);
+    lv_label_set_text(models_chev, LV_SYMBOL_RIGHT);
+    lv_obj_set_style_text_font(models_chev, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(models_chev, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_align(models_chev, LV_ALIGN_RIGHT_MID, -16, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3184,6 +3447,21 @@ void ui_preview_updates(int open, int release)
     } else {
         updates_back();
     }
+}
+
+/* PREVIEW-only: drive the models action (0 open, 1 confirm/retry, 2 cancel,
+ * 3 close) without relying on pointer timing. */
+void ui_preview_updates_models(int action)
+{
+    if (action == 0)
+        updates_models_event(MODELS_EVENT_OPEN);
+    else if (action == 1)
+        updates_models_event(updates_models_flow == MODELS_FLOW_ERROR ? MODELS_EVENT_RETRY
+                                                                      : MODELS_EVENT_CONFIRM);
+    else if (action == 2)
+        updates_models_event(MODELS_EVENT_CANCEL);
+    else if (action == 3)
+        updates_models_event(MODELS_EVENT_CLOSE);
 }
 
 /* Scroll probe for the preview capture scripts: the list that touch drags

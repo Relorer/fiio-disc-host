@@ -43,7 +43,13 @@ import {
   type WaveFeatures,
   type WaveStoredResult,
 } from '../domain/waveFeatures'
-import { getWaveAdapter, disposeWaveModels, waveModelsStatus } from '../lib/waveModels'
+import {
+  getWaveAdapter,
+  disposeWaveModels,
+  waveModelsStatus,
+  type WaveModelErrorCode,
+  type WaveModelErrorReason,
+} from '../lib/waveModels'
 import type { LibraryTrack } from '../domain/track'
 import { http, connection } from './connection'
 import { ClapAudioReader, ClapConnectionError } from './clapAudio'
@@ -176,6 +182,10 @@ export interface WaveIndexingState {
   currentPath: string
   currentTitle: string
   lastError: string
+  lastErrorCode: WaveModelErrorCode | ''
+  lastErrorReason: WaveModelErrorReason | ''
+  lastErrorStatus: number
+  lastErrorUrl: string
   modelProgress: number
   downloadBytes: number
   sessionProcessed: number
@@ -210,6 +220,10 @@ export const waveIndexingState = reactive<WaveIndexingState>({
   currentPath: '',
   currentTitle: '',
   lastError: '',
+  lastErrorCode: '',
+  lastErrorReason: '',
+  lastErrorStatus: 0,
+  lastErrorUrl: '',
   modelProgress: 0,
   downloadBytes: fallbackPlan.downloadBytes,
   sessionProcessed: 0,
@@ -327,6 +341,7 @@ let trackBatchCount = 0
 let persistChain: Promise<boolean> = Promise.resolve(true)
 let lastCardKey = ''
 let lastScanPhase = ''
+let packageUnavailable = false
 
 interface YieldProbes {
   playbackActive: () => boolean | Promise<boolean>
@@ -384,6 +399,29 @@ class TrackFailure extends Error {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+interface IndexingErrorDetails {
+  code?: WaveModelErrorCode | ''
+  reason?: WaveModelErrorReason | ''
+  httpStatus?: number
+  url?: string
+}
+
+function setIndexingError(message: string, details: IndexingErrorDetails = {}): void {
+  waveIndexingState.lastError = safeMessage(message)
+  waveIndexingState.lastErrorCode = details.code ?? ''
+  waveIndexingState.lastErrorReason = details.reason ?? ''
+  waveIndexingState.lastErrorStatus = details.httpStatus ?? 0
+  waveIndexingState.lastErrorUrl = details.url ?? ''
+}
+
+function clearIndexingError(): void {
+  waveIndexingState.lastError = ''
+  waveIndexingState.lastErrorCode = ''
+  waveIndexingState.lastErrorReason = ''
+  waveIndexingState.lastErrorStatus = 0
+  waveIndexingState.lastErrorUrl = ''
 }
 
 function safeMessage(message: string): string {
@@ -537,19 +575,32 @@ function updateModelProgress(): void {
 async function ensureAdapterPlan(): Promise<boolean> {
   try {
     const status = await waveModelsStatus()
-    if (!status.available) throw new Error(status.detail || 'Wave model package is unavailable')
+    if (!status.available) {
+      packageUnavailable = true
+      waveIndexingState.status = 'error'
+      setIndexingError(status.detail || 'Wave model package is unavailable', {
+        code: status.errorCode ?? '',
+        reason: status.errorReason ?? '',
+        httpStatus: status.httpStatus ?? 0,
+        url: status.manifestUrl ?? status.packageBase,
+      })
+      return false
+    }
     const next = buildAdapterPlan({
       models: status.models,
       defaultLidAdapter: status.defaultLidAdapter ?? null,
     })
     if (next.signature !== adapterPlan.signature) loadedAdapters.clear()
     adapterPlan = next
+    packageUnavailable = false
+    clearIndexingError()
     waveIndexingState.downloadBytes = next.downloadBytes
     updateModelProgress()
     return true
   } catch (error) {
+    packageUnavailable = true
     waveIndexingState.status = 'error'
-    waveIndexingState.lastError = safeMessage(errorMessage(error))
+    setIndexingError(errorMessage(error))
     return false
   }
 }
@@ -1359,6 +1410,8 @@ export function notifyWaveLibraryChanged(): void {
 function scheduleAutoIndexCheck(delayMs = AUTO_START_DELAY_MS): void {
   ensureBridge()
   if (!waveIndexingState.enabled || userPaused) return
+  // A missing/broken package is retried explicitly, not by a timer loop.
+  if (packageUnavailable) return
   if (runPromise !== null) {
     rescheduleAfterRun = true
     return
@@ -1379,6 +1432,7 @@ async function refreshAdapterPlanQuietly(): Promise<void> {
   try {
     const status = await waveModelsStatus()
     if (!status.available) return
+    packageUnavailable = false
     const next = buildAdapterPlan({
       models: status.models,
       defaultLidAdapter: status.defaultLidAdapter ?? null,
@@ -1410,7 +1464,7 @@ export function hydrateWaveIndexing(): Promise<boolean> {
       const result = await sync.load()
       if (!result.ok || !result.state) {
         waveIndexingState.status = 'error'
-        waveIndexingState.lastError = safeMessage(result.error || 'Wave local storage is unavailable')
+        setIndexingError(result.error || 'Wave local storage is unavailable')
         return false
       }
       localState = result.state
@@ -1533,7 +1587,7 @@ async function runLoop(token: number): Promise<void> {
   }
 
   waveIndexingState.status = 'indexing'
-  waveIndexingState.lastError = ''
+  clearIndexingError()
   waveIndexingState.sessionProcessed = 0
   waveIndexingState.avgSecondsPerTrack = 0
   const startedAt = performance.now()
@@ -1556,10 +1610,10 @@ async function runLoop(token: number): Promise<void> {
       } else if (error instanceof UsbPausedError) {
         userPaused = true
         stopRequested = true
-        waveIndexingState.lastError = 'USB connection lost. Reconnect and resume indexing.'
+        setIndexingError('USB connection lost. Reconnect and resume indexing.')
         stopped = true
       } else {
-        waveIndexingState.lastError = safeMessage(errorMessage(error))
+        setIndexingError(errorMessage(error))
         recordPathError(
           path,
           { adapter: adapterPlan.every[0]?.id ?? 'ast-audioset' },
@@ -1605,7 +1659,7 @@ function launchRun(): Promise<void> {
     .catch((error: unknown) => {
       if (error instanceof CancelledRunError) return
       waveIndexingState.status = 'error'
-      waveIndexingState.lastError = safeMessage(errorMessage(error))
+      setIndexingError(errorMessage(error))
     })
     .finally(() => {
       if (runPromise === run) runPromise = null
@@ -1645,6 +1699,7 @@ export async function startWaveIndexing(mode: 'missing' | 'refresh' = 'missing')
     await previousRun.catch(() => undefined)
   }
   if (mode === 'refresh') requestLyricsRecheck()
+  packageUnavailable = false
   userPaused = false
   cardRestartPending = false
   clearAutoTimer()

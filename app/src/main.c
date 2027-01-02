@@ -1,6 +1,7 @@
 #include "app.h"
 #include "key_input.h"
 #include "link_settings.h"
+#include "http_server.h"
 #include "secure_usb.h"
 #include "mdns.h"
 #include "net_info.h"
@@ -140,6 +141,11 @@ static int run_ui(const char *touch_path, const char *root, int http_port)
     power_manager_init();
     link_settings_init();
     updates_backend_boot();
+    updates_backend_models_set_swap_gate(http_server_models_swap_lock,
+                                         http_server_models_swap_unlock);
+    /* Finish or roll back a model package swap interrupted by a crash before
+     * any HTTP request can observe the half-published tree. */
+    updates_backend_models_recover();
     servers_configure(link_settings_enabled(LINK_HTTP));
     servers_start(root, http_port);
     /* Announce the HTTP service on the LAN (Bonjour/mDNS). The responder

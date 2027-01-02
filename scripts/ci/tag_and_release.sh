@@ -32,6 +32,7 @@ assets=(
     fiio-disc-host.zip
     fiio-disc-host-fw273-v1.bin
     fiio-disc-host-web.tar
+    fiio-disc-host-models.tar
     fiio-disc-host-transfer-fw273-v1.bin
 )
 for asset in "${assets[@]}"; do

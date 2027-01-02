@@ -25,8 +25,10 @@
 
 #include "app.h"
 #include "localization.h"
+#include "models_bundle.h"
 #include "web_bundle.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -83,6 +85,31 @@ static void update_log(const char *fmt, ...)
 #ifndef APP_UPDATE_TRANSFER_ASSET
 #define APP_UPDATE_TRANSFER_ASSET "fiio-disc-host-transfer-fw273-v1.bin"
 #endif
+/* The release's Wave classifier model package. The full package is ~1.12 GiB,
+ * so it gets its own size cap instead of the 32 MiB cap for the other assets. */
+#ifndef APP_UPDATE_MODELS_ASSET
+#define APP_UPDATE_MODELS_ASSET "fiio-disc-host-models.tar"
+#endif
+#define APP_UPDATE_MODELS_MIN (1024u)
+#define APP_UPDATE_MODELS_MAX (1536u * 1024u * 1024u)
+/* The part file lives in the app's hidden card directory, outside both the
+ * web root and the /models root and blocked from /files like the other app
+ * state files. The big package also uses its own timeout values: a 1.12 GiB
+ * transfer on a slow Wi-Fi link must not be judged by the small-asset limits. */
+#define APP_UPDATE_MODELS_PRIVATE_DIR APP_TF_ROOT "/.fiio-disc-host"
+#define APP_UPDATE_MODELS_PART APP_UPDATE_MODELS_PRIVATE_DIR "/models.tar.part"
+#ifndef APP_UPDATE_MODELS_LOW_SPEED_LIMIT
+#define APP_UPDATE_MODELS_LOW_SPEED_LIMIT 128L
+#endif
+#ifndef APP_UPDATE_MODELS_LOW_SPEED_TIME
+#define APP_UPDATE_MODELS_LOW_SPEED_TIME 60L
+#endif
+#ifndef APP_UPDATE_MODELS_TIMEOUT
+#define APP_UPDATE_MODELS_TIMEOUT (6L * 3600L)
+#endif
+/* Archive + unpacked tree (a tar is never smaller than its files) + reserve,
+ * counted while the currently installed models tree stays on the card. */
+#define APP_UPDATE_MODELS_RESERVE (128ull * 1024ull * 1024ull)
 
 /* Canonical status keys: they must match status_translations[] in
  * localization.c so localization_status() can translate them. */
@@ -374,7 +401,132 @@ static void copy_str(char *dst, size_t dst_size, const char *src)
     snprintf(dst, dst_size, "%s", src && *src ? src : "");
 }
 
+/* SHA-256 digests from GitHub have the form "sha256:<64 hex digits>". */
+static bool valid_sha256_digest(const char *digest)
+{
+    if (!digest || strlen(digest) != 71 || strncmp(digest, "sha256:", 7))
+        return false;
+    for (int i = 7; i < 71; ++i) {
+        char c = digest[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F')))
+            return false;
+    }
+    return true;
+}
+
+uint64_t updates_backend_models_space_needed(uint64_t archive_bytes)
+{
+    if (archive_bytes > (UINT64_MAX - APP_UPDATE_MODELS_RESERVE) / 2u)
+        return UINT64_MAX;
+    return archive_bytes * 2u + APP_UPDATE_MODELS_RESERVE;
+}
+
+#ifdef PREVIEW
+static bool preview_models_asset = true;
+static bool preview_models_fail;
+
+void updates_backend_preview_models_asset(bool present)
+{
+    preview_models_asset = present;
+}
+
+void updates_backend_preview_models_fail(bool fail)
+{
+    preview_models_fail = fail;
+}
+#endif
+
 #ifdef UPDATES_HAVE_CURL
+
+/* Fills one release object; returns false when the entry is not a usable
+ * versioned release. Split out so the tag lookup can reuse the same rules. */
+static bool fill_release(const json_val *entry, release_t *item)
+{
+    if (entry->type != JV_OBJ)
+        return false;
+    const json_val *tag = json_get(entry, "tag_name");
+    const json_val *draft = json_get(entry, "draft");
+    const json_val *pre = json_get(entry, "prerelease");
+    const json_val *assets = json_get(entry, "assets");
+    const json_val *body = json_get(entry, "body");
+    if (!tag || tag->type != JV_STR || !tag->str)
+        return false;
+    if ((draft && draft->type == JV_BOOL && draft->boolean) ||
+        (pre && pre->type == JV_BOOL && pre->boolean) ||
+        !assets || assets->type != JV_ARR)
+        return false;
+    if (version_number(tag->str) < 0)
+        return false;
+    memset(item, 0, sizeof(*item));
+    copy_str(item->tag, sizeof(item->tag), tag->str);
+    if (body && body->type == JV_STR)
+        copy_str(item->notes, sizeof(item->notes), body->str);
+    bool models_seen = false, models_duplicate = false;
+    for (int a = 0; a < assets->count; ++a) {
+        const json_val *asset = &assets->children[a];
+        if (asset->type != JV_OBJ)
+            continue;
+        const json_val *name = json_get(asset, "name");
+        const json_val *size = json_get(asset, "size");
+        const json_val *digest = json_get(asset, "digest");
+        if (!name || name->type != JV_STR || !size || size->type != JV_NUM ||
+            !digest || digest->type != JV_STR)
+            continue;
+        bool models = !strcmp(name->str, APP_UPDATE_MODELS_ASSET);
+        if (models) {
+            /* Duplicate names cannot come from a healthy upload: fail closed
+             * for the model package only, leaving the OTA asset untouched. */
+            if (models_seen) {
+                models_duplicate = true;
+                continue;
+            }
+            models_seen = true;
+            /* Compare the JSON number against the limits before casting to
+             * unsigned, so huge or negative values cannot wrap into range. */
+            bool usable = valid_sha256_digest(digest->str) &&
+                          size->num >= (double)APP_UPDATE_MODELS_MIN &&
+                          size->num <= (double)APP_UPDATE_MODELS_MAX &&
+                          size->num == (double)(unsigned)size->num;
+            if (usable) {
+                item->models_size = (unsigned)size->num;
+                copy_str(item->models_digest, sizeof(item->models_digest), digest->str);
+            }
+            continue;
+        }
+        bool binary = !strcmp(name->str, APP_UPDATE_ASSET);
+        bool web = !strcmp(name->str, APP_UPDATE_WEB_ASSET);
+        bool transfer = !strcmp(name->str, APP_UPDATE_TRANSFER_ASSET);
+        if (!binary && !web && !transfer)
+            continue;
+        /* GitHub adds the digest only once an upload finished, so an
+         * asset without one, or outside the card's limits, is skipped. */
+        unsigned lowest = (binary || transfer) ? 4096u : 1024u;
+        unsigned highest = 32u * 1024u * 1024u;
+        bool in_range = size->num >= (double)lowest && size->num <= (double)highest;
+        unsigned bytes = in_range ? (unsigned)size->num : 0;
+        bool usable = in_range && valid_sha256_digest(digest->str);
+        if (binary) {
+            item->size = bytes;
+            if (usable) {
+                copy_str(item->digest, sizeof(item->digest), digest->str);
+                item->available =
+                    version_number(item->tag) > version_number("v" APP_VERSION);
+            }
+        } else if (usable && web) {
+            item->web_size = bytes;
+            copy_str(item->web_digest, sizeof(item->web_digest), digest->str);
+        } else if (usable && transfer) {
+            item->transfer_size = bytes;
+            copy_str(item->transfer_digest, sizeof(item->transfer_digest), digest->str);
+        }
+    }
+    if (models_duplicate) {
+        item->models_size = 0;
+        item->models_digest[0] = '\0';
+    }
+    return true;
+}
 
 /* Maps a releases payload onto `pending`. Split out of list_releases() so the
  * asset rules - which release is installable and which halves it carries -
@@ -383,65 +535,62 @@ static void fill_releases(const json_val *root)
 {
     memset(&pending, 0, sizeof(pending));
     for (int i = 0; i < root->count && pending.count < 20; ++i) {
-        const json_val *entry = &root->children[i];
-        if (entry->type != JV_OBJ)
-            continue;
-        const json_val *tag = json_get(entry, "tag_name");
-        const json_val *draft = json_get(entry, "draft");
-        const json_val *pre = json_get(entry, "prerelease");
-        const json_val *assets = json_get(entry, "assets");
-        const json_val *body = json_get(entry, "body");
-        if (!tag || tag->type != JV_STR || !tag->str)
-            continue;
-        if ((draft && draft->type == JV_BOOL && draft->boolean) ||
-            (pre && pre->type == JV_BOOL && pre->boolean) ||
-            !assets || assets->type != JV_ARR)
-            continue;
-        if (version_number(tag->str) < 0)
-            continue;
-        release_t *item = &pending.items[pending.count++];
-        memset(item, 0, sizeof(*item));
-        copy_str(item->tag, sizeof(item->tag), tag->str);
-        if (body && body->type == JV_STR)
-            copy_str(item->notes, sizeof(item->notes), body->str);
-        for (int a = 0; a < assets->count; ++a) {
-            const json_val *asset = &assets->children[a];
-            if (asset->type != JV_OBJ)
-                continue;
-            const json_val *name = json_get(asset, "name");
-            const json_val *size = json_get(asset, "size");
-            const json_val *digest = json_get(asset, "digest");
-            if (!name || name->type != JV_STR || !size || size->type != JV_NUM ||
-                !digest || digest->type != JV_STR)
-                continue;
-            bool binary = !strcmp(name->str, APP_UPDATE_ASSET);
-            bool web = !strcmp(name->str, APP_UPDATE_WEB_ASSET);
-            bool transfer = !strcmp(name->str, APP_UPDATE_TRANSFER_ASSET);
-            if (!binary && !web && !transfer)
-                continue;
-            unsigned bytes = (unsigned)size->num;
-            /* GitHub adds the digest only once an upload finished, so an
-             * asset without one, or outside the card's limits, is skipped. */
-            unsigned lowest = (binary || transfer) ? 4096u : 1024u;
-            unsigned highest = 32u * 1024u * 1024u;
-            bool usable = strlen(digest->str) == 71 && !strncmp(digest->str, "sha256:", 7) &&
-                          bytes >= lowest && bytes <= highest;
-            if (binary) {
-                item->size = bytes;
-                if (usable) {
-                    copy_str(item->digest, sizeof(item->digest), digest->str);
-                    item->available =
-                        version_number(item->tag) > version_number("v" APP_VERSION);
-                }
-            } else if (usable && web) {
-                item->web_size = bytes;
-                copy_str(item->web_digest, sizeof(item->web_digest), digest->str);
-            } else if (usable && transfer) {
-                item->transfer_size = bytes;
-                copy_str(item->transfer_digest, sizeof(item->transfer_digest), digest->str);
-            }
-        }
+        release_t item;
+        if (fill_release(&root->children[i], &item))
+            pending.items[pending.count++] = item;
     }
+}
+
+static int find_release(const char *tag)
+{
+    for (int i = 0; i < pending.count; ++i)
+        if (!strcmp(pending.items[i].tag, tag))
+            return i;
+    return -1;
+}
+
+/* Parses a single /releases/tags/<current> object and appends it to the list
+ * when the exact current tag is missing from the limited releases payload. */
+static bool append_tag_release(const json_val *root)
+{
+    char tag[24];
+    snprintf(tag, sizeof(tag), "v%s", APP_VERSION);
+    if (root->type != JV_OBJ || pending.count >= 20)
+        return false;
+    release_t item;
+    if (!fill_release(root, &item) || strcmp(item.tag, tag) != 0)
+        return false;
+    if (find_release(tag) >= 0)
+        return false;
+    pending.items[pending.count++] = item;
+    return true;
+}
+
+static bool fetch_current_release(void)
+{
+    char tag[24], url[256];
+    snprintf(tag, sizeof(tag), "v%s", APP_VERSION);
+    snprintf(url, sizeof(url), "https://api.github.com/repos/%s/releases/tags/%s",
+             repo_name(), tag);
+    sink_t sink = {0};
+    bool ok = curl_fetch(url, &sink, NULL, 0, NULL);
+    if (!ok || !sink.used) {
+        free(sink.data);
+        update_log("models: cannot fetch release %s", tag);
+        return false;
+    }
+    json_val root;
+    const char *end = json_value(&root, sink.data);
+    free(sink.data);
+    if (!end || root.type != JV_OBJ) {
+        json_free(&root);
+        return false;
+    }
+    bool added = append_tag_release(&root);
+    json_free(&root);
+    if (added)
+        update_log("models: release %s fetched by tag", tag);
+    return added;
 }
 
 static bool list_releases(void)
@@ -465,6 +614,16 @@ static bool list_releases(void)
     }
     fill_releases(&root);
     json_free(&root);
+    /* The list is newest-first and may be limited (or only carry newer
+     * releases), so make sure the exact running tag is present for the model
+     * package lookup even when it falls outside that list. */
+    char current[24];
+    snprintf(current, sizeof(current), "v%s", APP_VERSION);
+    if (find_release(current) < 0)
+        fetch_current_release();
+    /* A missing optional current release must not turn a valid check into a
+     * failed one. */
+    last_check_error = NULL;
     return true;
 }
 
@@ -473,7 +632,9 @@ static bool list_releases(void)
 static bool list_releases(void)
 {
     int current = version_number("v" APP_VERSION);
-    const char *tags[3] = {"v9.9.9", "v0.0.3", "v0.0.2"};
+    char current_tag[24];
+    snprintf(current_tag, sizeof(current_tag), "v%s", APP_VERSION);
+    const char *tags[3] = {"v9.9.9", current_tag, "v0.0.2"};
     memset(&pending, 0, sizeof(pending));
     for (int i = 0; i < 3; ++i) {
         release_t *item = &pending.items[pending.count++];
@@ -484,6 +645,11 @@ static bool list_releases(void)
         copy_str(item->digest, sizeof(item->digest),
                  "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
         item->available = version_number(tags[i]) > current;
+        if (!strcmp(tags[i], current_tag)) {
+            item->models_size = 1173037127u;
+            copy_str(item->models_digest, sizeof(item->models_digest),
+                     "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+        }
     }
     return true;
 }
@@ -499,6 +665,9 @@ static bool list_releases(void)
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/statvfs.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 /* What a downloaded part file has to look like before its digest is believed:
  * every asset type is guarded by its own magic, so a wrong or truncated file
@@ -506,10 +675,35 @@ static bool list_releases(void)
  * the offsets read here exist. */
 enum asset_kind { ASSET_BINARY, ASSET_ARCHIVE };
 
+/* The firmware ships OpenSSL 1.1; the other sonames are tried too so the
+ * digest check never depends on one exact library name. On macOS the host
+ * harness uses Homebrew's libcrypto (the system LibreSSL refuses dlopen).
+ * The handle stays loaded for the process lifetime: unloading libcrypto
+ * leaves its pthread key destructor dangling and crashes on thread exit. */
+static void *open_libcrypto(void)
+{
+    static void *cached;
+    if (cached)
+        return cached;
+#ifdef __APPLE__
+    static const char *sonames[] = {"/opt/homebrew/lib/libcrypto.dylib",
+                                    "/usr/local/lib/libcrypto.dylib"};
+#else
+    static const char *sonames[] = {"libcrypto.so.1.1", "libcrypto.so.3",
+                                    "libcrypto.so.1.0.0", "libcrypto.so"};
+#endif
+    for (size_t i = 0; i < sizeof(sonames) / sizeof(sonames[0]); ++i) {
+        void *lib = dlopen(sonames[i], RTLD_NOW);
+        if (lib) {
+            cached = lib;
+            return lib;
+        }
+    }
+    return NULL;
+}
+
 /* Maps the downloaded file, checks it starts the way its asset type must and
- * compares its SHA-256 with the digest GitHub reports for the asset. The
- * firmware ships OpenSSL 1.1; the other sonames are tried too so the digest
- * check never depends on one exact library name. */
+ * compares its SHA-256 with the digest GitHub reports for the asset. */
 static bool verify_download(FILE *file, unsigned size, const char *digest, int kind)
 {
     struct stat info;
@@ -518,11 +712,7 @@ static bool verify_download(FILE *file, unsigned size, const char *digest, int k
         update_log("verify: size mismatch or sync error");
         return false;
     }
-    static const char *sonames[] = {"libcrypto.so.1.1", "libcrypto.so.3",
-                                    "libcrypto.so.1.0.0", "libcrypto.so"};
-    void *lib = NULL;
-    for (size_t i = 0; i < sizeof(sonames) / sizeof(sonames[0]) && !lib; ++i)
-        lib = dlopen(sonames[i], RTLD_NOW);
+    void *lib = open_libcrypto();
     if (!lib) {
         update_log("verify: no libcrypto");
         return false;
@@ -552,7 +742,6 @@ static bool verify_download(FILE *file, unsigned size, const char *digest, int k
         }
         munmap(map, size);
     }
-    dlclose(lib);
     return ok;
 }
 
@@ -727,16 +916,1163 @@ static bool install_release(void)
     remove(part);
     return false;
 }
+
+/* ------------------------------------------------------------------ */
+/* Wave model package download                                          */
+/* ------------------------------------------------------------------ */
+
+/* 64-bit card-space plan: the .part archive plus the unpacked tree (a tar is
+ * never smaller than the files it carries) plus a reserve, while the models
+ * tree already installed stays on the card during the swap. */
+static uint64_t models_space_needed(uint64_t archive_bytes)
+{
+    return updates_backend_models_space_needed(archive_bytes);
+}
+
+#ifdef UPDATES_TEST_HOOKS
+/* Test-only: lets the harness force the statvfs preflight result without
+ * filling a real filesystem. */
+static bool models_test_space_override;
+static bool models_test_space_ok;
+static uint64_t models_test_space_available;
+/* Test-only: replaces the GitHub package URL with a local fixture server. */
+static const char *models_test_package_url;
+#endif
+
+/* Checks free space on the card before the download starts. The statvfs
+ * multiplication and the archive calculation are kept in uint64_t: a 32-bit
+ * MIPS device would otherwise wrap a multi-gigabyte requirement. */
+static bool models_space_preflight(const char *root, uint64_t archive_bytes)
+{
+    uint64_t available = 0;
+    bool ok = false;
+#ifdef UPDATES_TEST_HOOKS
+    if (models_test_space_override) {
+        available = models_test_space_available;
+        ok = models_test_space_ok;
+    } else
+#endif
+    {
+        struct statvfs space;
+        if (statvfs(root, &space) == 0) {
+            uint64_t unit = space.f_frsize ? (uint64_t)space.f_frsize
+                                           : (uint64_t)space.f_bsize;
+            uint64_t blocks = (uint64_t)space.f_bavail;
+            available = unit && blocks > UINT64_MAX / unit ? UINT64_MAX
+                                                           : blocks * unit;
+            ok = true;
+        }
+    }
+    if (!ok) {
+        update_log("models: statvfs failed for %s", root);
+        return false;
+    }
+    uint64_t needed = models_space_needed(archive_bytes);
+    update_log("models: card free=%llu need=%llu archive=%llu",
+               (unsigned long long)available, (unsigned long long)needed,
+               (unsigned long long)archive_bytes);
+    if (available < needed) {
+        update_log("models: not enough card space free=%llu need=%llu",
+                   (unsigned long long)available, (unsigned long long)needed);
+        return false;
+    }
+    return true;
+}
+
+typedef struct {
+    FILE *file;
+    uint64_t expected, written;
+    volatile int *percent;
+    bool overflow, write_error;
+} models_sink_t;
+
+static void models_report_progress(models_sink_t *sink, uint64_t done)
+{
+    if (!sink->percent || !sink->expected)
+        return;
+    int percent = done >= sink->expected ? 99 : (int)(done * 100u / sink->expected);
+    if (percent > 99)
+        percent = 99;
+    __atomic_store_n(sink->percent, percent, __ATOMIC_RELAXED);
+}
+
+/* Writes only up to the expected asset size: a server that sends extra bytes
+ * aborts the transfer instead of growing the .part past the manifest size. */
+static size_t models_write(void *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    models_sink_t *sink = userdata;
+#ifdef DISC_USB
+    if (size && nmemb)
+        power_network_activity();
+#endif
+    if (!size || !nmemb)
+        return 0;
+    if (nmemb > SIZE_MAX / size) {
+        sink->overflow = true;
+        return 0;
+    }
+    size_t chunk = size * nmemb;
+    if (sink->written > sink->expected ||
+        (uint64_t)chunk > sink->expected - sink->written) {
+        sink->overflow = true;
+        return 0;
+    }
+    if (fwrite(ptr, 1, chunk, sink->file) != chunk || ferror(sink->file)) {
+        sink->write_error = true;
+        return 0;
+    }
+    sink->written += (uint64_t)chunk;
+    models_report_progress(sink, sink->written);
+    return chunk;
+}
+
+static int models_progress(void *userdata, curl_off_t dltotal, curl_off_t downloaded,
+                           curl_off_t ultotal, curl_off_t nxml)
+{
+    models_sink_t *sink = userdata;
+    (void)dltotal;
+    (void)ultotal;
+    (void)nxml;
+    if (downloaded > 0)
+        models_report_progress(sink, (uint64_t)downloaded);
+    return 0;
+}
+
+/* Model-specific fetch: the package is over a gigabyte, so it has its own
+ * slow-link timeout instead of the small-asset values used by the web/binary
+ * download, and it always writes through models_sink_t with the byte cap. */
+static bool models_curl_fetch(const char *url, models_sink_t *sink)
+{
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        update_log("models: curl init failed");
+        return false;
+    }
+    char ca_path[160];
+    snprintf(ca_path, sizeof(ca_path), APP_TF_ROOT "/apps/fiio-disc-host/ca-certificates.crt");
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Host/" APP_VERSION);
+    if (access(ca_path, R_OK) == 0)
+        curl_easy_setopt(curl, CURLOPT_CAINFO, ca_path);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, (long)APP_UPDATE_MODELS_TIMEOUT);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, (long)APP_UPDATE_MODELS_LOW_SPEED_LIMIT);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, (long)APP_UPDATE_MODELS_LOW_SPEED_TIME);
+    curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)sink->expected);
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
+#endif
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, models_progress);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, sink);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, models_write);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, sink);
+#ifdef DISC_USB
+    power_network_activity();
+#endif
+    CURLcode code = curl_easy_perform(curl);
+    long http = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+    if (code != CURLE_OK)
+        update_log("models: fetch failed: %s (curl=%d http=%ld)", url,
+                   curl_easy_strerror(code), (int)code, http);
+    curl_easy_cleanup(curl);
+    return code == CURLE_OK;
+}
+
+static bool models_digest_matches(const unsigned char out[32], const char *digest)
+{
+    static const char hexdigits[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        char hi = hexdigits[out[i] >> 4];
+        char lo = hexdigits[out[i] & 15];
+        char want_hi = digest[7 + 2 * i];
+        char want_lo = digest[7 + 2 * i + 1];
+        if (want_hi >= 'A' && want_hi <= 'F')
+            want_hi = (char)(want_hi - 'A' + 'a');
+        if (want_lo >= 'A' && want_lo <= 'F')
+            want_lo = (char)(want_lo - 'A' + 'a');
+        if (hi != want_hi || lo != want_lo)
+            return false;
+    }
+    return true;
+}
+
+/* Streams the .part through SHA-256 in bounded chunks: the model archive is
+ * ~1.12 GiB, so it is never mapped whole into memory. The file size is
+ * checked again while reading. */
+static bool verify_models_part(FILE *file, unsigned size, const char *digest)
+{
+    void *lib = open_libcrypto();
+    if (!lib) {
+        update_log("models: verify: no libcrypto");
+        return false;
+    }
+    int (*init)(void *) = dlsym(lib, "SHA256_Init");
+    int (*update)(void *, const void *, size_t) = dlsym(lib, "SHA256_Update");
+    int (*final)(unsigned char *, void *) = dlsym(lib, "SHA256_Final");
+    if (!init || !update || !final) {
+        update_log("models: verify: no streaming SHA256");
+        return false;
+    }
+    union {
+        uint64_t align[32];
+        unsigned char bytes[256];
+    } ctx;
+    unsigned char out[32];
+    const size_t chunk = 64u * 1024u;
+    unsigned char *buffer = malloc(chunk);
+    uint64_t total = 0;
+    bool ok = false;
+    if (!buffer) {
+        update_log("models: verify: out of memory");
+    } else if (fseek(file, 0, SEEK_SET) != 0) {
+        update_log("models: verify: seek failed");
+    } else if (!init(&ctx)) {
+        update_log("models: verify: SHA256_Init failed");
+    } else {
+        size_t n;
+        while ((n = fread(buffer, 1, chunk, file)) > 0) {
+            if (!update(&ctx, buffer, n)) {
+                update_log("models: verify: SHA256_Update failed");
+                break;
+            }
+            total += n;
+            if (total > (uint64_t)size) {
+                update_log("models: verify: size mismatch (extra bytes)");
+                break;
+            }
+        }
+        if (ferror(file)) {
+            update_log("models: verify: read failed");
+        } else if (total != (uint64_t)size) {
+            update_log("models: verify: size mismatch (%llu != %u)",
+                       (unsigned long long)total, size);
+        } else if (!final(out, &ctx)) {
+            update_log("models: verify: SHA256_Final failed");
+        } else {
+            ok = models_digest_matches(out, digest);
+            if (!ok)
+                update_log("models: verify: digest mismatch");
+        }
+    }
+    free(buffer);
+    return ok;
+}
+
+/* Downloads one model package URL into the given part file, verifies exact
+ * size and streaming SHA-256 before returning, and removes the part on any
+ * failure. Success leaves the verified .part for the unpack/publish stage. */
+static bool download_models_part(const char *url, unsigned size, const char *digest,
+                                 const char *part, volatile int *percent)
+{
+    if (!valid_sha256_digest(digest) || size < APP_UPDATE_MODELS_MIN ||
+        size > APP_UPDATE_MODELS_MAX) {
+        update_log("models: invalid package metadata");
+        remove(part);
+        return false;
+    }
+    if (percent)
+        __atomic_store_n(percent, 0, __ATOMIC_RELAXED);
+    if (mkdir(APP_UPDATE_MODELS_PRIVATE_DIR, 0755) != 0 && errno != EEXIST) {
+        update_log("models: cannot create %s (%s)", APP_UPDATE_MODELS_PRIVATE_DIR,
+                   strerror(errno));
+        remove(part);
+        return false;
+    }
+    if (!models_space_preflight(APP_TF_ROOT, size)) {
+        remove(part);
+        update_log("models: part removed");
+        return false;
+    }
+    FILE *file = fopen(part, "w+b");
+    if (!file) {
+        update_log("models: cannot create %s (%s)", part, strerror(errno));
+        remove(part);
+        return false;
+    }
+    models_sink_t sink = {.file = file, .expected = size, .percent = percent};
+    bool ok = models_curl_fetch(url, &sink);
+    if (sink.overflow) {
+        update_log("models: server sent more than %u bytes", size);
+        ok = false;
+    } else if (sink.write_error) {
+        update_log("models: write failed (%s)", strerror(errno));
+        ok = false;
+    } else if (ok && sink.written != (uint64_t)size) {
+        update_log("models: size mismatch after download (%llu != %u)",
+                   (unsigned long long)sink.written, size);
+        ok = false;
+    }
+    if (ok && (fflush(file) || ferror(file))) {
+        update_log("models: flush failed (%s)", strerror(errno));
+        ok = false;
+    }
+    if (ok && fsync(fileno(file)) != 0) {
+        update_log("models: fsync failed (%s)", strerror(errno));
+        ok = false;
+    }
+    if (ok) {
+        struct stat info;
+        if (fstat(fileno(file), &info) != 0 || !S_ISREG(info.st_mode) ||
+            (uint64_t)info.st_size != (uint64_t)size) {
+            update_log("models: size check failed");
+            ok = false;
+        }
+    }
+    if (ok)
+        ok = verify_models_part(file, size, digest);
+    if (fclose(file) != 0) {
+        update_log("models: close failed (%s)", strerror(errno));
+        ok = false;
+    }
+    if (!ok) {
+        remove(part);
+        update_log("models: part removed");
+        return false;
+    }
+    if (percent)
+        __atomic_store_n(percent, 100, __ATOMIC_RELAXED);
+    update_log("models: part ready size=%u path=%s", size, part);
+    return true;
+}
+
+bool updates_backend_models_download_part(const release_t *release, volatile int *percent)
+{
+    if (!release || !release->models_size ||
+        !valid_sha256_digest(release->models_digest)) {
+        update_log("models: release has no usable model package");
+        remove(APP_UPDATE_MODELS_PART);
+        return false;
+    }
+    char url[352];
+#ifdef UPDATES_TEST_HOOKS
+    if (models_test_package_url)
+        copy_str(url, sizeof(url), models_test_package_url);
+    else
+#endif
+        snprintf(url, sizeof(url),
+                 "https://github.com/%s/releases/download/%s/%s", repo_name(),
+                 release->tag, APP_UPDATE_MODELS_ASSET);
+    update_log("models: start size=%u url=%s", release->models_size, url);
+    return download_models_part(url, release->models_size, release->models_digest,
+                                APP_UPDATE_MODELS_PART, percent);
+}
+
+/* ------------------------------------------------------------------ */
+/* Wave model package publish and crash recovery                       */
+/* ------------------------------------------------------------------ */
+
+/* Only MODELS_ROOT/wave-classifiers/v1 is ever replaced. Staging, backup and
+ * the operation journal live in the private hidden app folder on the same
+ * card filesystem, outside both HTTP roots and hidden from /files. */
+#define APP_UPDATE_MODELS_LIVE MODELS_ROOT "/wave-classifiers/v1"
+#define APP_UPDATE_MODELS_UNPACK_BASE APP_UPDATE_MODELS_PRIVATE_DIR "/models"
+#define APP_UPDATE_MODELS_STAGE_ROOT APP_UPDATE_MODELS_PRIVATE_DIR "/models.new"
+#define APP_UPDATE_MODELS_STAGE_V1 APP_UPDATE_MODELS_STAGE_ROOT "/wave-classifiers/v1"
+#define APP_UPDATE_MODELS_BACKUP_ROOT APP_UPDATE_MODELS_PRIVATE_DIR "/models.bak"
+#define APP_UPDATE_MODELS_BACKUP_V1 APP_UPDATE_MODELS_BACKUP_ROOT "/wave-classifiers/v1"
+#define APP_UPDATE_MODELS_STATE APP_UPDATE_MODELS_PRIVATE_DIR "/models.state"
+#define APP_UPDATE_MODELS_STATE_TMP APP_UPDATE_MODELS_PRIVATE_DIR "/models.state.tmp"
+
+enum models_phase {
+    MODELS_PHASE_PREPARED = 1,
+    MODELS_PHASE_BACKING_UP,
+    MODELS_PHASE_EXCHANGING,
+    MODELS_PHASE_INSTALLING,
+    MODELS_PHASE_INSTALLED,
+    MODELS_PHASE_COMMITTED
+};
+
+typedef struct {
+    int phase;
+    bool had_live;
+    bool backup_in_stage;
+    unsigned long long live_ino;
+    unsigned long long stage_ino;
+} models_journal_t;
+
+static void (*models_swap_acquire)(void);
+static void (*models_swap_release)(void);
+
+enum {
+    MODELS_TEST_CRASH_NONE = 0,
+    MODELS_TEST_CRASH_AFTER_PREPARED,
+    MODELS_TEST_CRASH_AFTER_EXCHANGING_INTENT,
+    MODELS_TEST_CRASH_AFTER_EXCHANGE,
+    MODELS_TEST_CRASH_AFTER_BACKING_UP_INTENT,
+    MODELS_TEST_CRASH_AFTER_LIVE_BACKUP,
+    MODELS_TEST_CRASH_AFTER_INSTALLING_INTENT,
+    MODELS_TEST_CRASH_AFTER_LIVE_INSTALL,
+    MODELS_TEST_CRASH_AFTER_INSTALLED,
+    MODELS_TEST_CRASH_AFTER_VERIFY,
+    MODELS_TEST_CRASH_AFTER_COMMITTED,
+    MODELS_TEST_CRASH_AFTER_BACKUP_REMOVED
+};
+
+#ifdef UPDATES_TEST_HOOKS
+static int models_test_crash_at;
+static unsigned long long models_test_fail_rename_mask;
+static int models_test_rename_call;
+static unsigned long long models_test_fail_state_mask;
+static int models_test_state_call;
+static bool models_test_force_no_exchange;
+static bool models_test_fail_verify;
+
+static void models_test_crash(int point)
+{
+    if (models_test_crash_at == point) {
+        fflush(NULL);
+        exit(77);
+    }
+}
+#else
+static void models_test_crash(int point)
+{
+    (void)point;
+}
+#endif
+
+void updates_backend_models_set_swap_gate(void (*acquire)(void), void (*release)(void))
+{
+    models_swap_acquire = acquire;
+    models_swap_release = release;
+}
+
+static void models_swap_lock(void)
+{
+    if (models_swap_acquire)
+        models_swap_acquire();
+}
+
+static void models_swap_unlock(void)
+{
+    if (models_swap_release)
+        models_swap_release();
+}
+
+static bool models_path_exists(const char *path)
+{
+    struct stat info;
+    return lstat(path, &info) == 0;
+}
+
+static bool models_path_is_dir(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+static void models_sync_dir(const char *path)
+{
+    int flags = O_RDONLY;
+#ifdef O_DIRECTORY
+    flags |= O_DIRECTORY;
+#endif
+    int fd = open(path, flags);
+    if (fd < 0)
+        return;
+    while (fsync(fd) != 0 && errno == EINTR) {
+    }
+    close(fd);
+}
+
+static bool models_mkdir_p(const char *path)
+{
+    char copy[512];
+    int written = snprintf(copy, sizeof(copy), "%s", path);
+    if (written <= 0 || (size_t)written >= sizeof(copy))
+        return false;
+    for (char *p = copy + 1; *p; ++p) {
+        if (*p != '/')
+            continue;
+        *p = '\0';
+        if (mkdir(copy, 0755) != 0 && errno != EEXIST)
+            return false;
+        *p = '/';
+    }
+    if (mkdir(copy, 0755) != 0 && errno != EEXIST)
+        return false;
+    struct stat info;
+    return stat(copy, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+static bool models_remove_tree(const char *path, int depth)
+{
+    struct stat info;
+    if (lstat(path, &info) != 0)
+        return errno == ENOENT;
+    bool ok = true;
+    if (S_ISDIR(info.st_mode)) {
+        if (depth > 12)
+            return false;
+        DIR *folder = opendir(path);
+        if (!folder)
+            return false;
+        struct dirent *entry;
+        while ((entry = readdir(folder)) != NULL) {
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+                continue;
+            char child[640];
+            int written = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+            if (written <= 0 || (size_t)written >= sizeof(child))
+                ok = false;
+            else if (!models_remove_tree(child, depth + 1))
+                ok = false;
+        }
+        closedir(folder);
+        if (rmdir(path) != 0 && errno != ENOENT)
+            ok = false;
+    } else if (unlink(path) != 0 && errno != ENOENT) {
+        ok = false;
+    }
+    return ok;
+}
+
+static void models_sync_parent(const char *path)
+{
+    char copy[512];
+    int written = snprintf(copy, sizeof(copy), "%s", path);
+    if (written <= 0 || (size_t)written >= sizeof(copy))
+        return;
+    char *slash = strrchr(copy, '/');
+    if (!slash || slash == copy)
+        return;
+    *slash = '\0';
+    models_sync_dir(copy);
+}
+
+static bool models_move(const char *from, const char *to)
+{
+#ifdef UPDATES_TEST_HOOKS
+    ++models_test_rename_call;
+    if (models_test_rename_call <= 63 &&
+        (models_test_fail_rename_mask & (1ULL << (models_test_rename_call - 1)))) {
+        errno = EIO;
+        return false;
+    }
+#endif
+    if (rename(from, to) != 0)
+        return false;
+    models_sync_parent(from);
+    models_sync_parent(to);
+    return true;
+}
+
+/* Directory exchange where the filesystem supports it: atomic replacement of
+ * the live v1 folder with the verified staging folder. Cards/filesystems
+ * without exchange return false before changing anything, so the caller can
+ * fall back to the gated two-rename swap. */
+static bool models_exchange_dirs(const char *left, const char *right)
+{
+#ifdef UPDATES_TEST_HOOKS
+    if (models_test_force_no_exchange) {
+        errno = ENOTSUP;
+        return false;
+    }
+#endif
+#if defined(__APPLE__)
+    if (renamex_np(left, right, RENAME_SWAP) != 0)
+        return false;
+#elif defined(__linux__) && defined(SYS_renameat2) && defined(AT_FDCWD)
+    if (syscall(SYS_renameat2, AT_FDCWD, left, AT_FDCWD, right, 2u) != 0)
+        return false;
+#else
+    errno = ENOSYS;
+    return false;
+#endif
+    models_sync_parent(left);
+    models_sync_parent(right);
+    return true;
+}
+
+/* Checks the small identity of a model package tree: the directory and a
+ * readable manifest declaring the wave-model-package format. Full manifest
+ * and member validation happened during unpack; this confirms the published
+ * tree is complete before the backup is removed. */
+static bool models_verify_tree(const char *v1)
+{
+#ifdef UPDATES_TEST_HOOKS
+    if (models_test_fail_verify && !strcmp(v1, APP_UPDATE_MODELS_LIVE))
+        return false;
+#endif
+    struct stat info;
+    if (stat(v1, &info) != 0 || !S_ISDIR(info.st_mode))
+        return false;
+    char manifest[512];
+    int written = snprintf(manifest, sizeof(manifest), "%s/manifest.json", v1);
+    if (written <= 0 || (size_t)written >= sizeof(manifest))
+        return false;
+    if (stat(manifest, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size <= 0 || info.st_size > 1024 * 1024)
+        return false;
+    FILE *file = fopen(manifest, "rb");
+    if (!file)
+        return false;
+    char buffer[4096];
+    size_t got = fread(buffer, 1, sizeof(buffer) - 1, file);
+    bool ok = !ferror(file);
+    fclose(file);
+    if (!ok)
+        return false;
+    buffer[got] = '\0';
+    return strstr(buffer, "\"format\"") != NULL &&
+           strstr(buffer, "\"wave-model-package\"") != NULL;
+}
+
+static bool models_state_write(const models_journal_t *journal)
+{
+#ifdef UPDATES_TEST_HOOKS
+    ++models_test_state_call;
+    if (models_test_state_call <= 63 &&
+        (models_test_fail_state_mask & (1ULL << (models_test_state_call - 1)))) {
+        update_log("models: operation state write failed (test hook)");
+        return false;
+    }
+#endif
+    if (!models_mkdir_p(APP_UPDATE_MODELS_PRIVATE_DIR))
+        return false;
+    FILE *file = fopen(APP_UPDATE_MODELS_STATE_TMP, "wb");
+    if (!file)
+        return false;
+    int written = fprintf(file,
+                          "version=1\nphase=%d\nhad_live=%d\nbackup_in_stage=%d\n"
+                          "live_ino=%llu\nstage_ino=%llu\n",
+                          journal->phase, journal->had_live ? 1 : 0,
+                          journal->backup_in_stage ? 1 : 0,
+                          journal->live_ino, journal->stage_ino);
+    bool ok = written > 0 && fflush(file) == 0 && fsync(fileno(file)) == 0;
+    if (fclose(file))
+        ok = false;
+    if (ok && rename(APP_UPDATE_MODELS_STATE_TMP, APP_UPDATE_MODELS_STATE) != 0)
+        ok = false;
+    if (!ok) {
+        remove(APP_UPDATE_MODELS_STATE_TMP);
+        update_log("models: cannot persist operation state");
+        return false;
+    }
+    models_sync_dir(APP_UPDATE_MODELS_PRIVATE_DIR);
+    return true;
+}
+
+static bool models_state_clear(void)
+{
+    bool ok = unlink(APP_UPDATE_MODELS_STATE) == 0 || errno == ENOENT;
+    remove(APP_UPDATE_MODELS_STATE_TMP);
+    models_sync_dir(APP_UPDATE_MODELS_PRIVATE_DIR);
+    return ok;
+}
+
+static bool models_state_read(models_journal_t *journal)
+{
+    memset(journal, 0, sizeof(*journal));
+    FILE *file = fopen(APP_UPDATE_MODELS_STATE, "rb");
+    if (!file)
+        return false;
+    char line[128];
+    bool version_ok = false, phase_ok = false;
+    while (fgets(line, sizeof(line), file)) {
+        int value = 0;
+        unsigned long long large = 0;
+        if (sscanf(line, "version=%d", &value) == 1 && value == 1)
+            version_ok = true;
+        else if (sscanf(line, "phase=%d", &value) == 1 &&
+                 value >= MODELS_PHASE_PREPARED && value <= MODELS_PHASE_COMMITTED) {
+            journal->phase = value;
+            phase_ok = true;
+        } else if (sscanf(line, "had_live=%d", &value) == 1) {
+            journal->had_live = value != 0;
+        } else if (sscanf(line, "backup_in_stage=%d", &value) == 1) {
+            journal->backup_in_stage = value != 0;
+        } else if (sscanf(line, "live_ino=%llu", &large) == 1) {
+            journal->live_ino = large;
+        } else if (sscanf(line, "stage_ino=%llu", &large) == 1) {
+            journal->stage_ino = large;
+        }
+    }
+    bool read_ok = !ferror(file);
+    fclose(file);
+    return read_ok && version_ok && phase_ok;
+}
+
+/* Puts the last verified tree back in place (or removes an uncommitted first
+ * install) and clears the journal. Idempotent so recovery can be retried. */
+static bool models_rollback_tree(const models_journal_t *journal)
+{
+    if (journal->had_live) {
+        if (journal->backup_in_stage) {
+            if (models_path_is_dir(APP_UPDATE_MODELS_STAGE_V1)) {
+                if (models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                    if (!models_mkdir_p(APP_UPDATE_MODELS_BACKUP_ROOT "/wave-classifiers"))
+                        return false;
+                    models_remove_tree(APP_UPDATE_MODELS_BACKUP_V1, 0);
+                    if (!models_move(APP_UPDATE_MODELS_LIVE, APP_UPDATE_MODELS_BACKUP_V1))
+                        return false;
+                }
+                if (!models_mkdir_p(MODELS_ROOT "/wave-classifiers") ||
+                    !models_move(APP_UPDATE_MODELS_STAGE_V1, APP_UPDATE_MODELS_LIVE))
+                    return false;
+            } else if (!models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                return false;
+            }
+        } else if (models_path_is_dir(APP_UPDATE_MODELS_BACKUP_V1)) {
+            if (models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                if (!models_mkdir_p(APP_UPDATE_MODELS_STAGE_ROOT "/wave-classifiers"))
+                    return false;
+                models_remove_tree(APP_UPDATE_MODELS_STAGE_V1, 0);
+                if (!models_move(APP_UPDATE_MODELS_LIVE, APP_UPDATE_MODELS_STAGE_V1))
+                    return false;
+            }
+            if (!models_mkdir_p(MODELS_ROOT "/wave-classifiers") ||
+                !models_move(APP_UPDATE_MODELS_BACKUP_V1, APP_UPDATE_MODELS_LIVE))
+                return false;
+        } else if (!models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+            return false;
+        }
+    } else if (models_path_exists(APP_UPDATE_MODELS_LIVE)) {
+        if (!models_remove_tree(APP_UPDATE_MODELS_LIVE, 0))
+            return false;
+    }
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    models_state_clear();
+    models_sync_dir(MODELS_ROOT);
+    return true;
+}
+
+/* Publishes the already unpacked and manifest-checked staging tree. An
+ * exchange-capable filesystem swaps the folders atomically; otherwise the
+ * old tree is moved to the private backup, the new tree takes its place, and
+ * the HTTP swap gate holds new /models requests across both renames. */
+static bool models_publish_staged(void)
+{
+#ifdef UPDATES_TEST_HOOKS
+    models_test_rename_call = 0;
+    models_test_state_call = 0;
+#endif
+    if (!models_mkdir_p(APP_UPDATE_MODELS_PRIVATE_DIR))
+        return false;
+    if (!models_path_is_dir(APP_UPDATE_MODELS_STAGE_V1)) {
+        update_log("models: no staged package to publish");
+        return false;
+    }
+    if (!models_verify_tree(APP_UPDATE_MODELS_STAGE_V1)) {
+        update_log("models: staged package verification failed");
+        models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+        return false;
+    }
+    if (!models_mkdir_p(MODELS_ROOT "/wave-classifiers")) {
+        update_log("models: cannot create model package folder");
+        models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+        return false;
+    }
+    bool had_live = models_path_is_dir(APP_UPDATE_MODELS_LIVE);
+    models_journal_t journal;
+    memset(&journal, 0, sizeof(journal));
+    journal.phase = MODELS_PHASE_PREPARED;
+    journal.had_live = had_live;
+    if (had_live) {
+        struct stat info;
+        if (stat(APP_UPDATE_MODELS_LIVE, &info) != 0)
+            return false;
+        journal.live_ino = (unsigned long long)info.st_ino;
+    }
+    if (!models_state_write(&journal)) {
+        models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+        return false;
+    }
+    models_test_crash(MODELS_TEST_CRASH_AFTER_PREPARED);
+
+    if (had_live) {
+        struct stat staged_info;
+        bool exchange_tried = false;
+#ifdef UPDATES_TEST_HOOKS
+        exchange_tried = !models_test_force_no_exchange;
+#else
+        exchange_tried = true;
+#endif
+        if (exchange_tried && stat(APP_UPDATE_MODELS_STAGE_V1, &staged_info) == 0) {
+            journal.stage_ino = (unsigned long long)staged_info.st_ino;
+            journal.phase = MODELS_PHASE_EXCHANGING;
+            if (!models_state_write(&journal)) {
+                models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+                models_state_clear();
+                return false;
+            }
+            models_test_crash(MODELS_TEST_CRASH_AFTER_EXCHANGING_INTENT);
+            if (models_exchange_dirs(APP_UPDATE_MODELS_LIVE, APP_UPDATE_MODELS_STAGE_V1)) {
+                models_test_crash(MODELS_TEST_CRASH_AFTER_EXCHANGE);
+                journal.phase = MODELS_PHASE_INSTALLED;
+                journal.backup_in_stage = true;
+                if (!models_state_write(&journal)) {
+                    if (models_exchange_dirs(APP_UPDATE_MODELS_LIVE, APP_UPDATE_MODELS_STAGE_V1)) {
+                        models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+                        models_state_clear();
+                    }
+                    return false;
+                }
+                models_test_crash(MODELS_TEST_CRASH_AFTER_INSTALLED);
+                if (!models_verify_tree(APP_UPDATE_MODELS_LIVE)) {
+                    update_log("models: published tree verification failed");
+                    models_rollback_tree(&journal);
+                    return false;
+                }
+                models_test_crash(MODELS_TEST_CRASH_AFTER_VERIFY);
+                journal.phase = MODELS_PHASE_COMMITTED;
+                if (!models_state_write(&journal)) {
+                    models_rollback_tree(&journal);
+                    return false;
+                }
+                models_test_crash(MODELS_TEST_CRASH_AFTER_COMMITTED);
+                models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+                models_test_crash(MODELS_TEST_CRASH_AFTER_BACKUP_REMOVED);
+                models_state_clear();
+                models_sync_dir(MODELS_ROOT);
+                sync();
+                update_log("models: published by folder exchange");
+                return true;
+            }
+            update_log("models: folder exchange unavailable (%s), using backup rename",
+                       strerror(errno));
+        }
+
+        models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+        if (!models_mkdir_p(APP_UPDATE_MODELS_BACKUP_ROOT "/wave-classifiers")) {
+            models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+            models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+            models_state_clear();
+            return false;
+        }
+        journal.phase = MODELS_PHASE_BACKING_UP;
+        journal.backup_in_stage = false;
+        if (!models_state_write(&journal)) {
+            models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+            models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+            models_state_clear();
+            return false;
+        }
+        models_swap_lock();
+        models_test_crash(MODELS_TEST_CRASH_AFTER_BACKING_UP_INTENT);
+        if (!models_move(APP_UPDATE_MODELS_LIVE, APP_UPDATE_MODELS_BACKUP_V1)) {
+            update_log("models: backup rename failed (%s)", strerror(errno));
+            models_swap_unlock();
+            models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+            models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+            models_state_clear();
+            return false;
+        }
+        models_test_crash(MODELS_TEST_CRASH_AFTER_LIVE_BACKUP);
+        journal.phase = MODELS_PHASE_INSTALLING;
+        if (!models_state_write(&journal)) {
+            bool restored = models_move(APP_UPDATE_MODELS_BACKUP_V1, APP_UPDATE_MODELS_LIVE);
+            models_swap_unlock();
+            if (restored) {
+                models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+                models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+                models_state_clear();
+            }
+            return false;
+        }
+        models_test_crash(MODELS_TEST_CRASH_AFTER_INSTALLING_INTENT);
+        if (!models_move(APP_UPDATE_MODELS_STAGE_V1, APP_UPDATE_MODELS_LIVE)) {
+            update_log("models: install rename failed (%s)", strerror(errno));
+            bool restored = models_move(APP_UPDATE_MODELS_BACKUP_V1, APP_UPDATE_MODELS_LIVE);
+            models_swap_unlock();
+            if (restored) {
+                update_log("models: old model package restored");
+                models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+                models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+                models_state_clear();
+            } else {
+                update_log("models: immediate restore failed, keeping journal");
+            }
+            return false;
+        }
+        models_swap_unlock();
+        models_test_crash(MODELS_TEST_CRASH_AFTER_LIVE_INSTALL);
+        journal.phase = MODELS_PHASE_INSTALLED;
+        if (!models_state_write(&journal)) {
+            models_rollback_tree(&journal);
+            return false;
+        }
+    } else {
+        journal.phase = MODELS_PHASE_INSTALLING;
+        if (!models_state_write(&journal)) {
+            models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+            models_state_clear();
+            return false;
+        }
+        models_test_crash(MODELS_TEST_CRASH_AFTER_INSTALLING_INTENT);
+        if (!models_move(APP_UPDATE_MODELS_STAGE_V1, APP_UPDATE_MODELS_LIVE)) {
+            update_log("models: first install rename failed (%s)", strerror(errno));
+            models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+            models_state_clear();
+            return false;
+        }
+        models_test_crash(MODELS_TEST_CRASH_AFTER_LIVE_INSTALL);
+        journal.phase = MODELS_PHASE_INSTALLED;
+        if (!models_state_write(&journal)) {
+            models_rollback_tree(&journal);
+            return false;
+        }
+    }
+    models_test_crash(MODELS_TEST_CRASH_AFTER_INSTALLED);
+    if (!models_verify_tree(APP_UPDATE_MODELS_LIVE)) {
+        update_log("models: published tree verification failed");
+        models_rollback_tree(&journal);
+        return false;
+    }
+    models_test_crash(MODELS_TEST_CRASH_AFTER_VERIFY);
+    journal.phase = MODELS_PHASE_COMMITTED;
+    if (!models_state_write(&journal)) {
+        models_rollback_tree(&journal);
+        return false;
+    }
+    models_test_crash(MODELS_TEST_CRASH_AFTER_COMMITTED);
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_test_crash(MODELS_TEST_CRASH_AFTER_BACKUP_REMOVED);
+    models_state_clear();
+    models_sync_dir(MODELS_ROOT);
+    sync();
+    update_log("models: published with backup");
+    return true;
+}
+
+bool updates_backend_models_recover(void)
+{
+    if (!models_path_exists(APP_UPDATE_MODELS_STATE)) {
+        bool cleaned = false;
+        if (models_path_exists(APP_UPDATE_MODELS_STAGE_ROOT)) {
+            models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+            cleaned = true;
+        }
+        if (models_path_exists(APP_UPDATE_MODELS_BACKUP_ROOT)) {
+            models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+            cleaned = true;
+        }
+        remove(APP_UPDATE_MODELS_STATE_TMP);
+        if (cleaned)
+            models_sync_dir(APP_UPDATE_MODELS_PRIVATE_DIR);
+        return true;
+    }
+    models_journal_t journal;
+    if (!models_state_read(&journal)) {
+        update_log("models: unreadable operation state, restoring backup if needed");
+        bool ok = true;
+        if (!models_path_is_dir(APP_UPDATE_MODELS_LIVE) &&
+            models_path_is_dir(APP_UPDATE_MODELS_BACKUP_V1)) {
+            ok = models_mkdir_p(MODELS_ROOT "/wave-classifiers") &&
+                 models_move(APP_UPDATE_MODELS_BACKUP_V1, APP_UPDATE_MODELS_LIVE);
+        }
+        if (!ok)
+            return false;
+        models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+        models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+        models_state_clear();
+        sync();
+        return true;
+    }
+    bool ok = true;
+    switch (journal.phase) {
+    case MODELS_PHASE_PREPARED:
+        break;
+    case MODELS_PHASE_BACKING_UP:
+        if (journal.had_live) {
+            if (models_path_is_dir(APP_UPDATE_MODELS_BACKUP_V1)) {
+                if (models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                    struct stat info;
+                    if (stat(APP_UPDATE_MODELS_LIVE, &info) == 0 &&
+                        (unsigned long long)info.st_ino == journal.live_ino) {
+                        models_remove_tree(APP_UPDATE_MODELS_BACKUP_V1, 0);
+                    } else {
+                        models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+                        ok = models_mkdir_p(MODELS_ROOT "/wave-classifiers") &&
+                             models_move(APP_UPDATE_MODELS_BACKUP_V1, APP_UPDATE_MODELS_LIVE);
+                    }
+                } else {
+                    ok = models_mkdir_p(MODELS_ROOT "/wave-classifiers") &&
+                         models_move(APP_UPDATE_MODELS_BACKUP_V1, APP_UPDATE_MODELS_LIVE);
+                }
+            } else if (!models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                update_log("models: recovery: no verified model package to restore");
+                ok = false;
+            }
+        }
+        break;
+    case MODELS_PHASE_EXCHANGING:
+        if (journal.had_live) {
+            struct stat live_info, stage_info;
+            bool have_live = stat(APP_UPDATE_MODELS_LIVE, &live_info) == 0 &&
+                             S_ISDIR(live_info.st_mode);
+            bool have_stage = stat(APP_UPDATE_MODELS_STAGE_V1, &stage_info) == 0 &&
+                              S_ISDIR(stage_info.st_mode);
+            bool exchanged = (have_live &&
+                              (unsigned long long)live_info.st_ino == journal.stage_ino) ||
+                             (!have_live && have_stage &&
+                              (unsigned long long)stage_info.st_ino == journal.live_ino);
+            if (exchanged) {
+                if (have_live && have_stage) {
+                    if (!models_exchange_dirs(APP_UPDATE_MODELS_LIVE,
+                                              APP_UPDATE_MODELS_STAGE_V1)) {
+                        models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+                        ok = models_mkdir_p(APP_UPDATE_MODELS_BACKUP_ROOT "/wave-classifiers") &&
+                             models_mkdir_p(MODELS_ROOT "/wave-classifiers") &&
+                             models_move(APP_UPDATE_MODELS_LIVE, APP_UPDATE_MODELS_BACKUP_V1) &&
+                             models_move(APP_UPDATE_MODELS_STAGE_V1, APP_UPDATE_MODELS_LIVE);
+                    }
+                } else if (!have_live && have_stage) {
+                    ok = models_mkdir_p(MODELS_ROOT "/wave-classifiers") &&
+                         models_move(APP_UPDATE_MODELS_STAGE_V1, APP_UPDATE_MODELS_LIVE);
+                }
+            }
+        }
+        break;
+    case MODELS_PHASE_INSTALLING:
+        if (journal.had_live) {
+            if (models_path_is_dir(APP_UPDATE_MODELS_BACKUP_V1)) {
+                if (models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                    if (!models_mkdir_p(APP_UPDATE_MODELS_STAGE_ROOT "/wave-classifiers")) {
+                        ok = false;
+                        break;
+                    }
+                    models_remove_tree(APP_UPDATE_MODELS_STAGE_V1, 0);
+                    if (!models_move(APP_UPDATE_MODELS_LIVE, APP_UPDATE_MODELS_STAGE_V1)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                ok = models_mkdir_p(MODELS_ROOT "/wave-classifiers") &&
+                     models_move(APP_UPDATE_MODELS_BACKUP_V1, APP_UPDATE_MODELS_LIVE);
+            } else if (!models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                ok = false;
+            }
+        } else if (models_path_exists(APP_UPDATE_MODELS_LIVE)) {
+            ok = models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+        }
+        break;
+    case MODELS_PHASE_INSTALLED:
+        if (journal.had_live) {
+            if (journal.backup_in_stage) {
+                if (models_path_is_dir(APP_UPDATE_MODELS_STAGE_V1)) {
+                    if (models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                        if (!models_mkdir_p(APP_UPDATE_MODELS_BACKUP_ROOT "/wave-classifiers")) {
+                            ok = false;
+                            break;
+                        }
+                        models_remove_tree(APP_UPDATE_MODELS_BACKUP_V1, 0);
+                        if (!models_move(APP_UPDATE_MODELS_LIVE, APP_UPDATE_MODELS_BACKUP_V1)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    ok = models_mkdir_p(MODELS_ROOT "/wave-classifiers") &&
+                         models_move(APP_UPDATE_MODELS_STAGE_V1, APP_UPDATE_MODELS_LIVE);
+                } else if (!models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                    ok = false;
+                }
+            } else if (models_path_is_dir(APP_UPDATE_MODELS_BACKUP_V1)) {
+                if (models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                    if (!models_mkdir_p(APP_UPDATE_MODELS_STAGE_ROOT "/wave-classifiers")) {
+                        ok = false;
+                        break;
+                    }
+                    models_remove_tree(APP_UPDATE_MODELS_STAGE_V1, 0);
+                    if (!models_move(APP_UPDATE_MODELS_LIVE, APP_UPDATE_MODELS_STAGE_V1)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                ok = models_mkdir_p(MODELS_ROOT "/wave-classifiers") &&
+                     models_move(APP_UPDATE_MODELS_BACKUP_V1, APP_UPDATE_MODELS_LIVE);
+            } else if (!models_path_is_dir(APP_UPDATE_MODELS_LIVE)) {
+                ok = false;
+            }
+        } else if (models_path_exists(APP_UPDATE_MODELS_LIVE)) {
+            ok = models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+        }
+        break;
+    case MODELS_PHASE_COMMITTED:
+        break;
+    default:
+        ok = false;
+        break;
+    }
+    if (!ok) {
+        update_log("models: recovery incomplete phase=%d", journal.phase);
+        return false;
+    }
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    models_state_clear();
+    models_sync_dir(MODELS_ROOT);
+    sync();
+    update_log("models: recovered phase=%d", journal.phase);
+    return true;
+}
+
+static bool install_models_from_part(const char *part_path)
+{
+    FILE *archive = fopen(part_path, "rb");
+    if (!archive) {
+        update_log("models: cannot open part %s (%s)", part_path, strerror(errno));
+        return false;
+    }
+    char why[256] = {0};
+    bool unpacked = models_bundle_unpack(archive, APP_UPDATE_MODELS_UNPACK_BASE,
+                                         why, sizeof(why));
+    fclose(archive);
+    remove(part_path);
+    if (!unpacked) {
+        update_log("models: unpack failed (%s)", why);
+        return false;
+    }
+    return models_publish_staged();
+}
+
+static bool install_models_release(const release_t *release)
+{
+    if (!updates_backend_models_recover()) {
+        update_log("models: previous operation could not be recovered");
+        return false;
+    }
+    if (!release || !release->models_size)
+        return false;
+    if (!updates_backend_models_download_part(release, &download_percent)) {
+        update_log("models: package download failed");
+        return false;
+    }
+    return install_models_from_part(APP_UPDATE_MODELS_PART);
+}
+
+#else
+void updates_backend_models_set_swap_gate(void (*acquire)(void), void (*release)(void))
+{
+    (void)acquire;
+    (void)release;
+}
+
+bool updates_backend_models_recover(void)
+{
+    return true;
+}
 #endif /* UPDATES_HAVE_CURL && !_WIN32 */
 
 /* ------------------------------------------------------------------ */
 /* Worker thread                                                        */
 /* ------------------------------------------------------------------ */
 
-enum { JOB_NONE = 0, JOB_CHECK, JOB_INSTALL };
+enum { JOB_NONE = 0, JOB_CHECK, JOB_INSTALL, JOB_MODELS };
 
 static int job_kind;
 static bool job_ok;
+static int models_release_index = -1;
 #ifdef UPDATES_HAVE_CURL
 static int finished;
 static pthread_t worker_thread;
@@ -750,11 +2086,22 @@ static void run_job(void)
             update_log("check: %d releases", pending.count);
         else
             update_log("check: list failed");
-    } else {
+    } else if (job_kind == JOB_INSTALL) {
 #if defined(UPDATES_HAVE_CURL) && !defined(_WIN32)
         job_ok = install_release();
 #else
         job_ok = true;
+#endif
+    } else if (job_kind == JOB_MODELS) {
+#if defined(UPDATES_HAVE_CURL) && !defined(_WIN32)
+        job_ok = models_release_index >= 0 && models_release_index < updates.count &&
+                 install_models_release(&updates.items[models_release_index]);
+#else
+#ifdef PREVIEW
+        job_ok = !preview_models_fail;
+#else
+        job_ok = true;
+#endif
 #endif
     }
 }
@@ -766,12 +2113,17 @@ static void finish_job(void)
             updates = pending;
         updates.status = !job_ok ? (last_check_error ? last_check_error : UPDATE_STATUS_CHECK_FAILED) :
                          updates.count ? NULL : UPDATE_STATUS_NO_RELEASES;
-    } else {
+    } else if (job_kind == JOB_INSTALL) {
         updates.installed = job_ok;
         updates.status = job_ok ? UPDATE_STATUS_INSTALLED : UPDATE_STATUS_FAILED;
+    } else if (job_kind == JOB_MODELS) {
+        updates.models_installed = job_ok;
+        updates.status = job_ok ? NULL : UPDATE_STATUS_FAILED;
+        update_log("models: job %s", job_ok ? "done" : "failed");
     }
     updates.busy = false;
     job_kind = JOB_NONE;
+    models_release_index = -1;
 }
 
 #ifdef UPDATES_HAVE_CURL
@@ -839,4 +2191,93 @@ void updates_backend_install(int index)
         return;
     release_index = index;
     start_job(JOB_INSTALL);
+}
+
+bool updates_backend_models_install(int index)
+{
+    if (updates_backend()->busy || index < 0 || index >= updates.count)
+        return false;
+    const release_t *release = &updates.items[index];
+    if (!release->models_size)
+        return false;
+#if defined(UPDATES_HAVE_CURL) && !defined(_WIN32)
+    if (!valid_sha256_digest(release->models_digest))
+        return false;
+#else
+    (void)release;
+#endif
+    models_release_index = index;
+    start_job(JOB_MODELS);
+    return true;
+}
+
+models_offer_t updates_backend_models_offer(const updates_t *u)
+{
+    models_offer_t offer = {.found = false, .has_package = false, .index = -1,
+                            .size = 0, .space = 0};
+    if (!u)
+        return offer;
+    char current[24];
+    snprintf(current, sizeof(current), "v%s", APP_VERSION);
+    for (int i = 0; i < u->count; ++i) {
+        const release_t *item = &u->items[i];
+        if (strcmp(item->tag, current) != 0)
+            continue;
+        offer.found = true;
+        if (!item->models_size || !valid_sha256_digest(item->models_digest))
+            break;
+#ifdef PREVIEW
+        if (!preview_models_asset)
+            break;
+#endif
+        offer.has_package = true;
+        offer.index = i;
+        offer.size = item->models_size;
+        offer.space = updates_backend_models_space_needed(item->models_size);
+        break;
+    }
+    return offer;
+}
+
+models_flow_t updates_models_flow_step(models_flow_t flow, models_event_t event,
+                                       const models_offer_t *offer,
+                                       const updates_t *u, bool *start_install)
+{
+    if (start_install)
+        *start_install = false;
+    switch (event) {
+    case MODELS_EVENT_OPEN:
+        return offer && offer->has_package ? MODELS_FLOW_CONFIRM : MODELS_FLOW_MANUAL;
+    case MODELS_EVENT_CONFIRM:
+        if (flow != MODELS_FLOW_CONFIRM)
+            return flow;
+        if (!offer || !offer->has_package)
+            return MODELS_FLOW_MANUAL;
+        if (!u || u->busy)
+            return flow;
+        if (start_install)
+            *start_install = true;
+        return MODELS_FLOW_RUNNING;
+    case MODELS_EVENT_RETRY:
+        if (flow != MODELS_FLOW_ERROR)
+            return flow;
+        if (!offer || !offer->has_package || !u || u->busy)
+            return flow;
+        if (start_install)
+            *start_install = true;
+        return MODELS_FLOW_RUNNING;
+    case MODELS_EVENT_CANCEL:
+    case MODELS_EVENT_CLOSE:
+        return flow == MODELS_FLOW_RUNNING ? flow : MODELS_FLOW_NONE;
+    case MODELS_EVENT_TICK:
+        if (flow != MODELS_FLOW_RUNNING)
+            return flow;
+        if (!u)
+            return MODELS_FLOW_ERROR;
+        if (u->busy)
+            return MODELS_FLOW_RUNNING;
+        return u->models_installed ? MODELS_FLOW_SUCCESS : MODELS_FLOW_ERROR;
+    default:
+        return flow;
+    }
 }

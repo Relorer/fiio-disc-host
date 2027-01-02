@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MAX_HOSTED_FILE_BYTES,
   MAX_PACKAGE_FILE_BYTES,
@@ -7,6 +8,7 @@ import {
   parseArgs,
   selectPackage,
 } from '../../scripts/prepare-wave-models.mjs'
+import { disposeWaveModels, setWavePackageBase, waveModelsStatus } from '../../src/lib/waveModels'
 
 describe('wave model package manifest', () => {
   const manifest = loadManifest()
@@ -115,5 +117,128 @@ describe('wave model package manifest', () => {
       lidAdapter: 'mms-lid',
     })
     expect(() => parseArgs(['--bogus'])).toThrow(/unknown argument/)
+  })
+})
+
+describe('wave model runtime manifest diagnostics', () => {
+  const validManifest = JSON.stringify({
+    format: 'wave-model-package',
+    version: 1,
+    runtime: { name: 'transformers', version: '3.5.2' },
+    models: [],
+  })
+
+  beforeEach(async () => {
+    await disposeWaveModels()
+    setWavePackageBase('/models/wave-classifiers/v1/')
+  })
+
+  afterEach(async () => {
+    vi.unstubAllGlobals()
+    await disposeWaveModels()
+    setWavePackageBase(null)
+  })
+
+  it('distinguishes 404, then recovers after the package appears without reloading the page', async () => {
+    const requests = []
+    let present = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input) => {
+        requests.push(String(input))
+        if (!present) return new Response(null, { status: 404 })
+        return new Response(validManifest, { status: 200, headers: { 'content-type': 'application/json' } })
+      }),
+    )
+    const manifestUrl = new URL('/models/wave-classifiers/v1/manifest.json', location.href).href
+
+    const missing = await waveModelsStatus()
+    expect(missing.available).toBe(false)
+    expect(missing.errorCode).toBe('package-missing')
+    expect(missing.errorReason).toBe('manifest-not-found')
+    expect(missing.httpStatus).toBe(404)
+    expect(missing.manifestUrl).toBe(manifestUrl)
+    expect(missing.detail).toContain('404')
+    expect(missing.detail).toContain(manifestUrl)
+    // Only the manifest was requested: no runtime or weight fetch before success.
+    expect(requests).toEqual([manifestUrl])
+
+    present = true
+    const ready = await waveModelsStatus()
+    expect(ready.available).toBe(true)
+    expect(ready.errorCode).toBeUndefined()
+    expect(ready.errorReason).toBeUndefined()
+    expect(ready.httpStatus).toBeUndefined()
+    expect(ready.packageVersion).toBe(1)
+    expect(ready.models).toEqual([])
+    expect(requests).toEqual([manifestUrl, manifestUrl])
+  })
+
+  it('keeps package-missing and the HTTP status for a 500 response', async () => {
+    const requests = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input) => {
+        requests.push(String(input))
+        return new Response(null, { status: 500 })
+      }),
+    )
+    const status = await waveModelsStatus()
+    expect(status.available).toBe(false)
+    expect(status.errorCode).toBe('package-missing')
+    expect(status.errorReason).toBe('manifest-http-error')
+    expect(status.httpStatus).toBe(500)
+    expect(status.detail).toContain('500')
+    expect(status.detail).toContain(status.manifestUrl)
+    expect(requests).toHaveLength(1)
+  })
+
+  it('reports a network failure as package-missing without an HTTP status', async () => {
+    const manifestUrl = new URL('/models/wave-classifiers/v1/manifest.json', location.href).href
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch')
+      }),
+    )
+    const status = await waveModelsStatus()
+    expect(status.available).toBe(false)
+    expect(status.errorCode).toBe('package-missing')
+    expect(status.errorReason).toBe('manifest-network-error')
+    expect(status.httpStatus).toBeUndefined()
+    expect(status.manifestUrl).toBe(manifestUrl)
+    expect(status.detail).toContain(manifestUrl)
+    expect(status.detail).toContain('Failed to fetch')
+  })
+
+  it('reports broken JSON as an invalid manifest without fetching weights', async () => {
+    const requests = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input) => {
+        requests.push(String(input))
+        return new Response('{not json', { status: 200, headers: { 'content-type': 'application/json' } })
+      }),
+    )
+    const status = await waveModelsStatus()
+    expect(status.available).toBe(false)
+    expect(status.errorCode).toBe('package-invalid')
+    expect(status.errorReason).toBe('manifest-invalid-json')
+    expect(status.httpStatus).toBe(200)
+    expect(status.detail).toContain('not JSON')
+    expect(requests).toHaveLength(1)
+  })
+
+  it('reports an invalid manifest shape with its manifest URL', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{"format":"wrong"}', { status: 200 })),
+    )
+    const status = await waveModelsStatus()
+    expect(status.available).toBe(false)
+    expect(status.errorCode).toBe('package-invalid')
+    expect(status.errorReason).toBe('manifest-invalid')
+    expect(status.httpStatus).toBe(200)
+    expect(status.manifestUrl).toContain('/models/wave-classifiers/v1/manifest.json')
   })
 })

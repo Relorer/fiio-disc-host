@@ -237,6 +237,17 @@ export const ru: Messages = {
   wave_indexing_current: 'Сейчас анализируется: {title}',
   wave_indexing_text_note:
     'Использует уже загруженный в этой сессии текст, затем лирику Host или (по USB) соседний .lrc и встроенные теги. Массовый онлайн-поиск текстов не запускается.',
+  wave_indexing_error_manifest_404: 'Манифест пакета Wave-моделей не найден (HTTP 404): {url}',
+  wave_indexing_error_manifest_http: 'Не удалось загрузить манифест пакета Wave-моделей (HTTP {status}): {url}',
+  wave_indexing_error_manifest_network: 'Не удалось запросить манифест пакета Wave-моделей: {url}',
+  wave_indexing_error_manifest_not_json: 'Манифест пакета Wave-моделей по адресу {url} не является корректным JSON.',
+  wave_indexing_error_manifest_invalid: 'Манифест пакета Wave-моделей по адресу {url} повреждён или несовместим.',
+  wave_indexing_error_recovery_device:
+    'На плеере откройте «Обновления» → «Модели Wave» → «Установить / восстановить модели» для текущей версии.',
+  wave_indexing_error_recovery_zip:
+    'Восстановите пакет из ZIP релиза (запасной путь): остановите Host, извлеките fiio-disc-host/models/wave-classifiers/v1 (вместе с лицензиями) в apps/fiio-disc-host/models/wave-classifiers/v1 на карте плеера, снова запустите Host и нажмите «Повторить».',
+  wave_indexing_error_recovery_dev: 'Для локальной разработки из каталога webapp:',
+  wave_indexing_retry_package: 'Проверить пакет снова',
   document_title: 'DISC — ваша музыка',
   skip_to_content: 'К содержимому',
   main_navigation: 'Главная навигация',
