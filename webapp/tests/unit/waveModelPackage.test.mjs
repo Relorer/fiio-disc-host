@@ -193,6 +193,24 @@ describe('wave model runtime manifest diagnostics', () => {
     expect(requests).toHaveLength(1)
   })
 
+  it('reports a network failure as package-missing without an HTTP status', async () => {
+    const manifestUrl = new URL('/models/wave-classifiers/v1/manifest.json', location.href).href
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch')
+      }),
+    )
+    const status = await waveModelsStatus()
+    expect(status.available).toBe(false)
+    expect(status.errorCode).toBe('package-missing')
+    expect(status.errorReason).toBe('manifest-network-error')
+    expect(status.httpStatus).toBeUndefined()
+    expect(status.manifestUrl).toBe(manifestUrl)
+    expect(status.detail).toContain(manifestUrl)
+    expect(status.detail).toContain('Failed to fetch')
+  })
+
   it('reports broken JSON as an invalid manifest without fetching weights', async () => {
     const requests = []
     vi.stubGlobal(

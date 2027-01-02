@@ -290,10 +290,14 @@ async function fetchManifest(): Promise<PackageManifest> {
   try {
     response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
   } catch (error) {
-    throw new WaveModelError('package-missing', `Wave model package is unavailable: ${errorMessage(error)}`, {
-      reason: 'manifest-network-error',
-      manifestUrl,
-    })
+    throw new WaveModelError(
+      'package-missing',
+      `Wave model package is unavailable (${manifestUrl}): ${errorMessage(error)}`,
+      {
+        reason: 'manifest-network-error',
+        manifestUrl,
+      },
+    )
   }
   if (response.status === 404)
     throw new WaveModelError('package-missing', `Wave model package manifest is missing (404): ${manifestUrl}`, {
