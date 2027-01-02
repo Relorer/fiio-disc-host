@@ -2559,6 +2559,7 @@ static lv_obj_t *updates_models_badge(lv_obj_t *list, bool ok)
 static void render_updates_models(const updates_t *u, const models_offer_t *offer,
                                   const char *status, lv_obj_t **progress_label)
 {
+    lv_obj_set_style_pad_top(updates_list, 0, 0);
     lv_obj_set_style_pad_bottom(updates_list, 0, 0);
     if (updates_models_flow == MODELS_FLOW_CONFIRM) {
         lv_obj_set_size(updates_list, 278, 150);
@@ -2580,10 +2581,12 @@ static void render_updates_models(const updates_t *u, const models_offer_t *offe
             lv_obj_add_state(updates_models_btn_primary, LV_STATE_DISABLED);
     } else if (updates_models_flow == MODELS_FLOW_MANUAL) {
         lv_obj_set_size(updates_list, 278, 180);
+        lv_obj_set_style_pad_top(updates_list, 12, 0);
         lv_obj_add_flag(updates_list, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_scrollbar_mode(updates_list, LV_SCROLLBAR_MODE_OFF);
         char text[512];
-        snprintf(text, sizeof(text), T(MODELS_MANUAL), "models/wave-classifiers/v1",
+        snprintf(text, sizeof(text), T(MODELS_MANUAL),
+                 "fiio-disc-host/models/wave-classifiers/v1",
                  "apps/fiio-disc-host/models/wave-classifiers/v1");
         updates_models_label(updates_list, text, font_small, COL_TEXT, 244, 0);
         updates_models_button_show(updates_models_btn_secondary, T(MODELS_BACK), 288, false);

@@ -237,7 +237,7 @@ export const ru: Messages = {
   wave_indexing_error_recovery_device:
     'На плеере откройте «Обновления» → «Модели Wave» → «Установить / восстановить модели» для текущей версии.',
   wave_indexing_error_recovery_zip:
-    'Восстановите пакет из ZIP релиза (запасной путь): остановите Host, извлеките models/wave-classifiers/v1 (вместе с лицензиями) в apps/fiio-disc-host/models/wave-classifiers/v1 на карте плеера, снова запустите Host и нажмите «Повторить».',
+    'Восстановите пакет из ZIP релиза (запасной путь): остановите Host, извлеките fiio-disc-host/models/wave-classifiers/v1 (вместе с лицензиями) в apps/fiio-disc-host/models/wave-classifiers/v1 на карте плеера, снова запустите Host и нажмите «Повторить».',
   wave_indexing_error_recovery_dev: 'Для локальной разработки из каталога webapp:',
   wave_indexing_retry_package: 'Проверить пакет снова',
   document_title: 'DISC — ваша музыка',

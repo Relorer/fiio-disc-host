@@ -234,7 +234,7 @@ export const en = {
   wave_indexing_error_recovery_device:
     'On the player, open Updates → Wave models → Install / restore models for the current version.',
   wave_indexing_error_recovery_zip:
-    'Restore the package from the release ZIP as a fallback: stop Host, extract models/wave-classifiers/v1 (with licenses) into apps/fiio-disc-host/models/wave-classifiers/v1 on the player card, start Host again and press Retry.',
+    'Restore the package from the release ZIP as a fallback: stop Host, extract fiio-disc-host/models/wave-classifiers/v1 (with licenses) into apps/fiio-disc-host/models/wave-classifiers/v1 on the player card, start Host again and press Retry.',
   wave_indexing_error_recovery_dev: 'For local development, from the webapp folder:',
   wave_indexing_retry_package: 'Retry package check',
   document_title: 'DISC — your music',

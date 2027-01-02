@@ -159,7 +159,9 @@ describe('ClapView wave indexing error', () => {
     expect(devicePath.text()).toContain('current version')
     const zipFallback = wrapper.get('[data-testid="wave-indexing-recovery-zip"]')
     expect(zipFallback.text()).toContain('release ZIP')
-    expect(zipFallback.text()).toContain('apps/fiio-disc-host/models/wave-classifiers/v1')
+    expect(zipFallback.text()).toContain(
+      'extract fiio-disc-host/models/wave-classifiers/v1 (with licenses) into apps/fiio-disc-host/models/wave-classifiers/v1',
+    )
     expect(error.text()).toContain('Restore the package from the release ZIP')
     expect(error.text()).toContain('apps/fiio-disc-host/models/wave-classifiers/v1')
     expect(error.text()).toContain('For local development, from the webapp folder:')
@@ -175,7 +177,9 @@ describe('ClapView wave indexing error', () => {
       expect(wrapper.get('[data-testid="wave-indexing-recovery-device"]').text()).toContain(
         'Обновления» → «Модели Wave» → «Установить / восстановить модели»',
       )
-      expect(wrapper.get('[data-testid="wave-indexing-recovery-zip"]').text()).toContain('из ZIP релиза')
+      expect(wrapper.get('[data-testid="wave-indexing-recovery-zip"]').text()).toContain(
+        'извлеките fiio-disc-host/models/wave-classifiers/v1 (вместе с лицензиями) в apps/fiio-disc-host/models/wave-classifiers/v1',
+      )
     })
     wrapper.unmount()
   })
