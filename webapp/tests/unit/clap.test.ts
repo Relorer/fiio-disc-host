@@ -3,6 +3,7 @@ import {
   AdaptiveConcurrencyController,
   CLAP_MODEL_ID,
   clapProfileKey,
+  clapPrimaryActionLabel,
   clapProfileLabel,
   clapSimilarityToWeight,
   clusterEmbeddings,
@@ -94,6 +95,16 @@ describe('CLAP domain helpers', () => {
     expect(parseClapProfileKey(key)).toEqual(profile)
     expect(parseClapProfileKey('bad::key')).toBeNull()
     expect(parseClapProfileKey(`${CLAP_MODEL_ID}::fp16::3x10s`)).toBeNull()
+  })
+
+  it('labels the main run button for start, resume, failed-only retry and pause', () => {
+    const base = { busy: false, indexed: 0, remaining: 0, failed: 0 }
+    expect(clapPrimaryActionLabel(base)).toBe('Start indexing')
+    expect(clapPrimaryActionLabel({ ...base, indexed: 2, remaining: 1 })).toBe('Resume')
+    expect(clapPrimaryActionLabel({ ...base, indexed: 2, remaining: 1, failed: 1 })).toBe('Resume')
+    expect(clapPrimaryActionLabel({ ...base, indexed: 2, remaining: 0, failed: 1 })).toBe('Retry failed')
+    expect(clapPrimaryActionLabel({ ...base, indexed: 0, remaining: 0, failed: 2 })).toBe('Retry failed')
+    expect(clapPrimaryActionLabel({ ...base, busy: true, indexed: 2, remaining: 0, failed: 1 })).toBe('Pause')
   })
 
   it('auto-tunes concurrency up while throughput improves and steps back on plateau', () => {

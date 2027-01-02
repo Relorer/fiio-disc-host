@@ -274,10 +274,12 @@ describe('CLAP store on the v3 local store', () => {
     expect(second.clap.clapStats.value.failed).toBe(1)
 
     await second.clap.retryFailedClapTracks()
-    expect(second.clap.clapStats.value.failed).toBe(0)
+    expect(second.clap.clapStats.value.indexed).toBe(1)
+    expect(second.clap.clapStats.value.failed).toBe(1)
+    expect(h.readUSBCalls.filter((path) => path === '/Music/bad.mp3')).toHaveLength(2)
     const refreshed = await loadStore()
     await refreshed.clap.hydrateClapIndex()
-    expect(refreshed.clap.clapStats.value.failed).toBe(0)
+    expect(refreshed.clap.clapStats.value.failed).toBe(1)
     expect(refreshed.clap.clapStats.value.indexed).toBe(1)
 
     await refreshed.clap.selectClapProfile({ windows: 1 })
