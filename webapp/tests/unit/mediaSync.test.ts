@@ -694,6 +694,143 @@ describe('cooldown, retry and timing', () => {
     expect(mediaLookup.lookupRecord('cover', a)?.status).toBe('miss')
   })
 
+  it('aborts a hung MusicBrainz request after 8 seconds and starts the YouTube fallback', async () => {
+    const path = '/Music/Song.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: true })
+    const stats = external({ mbReleases: [] })
+    const baseFetch = externalFetch
+    let mbSignal: AbortSignal | null | undefined
+    externalFetch = (raw, init) => {
+      if (new URL(raw).host === 'musicbrainz.org') {
+        stats.mbCalls++
+        mbSignal = init?.signal
+        return new Promise<Response>(() => undefined)
+      }
+      return baseFetch(raw, init)
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const lookup = mediaSync.lookupTrackMedia(track(path, { album: 'Album' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stats.mbCalls).toBe(1)
+    expect(stats.invidiousCalls).toEqual([])
+    await vi.advanceTimersByTimeAsync(7_999)
+    expect(mbSignal?.aborted).toBe(false)
+    expect(stats.invidiousCalls).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    const res = await lookup
+
+    expect(mbSignal?.aborted).toBe(true)
+    expect(stats.invidiousCalls).toHaveLength(1)
+    expect(res.coverFound).toBe(true)
+    expect(host.puts()).toEqual(['/Music/Song.jpg'])
+  })
+
+  it('shares the 8-second budget with a hung Cover Art Archive request and stops the release loop', async () => {
+    const path = '/Music/Song.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: true })
+    const stats = external({ mbReleases: [{ id: 'rel-1' }, { id: 'rel-2' }] })
+    const baseFetch = externalFetch
+    const caaAsked: string[] = []
+    const caaSignals: (AbortSignal | null | undefined)[] = []
+    externalFetch = (raw, init) => {
+      const url = new URL(raw)
+      if (url.host === 'coverartarchive.org') {
+        stats.caaCalls++
+        caaAsked.push(url.pathname)
+        caaSignals.push(init?.signal)
+        return new Promise<Response>(() => undefined)
+      }
+      return baseFetch(raw, init)
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const lookup = mediaSync.lookupTrackMedia(track(path, { album: 'Album' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(caaAsked).toEqual(['/release/rel-1/front-500'])
+    expect(stats.invidiousCalls).toEqual([])
+    await vi.advanceTimersByTimeAsync(8_000)
+    const res = await lookup
+
+    expect(caaSignals[0]?.aborted).toBe(true)
+    expect(caaAsked).toEqual(['/release/rel-1/front-500'])
+    expect(stats.invidiousCalls).toHaveLength(1)
+    expect(res.coverFound).toBe(true)
+    expect(host.puts()).toEqual(['/Music/Song.jpg'])
+  })
+
+  it('aborts a hung Cover Art Archive body read after 8 seconds and falls back to YouTube', async () => {
+    const path = '/Music/Song.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: true })
+    const stats = external({ mbReleases: [{ id: 'rel-1' }, { id: 'rel-2' }] })
+    const baseFetch = externalFetch
+    const caaAsked: string[] = []
+    const caaSignals: (AbortSignal | null | undefined)[] = []
+    externalFetch = (raw, init) => {
+      const url = new URL(raw)
+      if (url.host === 'coverartarchive.org') {
+        stats.caaCalls++
+        caaAsked.push(url.pathname)
+        caaSignals.push(init?.signal)
+        return Promise.resolve(
+          new Response(
+            new ReadableStream({
+              start() {
+                // Body never completes.
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'image/jpeg' } },
+          ),
+        )
+      }
+      return baseFetch(raw, init)
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const lookup = mediaSync.lookupTrackMedia(track(path, { album: 'Album' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(caaAsked).toEqual(['/release/rel-1/front-500'])
+    await vi.advanceTimersByTimeAsync(7_999)
+    expect(stats.invidiousCalls).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    const res = await lookup
+
+    expect(caaSignals[0]?.aborted).toBe(true)
+    expect(caaAsked).toEqual(['/release/rel-1/front-500'])
+    expect(stats.invidiousCalls).toHaveLength(1)
+    expect(res.coverFound).toBe(true)
+    expect(host.puts()).toEqual(['/Music/Song.jpg'])
+  })
+
+  it('ends a hung MusicBrainz lookup after 8 seconds when no YouTube fallback is configured', async () => {
+    const path = '/Music/Song.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: [], autoSaveOnlineMedia: true })
+    const stats = external({ mbReleases: [] })
+    const baseFetch = externalFetch
+    let mbSignal: AbortSignal | null | undefined
+    externalFetch = (raw, init) => {
+      if (new URL(raw).host === 'musicbrainz.org') {
+        stats.mbCalls++
+        mbSignal = init?.signal
+        return new Promise<Response>(() => undefined)
+      }
+      return baseFetch(raw, init)
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const lookup = mediaSync.lookupTrackMedia(track(path, { album: 'Album' }), { force: true })
+    await vi.advanceTimersByTimeAsync(8_000)
+    const res = await lookup
+
+    expect(mbSignal?.aborted).toBe(true)
+    expect(res.coverFound).toBe(false)
+    expect(host.puts()).toEqual([])
+  })
+
   it('serializes the YouTube queue and rechecks the cover version when dequeued', async () => {
     const a = '/Music/A.wav'
     const b = '/Music/B.wav'

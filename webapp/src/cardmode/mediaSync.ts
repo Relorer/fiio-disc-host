@@ -123,6 +123,38 @@ interface MbReleaseResponse {
   releases?: Array<{ id?: string; title?: string }>
 }
 
+const MB_COVER_TIMEOUT_MS = 8_000
+
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason
+  if (reason instanceof Error) return reason
+  const error = new Error(typeof reason === 'string' && reason ? reason : 'Aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+/** Reject as soon as the signal aborts, even if the body promise ignores it. */
+function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined)
+    return Promise.reject(abortReason(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      },
+    )
+  })
+}
+
 /** Fetches the first usable front cover from MusicBrainz + Cover Art Archive. */
 export async function fetchMusicBrainzCover(track: TrackLookup): Promise<Blob | null> {
   const queryParts: string[] = []
@@ -131,27 +163,43 @@ export async function fetchMusicBrainzCover(track: TrackLookup): Promise<Blob | 
   if (track.artist) queryParts.push(`artist:"${track.artist.replace(/"/g, '')}"`)
   if (!queryParts.length) return null
 
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), MB_COVER_TIMEOUT_MS)
+  const isAborted = (): boolean => controller.signal.aborted
   try {
     const mbUrl = `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(queryParts.join(' AND '))}&fmt=json&limit=3`
-    const mbRes = await fetch(mbUrl, { headers: { Accept: 'application/json' } })
+    const mbRes = await withAbort(
+      fetch(mbUrl, { headers: { Accept: 'application/json' }, signal: controller.signal }),
+      controller.signal,
+    )
     if (!mbRes.ok) return null
-    const data = (await mbRes.json()) as MbReleaseResponse
+    const data = await withAbort(mbRes.json() as Promise<MbReleaseResponse>, controller.signal)
     const releases = data.releases ?? []
 
     for (const rel of releases) {
+      if (isAborted()) return null
       if (!rel.id) continue
       try {
-        const imgRes = await fetch(`https://coverartarchive.org/release/${encodeURIComponent(rel.id)}/front-500`)
+        const imgRes = await withAbort(
+          fetch(`https://coverartarchive.org/release/${encodeURIComponent(rel.id)}/front-500`, {
+            signal: controller.signal,
+          }),
+          controller.signal,
+        )
         if (!imgRes.ok) continue
-        const blob = await imgRes.blob()
+        const blob = await withAbort(imgRes.blob(), controller.signal)
+        if (isAborted()) return null
         if (!blob.size || !blob.type.startsWith('image/')) continue
         return blob
       } catch {
+        if (isAborted()) return null
         continue
       }
     }
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
   return null
 }
