@@ -126,6 +126,25 @@ describe('cover miss reasons and intervals', () => {
     }
   })
 
+  it('does not let a legacy boolean YouTube retry bypass a new-format miss interval', () => {
+    const cases = [
+      ['/new-config.wav', 'cfg', 'search-failed'],
+      ['/no-mirrors.wav', '', 'no-mirrors'],
+    ] as const
+    for (const [path, config, reason] of cases) {
+      vi.setSystemTime(BASE_TIME)
+      lookup.recordCoverMissUnlessRemoved(path, reason, config)
+      expect(lookup.lookupRecord('cover', path)).toMatchObject({ status: 'miss', reason, mirrorConfig: config })
+
+      vi.setSystemTime(BASE_TIME + lookup.COVER_SHORT_RETRY_MS - 1)
+      expect(lookup.shouldRetryCoverWithYouTube(path, true)).toBe(false)
+      expect(lookup.shouldLookupMedia('cover', path, false, config)).toBe(false)
+
+      vi.setSystemTime(BASE_TIME + lookup.COVER_SHORT_RETRY_MS)
+      expect(lookup.shouldLookupMedia('cover', path, false, config)).toBe(true)
+    }
+  })
+
   it('bypasses every interval with force without changing records', () => {
     const path = '/force.wav'
     lookup.recordCoverMissUnlessRemoved(path, 'no-results', 'cfg')

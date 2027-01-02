@@ -646,6 +646,41 @@ describe('cooldown, retry and timing', () => {
     expect(stats.invidiousCalls).toHaveLength(2)
   })
 
+  it('suppresses repeated MusicBrainz lookups for a short time after a no-mirrors miss', async () => {
+    const path = '/Music/Song.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: [], autoSaveOnlineMedia: true })
+    const stats = external({ mbReleases: [] })
+    const now = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now)
+
+    const first = await mediaSync.lookupTrackMedia(track(path), { hasLyrics: true })
+    expect(first.coverFound).toBe(false)
+    expect(first.coverReason).toBe('no-mirrors')
+    expect(stats.mbCalls).toBe(1)
+    expect(stats.invidiousCalls).toEqual([])
+    expect(mediaLookup.lookupRecord('cover', path)).toMatchObject({
+      status: 'miss',
+      reason: 'no-mirrors',
+      mirrorConfig: '',
+    })
+
+    nowSpy.mockReturnValue(now + mediaLookup.COVER_SHORT_RETRY_MS - 1)
+    const waiting = await mediaSync.lookupTrackMedia(track(path), { hasLyrics: true })
+    expect(waiting.coverFound).toBe(false)
+    expect(waiting.coverReason).toBe('no-mirrors')
+    expect(stats.mbCalls).toBe(1)
+    expect(stats.invidiousCalls).toEqual([])
+    expect(host.puts()).toEqual([])
+
+    nowSpy.mockReturnValue(now + mediaLookup.COVER_SHORT_RETRY_MS)
+    const retried = await mediaSync.lookupTrackMedia(track(path), { hasLyrics: true })
+    expect(retried.coverFound).toBe(false)
+    expect(retried.coverReason).toBe('no-mirrors')
+    expect(stats.mbCalls).toBe(2)
+    expect(stats.invidiousCalls).toEqual([])
+  })
+
   it('allows one YouTube attempt after mirrors are first configured for an older miss', async () => {
     const path = '/Music/Song.wav'
     await setup({ [path]: wavBytes() })
@@ -1723,6 +1758,49 @@ describe('cover miss cache with mirror changes', () => {
     expect(after.coverReason).toBe('removed')
     expect(stats.mbCalls).toBe(1)
     expect(stats.invidiousCalls).toHaveLength(1)
+  })
+
+  it('returns skipped without network for a cover record that is not a miss', async () => {
+    const path = '/Music/AlreadyOk.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: true })
+    mediaLookup.recordLookup('cover', path, 'ok')
+    const stats = external({ mbReleases: [{ id: 'rel-1' }], caa: imageBlob() })
+
+    const res = await mediaSync.lookupTrackMedia(track(path), { hasLyrics: true })
+
+    expect(res.coverFound).toBe(false)
+    expect(res.coverReason).toBe('skipped')
+    expect(stats.mbCalls).toBe(0)
+    expect(stats.invidiousCalls).toEqual([])
+    expect(host.puts()).toEqual([])
+    expect(mediaLookup.lookupRecord('cover', path)?.status).toBe('ok')
+  })
+
+  it('returns skipped without network for a v1 legacy miss within its cooldown when no mirrors are configured', async () => {
+    const plain = '/Music/LegacyNoMirrorPlain.wav'
+    const youtube = '/Music/LegacyNoMirrorYoutube.wav'
+    const past = Date.now() - 1_000
+    await setup({ [plain]: wavBytes(), [youtube]: wavBytes() })
+    await configure({ invidiousMirrors: [], autoSaveOnlineMedia: true })
+    localStorage.setItem(
+      LOOKUP_KEY,
+      JSON.stringify({
+        [`cover:${plain}`]: { status: 'miss', at: past },
+        [`cover:${youtube}`]: { status: 'miss', at: past, youtube: true },
+      }),
+    )
+    const stats = external({ mbReleases: [{ id: 'rel-1' }], caa: imageBlob() })
+
+    for (const path of [plain, youtube]) {
+      const res = await mediaSync.lookupTrackMedia(track(path), { hasLyrics: true })
+      expect(res.coverFound).toBe(false)
+      expect(res.coverReason).toBe('skipped')
+      expect(mediaLookup.lookupRecord('cover', path)).toMatchObject({ status: 'miss', at: past })
+    }
+    expect(stats.mbCalls).toBe(0)
+    expect(stats.invidiousCalls).toEqual([])
+    expect(host.puts()).toEqual([])
   })
 
   it('retries both legacy v1 cover miss forms once after reload when mirrors are configured', async () => {
