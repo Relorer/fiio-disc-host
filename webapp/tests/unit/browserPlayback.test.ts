@@ -444,8 +444,19 @@ it('stops on pause, final ended, stopInBrowser, output change and final load err
 it('keeps an ordinary track tag duration for lookup while playback follows media metadata', async () => {
   installWindow()
   installFetch()
-  const { browserLookupDurationMs, browserPlayback, browserTrack, playInBrowser, stopInBrowser } =
-    await import('../../src/stores/browser')
+  const {
+    browserLookupDurationMs,
+    browserLookupSnapshot,
+    browserPlayback,
+    browserTrack,
+    playInBrowser,
+    stopInBrowser,
+  } = await import('../../src/stores/browser')
+  const snapshot = () => {
+    const current = browserTrack.value
+    if (!current) throw new Error('missing track')
+    return browserLookupSnapshot(current)
+  }
   const ordinary = tracks(['tagged'], 180_000)[0]
   if (!ordinary) throw new Error('missing track')
   playInBrowser([{ ...ordinary, artist: 'Northline', album: 'Night Drive' }], 0)
@@ -459,12 +470,20 @@ it('keeps an ordinary track tag duration for lookup while playback follows media
     tagDurationMs: 180_000,
   })
   expect(browserLookupDurationMs(browserTrack.value)).toBe(180_000)
+  expect(snapshot()).toEqual({
+    path: ordinary.path,
+    title: 'tagged',
+    artist: 'Northline',
+    album: 'Night Drive',
+    durationMs: 180_000,
+  })
   expect(browserPlayback.lengthMs).toBeNull()
 
   deck.duration = 175
   deck.dispatchEvent(new Event('durationchange'))
   expect(browserPlayback.lengthMs).toBe(175_000)
   expect(browserLookupDurationMs(browserTrack.value)).toBe(180_000)
+  expect(snapshot().durationMs).toBe(180_000)
   stopInBrowser()
 })
 
@@ -473,6 +492,7 @@ it('omits unknown or invalid tag lengths and never borrows the previous track le
   installFetch()
   const {
     browserLookupDurationMs,
+    browserLookupSnapshot,
     browserPlayback,
     browserTrack,
     nextInBrowser,
@@ -480,6 +500,11 @@ it('omits unknown or invalid tag lengths and never borrows the previous track le
     setCrossfadeEnabled,
     stopInBrowser,
   } = await import('../../src/stores/browser')
+  const snapshot = () => {
+    const current = browserTrack.value
+    if (!current) throw new Error('missing track')
+    return browserLookupSnapshot(current)
+  }
   setCrossfadeEnabled(false)
   const [known, unknown] = tracks(['known', 'unknown'], 180_000)
   if (!known || !unknown) throw new Error('missing tracks')
@@ -493,6 +518,9 @@ it('omits unknown or invalid tag lengths and never borrows the previous track le
   expect(browserTrack.value?.title).toBe('unknown')
   expect(browserTrack.value?.tagDurationMs).toBeUndefined()
   expect(browserLookupDurationMs(browserTrack.value)).toBeNull()
+  expect(browserLookupDurationMs(null)).toBeNull()
+  expect(browserLookupDurationMs(undefined)).toBeNull()
+  expect(snapshot().durationMs).toBeNull()
   for (const invalid of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
     expect(browserLookupDurationMs({ cueTitle: null, durationMs: null, tagDurationMs: invalid })).toBeNull()
   }
@@ -507,8 +535,20 @@ it('omits unknown or invalid tag lengths and never borrows the previous track le
 it('keeps CUE playback duration, lookup duration and end-of-track advance unchanged', async () => {
   installWindow()
   installFetch()
-  const { browserLookupDurationMs, browserPlayback, browserTrack, playInBrowser, setCrossfadeEnabled, stopInBrowser } =
-    await import('../../src/stores/browser')
+  const {
+    browserLookupDurationMs,
+    browserLookupSnapshot,
+    browserPlayback,
+    browserTrack,
+    playInBrowser,
+    setCrossfadeEnabled,
+    stopInBrowser,
+  } = await import('../../src/stores/browser')
+  const snapshot = () => {
+    const current = browserTrack.value
+    if (!current) throw new Error('missing track')
+    return browserLookupSnapshot(current)
+  }
   setCrossfadeEnabled(false)
   const cue = (title: string, offsetMs: number, durationMs: number) => ({
     path: 'https://example.test/image.flac',
@@ -532,6 +572,7 @@ it('keeps CUE playback duration, lookup duration and end-of-track advance unchan
   })
   expect(browserTrack.value?.tagDurationMs).toBeUndefined()
   expect(browserLookupDurationMs(browserTrack.value)).toBe(45_000)
+  expect(snapshot().durationMs).toBe(45_000)
   expect(browserLookupDurationMs({ cueTitle: 'First', durationMs: 45_000, tagDurationMs: 180_000 })).toBe(45_000)
   expect(browserPlayback.lengthMs).toBe(45_000)
 
@@ -544,6 +585,7 @@ it('keeps CUE playback duration, lookup duration and end-of-track advance unchan
   expect(browserTrack.value?.title).toBe('Second')
   expect(browserTrack.value?.durationMs).toBe(60_000)
   expect(browserLookupDurationMs(browserTrack.value)).toBe(60_000)
+  expect(snapshot().durationMs).toBe(60_000)
   expect(browserPlayback.lengthMs).toBe(60_000)
   expect(deck.currentTime).toBe(55)
   stopInBrowser()

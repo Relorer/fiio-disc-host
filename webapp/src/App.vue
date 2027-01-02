@@ -27,7 +27,7 @@ import './stores/pins'
 import { onCardScanState, type CardScanState } from './cardmode/client'
 import { lookupTrackMedia } from './cardmode/mediaSync'
 import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/podcasts'
-import { browserLookupDurationMs, browserTrack, restoreBrowserSession } from './stores/browser'
+import { browserLookupSnapshot, browserTrack, restoreBrowserSession } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { coverFor, loadEnrichment } from './stores/enrichment'
 import { checkSubscriptions } from './stores/podcastDownloads'
@@ -72,13 +72,7 @@ watch(
     await loadHostState()
     const track = browserTrack.value
     if (!track || track.path !== path) return
-    const snapshot = {
-      path,
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      durationMs: browserLookupDurationMs(track),
-    }
+    const snapshot = browserLookupSnapshot(track)
     // A cached cover is only a positive hint: lookupTrackMedia checks the
     // store and card before any network request.
     const hasCover = Boolean(coverFor(snapshot))

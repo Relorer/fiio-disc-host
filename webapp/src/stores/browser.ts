@@ -68,6 +68,27 @@ export function browserLookupDurationMs(
   return positiveDurationMs(durationMs)
 }
 
+export interface BrowserLookupSnapshot {
+  path: string | null
+  title: string
+  artist: string | null
+  album: string | null
+  durationMs: number | null
+}
+
+/** The track snapshot this browser sends to cover and lyrics lookup. */
+export function browserLookupSnapshot(
+  track: Pick<BrowserTrack, 'path' | 'title' | 'artist' | 'album' | 'cueTitle' | 'durationMs' | 'tagDurationMs'>,
+): BrowserLookupSnapshot {
+  return {
+    path: track.path,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    durationMs: browserLookupDurationMs(track),
+  }
+}
+
 /** How the queue here can be played again on the player (the way back). */
 export type BrowserOrigin =
   /** The player's own queue, as it was: its rows' paths hash, to check it did not change; its source names it. */

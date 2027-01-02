@@ -357,6 +357,58 @@ describe('online cover chain', () => {
     })
   })
 
+  it('passes the browser lookup snapshot duration into YouTube ranking for tag lengths, unknown lengths and CUE tracks', async () => {
+    const timedPath = '/Music/Timed.wav'
+    const unknownPath = '/Music/Unknown.wav'
+    const cuePath = '/Music/Cue.wav'
+    await setup({ [timedPath]: wavBytes(), [unknownPath]: wavBytes(), [cuePath]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: false })
+    const { browserLookupSnapshot } = await import('../../src/stores/browser')
+    const browserTrack = (
+      path: string,
+      fields: { durationMs: number | null; tagDurationMs?: number; cueTitle: string | null },
+    ) => ({
+      podcast: false,
+      path,
+      title: 'Night Drive',
+      artist: 'Northline',
+      album: null,
+      offsetMs: 0,
+      durationMs: fields.durationMs,
+      ...(fields.tagDurationMs === undefined ? {} : { tagDurationMs: fields.tagDurationMs }),
+      cueTitle: fields.cueTitle,
+    })
+    const longVideo = { ...video('long'), lengthSeconds: 300 }
+
+    const timed = browserLookupSnapshot(
+      browserTrack(timedPath, { durationMs: null, tagDurationMs: 180_000, cueTitle: null }),
+    )
+    expect(timed.durationMs).toBe(180_000)
+    let stats = external({ mbReleases: [], invidious: () => Promise.resolve(Response.json([longVideo])) })
+    let res = await mediaSync.lookupTrackMedia(timed)
+    expect(res.coverFound).toBe(false)
+    expect(stats.invidiousCalls).toHaveLength(1)
+    expect(stats.thumbCalls).toEqual([])
+
+    const unknown = browserLookupSnapshot(browserTrack(unknownPath, { durationMs: null, cueTitle: null }))
+    expect(unknown.durationMs).toBeNull()
+    stats = external({ mbReleases: [], invidious: () => Promise.resolve(Response.json([longVideo])) })
+    res = await mediaSync.lookupTrackMedia(unknown)
+    expect(res.coverFound).toBe(true)
+    expect(stats.invidiousCalls).toHaveLength(1)
+    expect(stats.thumbCalls).toHaveLength(1)
+
+    const cue = browserLookupSnapshot(
+      browserTrack(cuePath, { durationMs: 45_000, tagDurationMs: 180_000, cueTitle: 'First' }),
+    )
+    expect(cue.durationMs).toBe(45_000)
+    const shortVideo = { ...video('short'), lengthSeconds: 50 }
+    stats = external({ mbReleases: [], invidious: () => Promise.resolve(Response.json([shortVideo])) })
+    res = await mediaSync.lookupTrackMedia(cue)
+    expect(res.coverFound).toBe(true)
+    expect(stats.thumbCalls).toHaveLength(1)
+  })
+
   it('falls back to YouTube only after an empty MusicBrainz result and saves per-track even with an album', async () => {
     const path = '/Music/Song.wav'
     await setup({ [path]: wavBytes() })
