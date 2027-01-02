@@ -509,6 +509,12 @@ describe('card-mode client transport', () => {
       expect(getCardScanState()).toMatchObject({ phase: 'ready', total: 2 })
       const tracks = (await (await cardFetch('/api/data/tracks?limit=10&offset=0')).json()) as DataResult
       expect(tracks.rows.map((row) => row[1])).toContain(added)
+
+      // A cover sidecar updates card paths without changing the track list.
+      const cover = '/Music/Track 01.jpg'
+      entries.push(entry(cover, 4, 300))
+      await refreshCardIndex(new Set([cover]))
+      expect(applied).toHaveBeenCalledTimes(1)
     } finally {
       stopApplied()
       stopScan()

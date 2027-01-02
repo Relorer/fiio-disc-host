@@ -78,7 +78,8 @@ export function onCardScanState(listener: (state: CardScanState) => void): () =>
 }
 
 /**
- * Notified after an incremental batch has replaced the live card library.
+ * Notified after an incremental batch has changed the live card library's
+ * tracks (added, removed, moved or retagged), not on sidecar-only edits.
  * Full scans keep announcing completion through onCardScanState
  * (scanning -> ready with a new revision).
  */
@@ -338,9 +339,9 @@ async function processIndexBatch(batch: PendingIndexBatch): Promise<'done' | 're
     return 'done'
   }
 
-  if (result.tracks.length !== base.tracks.length || result.tracks.some((track, i) => track !== base.tracks[i])) {
-    library.setTracks(result.tracks)
-  }
+  const tracksChanged =
+    result.tracks.length !== base.tracks.length || result.tracks.some((track, i) => track !== base.tracks[i])
+  if (tracksChanged) library.setTracks(result.tracks)
   cardPaths = result.paths
   // The old manifest revision and ETag no longer describe this snapshot;
   // clear them so the next scan revalidates against /api/library/status.
@@ -367,7 +368,9 @@ async function processIndexBatch(batch: PendingIndexBatch): Promise<'done' | 're
     revision: scanState.revision || base.revision,
   })
   remapCoverUrls(batch.moves)
-  notifyIndexApplied()
+  // Cover, lyrics and sidecar-only writes update card paths and covers, not
+  // the track list: only an actual library change asks views to reload.
+  if (tracksChanged) notifyIndexApplied()
   await saveLibrarySnapshot(nextSnapshot)
   return 'done'
 }
