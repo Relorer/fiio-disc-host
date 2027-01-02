@@ -17,8 +17,16 @@ export type PanelInfo =
 /** What an opener asks for: a sheet, or the lyrics (the Now sheet at its lyrics). */
 export type PanelTarget = PanelSection | 'lyrics'
 
+/** The opener's viewport rectangle when the track menu was opened, for flip/clamp by the real size. */
+export interface TrackMenuAnchor {
+  top: number
+  bottom: number
+  left: number
+  right: number
+}
 /** The open track actions menu: the row's track, what Play selects, and
- * where to anchor (reference openTrackMenu: right-aligned below the ⋯). */
+ * where to anchor (reference openTrackMenu: right-aligned below the ⋯).
+ * x/y are the initial estimate; the dialog repositions by its rendered size. */
 export interface TrackMenu {
   track: Track
   play: SelectionTarget | null
@@ -26,6 +34,7 @@ export interface TrackMenu {
   playlist: string | null
   x: number
   y: number
+  anchor: TrackMenuAnchor
 }
 
 /** The playlist dialog: create, rename, delete, add tracks or remove one. */
@@ -248,7 +257,8 @@ export function openTrackMenu(
     play,
     playlist,
     x: Math.max(12, Math.min(innerWidth - 332, rect.right - 320)),
-    y: Math.max(12, Math.min(innerHeight - 370, rect.bottom + 6)),
+    y: rect.bottom + 6,
+    anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
   }
 }
 

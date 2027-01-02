@@ -83,7 +83,8 @@ vi.mock('../../../src/stores/ui', async () => {
         play,
         playlist,
         x: Math.max(12, Math.min(innerWidth - 332, rect.right - 320)),
-        y: Math.max(12, Math.min(innerHeight - 370, rect.bottom + 6)),
+        y: rect.bottom + 6,
+        anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
       }
     },
     closeTrackMenu() {
@@ -498,5 +499,131 @@ describe('track menu lookup and upload feedback', () => {
     expect(clearCoverRemoved).toHaveBeenCalledWith('/Music/Album/Song.wav')
     expect(toast).toHaveBeenCalledWith('cover_lookup_found')
     expect(toast).not.toHaveBeenCalledWith('lyrics_saved')
+  })
+})
+
+describe('track menu viewport positioning', () => {
+  const originalWidth = window.innerWidth
+  const originalHeight = window.innerHeight
+
+  function setViewport(width: number, height: number): void {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+  }
+
+  function stubDialogSize(component: VueWrapper, width: number, height: number): void {
+    const element = component.find('dialog').element as HTMLDialogElement
+    element.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: width,
+      bottom: height,
+      width,
+      height,
+      toJSON: () => ({}),
+    })
+  }
+
+  function anchorAt(at: { top: number; bottom: number; left: number; right: number }): HTMLElement {
+    const element = document.createElement('button')
+    element.getBoundingClientRect = () => ({
+      ...at,
+      width: at.right - at.left,
+      height: at.bottom - at.top,
+      x: at.left,
+      y: at.top,
+      toJSON: () => ({}),
+    })
+    return element
+  }
+
+  function dialogStyle(component: VueWrapper, property: string): string {
+    return component.find('dialog').element.style.getPropertyValue(property)
+  }
+
+  beforeEach(() => {
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    }))
+    setViewport(1024, 768)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    setViewport(originalWidth, originalHeight)
+  })
+
+  it('limits the menu height and scrolls only the item list', async () => {
+    const component = await mountMenu()
+    await openMenu(component, track('/Music/Album/Song.wav'))
+    const dialog = component.find('dialog')
+    expect(dialog.classes()).toContain('track-menu')
+    const element = dialog.element as HTMLElement
+    expect(element.style.maxHeight).toContain('100dvh')
+    expect(element.style.maxHeight).toContain('safe-area-inset-top')
+    expect(element.style.maxHeight).toContain('safe-area-inset-bottom')
+    const list = component.find('[role="menu"]')
+    expect(list.classes()).toContain('track-menu__scroll')
+    expect(list.classes()).toContain('min-h-0')
+    expect(list.classes()).toContain('flex-1')
+    const header = dialog.find('div')
+    expect(header.classes()).toContain('shrink-0')
+  })
+
+  it('flips above the anchor when there is not enough room below', async () => {
+    setViewport(1024, 800)
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    expect(dialogStyle(component, '--menu-x')).toBe('680px')
+  })
+
+  it('clamps the menu inside the viewport when neither side fits', async () => {
+    setViewport(1024, 600)
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 500)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 400, bottom: 420, left: 1300, right: 1400 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('12px')
+    expect(dialogStyle(component, '--menu-x')).toBe('692px')
+  })
+
+  it('repositions on window resize', async () => {
+    setViewport(1024, 800)
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    setViewport(1024, 1200)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('526px')
   })
 })

@@ -55,6 +55,114 @@ interface TrackMenuItem {
   note?: string
 }
 const removeTarget = ref<CoverRemoveTarget | null>(null)
+const position = ref({ x: 0, y: 0 })
+const MENU_WIDTH = 320
+const MENU_GAP = 6
+const MENU_MARGIN = 12
+const SHEET_QUERY = '(max-width: 700px)'
+const MENU_MAX_HEIGHT = 'calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px)'
+const menuStyle = computed(() => {
+  if (!menu.value) return undefined
+  return {
+    '--menu-x': `${position.value.x}px`,
+    '--menu-y': `${position.value.y}px`,
+    maxHeight: MENU_MAX_HEIGHT,
+  }
+})
+let viewportBound = false
+let resizeObserver: ResizeObserver | null = null
+let safeProbe: HTMLDivElement | null = null
+
+function isSheet(): boolean {
+  return typeof window.matchMedia === 'function' ? window.matchMedia(SHEET_QUERY).matches : window.innerWidth <= 700
+}
+
+function safeInsets(): { top: number; right: number; bottom: number; left: number } {
+  if (!safeProbe) {
+    safeProbe = document.createElement('div')
+    safeProbe.setAttribute('aria-hidden', 'true')
+    safeProbe.style.cssText = [
+      'position: fixed',
+      'top: 0',
+      'left: 0',
+      'width: 0',
+      'height: 0',
+      'visibility: hidden',
+      'pointer-events: none',
+      'padding-top: env(safe-area-inset-top, 0px)',
+      'padding-right: env(safe-area-inset-right, 0px)',
+      'padding-bottom: env(safe-area-inset-bottom, 0px)',
+      'padding-left: env(safe-area-inset-left, 0px)',
+    ].join(';')
+    document.body.appendChild(safeProbe)
+  }
+  const styles = getComputedStyle(safeProbe)
+  return {
+    top: Number.parseFloat(styles.paddingTop) || 0,
+    right: Number.parseFloat(styles.paddingRight) || 0,
+    bottom: Number.parseFloat(styles.paddingBottom) || 0,
+    left: Number.parseFloat(styles.paddingLeft) || 0,
+  }
+}
+
+function place(): void {
+  const element = dialog.value
+  const current = menu.value
+  if (!element || !current || !element.open || isSheet()) return
+  const rect = element.getBoundingClientRect()
+  const width = rect.width || MENU_WIDTH
+  const height = rect.height
+  const vv = window.visualViewport
+  const box = vv
+    ? { left: vv.offsetLeft, top: vv.offsetTop, right: vv.offsetLeft + vv.width, bottom: vv.offsetTop + vv.height }
+    : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+  const insets = safeInsets()
+  const leftEdge = box.left + MENU_MARGIN + insets.left
+  const rightEdge = box.right - MENU_MARGIN - insets.right
+  const topEdge = box.top + MENU_MARGIN + insets.top
+  const bottomEdge = box.bottom - MENU_MARGIN - insets.bottom
+  const below = current.anchor.bottom + MENU_GAP
+  const spaceBelow = bottomEdge - below
+  const spaceAbove = current.anchor.top - MENU_GAP - topEdge
+  let y = below
+  if (height > spaceBelow && spaceAbove > spaceBelow) y = current.anchor.top - MENU_GAP - height
+  const maxY = Math.max(topEdge, bottomEdge - height)
+  y = Math.min(Math.max(y, topEdge), maxY)
+  const maxX = Math.max(leftEdge, rightEdge - width)
+  const x = Math.min(Math.max(current.anchor.right - width, leftEdge), maxX)
+  position.value = { x, y }
+}
+
+function onViewportChange(): void {
+  place()
+}
+
+function attachViewport(): void {
+  if (!viewportBound) {
+    viewportBound = true
+    window.addEventListener('resize', onViewportChange)
+    window.addEventListener('orientationchange', onViewportChange)
+    window.visualViewport?.addEventListener('resize', onViewportChange)
+    window.visualViewport?.addEventListener('scroll', onViewportChange)
+  }
+  const element = dialog.value
+  if (element && !resizeObserver && typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(() => place())
+    resizeObserver.observe(element)
+  }
+}
+
+function detachViewport(): void {
+  if (viewportBound) {
+    viewportBound = false
+    window.removeEventListener('resize', onViewportChange)
+    window.removeEventListener('orientationchange', onViewportChange)
+    window.visualViewport?.removeEventListener('resize', onViewportChange)
+    window.visualViewport?.removeEventListener('scroll', onViewportChange)
+  }
+  resizeObserver?.disconnect()
+  resizeObserver = null
+}
 const removeBusy = ref(false)
 const coverPlan = ref<CoverRemovalPlan | null>(null)
 const coverPlanPath = ref<string | null>(null)
@@ -224,19 +332,25 @@ async function sync(open: boolean): Promise<void> {
   const element = dialog.value
   if (!element) return
   if (open && !element.open) {
+    const current = menu.value
+    if (current) position.value = { x: current.x, y: current.y }
     element.showModal()
     trackOpen(element, true)
+    attachViewport()
     await nextTick()
-    // Re-anchor with the real height, as the reference does after showModal.
-    const current = menu.value
-    if (current) {
-      const height = element.getBoundingClientRect().height
-      element.style.setProperty('--menu-y', `${Math.max(12, Math.min(innerHeight - height - 12, current.y))}px`)
-    }
+    // Re-anchor with the real width and height, as the reference does after showModal.
+    place()
     element.querySelector<HTMLButtonElement>('[role=menuitem]:not(:disabled)')?.focus()
-  } else if (!open && element.open) {
-    element.close()
-    trackOpen(element, false)
+  } else if (open && element.open) {
+    attachViewport()
+    await nextTick()
+    place()
+  } else if (!open) {
+    detachViewport()
+    if (element.open) {
+      element.close()
+      trackOpen(element, false)
+    }
   }
 }
 
@@ -426,6 +540,7 @@ onMounted(() => {
   if (!element) return
   cleanup = backdropDismissal(element, closeTrackMenu)
   element.addEventListener('close', () => {
+    detachViewport()
     trackOpen(element, false)
     if (menu.value) closeTrackMenu()
   })
@@ -441,6 +556,7 @@ watch(menu, (value, previous) => {
 })
 onBeforeUnmount(() => {
   coverPlanRequest++
+  detachViewport()
   cleanup()
 })
 </script>
@@ -449,12 +565,12 @@ onBeforeUnmount(() => {
   <dialog
     ref="dialog"
     :aria-label="t('track_actions')"
-    :style="menu ? { '--menu-x': `${menu.x}px`, '--menu-y': `${menu.y}px` } : undefined"
-    class="fixed [inset:var(--menu-y)_auto_auto_var(--menu-x)] m-0 w-320 rounded-18 border border-line bg-paper p-8 text-ink backdrop:bg-[#0002] sheet:[inset:auto_10px_12px] sheet:w-[calc(100%-20px)] sheet:max-w-none sheet:rounded-22 sheet:p-12"
+    :style="menuStyle"
+    class="track-menu fixed [inset:var(--menu-y)_auto_auto_var(--menu-x)] m-0 w-320 rounded-18 border border-line bg-paper p-8 text-ink backdrop:bg-[#0002] sheet:w-[calc(100%-20px)] sheet:max-w-none sheet:rounded-22 sheet:p-12"
     @keydown="move"
   >
     <template v-if="menu">
-      <div class="mb-8 flex items-center gap-12 px-3">
+      <div class="mb-8 flex shrink-0 items-center gap-12 px-3">
         <span class="size-44 shrink-0 overflow-hidden rounded-8"
           ><Artwork :title="menu.track.title" :cover="coverFor(menu.track)"
         /></span>
@@ -466,7 +582,11 @@ onBeforeUnmount(() => {
         </span>
         <UiIconButton icon="close" :label="t('close')" @click="closeTrackMenu" />
       </div>
-      <form v-if="editingMeta" class="grid gap-10 px-4 py-6" @submit.prevent="saveMetaEdit">
+      <form
+        v-if="editingMeta"
+        class="track-menu__scroll grid min-h-0 flex-1 gap-10 px-4 py-6"
+        @submit.prevent="saveMetaEdit"
+      >
         <label class="grid gap-4 text-caption text-muted">
           <span>Artist</span>
           <input v-model="editArtist" type="text" class="ui-field w-full" />
@@ -480,7 +600,7 @@ onBeforeUnmount(() => {
           <button type="submit" class="ui-pill bg-strong text-strong-ink hover:bg-strong-hover">Save</button>
         </div>
       </form>
-      <div v-else role="menu" :aria-label="t('track_actions')">
+      <div v-else role="menu" :aria-label="t('track_actions')" class="track-menu__scroll min-h-0 flex-1">
         <input ref="coverInput" type="file" accept="image/*" class="hidden" @change="onCoverFile" />
         <input ref="lyricsInput" type="file" accept=".lrc,.txt,text/plain" class="hidden" @change="onLyricsFile" />
         <template v-for="item in items" :key="item.id">
@@ -514,3 +634,21 @@ onBeforeUnmount(() => {
     @close="closeCoverConfirm"
   />
 </template>
+
+<style scoped>
+.track-menu[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.track-menu__scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+@media (max-width: 700px) {
+  .track-menu {
+    inset: auto 10px calc(12px + env(safe-area-inset-bottom, 0px)) 10px;
+  }
+}
+</style>
