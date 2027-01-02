@@ -32,6 +32,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:hosted
+      # Same-origin versioned lite package: AST + VoxLingua107 (Apache-2.0) and
+      # local transformers.js/ORT assets. GitHub Pages cannot serve the 974 MB
+      # MMS-LID-126 model (100 MB per-file / 1 GiB site limits), so the Host
+      # release keeps MMS as default while this hosted site defaults to the
+      # permissive lite LID adapter.
+      - run: npm run prepare:wave-models -- --out dist-hosted/models/wave-classifiers/v1 --profile lite
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

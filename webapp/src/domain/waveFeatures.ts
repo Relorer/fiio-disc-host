@@ -1,554 +1,340 @@
 /**
- * Local features for My wave: what the track's own title, genre and already
- * known lyric text say about mood, activity and language. Pure and offline:
- * no network, no model, no storage and no I/O; a caller passes lyric text only
- * when it already has synchronous access to it. Artist names never decide
- * mood or language, and no tempo or BPM is inferred.
+ * Features for My wave built from the Wave classifier results.
+ *
+ * This module never derives mood, activity or language from a title, genre,
+ * version mark or artist name. A label classifier (AST) and a language
+ * classifier (LID, from lyrics text or audio) produce compact results; here
+ * they become the small axis shape the tuner reads. Text language comes before
+ * audio language, and a confident instrumental track is kept as its own fact,
+ * separate from an unknown language. Pure and offline: no Vue, storage,
+ * network or I/O.
  */
-import type { WaveActivity, WaveLanguage, WaveMood } from './wavePreferences'
+import {
+  AST_ACTIVITY_GROUPS,
+  AST_CLASS_LABELS,
+  AST_MOOD_GROUPS,
+  AST_MUSIC_LABEL_IDS,
+  AST_STYLE_LABEL_IDS,
+  AST_VOCAL_LABEL_IDS,
+  WAVE_CLASSIFIER_THRESHOLDS,
+  WAVE_LID_RULES,
+  buildWaveClassifierSignals,
+  type WaveClassifierEvidence,
+  type WaveClassifierLanguage,
+  type WaveClassifierSignal,
+  type WaveClassifierSignals,
+  type WaveClassifierSignalsInput,
+  type WaveClassifierStyle,
+  type WaveLidAdapterId,
+} from './waveClassifiers'
 
-export type WaveMoodKey = Exclude<WaveMood, 'any'>
-export type WaveActivityKey = Exclude<WaveActivity, 'any'>
-export type WaveLanguageValue = Exclude<WaveLanguage, 'any'> | 'unknown'
+export type WaveMoodKey = 'energetic' | 'happy' | 'calm' | 'sad'
+export type WaveActivityKey = 'workout' | 'sleep' | 'work'
+export type WaveLanguageValue = 'ru' | 'foreign' | 'instrumental' | 'unknown'
 export type WaveConfidence = 'high' | 'medium' | 'low' | 'unknown'
-export type WaveField = 'title' | 'genre'
-export type WaveLanguageSource = 'explicit-instrumental' | 'version-mark' | 'lyrics' | 'title' | 'none'
-
-export interface WaveMatch {
-  /** Normalized dictionary term that matched. */
-  term: string
-  field: WaveField
-  kind: 'direct' | 'association'
-}
 
 export interface WaveSignal {
-  /** Independent strength from 0 (no evidence) to 1 (explicit direct tag). */
+  /** Independent strength from 0 (no evidence) to 1. */
   strength: number
   confidence: WaveConfidence
-  matches: WaveMatch[]
+  evidence: readonly WaveClassifierEvidence[]
 }
 
 export interface WaveLanguageFeature {
   value: WaveLanguageValue
   confidence: WaveConfidence
-  source: WaveLanguageSource
-}
-
-export interface WaveCues {
-  dance: WaveSignal
-  ambient: WaveSignal
-  lullaby: WaveSignal
-  focus: WaveSignal
-  lofi: WaveSignal
-  /** Explicit instrumental data or a version mark. */
-  instrumental: boolean
+  /** Text wins over audio; instrumental is only a confident audio result. */
+  source: 'text' | 'audio' | 'instrumental' | 'none'
+  code?: string
+  adapter?: WaveLidAdapterId
 }
 
 export interface WaveFeatures {
   moods: Record<WaveMoodKey, WaveSignal>
   activities: Record<WaveActivityKey, WaveSignal>
   language: WaveLanguageFeature
-  cues: WaveCues
+  /** A confident audio instrumental result (two non-adjacent music-only windows). */
+  instrumental: boolean
+  vocal: boolean
+  silence: boolean
+  uncertain: boolean
+  styles: readonly WaveClassifierStyle[]
+  windows: { ast: number; lid: number }
 }
 
-export interface WaveLyricsFacts {
-  /** Plain lyric text already in memory. */
-  text?: string | null
-  /** Parsed lines already in memory; only their text is read. */
-  lines?: readonly (string | { text?: string | null })[] | null
-  /** The source explicitly marks the track as instrumental. */
-  instrumental?: boolean | null
-}
+const MOOD_KEYS: readonly WaveMoodKey[] = ['energetic', 'happy', 'calm', 'sad']
+const ACTIVITY_KEYS: readonly WaveActivityKey[] = ['workout', 'sleep', 'work']
 
-export type WaveLyricsInput = string | WaveLyricsFacts | null | undefined
+const emptySignal = (): WaveSignal => ({ strength: 0, confidence: 'unknown', evidence: [] })
 
-export interface WaveFeatureInput {
-  title?: string | null
-  genre?: string | null
-  /** Accepted for callers with a track object; it never sets mood or language. */
-  artist?: string | null
-  /** Explicit instrumental mark from tags or another known source. */
-  instrumental?: boolean | null
-  /** Already available lyric text or facts; never fetched here. */
-  lyrics?: WaveLyricsInput
-}
-
-/** Direct mood words versus genre associations; direct always outweighs an association. */
-export const MOOD_TERMS: Readonly<
-  Record<WaveMoodKey, { readonly direct: readonly string[]; readonly associations: readonly string[] }>
-> = {
-  energetic: {
-    direct: ['energetic', 'энергичный', 'энергичная', 'энергичное', 'энергичные', 'энергия', 'бодрый', 'бодрая'],
-    associations: ['dnb', 'drum and bass', 'drum n bass', 'drum bass', 'techno', 'техно'],
-  },
-  happy: {
-    direct: ['happy', 'upbeat', 'весёлый', 'весёлая', 'весёлое', 'весёлые', 'радостный', 'радостная'],
-    associations: ['disco', 'диско'],
-  },
-  calm: {
-    direct: ['calm', 'спокойный', 'спокойная', 'спокойное', 'спокойные', 'спокойствие', 'спокойно'],
-    associations: ['ambient', 'chillout', 'chill out', 'эмбиент', 'эмбиэнт', 'чилаут', 'чилл аут'],
-  },
-  sad: {
-    direct: [
-      'sad',
-      'unhappy',
-      'melancholy',
-      'melancholic',
-      'грустный',
-      'грустная',
-      'грустное',
-      'грустные',
-      'грустно',
-      'грусть',
-      'меланхолия',
-      'меланхоличный',
-    ],
-    associations: [],
-  },
-}
-
-/** Activity cues outside the mood words themselves. */
-export const ACTIVITY_TERMS: Readonly<Record<'dance' | 'ambient' | 'lullaby' | 'focus' | 'lofi', readonly string[]>> = {
-  dance: [
-    'dance',
-    'dance pop',
-    'dancefloor',
-    'танцевальный',
-    'танцевальная',
-    'танцевальное',
-    'танцевальные',
-    'танец',
-    'танцы',
-  ],
-  ambient: ['ambient', 'эмбиент', 'эмбиэнт'],
-  lullaby: ['lullaby', 'колыбельная', 'колыбельный', 'колыбельные'],
-  focus: ['focus', 'focused', 'study', 'фокус', 'концентрация', 'сосредоточенность'],
-  lofi: ['lo fi', 'lofi', 'лоу фай', 'лоуфай', 'ло фи'],
-}
-
-/** Explicit marks of an instrumental version in a title, genre or flag. */
-export const INSTRUMENTAL_MARKS: readonly string[] = [
-  'instrumental',
-  'instrumental version',
-  'без слов',
-  'без вокала',
-  'инструментал',
-  'инструментальная',
-  'инструментальный',
-  'инструментальное',
-  'инструментальные',
-  'минусовка',
-]
-
-const TECHNICAL_WORDS = new Set([
-  'official',
-  'music',
-  'video',
-  'audio',
-  'lyrics',
-  'lyric',
-  'visualizer',
-  'visualiser',
-  'remaster',
-  'remastered',
-  'remastering',
-  'hq',
-  'hd',
-  '4k',
-  '8k',
-  '1080p',
-  '720p',
-  '480p',
-  '360p',
-  'mv',
-  'm',
-  'v',
-  'explicit',
-  'clean',
-  'deluxe',
-  'bonus',
-  'track',
-  'mono',
-  'stereo',
-  'clip',
-  'bpm',
-  'premiere',
-  'preview',
-  'teaser',
-  'snippet',
-  'официальный',
-  'официальная',
-  'официальное',
-  'видео',
-  'аудио',
-  'клип',
-  'ремастер',
-  'ремастеринг',
-])
-
-const ANNOTATION_WORDS: readonly string[] = [
-  'version',
-  'mix',
-  'edit',
-  'remix',
-  'acoustic',
-  'live',
-  'cover',
-  'demo',
-  'reprise',
-  'extended',
-  'short',
-  'radio',
-  'original',
-  'версия',
-  'микс',
-  'ремикс',
-  'акустика',
-  'лайв',
-  'кавер',
-]
-
-const CONFIDENCE = { direct: 'high', association: 'medium' } as const
-const ASSOCIATION_WEIGHT = 0.45
-const ASSOCIATION_MAX = 0.8
-const SCRIPT_SHARE = 0.85
-const MIN_LYRICS_LETTERS = 20
-const MIN_TITLE_LETTERS = 2
-
-interface CompiledTerm {
-  term: string
-  tokens: string[]
-}
-
-function normalizeForMatch(text: string): string {
-  return text
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/ё/g, 'е')
-    .replace(/&/g, ' and ')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-}
-
-function tokenize(text: string): string[] {
-  const normalized = normalizeForMatch(text)
-  return normalized ? normalized.split(' ') : []
-}
-
-function compileTerms(terms: readonly string[]): CompiledTerm[] {
-  return terms.flatMap((term) => {
-    const tokens = tokenize(term)
-    return tokens.length ? [{ term: tokens.join(' '), tokens }] : []
-  })
-}
-
-function containsPhrase(tokens: readonly string[], phrase: readonly string[]): boolean {
-  if (!phrase.length || phrase.length > tokens.length) return false
-  for (let start = 0; start <= tokens.length - phrase.length; start++) {
-    let matched = true
-    for (let offset = 0; offset < phrase.length; offset++) {
-      if (tokens[start + offset] !== phrase[offset]) {
-        matched = false
-        break
-      }
-    }
-    if (matched) return true
+/** Neutral features for a track without classifier results: every axis absent. */
+export function neutralWaveFeatures(): WaveFeatures {
+  return {
+    moods: {
+      energetic: emptySignal(),
+      happy: emptySignal(),
+      calm: emptySignal(),
+      sad: emptySignal(),
+    },
+    activities: {
+      workout: emptySignal(),
+      sleep: emptySignal(),
+      work: emptySignal(),
+    },
+    language: { value: 'unknown', confidence: 'unknown', source: 'none' },
+    instrumental: false,
+    vocal: false,
+    silence: false,
+    uncertain: false,
+    styles: [],
+    windows: { ast: 0, lid: 0 },
   }
-  return false
 }
 
-const COMPILED_MOODS = Object.fromEntries(
-  (Object.entries(MOOD_TERMS) as [WaveMoodKey, (typeof MOOD_TERMS)[WaveMoodKey]][]).map(([mood, terms]) => [
-    mood,
-    { direct: compileTerms(terms.direct), associations: compileTerms(terms.associations) },
-  ]),
-) as Record<WaveMoodKey, { direct: CompiledTerm[]; associations: CompiledTerm[] }>
-
-const COMPILED_ACTIVITIES = Object.fromEntries(
-  (Object.entries(ACTIVITY_TERMS) as [keyof typeof ACTIVITY_TERMS, readonly string[]][]).map(([cue, terms]) => [
-    cue,
-    compileTerms(terms),
-  ]),
-) as Record<keyof typeof ACTIVITY_TERMS, CompiledTerm[]>
-
-const COMPILED_INSTRUMENTAL = compileTerms(INSTRUMENTAL_MARKS)
-
-const ANNOTATION_PHRASES: readonly CompiledTerm[] = [
-  ...ANNOTATION_WORDS.flatMap((word) => compileTerms([word])),
-  ...COMPILED_INSTRUMENTAL,
-  ...Object.values(COMPILED_MOODS).flatMap((terms) => [...terms.direct, ...terms.associations]),
-  ...Object.values(COMPILED_ACTIVITIES).flat(),
-]
-
-const BRACKET_PATTERN = String.raw`\([^)]*\)|\[[^\]]*\]|\{[^}]*\}`
-const BRACKET_GROUP = new RegExp(BRACKET_PATTERN, 'g')
-const BRACKET_SPLIT = new RegExp(`(${BRACKET_PATTERN})`, 'g')
-const FEATURE_CREDIT = /(?:^|\s)(?:feat\.?|ft\.?|featuring|prod\.?|produced\s+by)(?=\s|$)/i
-const DASH = /\s+[-–—]\s+/
-const DASH_SPLIT = /(\s+[-–—]\s+)/
-
-function isTechnicalMark(raw: string): boolean {
-  const tokens = tokenize(raw)
-  if (!tokens.length) return false
-  return tokens.every((token) => TECHNICAL_WORDS.has(token) || /^\d+$/.test(token))
+function copySignal(signal: WaveClassifierSignal): WaveSignal {
+  return {
+    strength: signal.strength,
+    confidence: signal.confidence,
+    evidence: signal.evidence.map((item) => ({ ...item })),
+  }
 }
 
-/** Drops a feature/production credit and the artist name it introduces, keeping following marks. */
-function stripCredit(part: string): string {
-  const match = FEATURE_CREDIT.exec(part)
-  if (!match) return part
-  return part.slice(0, match.index).trimEnd()
+function copyLanguage(language: WaveClassifierLanguage): WaveLanguageFeature {
+  return {
+    value: language.value,
+    confidence: language.confidence,
+    source: language.source,
+    ...(language.code !== undefined ? { code: language.code } : {}),
+    ...(language.adapter !== undefined ? { adapter: language.adapter } : {}),
+  }
 }
 
-/** Removes credits from plain title text without crossing brackets or dash segments. */
-function stripPlainCredits(text: string): string {
-  return text
-    .split(BRACKET_SPLIT)
-    .map((chunk, index) => {
-      if (index % 2 === 1) return chunk
-      return chunk
-        .split(DASH_SPLIT)
-        .map((piece, pieceIndex) => (pieceIndex % 2 === 0 ? stripCredit(piece) : piece))
-        .join('')
+/** Turns the classifier signal bundle into the tuner's feature shape. */
+export function waveFeaturesFromSignals(signals: WaveClassifierSignals): WaveFeatures {
+  const moods = {} as Record<WaveMoodKey, WaveSignal>
+  for (const mood of MOOD_KEYS) moods[mood] = copySignal(signals.moods[mood])
+  const activities = {} as Record<WaveActivityKey, WaveSignal>
+  for (const activity of ACTIVITY_KEYS) activities[activity] = copySignal(signals.activities[activity])
+  return {
+    moods,
+    activities,
+    language: copyLanguage(signals.language),
+    instrumental: signals.instrumental,
+    vocal: signals.vocal,
+    silence: signals.silence,
+    uncertain: signals.uncertain && signals.windows.ast > 0,
+    styles: signals.styles.map((style) => ({ ...style })),
+    windows: { ...signals.windows },
+  }
+}
+
+/**
+ * Features directly from compact audio windows and optional lyric text:
+ * text language beats audio LID, a confident instrumental result is separate,
+ * and every absent axis stays unknown.
+ */
+export function buildWaveFeatures(input: WaveClassifierSignalsInput): WaveFeatures {
+  return waveFeaturesFromSignals(buildWaveClassifierSignals(input))
+}
+
+/** One stored index result with scores already dequantized to 0..1. */
+export interface WaveStoredResult {
+  state: 'ok' | 'unknown'
+  labels: readonly (readonly [number, number])[]
+  source?: 'audio' | 'lyrics'
+  windows?: number
+  extra?: Record<string, unknown>
+}
+
+export interface WaveStoredFeatureInput {
+  ast?: WaveStoredResult | null
+  lid?: (WaveStoredResult & { adapter: WaveLidAdapterId }) | null
+  /** Lyric check state of the same file signature; 'absent' means no usable text. */
+  lyricsState?: 'absent' | 'ambiguous' | 'confident'
+}
+
+function scoreMap(labels: readonly (readonly [number, number])[]): Map<number, number> {
+  const scores = new Map<number, number>()
+  for (const [id, score] of labels) {
+    if (!Number.isFinite(score) || score <= 0) continue
+    scores.set(id, Math.min(1, Math.max(scores.get(id) ?? 0, score)))
+  }
+  return scores
+}
+
+function thresholdConfidence(strength: number): WaveConfidence {
+  const T = WAVE_CLASSIFIER_THRESHOLDS
+  if (strength >= T.signalHigh) return 'high'
+  if (strength >= T.signalMedium) return 'medium'
+  if (strength >= T.signalLow) return 'low'
+  return 'unknown'
+}
+
+function evidenceFromScores(
+  ids: readonly number[],
+  scores: ReadonlyMap<number, number>,
+  kind: WaveClassifierEvidence['kind'],
+): WaveClassifierEvidence[] {
+  const evidence: WaveClassifierEvidence[] = []
+  for (const id of ids) {
+    const score = scores.get(id) ?? 0
+    if (score <= 0) continue
+    evidence.push({
+      label: labelName(id),
+      score: Math.round(score * 10_000) / 10_000,
+      kind,
     })
-    .join('')
-}
-
-function cleanBracketGroup(group: string): string {
-  const inner = stripCredit(group.slice(1, -1)).trim()
-  if (!inner || isTechnicalMark(inner)) return ' '
-  return `${group[0]}${inner}${group[group.length - 1]}`
-}
-
-/** Title with technical annotations removed, keeping meaningful brackets and version marks. */
-function cleanTitle(title: string | null | undefined): string {
-  if (typeof title !== 'string' || !title.trim()) return ''
-  let text = title.normalize('NFKC')
-  text = text.replace(/\b\d{1,3}\s*bpm\b/gi, ' ')
-  text = text.replace(BRACKET_GROUP, cleanBracketGroup)
-  text = stripPlainCredits(text)
-  const parts = text.split(DASH).map(stripCredit)
-  text = parts.filter((part, index) => index === 0 || (part.trim() !== '' && !isTechnicalMark(part))).join(' - ')
-  return text.replace(/\s+/g, ' ').trim()
-}
-
-function isAnnotation(raw: string): boolean {
-  const tokens = tokenize(raw)
-  if (!tokens.length) return false
-  return ANNOTATION_PHRASES.some((phrase) => containsPhrase(tokens, phrase.tokens))
-}
-
-/** Title without brackets/dash segments that are only version, mood or activity annotations. */
-function scriptTitle(cleaned: string): string {
-  if (!cleaned) return ''
-  let text = cleaned.replace(BRACKET_GROUP, (group) => (isAnnotation(group.slice(1, -1)) ? ' ' : group))
-  const parts = text.split(DASH)
-  if (parts.length > 1) text = parts.filter((part, index) => index === 0 || !isAnnotation(part)).join(' ')
-  return text.trim()
-}
-
-function readLyrics(lyrics: WaveLyricsInput): { text: string; instrumental: boolean } {
-  if (typeof lyrics === 'string') return { text: lyrics, instrumental: false }
-  if (!lyrics || typeof lyrics !== 'object') return { text: '', instrumental: false }
-  let text = typeof lyrics.text === 'string' ? lyrics.text : ''
-  if (!text && Array.isArray(lyrics.lines)) {
-    const lines = lyrics.lines as readonly (string | { text?: string | null })[]
-    text = lines
-      .map((line) => {
-        if (typeof line === 'string') return line
-        return typeof line.text === 'string' ? line.text : ''
-      })
-      .filter((line) => line.length > 0)
-      .join('\n')
   }
-  return { text, instrumental: lyrics.instrumental === true }
+  return evidence.sort((a, b) => b.score - a.score)
 }
 
-/** Keeps only the sung words: drops timestamps, word stamps and LRC metadata or structure tags. */
-function lyricBody(text: string): string {
-  return text
-    .replace(/\r\n?/g, '\n')
-    .replace(/<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g, ' ')
-    .replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
+function labelName(id: number): string {
+  return AST_CLASS_LABELS[id] ?? `label:${id}`
 }
 
-interface ScriptCounts {
-  ru: number
-  nonRuCyrillic: number
-  latin: number
-  other: number
-  total: number
-}
-
-function countScripts(text: string): ScriptCounts {
-  const counts: ScriptCounts = { ru: 0, nonRuCyrillic: 0, latin: 0, other: 0, total: 0 }
-  for (const char of text.normalize('NFKC').toLowerCase()) {
-    if (!/\p{L}/u.test(char)) continue
-    if (/[а-яё]/.test(char)) counts.ru++
-    else if (/\p{Script=Cyrillic}/u.test(char)) counts.nonRuCyrillic++
-    else if (/\p{Script=Latin}/u.test(char)) counts.latin++
-    else counts.other++
-    counts.total++
-  }
-  return counts
-}
-
-type ScriptGuess = 'ru' | 'foreign' | null
-
-function classifyScript(counts: ScriptCounts, minLetters: number): ScriptGuess {
-  if (counts.total < minLetters) return null
-  const ruShare = counts.ru / counts.total
-  const foreignShare = (counts.total - counts.ru) / counts.total
-  // Cyrillic letters outside the Russian alphabet (Ukrainian і/ї/є, Serbian ј/љ…) mark another language.
-  if (counts.nonRuCyrillic > 0 && (counts.ru + counts.nonRuCyrillic) / counts.total >= SCRIPT_SHARE) return 'foreign'
-  if (ruShare >= SCRIPT_SHARE) return 'ru'
-  if (foreignShare >= SCRIPT_SHARE) return 'foreign'
-  return null
-}
-
-function matchesIn(
-  terms: readonly CompiledTerm[],
-  kind: WaveMatch['kind'],
-  field: WaveField,
-  tokens: readonly string[],
-  seen: Set<string>,
-): WaveMatch[] {
-  const matches: WaveMatch[] = []
-  for (const term of terms) {
-    if (seen.has(term.term)) continue
-    if (!containsPhrase(tokens, term.tokens)) continue
-    seen.add(term.term)
-    matches.push({ term: term.term, field, kind })
-  }
-  return matches
-}
-
-function moodSignal(mood: WaveMoodKey, titleTokens: readonly string[], genreTokens: readonly string[]): WaveSignal {
-  const terms = COMPILED_MOODS[mood]
-  const seen = new Set<string>()
-  const direct = [
-    ...matchesIn(terms.direct, 'direct', 'title', titleTokens, seen),
-    ...matchesIn(terms.direct, 'direct', 'genre', genreTokens, seen),
-  ]
-  const associations = [
-    ...matchesIn(terms.associations, 'association', 'title', titleTokens, seen),
-    ...matchesIn(terms.associations, 'association', 'genre', genreTokens, seen),
-  ]
-  const matches = [...direct, ...associations]
-  if (direct.length) return { strength: 1, confidence: CONFIDENCE.direct, matches }
-  if (associations.length) {
-    return {
-      strength: Math.min(ASSOCIATION_MAX, ASSOCIATION_WEIGHT * associations.length),
-      confidence: CONFIDENCE.association,
-      matches,
-    }
-  }
-  return { strength: 0, confidence: 'unknown', matches }
-}
-
-function cueSignal(
-  terms: readonly CompiledTerm[],
-  titleTokens: readonly string[],
-  genreTokens: readonly string[],
+function signalFromScores(
+  ids: readonly number[],
+  scores: ReadonlyMap<number, number>,
+  kind: WaveClassifierEvidence['kind'],
+  strength?: number,
 ): WaveSignal {
-  const seen = new Set<string>()
-  const matches = [
-    ...matchesIn(terms, 'direct', 'title', titleTokens, seen),
-    ...matchesIn(terms, 'direct', 'genre', genreTokens, seen),
-  ]
-  return matches.length
-    ? { strength: 1, confidence: CONFIDENCE.direct, matches }
-    : { strength: 0, confidence: 'unknown', matches: [] }
+  const value =
+    strength ??
+    ids.reduce((max, id) => {
+      const score = scores.get(id) ?? 0
+      return score > max ? score : max
+    }, 0)
+  if (value < WAVE_CLASSIFIER_THRESHOLDS.signalLow) return emptySignal()
+  return {
+    strength: Math.round(value * 1000) / 1000,
+    confidence: thresholdConfidence(value),
+    evidence: evidenceFromScores(ids, scores, kind),
+  }
 }
 
-function activitySignal(ingredients: readonly { signal: WaveSignal; weight: number }[], penalty = 0): WaveSignal {
-  const positive = ingredients.reduce((sum, item) => sum + item.weight * item.signal.strength, 0)
-  const strength = Math.min(1, Math.max(0, positive - penalty))
-  if (strength <= 0) return { strength: 0, confidence: 'unknown', matches: [] }
-  const confidence: WaveConfidence = strength >= 0.5 ? 'high' : strength >= 0.25 ? 'medium' : 'low'
-  const seen = new Set<string>()
-  const matches: WaveMatch[] = []
-  for (const item of ingredients) {
-    if (item.signal.strength <= 0) continue
-    for (const match of item.signal.matches) {
-      const key = `${match.field}:${match.kind}:${match.term}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      matches.push(match)
-    }
+function maxScore(scores: ReadonlyMap<number, number>, ids: readonly number[]): number {
+  let max = 0
+  for (const id of ids) {
+    const score = scores.get(id) ?? 0
+    if (score > max) max = score
   }
-  return { strength, confidence, matches }
+  return max
 }
 
-/** Features of one track from its title, genre and optional known lyric data. */
-export function extractWaveFeatures(input: WaveFeatureInput): WaveFeatures {
-  const cleanedTitle = cleanTitle(input.title)
-  const titleTokens = tokenize(cleanedTitle)
-  const genreTokens = tokenize(typeof input.genre === 'string' ? input.genre : '')
-  const lyrics = readLyrics(input.lyrics)
-
-  const explicitInstrumental = input.instrumental === true || lyrics.instrumental
-  const versionInstrumental =
-    COMPILED_INSTRUMENTAL.some((term) => containsPhrase(titleTokens, term.tokens)) ||
-    COMPILED_INSTRUMENTAL.some((term) => containsPhrase(genreTokens, term.tokens))
-  const instrumental = explicitInstrumental || versionInstrumental
-
-  const moods: Record<WaveMoodKey, WaveSignal> = {
-    energetic: moodSignal('energetic', titleTokens, genreTokens),
-    happy: moodSignal('happy', titleTokens, genreTokens),
-    calm: moodSignal('calm', titleTokens, genreTokens),
-    sad: moodSignal('sad', titleTokens, genreTokens),
-  }
-
-  const cues: WaveCues = {
-    dance: cueSignal(COMPILED_ACTIVITIES.dance, titleTokens, genreTokens),
-    ambient: cueSignal(COMPILED_ACTIVITIES.ambient, titleTokens, genreTokens),
-    lullaby: cueSignal(COMPILED_ACTIVITIES.lullaby, titleTokens, genreTokens),
-    focus: cueSignal(COMPILED_ACTIVITIES.focus, titleTokens, genreTokens),
-    lofi: cueSignal(COMPILED_ACTIVITIES.lofi, titleTokens, genreTokens),
-    instrumental,
-  }
-
-  const activities: Record<WaveActivityKey, WaveSignal> = {
-    workout: activitySignal([
-      { signal: moods.energetic, weight: 0.55 },
-      { signal: cues.dance, weight: 0.45 },
-    ]),
-    sleep: activitySignal(
-      [
-        { signal: moods.calm, weight: 0.45 },
-        { signal: cues.ambient, weight: 0.35 },
-        { signal: cues.lullaby, weight: 0.35 },
-      ],
-      0.45 * moods.energetic.strength,
-    ),
-    work: activitySignal([
-      { signal: cues.focus, weight: 0.45 },
-      { signal: cues.lofi, weight: 0.35 },
-      { signal: moods.calm, weight: instrumental ? 0.35 : 0 },
-    ]),
-  }
-
-  let language: WaveLanguageFeature
-  if (instrumental) {
-    language = {
-      value: 'instrumental',
-      confidence: 'high',
-      source: explicitInstrumental ? 'explicit-instrumental' : 'version-mark',
+/** Language from one stored LID result; text-derived results win over audio. */
+function languageFromStored(
+  lid: (WaveStoredResult & { adapter: WaveLidAdapterId }) | null | undefined,
+): WaveLanguageFeature | null {
+  if (!lid) return null
+  if (lid.state !== 'ok' || !lid.labels.length) return null
+  const [labelId, score] = lid.labels[0] ?? [0, 0]
+  const rule = WAVE_LID_RULES[lid.adapter]
+  if (lid.source === 'lyrics') {
+    const extraLanguage = lid.extra?.language
+    if (extraLanguage === 'ru' || extraLanguage === 'foreign') {
+      const code = typeof lid.extra?.code === 'string' ? lid.extra.code : undefined
+      return { value: extraLanguage, confidence: 'high', source: 'text', ...(code ? { code } : {}) }
     }
-  } else {
-    const lyricGuess = classifyScript(countScripts(lyricBody(lyrics.text)), MIN_LYRICS_LETTERS)
-    if (lyricGuess) {
-      language = { value: lyricGuess, confidence: 'high', source: 'lyrics' }
-    } else {
-      const titleGuess = classifyScript(countScripts(scriptTitle(cleanedTitle)), MIN_TITLE_LETTERS)
-      language = titleGuess
-        ? { value: titleGuess, confidence: 'low', source: 'title' }
-        : { value: 'unknown', confidence: 'unknown', source: 'none' }
+    if (score < rule.score) return null
+    const code = rule.codes[labelId] ?? ''
+    if (!code) return null
+    return { value: code === rule.russianCode ? 'ru' : 'foreign', confidence: 'high', source: 'text', code }
+  }
+  const second = lid.labels[1]?.[1] ?? 0
+  if (score < rule.score || score - second < rule.margin) return null
+  if ((lid.windows ?? 0) < rule.agreeingWindows) return null
+  const code = rule.codes[labelId] ?? ''
+  if (!code) return null
+  return {
+    value: code === rule.russianCode ? 'ru' : 'foreign',
+    confidence: 'high',
+    source: 'audio',
+    code,
+    adapter: lid.adapter,
+  }
+}
+
+/**
+ * Features from results stored in the Wave index (already averaged per track).
+ * Missing results or unknown labels produce neutral axes; nothing is inferred
+ * from the file name, title, genre tag or artist.
+ */
+export function waveFeaturesFromSummary(input: WaveStoredFeatureInput): WaveFeatures {
+  const features = neutralWaveFeatures()
+  const ast = input.ast && input.ast.state === 'ok' ? input.ast : null
+  if (!ast) {
+    const language = languageFromStored(input.lid)
+    if (language) features.language = language
+    features.windows.lid = input.lid?.windows ?? 0
+    return features
+  }
+  const scores = scoreMap(ast.labels)
+  const T = WAVE_CLASSIFIER_THRESHOLDS
+  const silence = (scores.get(500) ?? 0) >= T.astSilence || ast.labels.length === 0
+  const maxVocal = maxScore(scores, AST_VOCAL_LABEL_IDS)
+  const musicConfident = maxScore(scores, AST_MUSIC_LABEL_IDS) >= T.astMusic
+  const windows = ast.windows ?? 0
+  const storedVocalWindows = Array.isArray(ast.extra?.vocalWindows) ? ast.extra.vocalWindows.length : null
+  // Stored results are averaged across windows; two or more windows with
+  // confident music and low vocal everywhere are the confident instrumental.
+  const instrumental =
+    !silence &&
+    musicConfident &&
+    maxVocal <= T.astVocalLow &&
+    (storedVocalWindows === null || storedVocalWindows === 0) &&
+    windows >= 2
+  const vocal = !silence && !instrumental && (maxVocal >= T.astVocalHigh || (storedVocalWindows ?? 0) > 0)
+
+  features.silence = silence
+  features.instrumental = instrumental
+  features.vocal = vocal
+  features.windows = { ast: windows, lid: input.lid?.windows ?? 0 }
+
+  if (!silence) {
+    for (const mood of MOOD_KEYS) {
+      features.moods[mood] = signalFromScores(AST_MOOD_GROUPS[mood], scores, 'mood')
     }
+    const workoutIds = [...AST_ACTIVITY_GROUPS.workout.primary, ...(AST_ACTIVITY_GROUPS.workout.secondary ?? [])]
+    const dance = maxScore(scores, AST_ACTIVITY_GROUPS.workout.primary)
+    const energy = maxScore(scores, AST_ACTIVITY_GROUPS.workout.secondary ?? [])
+    features.activities.workout = signalFromScores(workoutIds, scores, 'activity', Math.min(1, Math.max(dance, energy)))
+
+    const sleepIds = [...AST_ACTIVITY_GROUPS.sleep.primary, ...(AST_ACTIVITY_GROUPS.sleep.secondary ?? [])]
+    const lullaby = maxScore(scores, AST_ACTIVITY_GROUPS.sleep.primary)
+    const calmForSleep = maxScore(scores, AST_ACTIVITY_GROUPS.sleep.secondary ?? [])
+    const sleepStrength = Math.min(1, Math.max(0, Math.max(lullaby, 0.7 * calmForSleep) - 0.5 * energy))
+    features.activities.sleep = signalFromScores(sleepIds, scores, 'activity', sleepStrength)
+
+    const workIds = AST_ACTIVITY_GROUPS.work.secondary ?? []
+    const calmForWork = maxScore(scores, workIds)
+    const workStrength = vocal || !musicConfident ? 0 : calmForWork * 0.9
+    features.activities.work = signalFromScores(workIds, scores, 'activity', workStrength)
+
+    features.styles = AST_STYLE_LABEL_IDS.map((id) => ({ id, score: scores.get(id) ?? 0 }))
+      .filter((style) => style.score > 0)
+      .sort((a, b) => b.score - a.score || a.id - b.id)
+      .slice(0, 3)
+      .map((style) => ({
+        id: style.id,
+        label: labelName(style.id),
+        score: Math.round(style.score * 10_000) / 10_000,
+      }))
   }
 
-  return { moods, activities, language, cues }
+  const textLanguage = input.lid?.source === 'lyrics' ? languageFromStored(input.lid) : null
+  const audioLanguage = input.lid && input.lid.source !== 'lyrics' ? languageFromStored(input.lid) : null
+  if (textLanguage) {
+    features.language = textLanguage
+  } else if (input.lyricsState === 'ambiguous') {
+    features.language = { value: 'unknown', confidence: 'unknown', source: 'none' }
+  } else if (instrumental) {
+    features.language = { value: 'instrumental', confidence: 'high', source: 'instrumental' }
+  } else if (vocal && audioLanguage) {
+    features.language = audioLanguage
+  } else if (input.lyricsState === 'confident' && input.lid?.source === 'lyrics') {
+    const language = languageFromStored(input.lid)
+    if (language) features.language = language
+  }
+  features.uncertain = !silence && !instrumental && !vocal && input.lyricsState !== 'confident'
+  return features
 }

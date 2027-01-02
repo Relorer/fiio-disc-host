@@ -559,6 +559,11 @@ export async function connectUSB() {
 }
 export async function initUSB() {
   if (!cardTransport() || listening) return
+  // Capture the incoming address before awaiting the status probe: the SPA
+  // router may rewrite an unknown hash route (to Home) while the request is
+  // in flight, and the HTTPS redirect must still keep the incoming path, query
+  // and hash.
+  const incoming = new URL(location.href || location.origin)
   try {
     const info = await status()
     if (!info.enabled) return
@@ -575,7 +580,7 @@ export async function initUSB() {
       } catch {
         // Proceed with redirect even if flushing preferences fails.
       }
-      const target = new URL(location.href)
+      const target = new URL(incoming.href)
       target.protocol = 'https:'
       target.port = ''
       location.replace(target.href)

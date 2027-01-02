@@ -19,6 +19,7 @@ THIRD_PARTY := $(SDK_ROOT)/third_party
 # into a separate build directory.
 TORRENT_DIR ?= ../torrent
 WEBAPP_DIST ?= ../webapp/dist
+WAVE_MODELS_DIR ?=
 ICON_TOOLS ?= ../scripts/icon
 
 TOOLCHAIN := $(SDK_ROOT)/toolchain/bin/mips-linux-gnu-
@@ -125,6 +126,12 @@ package: verify app.json icon.svg build/icon.png src/disc-demo.sh
 	rm -rf $(PACKAGE_DIR)/web
 	mkdir -p $(PACKAGE_DIR)/web
 	cp -r $(WEBAPP_DIST)/. $(PACKAGE_DIR)/web/
+	rm -rf $(PACKAGE_DIR)/models
+	@if [ -n "$(WAVE_MODELS_DIR)" ] && [ -d "$(WAVE_MODELS_DIR)" ]; then \
+	    mkdir -p $(PACKAGE_DIR)/models/wave-classifiers/v1; \
+	    cp -r "$(WAVE_MODELS_DIR)/." $(PACKAGE_DIR)/models/wave-classifiers/v1/; \
+	    echo "Wave model package copied to $(PACKAGE_DIR)/models/wave-classifiers/v1"; \
+	fi
 	@if command -v gzip >/dev/null 2>&1; then \
 	    find $(PACKAGE_DIR)/web -type f \( -name '*.html' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.svg' \) -print | \
 	    while IFS= read -r f; do \

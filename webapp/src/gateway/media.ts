@@ -36,6 +36,12 @@ export type LyricsSource = 'sidecar' | 'embedded' | 'player'
 export interface LyricsText {
   text: string
   source: LyricsSource
+  /** Bytes read from the card, when the media route knows them. */
+  bytes?: number
+  /** Strong file validator of the .lrc sidecar, when the route provides one. */
+  etag?: string | null
+  /** Sidecar modification time in milliseconds, when known. */
+  mtime?: number | null
 }
 
 /** The card path as URL path segments (each component percent-encoded). */
@@ -106,7 +112,17 @@ export async function mediaLyrics(http: GatewayHttp, path: string): Promise<Lyri
   const response = await http.media(`/lyrics${mediaPath(path)}`)
   if (!response) return null
   const source = response.headers.get('x-lyrics-source') === 'embedded' ? 'embedded' : 'sidecar'
-  return { text: decodeLyrics(new Uint8Array(await response.arrayBuffer())), source }
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  const sizeRaw = response.headers.get('x-lyrics-size')
+  const mtimeRaw = response.headers.get('x-lyrics-mtime')
+  const sizeHeader = sizeRaw === null ? Number.NaN : Number(sizeRaw)
+  const mtimeHeader = mtimeRaw === null ? Number.NaN : Number(mtimeRaw)
+  const etag = response.headers.get('x-lyrics-etag')
+  const result: LyricsText = { text: decodeLyrics(bytes), source, bytes: bytes.length }
+  if (Number.isFinite(sizeHeader) && sizeHeader >= 0) result.bytes = sizeHeader
+  if (etag) result.etag = etag
+  if (Number.isFinite(mtimeHeader) && mtimeHeader >= 0) result.mtime = mtimeHeader
+  return result
 }
 
 /** Stock's lyrics for the current track and their age in seconds (the file names no track). */

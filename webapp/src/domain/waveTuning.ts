@@ -5,7 +5,7 @@
  * player's usual weight (a liked track keeps its standard ×1.6 bonus outside).
  */
 import { foldName } from './fold'
-import type { WaveActivityKey, WaveFeatures, WaveMoodKey, WaveSignal } from './waveFeatures'
+import type { WaveActivityKey, WaveFeatures, WaveLanguageFeature, WaveMoodKey, WaveSignal } from './waveFeatures'
 import type { WaveLanguage, WavePreferences } from './wavePreferences'
 
 /** Bounds of the extra multiplier; a candidate is never zeroed out. */
@@ -73,7 +73,8 @@ export interface WaveArtistAggregates {
 
 export interface WaveTuningInput {
   preferences: WavePreferences
-  features: WaveFeatures
+  /** Classifier-derived features; absent means every content axis stays at ×1. */
+  features?: WaveFeatures | null
   liked?: boolean | null
   plays?: number | null
   lastPlayedAt?: number | null
@@ -113,28 +114,45 @@ function timestamp(value: number | null | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
 }
 
-function signalAxis(target: WaveSignal, opposites: readonly WaveSignal[]): number {
-  if (target.strength > 0 && target.confidence === 'high') return WAVE_SIGNAL_MATCH
-  if (opposites.some((signal) => signal.strength > 0)) return WAVE_SIGNAL_OPPOSITE
-  if (target.strength > 0) return WAVE_SIGNAL_WEAK
-  return 1
+function hasSignal(signal: WaveSignal | undefined): signal is WaveSignal {
+  return signal !== undefined && signal.strength > 0 && signal.confidence !== 'unknown'
 }
 
-function moodAxis(mood: WavePreferences['mood'], moods: WaveFeatures['moods']): number {
-  if (mood === 'any') return 1
+function signalAxis(target: WaveSignal | undefined, opposites: readonly (WaveSignal | undefined)[]): number {
+  const opposite = opposites.some((signal) => hasSignal(signal))
+  // A confident match wins over an opposite signal; otherwise a known opposite wins over a weak link.
+  if (hasSignal(target) && target.confidence === 'high') return WAVE_SIGNAL_MATCH
+  if (opposite) return WAVE_SIGNAL_OPPOSITE
+  // A missing or unknown signal is strictly neutral: no reward, no penalty.
+  if (!hasSignal(target)) return 1
+  return WAVE_SIGNAL_WEAK
+}
+
+function moodAxis(mood: WavePreferences['mood'], moods: WaveFeatures['moods'] | undefined): number {
+  if (mood === 'any' || !moods) return 1
   const opposites = MOOD_OPPOSITES[mood].map((key) => moods[key])
   return signalAxis(moods[mood], opposites)
 }
 
-function activityAxis(activity: WavePreferences['activity'], activities: WaveFeatures['activities']): number {
-  if (activity === 'any') return 1
+function activityAxis(
+  activity: WavePreferences['activity'],
+  activities: WaveFeatures['activities'] | undefined,
+): number {
+  if (activity === 'any' || !activities) return 1
   const opposites = ACTIVITY_OPPOSITES[activity].map((key) => activities[key])
   return signalAxis(activities[activity], opposites)
 }
 
-function languageAxis(language: WaveLanguage, feature: WaveFeatures['language']): number {
-  if (language === 'any' || feature.value === 'unknown' || feature.confidence === 'unknown') return 1
+function languageAxis(language: WaveLanguage, feature: WaveLanguageFeature | undefined, instrumental: boolean): number {
+  if (language === 'any' || !feature) return 1
   const strong = feature.confidence === 'high'
+  if (language === 'instrumental') {
+    if (feature.value === 'instrumental') return strong ? WAVE_LANGUAGE_MATCH : WAVE_LANGUAGE_WEAK_MATCH
+    if (instrumental) return WAVE_LANGUAGE_MATCH
+    if (feature.value === 'unknown' || feature.confidence === 'unknown') return 1
+    return strong ? WAVE_LANGUAGE_CONFLICT : WAVE_LANGUAGE_WEAK_CONFLICT
+  }
+  if (feature.value === 'unknown' || feature.confidence === 'unknown') return 1
   if (feature.value === language) return strong ? WAVE_LANGUAGE_MATCH : WAVE_LANGUAGE_WEAK_MATCH
   return strong ? WAVE_LANGUAGE_CONFLICT : WAVE_LANGUAGE_WEAK_CONFLICT
 }
@@ -168,10 +186,11 @@ function familiarityAxis(input: WaveTuningInput, plays: number, lastPlayedAt: nu
 export function waveCandidateMultiplier(input: WaveTuningInput): number {
   const plays = playCount(input.plays)
   const lastPlayedAt = timestamp(input.lastPlayedAt)
+  const features = input.features ?? null
   const product =
-    moodAxis(input.preferences.mood, input.features.moods) *
-    activityAxis(input.preferences.activity, input.features.activities) *
-    languageAxis(input.preferences.language, input.features.language) *
+    moodAxis(input.preferences.mood, features?.moods) *
+    activityAxis(input.preferences.activity, features?.activities) *
+    languageAxis(input.preferences.language, features?.language, features?.instrumental === true) *
     familiarityAxis(input, plays, lastPlayedAt)
   return Math.min(WAVE_TUNING_MAX, Math.max(WAVE_TUNING_MIN, product))
 }

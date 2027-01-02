@@ -56,6 +56,7 @@ import { CLAP_DEFAULT_GENERATION, isValidClapProfile, parseClapUserFile, seriali
 import { createClapSync, type ClapSyncStatus } from './clapSync'
 import { dislikedSet } from './hostState'
 import { tracks } from './library'
+import { configureWaveIndexingYield, notifyWaveLibraryChanged, restoreWaveIndexing } from './waveIndexing'
 
 export type { ClapDtype, ClapProfile, ClapWindowCount }
 export type ClapStatus = 'idle' | 'loading-model' | 'indexing' | 'paused' | 'done' | 'error'
@@ -274,6 +275,7 @@ function ensureAutoIndexWatcher(): void {
       if (enabled && total > 0 && remaining > 0) {
         scheduleAutoIndexCheck(1500)
       }
+      if (total > 0) notifyWaveLibraryChanged()
     },
     { immediate: true },
   )
@@ -684,6 +686,8 @@ function startAutoSync(force: boolean, resetRetries = true): Promise<void> {
  * a while when Host is available and keeps the local-only scenario elsewhere.
  */
 export function restoreClapIndex(options: { force?: boolean } = {}): Promise<void> {
+  // The library load/restore points wake the separate Wave background indexer too.
+  void restoreWaveIndexing()
   if (!hasHostTransport()) return hydrateClapIndex()
   return startAutoSync(options.force === true)
 }
@@ -693,6 +697,7 @@ export function restoreClapIndex(options: { force?: boolean } = {}): Promise<voi
  * mixes) without waiting for the model or full network retries.
  */
 export async function ensureClapIndexLoaded(): Promise<void> {
+  void restoreWaveIndexing()
   await hydrateClapIndex()
   if (!hasHostTransport() || firstCardReadSettled) return
   void restoreClapIndex()
@@ -1335,3 +1340,6 @@ export async function importClapIndexJson(text: string): Promise<number> {
   flushSyncNow()
   return file.entries.size
 }
+
+// Wave background indexing yields while CLAP is loading a model or indexing.
+configureWaveIndexingYield({ clapBusy: () => clapBusyNow() || loopRunning })

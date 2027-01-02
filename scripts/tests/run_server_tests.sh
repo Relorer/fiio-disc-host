@@ -12,6 +12,7 @@ HTTP_PORT=${HTTP_PORT:-18080}
 SC_FIXTURES="$ROOT_DIR/scripts/tests/fixtures/soundcloud"
 SHARE=$(mktemp -d /tmp/fiio-share-XXXXXX)
 WEB=/tmp/sdcard/apps/fiio-disc-host/web
+MODELS=/tmp/sdcard/apps/fiio-disc-host/models
 DATA=/tmp/sdcard/apps/fiio-disc-host/data
 BIN=$ROOT_DIR/build/test_servers
 LOG=$ROOT_DIR/build/test_servers.log
@@ -25,7 +26,7 @@ bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 cleanup() {
     [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null
     wait "$SERVER_PID" 2>/dev/null
-    rm -rf "$SHARE" "$WEB" "$DATA" "${WEB}.stale"
+    rm -rf "$SHARE" "$WEB" "$MODELS" "$DATA" "${WEB}.stale"
 }
 trap cleanup EXIT
 
@@ -57,7 +58,7 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
 echo "== fixtures =="
-mkdir -p "$SHARE/Music/Sub" "$DATA" "$WEB/assets"
+mkdir -p "$SHARE/Music/Sub" "$DATA" "$WEB/assets" "$MODELS/wave-classifiers/v1/runtime"
 # The access password stays off for the main phase; the auth phase below
 # switches it on and restarts the server.
 printf 'http=1\nmdns=0\npin_on=0\n' > "$DATA/link_settings"
@@ -66,6 +67,8 @@ printf '<!doctype html><html><head><title>Disc Player</title></head>' \
     > "$WEB/index.html"
 printf 'console.log("spa asset");\n' > "$WEB/assets/app.js"
 printf 'old build only\n'             > "$WEB/old-only.js"
+printf '\0asm\1\0\0\0'                 > "$MODELS/wave-classifiers/v1/runtime/test.wasm"
+printf '{"format":"wave-model-package"}\n' > "$MODELS/wave-classifiers/v1/manifest.json"
 printf 'hello fiio disc\n'            > "$SHARE/hello.txt"
 head -c 1048576 /dev/urandom          > "$SHARE/big.bin"
 printf 'sub file\n'                   > "$SHARE/Music/Sub/track.txt"
@@ -124,6 +127,13 @@ BODY=$(curl -s "$H/index.html")
 echo "$BODY" | grep -q "Disc Player"      && ok "GET /index.html serves the SPA" || bad "GET /index.html serves the SPA"
 curl -s "$H/assets/app.js" | grep -q "spa asset" && ok "static asset served"     || bad "static asset served"
 curl -sI "$H/" | grep -qi "X-Fio-Disc-Host: 1"  && ok "SPA shell carries the host marker" || bad "SPA shell carries the host marker"
+curl -s "$H/models/wave-classifiers/v1/runtime/test.wasm" | cmp -s - "$MODELS/wave-classifiers/v1/runtime/test.wasm" && ok "model package file served" || bad "model package file served"
+curl -sI "$H/models/wave-classifiers/v1/manifest.json" | tr -d '\r' | grep -qi '^content-type: application/json' && ok "model manifest JSON MIME" || bad "model manifest JSON MIME"
+curl -sI "$H/models/wave-classifiers/v1/runtime/test.wasm" | tr -d '\r' | grep -qi '^content-type: application/wasm' && ok "model wasm MIME" || bad "model wasm MIME"
+CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H/models/../../etc/passwd")
+{ [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } && ok "model path cannot escape its root ($CODE)" || bad "model path escape (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary x "$H/models/wave-classifiers/v1/runtime/test.wasm")
+[ "$CODE" = "405" ] && ok "model package is read-only" || bad "model package PUT (got $CODE)"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/no-such-asset.js")
 [ "$CODE" = "404" ] && ok "404 for missing asset" || bad "missing asset (got $CODE)"
 
@@ -421,6 +431,10 @@ echo "== http: /api/playback/ping =="
 python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H"
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
 
+echo "== http: /api/wave/index =="
+python3 "$ROOT_DIR/scripts/tests/test_wave_index.py" "$H" "$SHARE"
+[ $? -eq 0 ] || FAIL=$((FAIL+1))
+
 echo "== auth phase =="
 printf 'http=1\nmdns=0\npin_on=1\npin=4321\n' > "$DATA/link_settings"
 kill "$SERVER_PID" 2>/dev/null
@@ -524,6 +538,22 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-h
 echo "== auth: /api/playback/ping =="
 python3 "$ROOT_DIR/scripts/tests/test_playback_ping.py" "$H" --auth pin:4321
 [ $? -eq 0 ] || FAIL=$((FAIL+1))
+
+echo "== auth: wave index after restart =="
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/api/wave/index")
+[ "$CODE" = "401" ] && ok "wave GET 401 without credentials" || bad "wave GET auth (got $CODE)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/api/wave/index")
+[ "$CODE" = "200" ] && ok "wave GET 200 with credentials" || bad "wave GET auth ok (got $CODE)"
+curl -s -u pin:4321 "$H/api/wave/index" | grep -q '"final":true' &&
+    ok "wave index survives a restart" || bad "wave index survives a restart"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary '{"blocked":true}' \
+    -H 'If-Match: "0000000000000000"' "$H/api/wave/index")
+[ "$CODE" = "401" ] && ok "wave PUT 401 without credentials" || bad "wave PUT auth (got $CODE)"
+curl -s -u pin:4321 "$H/api/wave/index" | grep -q '"final":true' &&
+    ok "unauthenticated wave PUT changes nothing" || bad "unauthenticated wave PUT changes file"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -u pin:4321 "$H/files/.fiio-disc-host/wave-index.json")
+{ [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } &&
+    ok "wave index stays closed under /files with auth" || bad "wave under /files (got $CODE)"
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"

@@ -23,12 +23,23 @@ the audio. No pairing, no control session, no Service Worker.
   authorization applies; a rejected request changes nothing. A successful ping
   counts once as user network activity for the idle timers; the route does not
   change the physical-input timestamp. Only this exact path is the ping route.
+- `GET /models/<path>` → read-only files of the same-origin Wave classifier
+  model package under `<root>/apps/fiio-disc-host/models` (outside `web/` so
+  an in-app web update never wipes the weights). Only GET/HEAD, resolved
+  inside the models root with the usual traversal checks; `.wasm` is
+  `application/wasm`, `.mjs`/`.js` JavaScript, `.json` JSON, `.onnx` binary,
+  immutable cache. The Host release ships the `full` package (AST + MMS-LID as
+  default LID + VoxLingua107); the hosted Pages site ships the `lite` package
+  (AST + VoxLingua107) with its own same-origin `/models/` path.
 - `GET /api/manifest` → recursive JSON listing of the share:
   `{"root":"/","truncated":bool,"entries":[{"name":str,"path":"/abs/vpath",
-  "is_dir":0|1,"size":int,"mtime":epoch_secs}, ...]}` — depth-first, dot files
+"is_dir":0|1,"size":int,"mtime":epoch_secs}, ...]}` — depth-first, dot files
   and "System Volume Information" skipped, max 20000 entries.
 - `GET`/`HEAD`/`PUT /api/clap/index` → shared CLAP index file on the TF card
   (`.fiio-disc-host/clap-index.json`), see [Shared CLAP index](#shared-clap-index-apiclapindex).
+- `GET`/`HEAD`/`PUT /api/wave/index` → shared Wave classification index file on
+  the TF card (`.fiio-disc-host/wave-index.json`), see
+  [Shared Wave index](#shared-wave-index-apiwaveindex).
 - `GET /api/websocket` (RFC6455 upgrade on the same port) → minimal gateway:
   answers `0599`→`a599<identity>`, `0501`→`a501{"soc_version":1,"currentVolume":60}`,
   `0105`→`a102 0000`, `0202`→`a202` empty; ignores `token:`/`request:` frames;
@@ -127,7 +138,11 @@ The bytes are UTF-8 JSON, validated strictly by `stores/clapStorage.ts`:
   "activeProfileKey": "Xenova/clap-htsat-unfused::q8::3x10s",
   "profiles": {
     "Xenova/clap-htsat-unfused::q8::3x10s": {
-      "profile": { "model": "Xenova/clap-htsat-unfused", "dtype": "q8", "windows": 3 },
+      "profile": {
+        "model": "Xenova/clap-htsat-unfused",
+        "dtype": "q8",
+        "windows": 3
+      },
       "generation": "0",
       "updatedAt": 1700000000000,
       "entries": {
@@ -332,3 +347,25 @@ up to five buttons live there:
 
 `tests/e2e/narrow.spec.ts` walks the rail band and fails on any control cut
 off by the window's edge (and on a window that scrolls sideways).
+
+## Shared Wave index (`/api/wave/index`)
+
+The compact Wave classification index lives on the player in its own hidden
+file `<root>/.fiio-disc-host/wave-index.json`, separate from the CLAP index.
+Both routes use the same fixed route/file pair mechanism in `http_server.c`:
+the client never supplies a path.
+
+`GET`, `HEAD` and `PUT /api/wave/index` implement the same guarded transfer
+contract as [Shared CLAP index](#shared-clap-index-apiclapindex): `204` while
+absent and `200`/`304` with a strong ETag and `Cache-Control: no-cache` when
+present, `If-None-Match: *` / `If-Match: "<hex>"` preconditions (`428` when
+missing, `412` on conflict, `400` for invalid or weak conditions), required
+`Content-Length` with the same `16 * 1024 * 1024` byte limit (`411`/`400`/`413`),
+hidden per-upload temporary files published by atomic rename, `403`/`409` for
+symlink, permission/read-only and invalid-path cases, and `405` for other
+methods. The bytes are stored verbatim as UTF-8 JSON; the firmware does not
+parse them.
+
+The two index files are independent: each has its own path, bytes, ETag and
+precondition state, writes to one leave the other unchanged, both stay hidden
+from `/api/manifest` and `/files`, and neither changes the manifest ETag/body.

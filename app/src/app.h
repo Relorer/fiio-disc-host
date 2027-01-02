@@ -16,6 +16,10 @@
  * root (the classic file browser lives under /files). */
 #define WEB_ROOT APP_TF_ROOT "/apps/fiio-disc-host/web"
 
+/* Same-origin Wave classifier model package served at /models/ from beside
+ * the web UI, so an in-app web update never wipes the weights. */
+#define MODELS_ROOT APP_TF_ROOT "/apps/fiio-disc-host/models"
+
 /* Port 80 so the web UI opens without typing a port; when something else
  * already owns 80 the server falls back to 8080. */
 #define DEFAULT_HTTP_PORT 80
