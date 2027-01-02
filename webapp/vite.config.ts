@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { Agent } from 'node:https'
 import { isIPv4 } from 'node:net'
 import * as tls from 'node:tls'
+import { waveModelsDevPlugin } from './scripts/wave-models-dev'
 
 // Older players may lack the RSS CA bundle. Restrict the dev server to
 // known public feed providers, with no redirects or forwarded credentials.
@@ -98,10 +99,15 @@ export default defineConfig(async ({ mode, command }): Promise<UserConfig> => {
   if (cardHost) proxy['/files/'] = { ...proxy['/api'], ws: false }
   return {
     base: './',
+    // `public/` is copied into dist/ (Host web/ and release web.tar). Wave
+    // weights are generated into ignored work/wave-models and served only by
+    // the dev middleware below at /models/, never from public/.
+    publicDir: 'public',
     define: { 'import.meta.env.VITE_MOCK_FILES': JSON.stringify(mockFiles ? '1' : '0') },
     plugins: [
       vue(),
       tailwindcss(),
+      waveModelsDevPlugin(),
       {
         name: 'demo-card-files',
         apply: 'serve',

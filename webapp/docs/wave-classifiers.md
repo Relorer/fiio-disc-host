@@ -119,6 +119,29 @@ prepares the `full` package (`--profile full`) into
 `dist-hosted/models/wave-classifiers/v1`, so hosted defaults to VoxLingua and
 fits Pages limits; the Host release keeps MMS as default.
 
+### Local development with Vite
+
+`npm run dev` (Vite, `base: './'`) serves the local package at `/models/` from
+`work/wave-models`, with an explicit path-boundary check (encoded traversal,
+`..`, backslashes and symlinks outside the root are rejected). From `webapp`:
+
+```sh
+npm run prepare:wave-models -- --out work/wave-models/wave-classifiers/v1 --profile lite
+npm run dev
+curl -fsS http://localhost:5173/models/wave-classifiers/v1/manifest.json
+curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:5173/models/wave-classifiers/v1/runtime/ort.min.mjs
+```
+
+Both curls return 200 with the manifest JSON and the runtime module; without a
+prepared package the same requests return 404. `vite.config.ts` keeps
+`publicDir: 'public'` for the app's static files, but the model package is
+deliberately not put in `public/`: Vite copies `public/` into `dist/`, which
+the Host build copies into `web/` and packs into the release `web.tar`.
+Instead `work/` is ignored by Git and never enters `dist/` or `web.tar`, and
+the dev-only Vite middleware (`scripts/wave-models-dev.ts`, `apply: 'serve'`)
+maps `/models/...` to `work/wave-models/...`. The DEV recovery hint in
+`ClapView.vue` uses the same command.
+
 The Host HTTP server serves `/models/wave-classifiers/v1/...` from
 `<root>/apps/fiio-disc-host/models` (`MODELS_ROOT` in `app/src/app.h`),
 outside `web/`, read-only, with `application/wasm`/`application/json` MIME

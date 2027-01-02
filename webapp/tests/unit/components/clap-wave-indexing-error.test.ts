@@ -158,7 +158,7 @@ describe('ClapView wave indexing error', () => {
     expect(error.text()).toContain('apps/fiio-disc-host/models/wave-classifiers/v1')
     expect(error.text()).toContain('For local development, from the webapp folder:')
     expect(error.text()).toContain(
-      'npm run prepare:wave-models -- --out public/models/wave-classifiers/v1 --profile lite',
+      'npm run prepare:wave-models -- --out work/wave-models/wave-classifiers/v1 --profile lite',
     )
 
     i18n.chooseLocale('ru')

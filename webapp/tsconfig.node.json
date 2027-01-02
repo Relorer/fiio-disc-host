@@ -10,6 +10,7 @@
   },
   "include": [
     "vite.config.ts",
+    "scripts/wave-models-dev.ts",
     "vitest.config.ts",
     "playwright.config.ts",
     "tests/e2e/**/*.ts",

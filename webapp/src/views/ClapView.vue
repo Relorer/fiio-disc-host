@@ -830,7 +830,7 @@ async function onImportFile(event: Event): Promise<void> {
         <p v-if="isDev" class="mt-6 mb-0 break-words">
           {{ t('wave_indexing_error_recovery_dev') }}
           <code class="mt-4 block overflow-x-auto rounded-6 bg-black/10 px-8 py-6 font-mono text-caption"
-            >npm run prepare:wave-models -- --out public/models/wave-classifiers/v1 --profile lite</code
+            >npm run prepare:wave-models -- --out work/wave-models/wave-classifiers/v1 --profile lite</code
           >
         </p>
       </template>
