@@ -1391,6 +1391,44 @@ describe('cover lookup reasons', () => {
     }
   })
 
+  it('reports stale without a miss when the YouTube search rejects after a version bump', async () => {
+    let notifyStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve
+    })
+    let rejectSearch!: (error: Error) => void
+    vi.doMock('../../src/lib/youtubeCover', () => ({
+      findYouTubeCoverResult: vi.fn(
+        () =>
+          new Promise((_, reject) => {
+            rejectSearch = reject
+            notifyStarted()
+          }),
+      ),
+    }))
+    try {
+      await loadModules()
+      const path = '/Music/StaleThrow.wav'
+      await setup({ [path]: wavBytes() })
+      await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: true })
+      external({ mbReleases: [] })
+
+      const lookup = mediaSync.lookupTrackMedia(track(path), { hasLyrics: true })
+      await started
+      coverCoord.bumpCoverVersion(path)
+      rejectSearch(new Error('unexpected'))
+
+      const res = await lookup
+
+      expect(res.coverFound).toBe(false)
+      expect(res.coverReason).toBe('stale')
+      expect(host.puts()).toEqual([])
+      expect(mediaLookup.lookupRecord('cover', path)).toBeUndefined()
+    } finally {
+      vi.doUnmock('../../src/lib/youtubeCover')
+    }
+  })
+
   it('reports error and records a miss when the queued YouTube task fails unexpectedly', async () => {
     vi.doMock('../../src/lib/youtubeCover', () => ({
       findYouTubeCoverResult: vi.fn(() =>

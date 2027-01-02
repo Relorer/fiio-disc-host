@@ -518,13 +518,17 @@ describe('findYouTubeCoverResult reasons', () => {
 
   it('reports cancellation when aborted right after a successful search', async () => {
     const controller = new AbortController()
+    const data = [rawSearchVideo('vid1', 'Northline - Night Drive (Official Video)', 'Northline')]
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : input.toString()
       if (url.includes('/api/v1/search')) {
-        const body = Promise.resolve([rawSearchVideo('vid1', 'Northline - Night Drive (Official Video)', 'Northline')])
-        void body.then(() => {
-          queueMicrotask(() => controller.abort())
-        })
+        // Resolve the JSON body, then abort before the search await resumes.
+        const body = {
+          then(onFulfilled: (value: unknown) => void) {
+            onFulfilled(data)
+            controller.abort()
+          },
+        }
         return Promise.resolve({ ok: true, status: 200, json: () => body } as unknown as Response)
       }
       return Promise.resolve(new Response(JPEG, { headers: { 'content-type': 'image/jpeg' } }))
