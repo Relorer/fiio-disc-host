@@ -5,6 +5,7 @@ import {
   downloadCoverThumbnail,
   findYouTubeCover,
   rankCoverVideos,
+  type CoverVideoTrack,
 } from '../../src/lib/youtubeCover'
 
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
@@ -307,5 +308,272 @@ describe('YouTube cover thumbnails', () => {
     expect(asked.some((url) => url.includes('/vi/v1/'))).toBe(true)
     expect(asked.some((url) => url.includes('/vi/v2/'))).toBe(true)
     expect(asked.some((url) => url.includes('/vi/v3/'))).toBe(false)
+  })
+})
+
+function rawSearchVideo(id: string, title: string, author = 'Кино', lengthSeconds = 200): Record<string, unknown> {
+  return {
+    type: 'video',
+    videoId: id,
+    title,
+    author,
+    lengthSeconds,
+    videoThumbnails: [{ quality: 'maxresdefault', url: `/vi/${id}/maxresdefault.jpg` }],
+    liveNow: false,
+  }
+}
+
+async function searchQueryAndWinner(
+  trackTags: CoverVideoTrack,
+  items: Record<string, unknown>[],
+): Promise<{ q: string | null; winner: string | null }> {
+  const asked: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : input.toString()
+      asked.push(url)
+      if (url.includes('/api/v1/search')) return Promise.resolve(Response.json(items))
+      if (url.includes('.jpg')) {
+        return Promise.resolve(new Response(JPEG, { headers: { 'content-type': 'image/jpeg' } }))
+      }
+      return Promise.resolve(new Response(null, { status: 404 }))
+    }),
+  )
+  const match = await findYouTubeCover(['https://inv.example'], trackTags)
+  const searchUrl = asked.find((url) => url.includes('/api/v1/search'))
+  return {
+    q: searchUrl ? new URL(searchUrl).searchParams.get('q') : null,
+    winner: match?.id ?? null,
+  }
+}
+
+const ruTrack: CoverVideoTrack = { artist: 'Кино', title: 'Группа крови', lengthSeconds: 200 }
+const targetCandidate = rawSearchVideo('target', 'Кино — Группа крови (Официальный клип)', 'Кино - Topic')
+
+function trackTagVariants(suffix: string): { label: string; title: string; artist?: string }[] {
+  const variants: { label: string; title: string; artist?: string }[] = [
+    { label: 'parens suffix', title: `Группа крови (${suffix})` },
+    { label: 'edge suffix', title: `Группа крови ${suffix}` },
+    { label: 'separator suffix', title: `Группа крови — ${suffix}` },
+    { label: 'separator prefix', title: `${suffix} — Группа крови` },
+    { label: 'parens prefix', title: `(${suffix}) Группа крови` },
+  ]
+  if (!/^(?:feat|ft)\./.test(suffix)) {
+    variants.push({ label: 'edge prefix', title: `${suffix} Группа крови` })
+  }
+  return variants
+}
+
+function candidateTitleVariants(suffix: string): { label: string; title: string }[] {
+  const variants: { label: string; title: string }[] = [
+    { label: 'parens suffix', title: `Кино — Группа крови (${suffix})` },
+    { label: 'edge suffix', title: `Кино — Группа крови ${suffix}` },
+    { label: 'separator suffix', title: `Кино — Группа крови — ${suffix}` },
+    { label: 'separator prefix', title: `${suffix} — Кино — Группа крови` },
+    { label: 'parens prefix', title: `(${suffix}) Кино — Группа крови` },
+  ]
+  if (!/^(?:feat|ft)\./.test(suffix)) {
+    variants.push({ label: 'edge prefix', title: `${suffix} Кино — Группа крови` })
+    variants.push({ label: 'priority prefix', title: `${suffix} Кино — Группа крови`.toUpperCase() })
+  }
+  return variants
+}
+
+const SERVICE_SUFFIXES = [
+  'Официальный клип',
+  'Официальное видео',
+  'Официальный видеоклип',
+  'Official Video',
+  'Official Clip',
+  'Премьера клипа 2020',
+  'Премьера видео 2020',
+  'Премьера',
+  'Lyrics',
+  'Remastered 2011',
+  '2011 Remastered',
+  '2011 Remaster',
+  'Radio Edit',
+  'Album Version',
+  'feat. Гость',
+  'ft. Гость',
+]
+
+describe('tag cleaning and cover search query', () => {
+  it.each(SERVICE_SUFFIXES.flatMap((suffix) => trackTagVariants(suffix).map((variant) => ({ suffix, ...variant }))))(
+    'cleans track tag suffix "$suffix" ($label) and builds q',
+    async ({ title, artist }) => {
+      const result = await searchQueryAndWinner({ ...ruTrack, artist: artist ?? ruTrack.artist, title }, [
+        targetCandidate,
+      ])
+      expect(result.q).toBe('Кино Группа крови')
+      expect(result.winner).toBe('target')
+    },
+  )
+
+  it('cleans feat. from the artist tag without changing the original tags', async () => {
+    const tags = { ...ruTrack, artist: 'Кино feat. Гость' }
+    const result = await searchQueryAndWinner(tags, [targetCandidate])
+    expect(result.q).toBe('Кино Группа крови')
+    expect(result.winner).toBe('target')
+    expect(tags.artist).toBe('Кино feat. Гость')
+  })
+
+  it.each(
+    SERVICE_SUFFIXES.flatMap((suffix) => candidateTitleVariants(suffix).map((variant) => ({ suffix, ...variant }))),
+  )('accepts candidate title with suffix "$suffix" ($label)', async ({ title }) => {
+    const result = await searchQueryAndWinner(ruTrack, [rawSearchVideo('target', title)])
+    expect(result.q).toBe('Кино Группа крови')
+    expect(result.winner).toBe('target')
+  })
+
+  it.each([
+    {
+      label: 'official clip + remastered tag, premiere + lyrics candidate',
+      trackTitle: 'Официальный клип Группа крови (Remastered 2011)',
+      candidateTitle: 'Кино — Группа крови (Премьера клипа 2020) (Lyrics)',
+      artist: 'Кино',
+    },
+    {
+      label: 'radio edit + feat tag, album version/remastered/feat candidate',
+      trackTitle: 'Группа крови — Radio Edit (feat. Гость)',
+      candidateTitle: 'Album Version — Кино — Группа крови (2011 Remastered) (feat. Гость)',
+      artist: 'Кино',
+    },
+    {
+      label: 'premiere video + official clip tag, long separator candidate',
+      trackTitle: '2020 Премьера видео — Группа крови (Официальный клип)',
+      candidateTitle: 'Кино — Группа крови — Премьера клипа 2020 — Official Video',
+      artist: 'Кино',
+    },
+    {
+      label: 'artist feat + official video tag, feat + official clip candidate',
+      trackTitle: 'Группа крови (Official Video)',
+      candidateTitle: 'Кино — Группа крови (Официальный клип) (feat. Гость)',
+      artist: 'Кино feat. Гость',
+    },
+  ])('cleans combinations: $label', async ({ trackTitle, candidateTitle, artist }) => {
+    const result = await searchQueryAndWinner({ ...ruTrack, artist, title: trackTitle }, [
+      rawSearchVideo('target', candidateTitle, 'Кино - Topic'),
+    ])
+    expect(result.q).toBe('Кино Группа крови')
+    expect(result.winner).toBe('target')
+  })
+
+  it('handles the full title "Кино — Группа крови (Официальный клип)" in tags without duplicating the artist', async () => {
+    const result = await searchQueryAndWinner(
+      { artist: 'Кино', title: 'Кино — Группа крови (Официальный клип)', lengthSeconds: 200 },
+      [rawSearchVideo('target', 'Кино — Группа крови')],
+    )
+    expect(result.q).toBe('Кино Группа крови')
+    expect(result.winner).toBe('target')
+  })
+
+  it('uses Unicode boundaries and NFC/NFKD normalization for Cyrillic service words', async () => {
+    const decomposed = 'Кино — Мой друг (Официальный клип)'.normalize('NFD')
+    const result = await searchQueryAndWinner(
+      { artist: 'Кино', title: 'Мой друг (Официальный клип)'.normalize('NFD'), lengthSeconds: 200 },
+      [rawSearchVideo('target', decomposed)],
+    )
+    expect(result.q).toBe('Кино Мой друг')
+    expect(result.winner).toBe('target')
+
+    const ranked = rankCoverVideos([video({ title: decomposed.normalize('NFD'), author: 'Кино - Topic' })], {
+      artist: 'Кино',
+      title: 'Мой друг'.normalize('NFD'),
+      lengthSeconds: 200,
+    })
+    expect(ranked).toHaveLength(1)
+    expect(ranked[0]?.titleScore).toBeCloseTo(1)
+  })
+})
+
+describe('standalone titles, arbitrary blocks and composite version blocks', () => {
+  it.each(['Премьера', 'Видео', 'Lyrics'])('keeps standalone title %s in tags and results', async (title) => {
+    const result = await searchQueryAndWinner({ ...ruTrack, title }, [rawSearchVideo('target', `Кино — ${title}`)])
+    expect(result.q).toBe(`Кино ${title}`)
+    expect(result.winner).toBe('target')
+  })
+
+  it('preserves arbitrary parenthesis content instead of deleting every block', () => {
+    const withExtended = rankCoverVideos(
+      [video({ title: 'Кино — Группа крови (Extended Cut)', author: 'Кино - Topic' })],
+      { ...ruTrack, title: 'Группа крови (Extended Cut)' },
+    )
+    expect(withExtended).toHaveLength(1)
+    expect(withExtended[0]?.titleScore).toBeCloseTo(1)
+
+    expect(
+      rankCoverVideos([video({ title: 'Кино — Группа крови (Extended Cut)', author: 'Кино - Topic' })], ruTrack),
+    ).toEqual([])
+  })
+
+  it('keeps version markers inside composite blocks instead of stripping the whole block', () => {
+    const requested = rankCoverVideos(
+      [video({ title: 'Кино — Группа крови (Official Video | Remix)', author: 'Кино - Topic' })],
+      { ...ruTrack, title: 'Группа крови (Remix)' },
+    )
+    expect(requested).toHaveLength(1)
+    expect(requested[0]?.titleScore).toBeCloseTo(1)
+    expect(requested[0]?.score).toBeCloseTo(100)
+
+    expect(
+      rankCoverVideos(
+        [video({ title: 'Кино — Группа крови (Official Video | Remix)', author: 'Кино - Topic' })],
+        ruTrack,
+      ),
+    ).toEqual([])
+  })
+})
+
+describe('versions, guests and ranking against false candidates', () => {
+  it.each(['Кавер', 'Ремикс', 'Караоке', 'Лайв', 'Концертная версия'])(
+    'detects Russian version marker %s and rejects it unless requested',
+    (marker) => {
+      const candidate = video({ title: `Кино — Группа крови (${marker})`, author: 'Кино - Topic' })
+      expect(rankCoverVideos([candidate], ruTrack)).toEqual([])
+
+      const requested = rankCoverVideos([candidate], { ...ruTrack, title: `Группа крови (${marker})` })
+      expect(requested).toHaveLength(1)
+      expect(requested[0]?.score).toBeCloseTo(100)
+    },
+  )
+
+  it('does not count a guest as the main artist and rejects conflicting guests', () => {
+    const withGuest = { artist: 'Кино feat. Гость', title: 'Группа крови', lengthSeconds: 200 }
+    const matching = rankCoverVideos(
+      [video({ title: 'Кино — Группа крови (feat. Гость)', author: 'Кино - Topic' })],
+      withGuest,
+    )
+    expect(matching).toHaveLength(1)
+    expect(matching[0]?.score).toBeCloseTo(100)
+
+    expect(rankCoverVideos([video({ title: 'Гость — Группа крови', author: 'Гость' })], withGuest)).toEqual([])
+
+    expect(
+      rankCoverVideos([video({ title: 'Кино — Группа крови (feat. Другой)', author: 'Кино' })], withGuest),
+    ).toEqual([])
+  })
+
+  it('puts the correct candidate above foreign artist, cover, concert, remix and wrong duration', () => {
+    const falseCandidates = [
+      video({ id: 'foreign', title: 'Другой — Группа крови (Официальный клип)', author: 'Другой' }),
+      video({ id: 'cover', title: 'Кино — Группа крови (Кавер)', author: 'Кино' }),
+      video({ id: 'concert', title: 'Кино — Группа крови (Концертная версия)', author: 'Кино' }),
+      video({ id: 'remix', title: 'Кино — Группа крови (Remix)', author: 'Кино' }),
+      video({ id: 'duration', title: 'Кино — Группа крови (Официальный клип)', author: 'Кино', lengthSeconds: 300 }),
+    ]
+    for (const bad of falseCandidates) {
+      expect(rankCoverVideos([bad], ruTrack)).toEqual([])
+    }
+    const ranked = rankCoverVideos(
+      [
+        ...falseCandidates,
+        video({ id: 'good', title: 'Кино — Группа крови (Официальный клип)', author: 'Кино - Topic' }),
+      ],
+      ruTrack,
+    )
+    expect(ranked[0]?.id).toBe('good')
+    expect(ranked.map((candidate) => candidate.id)).toEqual(['good'])
   })
 })
