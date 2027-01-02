@@ -4,24 +4,41 @@
  * lets every layer read the removed status without importing each other.
  *
  * Entries live in localStorage under `fiio-disc-host.media-lookup.v1`:
- * `ok` skips a lookup for good, `miss` retries after the cooldown and
+ * `ok` skips a lookup for good, `miss` retries after its cooldown and
  * `removed` hides the cover in this browser with no expiry until a manual
  * upload or a successful restore clears it. Lyrics only use `ok`/`miss`.
+ *
+ * Cover misses record why the attempt failed and an opaque identifier of
+ * the normalized mirror configuration that was used, so network failures
+ * retry quickly, confirmed no-match results wait longer, and changing the
+ * mirrors allows an immediate attempt without clearing storage.
  */
 import { shallowRef } from 'vue'
 
 export type MediaLookupKind = 'cover' | 'lyrics'
 export type MediaLookupStatus = 'ok' | 'miss' | 'removed'
 
+export type CoverMissReason =
+  'no-mirrors' | 'search-failed' | 'no-results' | 'no-match' | 'thumbnails-failed' | 'timeout' | 'error'
+
 export interface LookupRecord {
   status: MediaLookupStatus
   at: number
-  /** A cover miss recorded after the YouTube fallback was available and tried. */
+  /** Legacy cover-miss marker from before reasons and mirror config were stored. */
   youtube?: boolean
+  /** Why the last cover lookup missed (new records only). */
+  reason?: CoverMissReason
+  /** Opaque identifier of the mirror configuration that was actually used. */
+  mirrorConfig?: string
 }
 
 export const LOOKUP_CACHE_KEY = 'fiio-disc-host.media-lookup.v1'
+/** Lyrics retry cooldown, and the cooldown of legacy cover misses without a mirror config. */
 export const RETRY_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000
+/** Cover retry after a network error, timeout, thumbnail failure or missing mirrors. */
+export const COVER_SHORT_RETRY_MS = 60 * 1000
+/** Cover retry after a valid search found no matching video. */
+export const COVER_NO_MATCH_RETRY_MS = 15 * 60 * 1000
 
 const lookupKey = (kind: MediaLookupKind, path: string): string => `${kind}:${path}`
 
@@ -64,13 +81,56 @@ export function recordLookup(kind: MediaLookupKind, path: string, status: MediaL
   if (kind === 'cover' && wasRemoved !== (status === 'removed')) bumpCoverRemoval()
 }
 
-export function shouldLookupMedia(kind: MediaLookupKind, path: string | null, force = false): boolean {
+function hashText(text: string, seed: number): string {
+  let hash = seed >>> 0
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0')
+}
+
+/**
+ * Opaque identifier of an ordered mirror list. The hash changes when a
+ * mirror is added, replaced or reordered, and never exposes the URLs.
+ */
+export function mirrorConfigId(mirrors: readonly string[]): string {
+  const cleaned = mirrors.map((mirror) => mirror.trim()).filter(Boolean)
+  if (!cleaned.length) return ''
+  const serialized = JSON.stringify(cleaned)
+  return `${hashText(serialized, 0x811c9dc5)}${hashText(serialized, 0x9e3779b9)}`
+}
+
+function isLegacyCoverMiss(entry: LookupRecord): boolean {
+  return entry.status === 'miss' && typeof entry.reason !== 'string'
+}
+
+/** How long a cover miss with this reason suppresses another attempt at the same mirror config. */
+export function coverMissRetryDelay(reason: CoverMissReason): number {
+  return reason === 'no-results' || reason === 'no-match' ? COVER_NO_MATCH_RETRY_MS : COVER_SHORT_RETRY_MS
+}
+
+export function shouldLookupMedia(
+  kind: MediaLookupKind,
+  path: string | null,
+  force = false,
+  mirrorConfig = '',
+): boolean {
   if (!path) return false
   if (force) return true
   const entry = lookupRecord(kind, path)
   if (!entry) return true
   if (entry.status === 'ok' || entry.status === 'removed') return false
-  return Date.now() - entry.at >= RETRY_COOLDOWN_MS
+  if (kind === 'lyrics') return Date.now() - entry.at >= RETRY_COOLDOWN_MS
+  if (isLegacyCoverMiss(entry)) {
+    // Old misses without a stored reason retry once immediately when mirrors
+    // are configured; without mirrors they keep the old cooldown.
+    if (mirrorConfig) return true
+    return Date.now() - entry.at >= RETRY_COOLDOWN_MS
+  }
+  if (entry.mirrorConfig !== mirrorConfig) return true
+  const reason = entry.reason as CoverMissReason
+  return Date.now() - entry.at >= coverMissRetryDelay(reason)
 }
 
 /** The owner hid this track's cover in this browser (no expiry until cleared). */
@@ -100,27 +160,32 @@ export function clearCoverRemoved(path: string | null | undefined): void {
 
 /**
  * Only a failure after a removed cover must leave the removed status in
- * place. `youtubeAttempted` remembers whether the fallback had its chance,
- * so a miss recorded before mirrors were configured can retry it once.
+ * place. New misses remember the failure reason and the mirror config of
+ * the actual attempt.
  */
-export function recordCoverMissUnlessRemoved(path: string, youtubeAttempted = false): void {
+export function recordCoverMissUnlessRemoved(path: string, reason: CoverMissReason = 'error', mirrorConfig = ''): void {
   if (isCoverRemoved(path)) return
   const cache = readLookupCache()
   cache[lookupKey('cover', path)] = {
     status: 'miss',
     at: Date.now(),
-    ...(youtubeAttempted ? { youtube: true } : {}),
+    reason,
+    mirrorConfig,
   }
   writeLookupCache(cache)
 }
 
 /**
- * A recent cover miss from before the YouTube fallback had mirrors gets one
- * extra automatic attempt once they are configured; the next miss records
- * `youtube: true` so it is not repeated until the normal cooldown.
+ * A YouTube-only retry is allowed for an old-format miss once mirrors are
+ * configured, and immediately after the mirror configuration changes.
+ * New-format misses at the same configuration follow `shouldLookupMedia`
+ * intervals and never bypass them here.
  */
-export function shouldRetryCoverWithYouTube(path: string | null, mirrorsConfigured: boolean): boolean {
-  if (!path || !mirrorsConfigured) return false
+export function shouldRetryCoverWithYouTube(path: string | null, mirrors: boolean | string): boolean {
+  if (!path || !mirrors) return false
   const entry = lookupRecord('cover', path)
-  return entry?.status === 'miss' && entry.youtube !== true
+  if (entry?.status !== 'miss') return false
+  if (isLegacyCoverMiss(entry)) return true
+  if (typeof mirrors === 'boolean') return false
+  return entry.mirrorConfig !== mirrors
 }

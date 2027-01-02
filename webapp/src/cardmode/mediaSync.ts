@@ -5,8 +5,9 @@
  * Uses LRCLIB for synced/plain lyrics and MusicBrainz + Cover Art Archive
  * for album artwork. When that yields nothing and Invidious mirrors are
  * configured, the best matching YouTube video's thumbnail is used instead.
- * Failed attempts are remembered for 3 days so tracks are not hammered on
- * every play, while retrying automatically afterwards.
+ * Failed cover attempts remember their reason and mirror configuration, so
+ * network failures retry quickly, confirmed no-match results wait longer,
+ * and changing mirrors allows an immediate attempt.
  */
 import {
   coverSidecarPath,
@@ -20,10 +21,13 @@ import { coverCacheInfo, loadEnrichment, setCustomCover, setPathCover } from '..
 import { coverVersion, withCoverPathLock } from '../lib/coverCoord'
 import {
   isCoverRemoved,
+  lookupRecord,
+  mirrorConfigId,
   recordCoverMissUnlessRemoved,
   recordLookup,
   shouldLookupMedia,
   shouldRetryCoverWithYouTube,
+  type CoverMissReason,
 } from '../lib/mediaLookup'
 import { findYouTubeCoverResult, type YouTubeCoverMissReason, type YouTubeCoverResult } from '../lib/youtubeCover'
 import { resolveCardCover, whenCardIndexIdle, type CardCoverResolution } from './client'
@@ -494,29 +498,28 @@ async function runCoverLookup(track: TrackWithPath, context: CoverContext): Prom
     blob = await fetchMusicBrainzCover(track)
     if (coverVersion(path) !== version) return failed('stale')
   }
-  let youtubeAttempted = false
-  let youtubeReason: CoverReason = 'no-mirrors'
-  if (!blob) {
-    const mirrors = normalizedMirrors()
-    if (mirrors.length) {
-      youtubeAttempted = true
-      const youtube = await runYouTubeQueued(mirrors, track, version, path)
-      if (youtube.status === 'stale' || coverVersion(path) !== version) return failed('stale')
-      if (youtube.status === 'found') {
-        blob = youtube.blob
-        source = 'youtube'
-      } else if (youtube.status === 'timeout') {
-        youtubeReason = 'timeout'
-      } else if (youtube.status === 'not-found') {
-        youtubeReason = youtube.reason
-      } else {
-        youtubeReason = 'error'
-      }
+  // Capture the mirror configuration of this actual attempt before searching,
+  // so settings changed meanwhile are not attributed to this record.
+  const mirrors = normalizedMirrors()
+  const mirrorConfig = mirrorConfigId(mirrors)
+  let missReason: CoverMissReason = 'no-mirrors'
+  if (!blob && mirrors.length) {
+    const youtube = await runYouTubeQueued(mirrors, track, version, path)
+    if (youtube.status === 'stale' || coverVersion(path) !== version) return failed('stale')
+    if (youtube.status === 'found') {
+      blob = youtube.blob
+      source = 'youtube'
+    } else if (youtube.status === 'timeout') {
+      missReason = 'timeout'
+    } else if (youtube.status === 'not-found') {
+      missReason = youtube.reason
+    } else {
+      missReason = 'error'
     }
   }
   if (!blob) {
-    if (coverVersion(path) === version) recordCoverMissUnlessRemoved(path, youtubeAttempted)
-    return failed(youtubeReason)
+    if (coverVersion(path) === version) recordCoverMissUnlessRemoved(path, missReason, mirrorConfig)
+    return failed(missReason)
   }
   const published = await publishCover(track, blob, source, version, onCover)
   if (published.kind !== 'shown') return failed(publishReason(published.kind))
@@ -623,8 +626,9 @@ function lookupResult(
 
 /**
  * Automatically (or forcibly) looks up missing cover and lyrics for a track.
- * Respects the 3-day cooldown after failed attempts unless `force` is true.
- * Lyrics run independently of the cover branch.
+ * Cover retries follow the stored miss reason and mirror configuration;
+ * lyrics keep their own 3-day cooldown. Both run independently, and `force`
+ * bypasses the intervals.
  */
 export async function lookupTrackMedia(
   track: TrackLookup,
@@ -639,14 +643,20 @@ export async function lookupTrackMedia(
   if (!path) return lookupResult(false, false, false, 'skipped')
   const force = Boolean(options.force)
   const mirrors = normalizedMirrors()
+  const mirrorConfig = mirrorConfigId(mirrors)
   const removedCover = isCoverRemoved(path)
   const positiveCoverHint = !force && !removedCover && Boolean(options.hasCover)
-  const normalCoverLookup = shouldLookupMedia('cover', path, force)
-  const youtubeRetry =
-    !positiveCoverHint && !force && !normalCoverLookup && shouldRetryCoverWithYouTube(path, mirrors.length > 0)
+  const normalCoverLookup = shouldLookupMedia('cover', path, force, mirrorConfig)
+  const youtubeRetry = !positiveCoverHint && !force && shouldRetryCoverWithYouTube(path, mirrorConfig)
   const wantCover = !positiveCoverHint && (force || normalCoverLookup || youtubeRetry || removedCover)
   const wantLyrics = !options.hasLyrics && shouldLookupMedia('lyrics', path, force)
-  if (!wantCover && !wantLyrics) return lookupResult(false, false, false, 'skipped')
+  // During a cover miss wait, report the remembered reason without network.
+  let waitingReason: CoverReason = 'skipped'
+  if (!wantCover && !positiveCoverHint) {
+    const entry = lookupRecord('cover', path)
+    if (entry?.status === 'miss' && entry.reason) waitingReason = entry.reason
+  }
+  if (!wantCover && !wantLyrics) return lookupResult(false, false, false, waitingReason)
 
   let coverTask: Promise<CoverOutcome> | null = null
   if (wantCover) {
@@ -665,7 +675,7 @@ export async function lookupTrackMedia(
   const lyricsTask = wantLyrics ? shareLyricsLookup(path, track) : null
 
   const [coverOutcome, lyricsFound] = await Promise.all([
-    coverTask ?? Promise.resolve({ found: false, saved: false, reason: 'skipped' } as CoverOutcome),
+    coverTask ?? Promise.resolve({ found: false, saved: false, reason: waitingReason } as CoverOutcome),
     lyricsTask ?? Promise.resolve(false),
   ])
   return lookupResult(coverOutcome.found, lyricsFound, coverOutcome.found && coverOutcome.saved, coverOutcome.reason)
