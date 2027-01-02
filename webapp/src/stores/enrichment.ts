@@ -212,8 +212,8 @@ function wantCover(key: string, path: string, album: { title: string; key: strin
       await cacheSet(coverKey(path), blob)
       // A path-only cover (such as a YouTube thumbnail) is never linked to
       // an album, including when wantCover later reads it from the card.
-      // Link both scopes before persisting, so a concurrent setPathCover
-      // cannot leave one of them pointing at this track.
+      // Link both scopes synchronously before persisting, so a concurrent
+      // setPathCover cannot leave one of them pointing at this track.
       if (!trackCovers.has(path)) {
         let linked = false
         if (album?.key) {
