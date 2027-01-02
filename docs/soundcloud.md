@@ -315,8 +315,12 @@ web-player bundle shapes working if the page layout changes.
 Bootstrap limits: page body 1 MiB, each script 4 MiB, 10 s connect and 30 s
 transfer timeouts, at most 32 scripts, and a total 45 s bootstrap budget
 (`SC_CLIENT_ID_TOTAL_BUDGET_MS`) covering the page and all script requests.
-Each request timeout is clamped to the remaining budget and scripts are not
-started once it is exhausted. A missing candidate script, exhausted budget
+The page request uses the full 10 s connect / 30 s transfer timeouts (inside
+the 45 s budget); each script request timeout is clamped to the remaining
+budget and scripts are not started once it is exhausted. Redirect chains are
+bounded by the same per-request timeout: every redirect hop gets only the
+time left before the request deadline, so the total bootstrap work including
+all hops stays within 45 s. A missing candidate script, exhausted budget
 before any id is found, or missing 32-character literal returns the clear
 `client_id_unavailable` error (`upstream_error` in the Host error-code map)
 without crashing.
@@ -1242,8 +1246,10 @@ It checks the fixture JSON and HLS shapes, HLS sums, contract
 keys/signatures (the single explicit fixture placeholder is allowed), and all
 mock transport routes (including 404/401/429/503 paths). API tests cover cold
 and cached client_id fetches, extraction variants, bounded script count,
-missing template error, concurrent single-fetch access, UTF-8/reserved
-percent-encoding, 401 invalidation + refresh + success, two 401s ->
+missing template error, script-list allocation failure (no_memory with page
+cleanup), per-hop redirect deadline clamping, concurrent single-fetch access,
+UTF-8/reserved percent-encoding, 401 invalidation + refresh + success, two
+401s ->
 `service_unavailable`, 429 with `Retry-After`, 404/503, timeout and absence of
 `state.json` writes or client_id leakage. S4 search/resolve tests add:
 Cyrillic and reserved-character percent-encoding, trimmed/empty/too-long/

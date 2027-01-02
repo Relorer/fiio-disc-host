@@ -101,11 +101,19 @@ typedef struct {
 void sc_http_set_default_transport(const sc_http_transport *transport);
 const sc_http_transport *sc_http_default_transport(void);
 
+/* Offline test hook: overrides the monotonic millisecond clock used for the
+ * per-request redirect deadline. Passing NULL restores CLOCK_MONOTONIC. Set it
+ * before starting requests. */
+void sc_http_set_clock_for_tests(uint64_t (*clock_ms)(void));
+
 /* transport == NULL selects the default transport installed by
  * sc_http_set_default_transport(), or the built-in libcurl transport (when
  * compiled in) if none was installed.
  * 3xx redirects are followed, at most SC_HTTP_MAX_REDIRECTS (3), and every hop
- * is validated again against the purpose allowlist and address policy.
+ * is validated again against the purpose allowlist and address policy. The
+ * request transfer timeout (or default) is a deadline for the whole redirect
+ * chain: each hop receives only the time remaining before it, and
+ * SC_HTTP_ERR_TIMEOUT is returned without another hop once it expires.
  * Non-2xx final status returns SC_HTTP_ERR_STATUS with response->status set. */
 sc_http_result sc_http_get(const sc_http_transport *transport,
                            const sc_http_request *request,

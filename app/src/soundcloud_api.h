@@ -69,6 +69,13 @@ void sc_client_id_cache_reset(void);
  * before starting requests. */
 void sc_client_id_set_clock_for_tests(uint64_t (*clock_ms)(void));
 
+/* Offline test hook: overrides the allocator used for the client_id script
+ * list so tests can simulate allocation failure and observe page cleanup.
+ * Passing NULL for both callbacks restores calloc()/free(). Set it before
+ * starting requests and restore it afterwards. */
+void sc_client_id_set_allocator_for_tests(void *(*calloc_fn)(size_t, size_t),
+                                          void (*free_fn)(void *));
+
 /* Returns the public anonymous web client_id. The value is cached in Host RAM
  * only (never written to disk and never included in status/errors). The first
  * call fetches https://soundcloud.com/ and at most SC_CLIENT_ID_MAX_SCRIPTS
