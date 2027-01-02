@@ -11,6 +11,7 @@ import { en } from '../../../src/i18n/en'
 import { ru } from '../../../src/i18n/ru'
 import { chooseLocale, t } from '../../../src/i18n'
 import type { Track } from '../../../src/domain/track'
+import { clearTrackCoverFailure, setTrackCoverFailure, trackCoverFailure } from '../../../src/stores/trackCoverStatus'
 
 const mocks = vi.hoisted(() => ({
   planCoverRemoval: vi.fn(),
@@ -199,6 +200,7 @@ function resetUi(): void {
 
 beforeEach(() => {
   resetUi()
+  clearTrackCoverFailure()
   vi.clearAllMocks()
   ;(connection as unknown as { mediaServer: boolean }).mediaServer = true
   vi.mocked(mocks.saveCoverSidecar).mockResolvedValue(true)
@@ -277,6 +279,19 @@ describe('track menu cover removal in Host', () => {
     )
     expect(toast).toHaveBeenCalledWith('cover_removed')
     expect(confirmDialog(component).exists()).toBe(false)
+  })
+
+  it('clears the automatic failure status after removing the cover', async () => {
+    setTrackCoverFailure('/Music/Album/Song.wav', 'no-match')
+    vi.mocked(planCoverRemoval).mockResolvedValue(deletePlan)
+    vi.mocked(removeTrackCover).mockResolvedValue({ outcome: 'deleted', plan: deletePlan })
+    const component = await mountMenu()
+    await openMenu(component, track('/Music/Album/Song.wav'))
+    await menuItem(component, t('cover_remove'))?.trigger('click')
+    await flushPromises()
+    await dialogButton(component, t('cover_remove'))?.trigger('click')
+    await flushPromises()
+    expect(trackCoverFailure.value).toBeNull()
   })
 
   it('cancels without touching the cover or showing a toast', async () => {
@@ -439,6 +454,15 @@ describe('track menu cover removal in Host', () => {
       'cover_cache_only',
       'cover_restore_find',
       'cover_restore_upload',
+      'cover_status_no_mirrors',
+      'cover_status_search_failed',
+      'cover_status_timeout',
+      'cover_status_no_results',
+      'cover_status_no_match',
+      'cover_status_thumbnails_failed',
+      'cover_status_unknown',
+      'cover_status_error',
+      'cover_status_open_settings',
     ] as const
     for (const key of keys) {
       expect(en[key]).toBeTruthy()
@@ -469,14 +493,49 @@ describe('track menu lookup and upload feedback', () => {
     expect(toast).not.toHaveBeenCalledWith('lyrics_saved')
   })
 
-  it('keeps lyrics_saved when lyrics are found', async () => {
+  it('shows the concrete cover result even when lyrics are also found', async () => {
     vi.mocked(planCoverRemoval).mockResolvedValue(absentPlan)
+    setTrackCoverFailure('/Music/Album/Song.wav', 'no-mirrors')
     vi.mocked(lookupTrackMedia).mockResolvedValueOnce({ coverFound: true, lyricsFound: true, coverSaved: true })
     const component = await mountMenu()
     await openMenu(component, track('/Music/Album/Song.wav'))
     await menuItem(component, t('cover_restore_find'))?.trigger('click')
     await flushPromises()
+    expect(toast).toHaveBeenCalledWith('cover_lookup_found')
+    expect(toast).not.toHaveBeenCalledWith('lyrics_saved')
+    expect(trackCoverFailure.value).toBeNull()
+  })
+
+  it('shows the concrete force failure hint regardless of lyrics success', async () => {
+    vi.mocked(planCoverRemoval).mockResolvedValue(absentPlan)
+    vi.mocked(lookupTrackMedia).mockResolvedValueOnce({
+      coverFound: false,
+      lyricsFound: true,
+      coverSaved: false,
+      coverReason: 'search-failed',
+    })
+    const component = await mountMenu()
+    await openMenu(component, track('/Music/Album/Song.wav'))
+    await menuItem(component, t('cover_restore_find'))?.trigger('click')
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith('cover_status_search_failed', true)
+    expect(toast).not.toHaveBeenCalledWith('lyrics_saved')
+  })
+
+  it('keeps lyrics_saved when the cover branch is cached and lyrics are found', async () => {
+    vi.mocked(planCoverRemoval).mockResolvedValue(absentPlan)
+    vi.mocked(lookupTrackMedia).mockResolvedValueOnce({
+      coverFound: false,
+      lyricsFound: true,
+      coverSaved: false,
+      coverReason: 'cached',
+    })
+    const component = await mountMenu()
+    await openMenu(component, track('/Music/Album/Song.wav'))
+    await menuItem(component, t('cover_restore_find'))?.trigger('click')
+    await flushPromises()
     expect(toast).toHaveBeenCalledWith('lyrics_saved')
+    expect(toast).not.toHaveBeenCalledWith('cover_status_search_failed', true)
   })
 
   it('clears removed after a successful cover upload and toasts a cover result', async () => {

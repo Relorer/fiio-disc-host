@@ -11,8 +11,9 @@ import { useRouter } from 'vue-router'
 import Artwork from '../components/artwork/Artwork.vue'
 import HostConfirmDialog from '../components/host/HostConfirmDialog.vue'
 import { planCoverRemoval, removeTrackCover, type CoverRemovalPlan } from '../cardmode/coverActions'
-import { lookupTrackMedia } from '../cardmode/mediaSync'
+import { lookupTrackMedia, type LookupResult } from '../cardmode/mediaSync'
 import { clearCoverRemoved } from '../lib/mediaLookup'
+import { clearTrackCoverFailure, isTrackCoverFailureReason, trackCoverFailureHintKey } from '../stores/trackCoverStatus'
 import { downloadFromPlayer } from '../stores/download'
 import { coverFor, setCustomCover } from '../stores/enrichment'
 import { t } from '../i18n'
@@ -270,6 +271,7 @@ async function onCoverFile(event: Event): Promise<void> {
   if (saved) {
     await setCustomCover(target, file)
     clearCoverRemoved(target.path)
+    clearTrackCoverFailure(target.path)
     toast('cover_lookup_found')
   }
 }
@@ -331,6 +333,7 @@ async function confirmCoverRemoval(): Promise<void> {
       { expected: target.plan },
     )
     if (result.outcome === 'deleted' || result.outcome === 'hidden' || result.outcome === 'forgotten') {
+      clearTrackCoverFailure(target.track.path)
       toast('cover_removed')
     } else if (result.outcome === 'failed' || result.outcome === 'embedded' || result.outcome === 'unavailable') {
       toast('cover_remove_failed', true)
@@ -342,6 +345,23 @@ async function confirmCoverRemoval(): Promise<void> {
   } finally {
     removeBusy.value = false
   }
+}
+
+/** Show the concrete result of a forced lookup; lyrics never hide the cover outcome. */
+function notifyForceResult(path: string, res: LookupResult): void {
+  if (res.coverFound) {
+    clearTrackCoverFailure(path)
+    toast(res.coverSaved ? 'cover_lookup_found' : 'cover_cache_only')
+    return
+  }
+  if (isTrackCoverFailureReason(res.coverReason)) {
+    toast(trackCoverFailureHintKey(res.coverReason), true)
+    return
+  }
+  if (res.coverReason === 'cached' || res.coverReason === 'local') {
+    clearTrackCoverFailure(path)
+  }
+  if (res.lyricsFound) toast('lyrics_saved')
 }
 
 async function choose(id: string): Promise<void> {
@@ -362,11 +382,12 @@ async function choose(id: string): Promise<void> {
   if (id === 'play' && current.play) await playFrom(current.play)
   if (id === 'dislike') await toggleDislike(current.track)
   if (id === 'host-dislike' && current.track.path) await toggleHostDislike(current.track.path)
-  if (id === 'find-media' && current.track.path) {
+  const mediaPath = current.track.path
+  if (id === 'find-media' && mediaPath) {
     const track = current.track
     const res = await lookupTrackMedia(
       {
-        path: track.path,
+        path: mediaPath,
         title: track.title,
         artist: track.artist,
         album: track.album,
@@ -374,8 +395,7 @@ async function choose(id: string): Promise<void> {
       },
       { force: true },
     )
-    if (res.lyricsFound) toast('lyrics_saved')
-    else if (res.coverFound) toast(res.coverSaved ? 'cover_lookup_found' : 'cover_cache_only')
+    notifyForceResult(mediaPath, res)
   }
   if (id === 'upload-cover' && current.track.path) {
     pendingTarget.value = {

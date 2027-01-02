@@ -26,12 +26,14 @@ import './stores/disliked'
 import './stores/pins'
 import { onCardScanState, type CardScanState } from './cardmode/client'
 import { lookupTrackMedia } from './cardmode/mediaSync'
+import { createHostCoverAutoLookup } from './cardmode/hostCoverAutoLookup'
 import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/podcasts'
 import { browserLookupSnapshot, browserTrack, restoreBrowserSession } from './stores/browser'
 import { connection, probeGateway, resumeAfterReload } from './stores/connection'
 import { coverFor, loadEnrichment } from './stores/enrichment'
 import { checkSubscriptions } from './stores/podcastDownloads'
-import { isPodcastSubscribed, loadHostState, subscribePodcast } from './stores/hostState'
+import { hostState, isPodcastSubscribed, loadHostState, normalizeMirrorUrl, subscribePodcast } from './stores/hostState'
+import { mirrorConfigId } from './lib/mediaLookup'
 import { startStatsTracker } from './stores/stats'
 import { autoResumeInterruptedUploads } from './stores/uploads'
 import { restoreClapIndex } from './stores/clap'
@@ -64,21 +66,32 @@ let stopScanWatch: (() => void) | null = null
 /** The bar shows while the player has a track, and always on this browser's side: it holds the switch back. */
 const barVisible = computed(() => playerVisible.value || output.side === 'browser')
 // Auto-lookup missing cover & lyrics when a track plays in Host mode (with 3-day retry cooldown).
-watch(
-  () => browserTrack.value?.path,
-  async (path) => {
-    if (!connection.mediaServer || !path) return
-    // Search settings (mirrors, auto-save) come from the Host state.
-    await loadHostState()
-    const track = browserTrack.value
-    if (!track || track.path !== path) return
-    const snapshot = browserLookupSnapshot(track)
-    // A cached cover is only a positive hint: lookupTrackMedia checks the
-    // store and card before any network request.
-    const hasCover = Boolean(coverFor(snapshot))
-    void lookupTrackMedia(snapshot, { hasCover, hasLyrics: false })
-  },
+// Saved mirror changes retry the current track (cover only); drafts and the
+// initial Host-state application do not trigger another lookup.
+const hostMirrorConfig = computed(() =>
+  mirrorConfigId([...new Set(hostState.settings.invidiousMirrors.map(normalizeMirrorUrl).filter(Boolean))]),
 )
+const hostCoverLookup = createHostCoverAutoLookup({
+  mediaServer: () => connection.mediaServer,
+  activePath: () => browserTrack.value?.path ?? null,
+  loadHostState,
+  snapshot: (path) => {
+    const track = browserTrack.value
+    if (!track || track.path !== path) return null
+    return browserLookupSnapshot(track)
+  },
+  // A cached cover is only a positive hint: lookupTrackMedia checks the
+  // store and card before any network request.
+  hasCover: (track) => Boolean(coverFor(track)),
+  mirrorsConfig: () => hostMirrorConfig.value,
+  lookup: (track, options) => lookupTrackMedia(track, options),
+})
+watch(
+  () => [connection.mediaServer, browserTrack.value?.path] as const,
+  ([mediaServer, path]) => hostCoverLookup.sync(mediaServer, path ?? null),
+  { immediate: true },
+)
+watch(hostMirrorConfig, (config) => hostCoverLookup.mirrorsChanged(config))
 
 // A player that becomes unreachable keeps the shown collection as a saved copy.
 watch(
@@ -172,6 +185,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', checkVisiblePodcasts)
   clearInterval(subscriptionTimer)
   stopScanWatch?.()
+  hostCoverLookup.dispose()
 })
 // The player's height drives the layout through --player (styles/main.css).
 watchEffect(() => {

@@ -14,6 +14,7 @@
  * mirrors allows an immediate attempt without clearing storage.
  */
 import { shallowRef } from 'vue'
+import { clearTrackCoverFailure } from '../stores/trackCoverStatus'
 
 export type MediaLookupKind = 'cover' | 'lyrics'
 export type MediaLookupStatus = 'ok' | 'miss' | 'removed'
@@ -79,6 +80,8 @@ export function recordLookup(kind: MediaLookupKind, path: string, status: MediaL
   cache[key] = { status, at: Date.now() }
   writeLookupCache(cache)
   if (kind === 'cover' && wasRemoved !== (status === 'removed')) bumpCoverRemoval()
+  // A found or removed cover clears the automatic-failure status of that track.
+  if (kind === 'cover' && (status === 'ok' || status === 'removed')) clearTrackCoverFailure(path)
 }
 
 function hashText(text: string, seed: number): string {
@@ -149,6 +152,7 @@ export function markCoverRemoved(path: string): void {
 /** A successful manual upload or restore makes the cover available again. */
 export function clearCoverRemoved(path: string | null | undefined): void {
   if (!path) return
+  clearTrackCoverFailure(path)
   const cache = readLookupCache()
   const key = lookupKey('cover', path)
   if (cache[key]?.status !== 'removed') return

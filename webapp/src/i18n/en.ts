@@ -133,6 +133,14 @@ export const en = {
   yt_start: 'Find music on YouTube',
   yt_hint: 'Enter a song or artist name, or paste a YouTube link to download a track or playlist to your player.',
   yt_setup: 'Add an Invidious mirror in Media settings to search YouTube.',
+  host_media_youtube_note:
+    'Optional. Add one or more Invidious mirror URLs (including a local server like http://192.168.1.158:3000). An empty list disables YouTube completely, including YouTube cover search; no public mirrors are added by default.',
+  host_media_mirrors_help:
+    'Paste a mirror URL, press + Add mirror, then Test to check that it answers. Press Save settings to apply: the current track retries its cover search automatically.',
+  host_media_mirrors_https:
+    'On an HTTPS page the browser blocks HTTP mirrors (mixed content). Use an HTTPS mirror or open the player over HTTP.',
+  host_media_mirrors_http_blocked:
+    'This page is HTTPS, so HTTP mirrors will be blocked by the browser. Use an HTTPS mirror or open the player over HTTP.',
   yt_original: 'Open on YouTube',
   yt_open: 'Open playlist',
   yt_save: 'Download playlist',
@@ -659,6 +667,22 @@ export const en = {
   cover_cache_only: 'Cover found; it is shown in this browser only and was not saved to the card.',
   cover_restore_find: 'Find cover & lyrics',
   cover_restore_upload: 'Upload cover',
+  cover_status_no_mirrors:
+    'No YouTube mirrors are configured. Add an Invidious mirror in Settings → Media & folders; the cover search will retry automatically.',
+  cover_status_search_failed:
+    'The YouTube mirror could not be reached. Check or replace it in Settings → Media & folders; the cover search will retry automatically.',
+  cover_status_timeout:
+    'The YouTube mirror did not respond in time. Check or replace it in Settings → Media & folders; the cover search will retry automatically.',
+  cover_status_no_results:
+    'YouTube returned no results for this track. Check its artist and title tags, or try again from the track menu.',
+  cover_status_no_match:
+    'No YouTube video matched this track. Check its artist and title tags, or try again from the track menu.',
+  cover_status_thumbnails_failed:
+    'YouTube found the video, but its thumbnail did not load. Try again from the track menu.',
+  cover_status_unknown: 'Could not check the card for a cover. Check card access and try again from the track menu.',
+  cover_status_error:
+    'The cover search failed. Check the YouTube mirror in Settings → Media & folders, or try again from the track menu.',
+  cover_status_open_settings: 'Open media settings',
   facts_artist: 'About this artist',
   facts_album: 'About this album',
   fact_type: 'Type',

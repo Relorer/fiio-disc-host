@@ -6,8 +6,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type MediaLookupModule = typeof import('../../src/lib/mediaLookup')
+type TrackCoverStatusModule = typeof import('../../src/stores/trackCoverStatus')
 
 let lookup: MediaLookupModule
+let coverStatus: TrackCoverStatusModule
 
 const CACHE_KEY = 'fiio-disc-host.media-lookup.v1'
 const BASE_TIME = 1_800_000_000_000
@@ -15,6 +17,7 @@ const BASE_TIME = 1_800_000_000_000
 async function loadModules(): Promise<void> {
   vi.resetModules()
   lookup = await import('../../src/lib/mediaLookup')
+  coverStatus = await import('../../src/stores/trackCoverStatus')
 }
 
 function writeCache(entries: Record<string, unknown>): void {
@@ -265,5 +268,27 @@ describe('legacy v1 records and reload', () => {
     expect(lookup.shouldLookupMedia('cover', oldPath, false, 'cfg')).toBe(true)
     expect(lookup.lookupRecord('lyrics', lyricsPath)?.status).toBe('ok')
     expect(lookup.isCoverRemoved(lyricsPath)).toBe(true)
+  })
+})
+
+describe('automatic cover failure status clearing', () => {
+  it('clears the current track status on ok, removed and clearCoverRemoved, keeping other tracks untouched', () => {
+    const path = '/Music/Status.wav'
+    const other = '/Music/Other.wav'
+
+    coverStatus.setTrackCoverFailure(path, 'no-mirrors')
+    lookup.recordLookup('cover', other, 'ok')
+    expect(coverStatus.trackCoverFailure.value).toEqual({ path, reason: 'no-mirrors' })
+
+    lookup.recordLookup('cover', path, 'ok')
+    expect(coverStatus.trackCoverFailure.value).toBeNull()
+
+    coverStatus.setTrackCoverFailure(path, 'no-match')
+    lookup.markCoverRemoved(path)
+    expect(coverStatus.trackCoverFailure.value).toBeNull()
+
+    coverStatus.setTrackCoverFailure(path, 'unknown')
+    lookup.clearCoverRemoved(path)
+    expect(coverStatus.trackCoverFailure.value).toBeNull()
   })
 })

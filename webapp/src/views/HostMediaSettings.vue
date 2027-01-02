@@ -57,6 +57,8 @@ const invidiousMirrors = ref([...hostState.settings.invidiousMirrors])
 const invidiousQuality = ref<'m4a' | 'highest-wav'>(hostState.settings.invidiousQuality)
 const mirrorProbe = ref<Record<string, MirrorProbeResult | 'testing'>>({})
 const savedNote = ref('')
+const youtubePageHttps = typeof location !== 'undefined' && location.protocol === 'https:'
+const hasHttpMirror = computed(() => invidiousMirrors.value.some((mirror) => /^http:\/\//i.test(mirror.trim())))
 
 function addMirrorRow(): void {
   invidiousMirrors.value.push('')
@@ -505,8 +507,12 @@ async function save(): Promise<void> {
     <div class="ui-panel grid gap-14">
       <h3 class="m-0 text-callout font-semibold">YouTube (Invidious)</h3>
       <p class="m-0 -mt-8 text-caption text-muted">
-        Optional. Add one or more Invidious mirror URLs (including a local server like
-        <code>http://192.168.1.158:3000</code>). While empty, the YouTube section stays completely hidden.
+        {{ t('host_media_youtube_note') }}
+      </p>
+      <p class="m-0 text-caption text-muted">{{ t('host_media_mirrors_help') }}</p>
+      <p class="m-0 text-caption text-muted">{{ t('host_media_mirrors_https') }}</p>
+      <p v-if="youtubePageHttps && hasHttpMirror" role="alert" class="m-0 text-caption text-notice">
+        {{ t('host_media_mirrors_http_blocked') }}
       </p>
       <div class="grid gap-8">
         <span class="text-footnote text-muted">Invidious mirrors (tried in order)</span>

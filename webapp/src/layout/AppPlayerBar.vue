@@ -9,6 +9,7 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import NowPlayingSummary from '../components/player/NowPlayingSummary.vue'
+import CoverFailureStatus from './CoverFailureStatus.vue'
 import PlayerTools from '../components/player/PlayerTools.vue'
 import PlayerTransport from '../components/player/PlayerTransport.vue'
 import { t } from '../i18n'
@@ -107,28 +108,31 @@ const labels = computed(() => ({
       data-testid="player-working"
       class="player-working pointer-events-none absolute inset-x-0 -top-px h-2 overflow-hidden"
     />
-    <NowPlayingSummary
-      :open-label="t('open_now_playing')"
-      :expanded="ui.panelTarget === 'now'"
-      :title="title"
-      :subtitle="subtitle"
-      :artwork-title="track?.title ?? null"
-      :cover="track ? coverFor(track) : null"
-      :favorite-label="player.favoriteLabel.value"
-      :favorite="player.favorite.value"
-      :favorite-disabled="player.favoriteDisabled.value"
-      :show-dislike="Boolean(connection.mediaServer && track?.path)"
-      :disliked="Boolean(track?.path && isDisliked(track.path))"
-      :show-menu="Boolean(track?.path)"
-      :quality="qualityLabelText"
-      :title-to="titleTo"
-      :subtitle-links="artistLinks"
-      :context="context"
-      @open="(opener) => togglePanel('now', opener)"
-      @favorite="player.onFavorite"
-      @dislike="track?.path && toggleDislike(track.path)"
-      @menu="(opener) => track && openTrackMenu(track, null, opener)"
-    />
+    <div class="min-w-0">
+      <NowPlayingSummary
+        :open-label="t('open_now_playing')"
+        :expanded="ui.panelTarget === 'now'"
+        :title="title"
+        :subtitle="subtitle"
+        :artwork-title="track?.title ?? null"
+        :cover="track ? coverFor(track) : null"
+        :favorite-label="player.favoriteLabel.value"
+        :favorite="player.favorite.value"
+        :favorite-disabled="player.favoriteDisabled.value"
+        :show-dislike="Boolean(connection.mediaServer && track?.path)"
+        :disliked="Boolean(track?.path && isDisliked(track.path))"
+        :show-menu="Boolean(track?.path)"
+        :quality="qualityLabelText"
+        :title-to="titleTo"
+        :subtitle-links="artistLinks"
+        :context="context"
+        @open="(opener) => togglePanel('now', opener)"
+        @favorite="player.onFavorite"
+        @dislike="track?.path && toggleDislike(track.path)"
+        @menu="(opener) => track && openTrackMenu(track, null, opener)"
+      />
+      <CoverFailureStatus :path="track?.path ?? null" />
+    </div>
     <PlayerTransport
       :state="nowPlaying.state"
       :position-ms="nowPositionMs"
