@@ -5,8 +5,12 @@
  * at once and after a reload; the track menu cancels or confirms removal
  * (one DELETE), leaves the cover empty across reload/play and restores it
  * manually. Separate cases cover a shared folder cover with a neighbour, an
- * embedded cover on a cold start, auto-save off, a CAA hit and disabled
- * mirrors. Every network source is mocked; no live external request is made.
+ * embedded cover on a cold start, auto-save off, a CAA hit, disabled mirrors,
+ * adding or replacing a mirror for the playing track, a forced retry during
+ * the empty-result cooldown, a slow search racing an upload or removal, and
+ * an old miss picking the right-duration Russian video as <stem>.jpg without
+ * covering its album neighbour. Every network source is mocked; no live
+ * external request is made.
  */
 import { expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
@@ -39,6 +43,10 @@ interface CoverImageFixture {
 interface SetupOptions {
   files?: Record<string, Buffer>
   mirrors?: readonly string[]
+  /** Mirror URLs whose search route answers 503 instead of the items. */
+  failingMirrors?: readonly string[]
+  /** Held open before an Invidious search answers, to act while it is running. */
+  invidiousGate?: Promise<void>
   autoSaveOnlineMedia?: boolean
   mbReleases?: ReleaseFixture[]
   caa?: Record<string, CoverImageFixture>
@@ -61,6 +69,7 @@ interface CoverSetup {
     thumbnails: string[]
   }
   unexpectedExternal: string[]
+  setInvidiousItems(items: unknown[]): void
 }
 
 const LOOKUP_KEY = 'fiio-disc-host.media-lookup.v1'
@@ -149,19 +158,34 @@ function wavWithEmbeddedCover(title: string, artist: string, png: Buffer): Buffe
   return Buffer.concat([riff, body])
 }
 
-function audioFile(title: string, artist: string): Buffer {
-  return taggedWav({ title, artist, album: '' })
+/**
+ * A solid blue 16x16 JPEG thumbnail (291 bytes); its decoded centre pixel is
+ * close to [34, 102, 237] and its bytes make the saved sidecar use .jpg.
+ */
+const BLUE_JPEG = Buffer.from(
+  '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAAQABADAREAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAkK/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8Agdp4SXAAAf/Z',
+  'base64',
+)
+
+function audioFile(title: string, artist: string, album = '', durationMs = 100): Buffer {
+  const bytes = taggedWav({ title, artist, album })
+  if (durationMs !== 100) {
+    // taggedWav carries 1600 bytes at 16000 bytes/s; the declared data size drives the parsed duration.
+    const dataHeader = bytes.length - 1600 - 8
+    bytes.writeUInt32LE(Math.round((durationMs / 1000) * 16000), dataHeader + 4)
+  }
+  return bytes
 }
 
 /** One raw Invidious search result (the shape the API returns). */
-function searchVideo(id: string, title: string, author: string, quality = 'maxresdefault'): unknown {
+function searchVideo(id: string, title: string, author: string, lengthSeconds = 20): unknown {
   return {
     type: 'video',
     videoId: id,
     title,
     author,
-    lengthSeconds: 20,
-    videoThumbnails: [{ quality, url: `/vi/${id}/${quality}.jpg` }],
+    lengthSeconds,
+    videoThumbnails: [{ quality: 'maxresdefault', url: `/vi/${id}/maxresdefault.jpg` }],
     liveNow: false,
   }
 }
@@ -190,6 +214,8 @@ async function setupHostCover(
     thumbnails: [],
   }
   const unexpectedExternal: string[] = []
+  let invidiousItems = options.invidiousItems ?? []
+  const failingMirrors = new Set((options.failingMirrors ?? []).map((value) => value.trim().replace(/\/+$/, '')))
   const settings = {
     invidiousMirrors: [...(options.mirrors ?? [mirror])],
     autoSaveOnlineMedia: options.autoSaveOnlineMedia ?? true,
@@ -251,19 +277,29 @@ async function setupHostCover(
   })
 
   await page.route(
-    (url) => url.origin === mirror && url.pathname === '/api/v1/search',
-    (route) => {
+    (url) => url.origin === mirror && url.pathname.endsWith('/api/v1/search'),
+    async (route) => {
+      const url = new URL(route.request().url())
+      const base = url.origin + url.pathname.slice(0, -'/api/v1/search'.length)
       counts.invidious++
+      if (options.invidiousGate) await options.invidiousGate
+      if (failingMirrors.has(base)) {
+        return route.fulfill({
+          status: 503,
+          headers: { 'content-type': 'text/plain', 'access-control-allow-origin': '*' },
+          body: 'down',
+        })
+      }
       return route.fulfill({
         status: 200,
         headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' },
-        body: JSON.stringify(options.invidiousItems ?? []),
+        body: JSON.stringify(invidiousItems),
       })
     },
   )
 
   await page.route(
-    (url) => url.origin === mirror && url.pathname.startsWith('/vi/'),
+    (url) => url.origin === mirror && url.pathname.includes('/vi/'),
     (route) => {
       const pathname = new URL(route.request().url()).pathname
       counts.thumbnails.push(pathname)
@@ -271,14 +307,27 @@ async function setupHostCover(
       if (!body) return route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' })
       return route.fulfill({
         status: 200,
-        headers: { 'content-type': 'image/png', 'access-control-allow-origin': '*' },
+        headers: {
+          'content-type': pathname.endsWith('.jpg') ? 'image/jpeg' : 'image/png',
+          'access-control-allow-origin': '*',
+        },
         body,
       })
     },
   )
 
   await page.route('**/api/host/state', (route) => {
-    if (route.request().method() === 'PUT') return route.fulfill({ json: { ok: true } })
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON() as {
+        settings?: { invidiousMirrors?: unknown; autoSaveOnlineMedia?: unknown }
+      }
+      const next = body.settings
+      if (Array.isArray(next?.invidiousMirrors)) {
+        settings.invidiousMirrors = next.invidiousMirrors.filter((value): value is string => typeof value === 'string')
+      }
+      if (typeof next?.autoSaveOnlineMedia === 'boolean') settings.autoSaveOnlineMedia = next.autoSaveOnlineMedia
+      return route.fulfill({ json: { ok: true } })
+    }
     return route.fulfill({
       json: { version: 1, settings, likes: [], playlists: [], updatedAt: 0 },
     })
@@ -325,7 +374,17 @@ async function setupHostCover(
     await route.fulfill({ response, headers: { ...response.headers(), 'x-fio-disc-host': '1' } })
   })
 
-  return { host, origin, mirror, requests, counts, unexpectedExternal }
+  return {
+    host,
+    origin,
+    mirror,
+    requests,
+    counts,
+    unexpectedExternal,
+    setInvidiousItems(items: unknown[]) {
+      invidiousItems = items
+    },
+  }
 }
 
 function puts(setup: CoverSetup): RecordedFileRequest[] {
@@ -362,7 +421,7 @@ async function centerPixel(canvas: Locator): Promise<number[]> {
   })
 }
 
-async function expectCoverColor(row: Locator, rgb: Rgb | null): Promise<void> {
+async function expectCoverColor(row: Locator, rgb: Rgb | null, tolerance = 0): Promise<void> {
   if (!rgb) {
     await expect(row.locator('canvas')).toHaveCount(0)
     await expect(row.getByTestId('sleeve')).toBeVisible()
@@ -371,7 +430,56 @@ async function expectCoverColor(row: Locator, rgb: Rgb | null): Promise<void> {
   const canvas = row.locator('canvas')
   await expect(canvas).toHaveCount(1)
   await expect(canvas).toHaveClass(/opacity-100/)
-  await expect.poll(() => centerPixel(canvas)).toEqual([rgb[0], rgb[1], rgb[2], 255])
+  await expect
+    .poll(async () => {
+      const pixel = await centerPixel(canvas)
+      if (pixel.length !== 4 || pixel[3] !== 255) return false
+      return rgb.every((value, index) => Math.abs((pixel[index] ?? 255) - value) <= tolerance)
+    })
+    .toBe(true)
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function coverRecord(page: Page, path: string): Promise<Record<string, unknown> | null> {
+  return page.evaluate(
+    ({ key, trackPath }) => {
+      const raw = localStorage.getItem(key)
+      if (!raw) return null
+      const cache = JSON.parse(raw) as Record<string, Record<string, unknown> | undefined>
+      return cache[`cover:${trackPath}`] ?? null
+    },
+    { key: LOOKUP_KEY, trackPath: path },
+  )
+}
+
+async function openMediaSettings(page: Page): Promise<void> {
+  const status = page.getByTestId('cover-status')
+  await expect(status).toBeVisible()
+  await status.getByRole('link', { name: 'Open media settings', exact: true }).click()
+  await expect(page).toHaveURL(/\/settings\?part=media/)
+  await expect(page.getByRole('heading', { name: 'YouTube (Invidious)', exact: true })).toBeVisible()
+}
+
+async function saveMediaSettings(page: Page): Promise<void> {
+  // The fixed player bar covers the bottom of the phone viewport, so submit by keyboard.
+  const button = page.getByRole('button', { name: 'Save settings', exact: true })
+  await button.focus()
+  await page.keyboard.press('Enter')
+}
+
+async function uploadCover(page: Page, title: string, png: Buffer): Promise<void> {
+  const chooserPromise = page.waitForEvent('filechooser')
+  const menu = await openTrackMenu(page, title)
+  await menu.getByRole('menuitem', { name: 'Upload cover', exact: true }).click()
+  const chooser = await chooserPromise
+  await chooser.setFiles({ name: 'upload.png', mimeType: 'image/png', buffer: png })
 }
 
 async function openTrackMenu(page: Page, title: string): Promise<Locator> {
@@ -667,28 +775,14 @@ test.describe('Host cover fallback and removal', () => {
     await openTracks(page)
     const row = await playTrack(page, 'Offline')
     await expect
-      .poll(() =>
-        page.evaluate(
-          ({ key, trackPath }) => {
-            const raw = localStorage.getItem(key)
-            if (!raw) return null
-            const cache = JSON.parse(raw) as Record<string, { status?: string; youtube?: boolean }>
-            return cache[`cover:${trackPath}`] ?? null
-          },
-          { key: LOOKUP_KEY, trackPath: path },
-        ),
-      )
-      .toMatchObject({ status: 'miss' })
-    expect(
-      await page.evaluate(
-        ({ key, trackPath }) => {
-          const raw = localStorage.getItem(key)
-          const cache = raw ? (JSON.parse(raw) as Record<string, { youtube?: boolean } | undefined>) : {}
-          return cache[`cover:${trackPath}`]?.youtube === true
-        },
-        { key: LOOKUP_KEY, trackPath: path },
-      ),
-    ).toBe(false)
+      .poll(() => coverRecord(page, path))
+      .toMatchObject({
+        status: 'miss',
+        reason: 'no-mirrors',
+        mirrorConfig: '',
+      })
+    const record = await coverRecord(page, path)
+    expect(record && 'youtube' in record).toBe(false)
     expect(setup.counts.mb).toBe(1)
     expect(setup.counts.caa).toBe(1)
     expect(setup.counts.invidious).toBe(0)
@@ -759,6 +853,317 @@ test.describe('Host cover fallback and removal', () => {
     await expectCoverColor(row, [34, 102, 238])
     expect(puts(setup)).toHaveLength(1)
     expect(deletes(setup)).toHaveLength(0)
+    expect(setup.unexpectedExternal).toEqual([])
+  })
+
+  test('play automatically retries an old miss, saves the right Russian video as <stem>.jpg and leaves the album neighbour empty', async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(60_000)
+    const trackPath = '/Music/Кино/Группа крови.wav'
+    const neighbourPath = '/Music/Кино/Война.wav'
+    const setup = await setupHostCover(page, baseURL, {
+      files: {
+        [trackPath]: audioFile('Группа крови', 'Кино', 'Группа крови', 200_000),
+        [neighbourPath]: audioFile('Война', 'Кино', 'Группа крови', 200_000),
+      },
+      mbReleases: [],
+      invidiousItems: [
+        searchVideo('wrong-duration', 'Кино — Группа крови (Официальный клип)', 'Кино - Topic', 300),
+        searchVideo('right-video', 'Кино — Группа крови (Официальный клип)', 'Кино - Topic', 200),
+      ],
+      thumbnails: {
+        '/vi/wrong-duration/maxresdefault.jpg': solidPng([250, 10, 20]),
+        '/vi/right-video/maxresdefault.jpg': BLUE_JPEG,
+      },
+    })
+    // Seed the old-format cover miss once; the reload keeps the newer ok record.
+    await page.addInitScript(
+      ({ key, seededPath }) => {
+        const raw = localStorage.getItem(key)
+        const cache = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+        if (!cache[`cover:${seededPath}`]) {
+          cache[`cover:${seededPath}`] = { status: 'miss', at: Date.now() - 60_000, youtube: true }
+          localStorage.setItem(key, JSON.stringify(cache))
+        }
+      },
+      { key: LOOKUP_KEY, seededPath: trackPath },
+    )
+
+    await openTracks(page)
+    const row = trackRow(page, 'Группа крови')
+    const neighbour = trackRow(page, 'Война')
+    await expectCoverColor(row, null)
+    await expectCoverColor(neighbour, null)
+
+    // Just playing the track retries the legacy miss without opening the track menu.
+    await playTrack(page, 'Группа крови')
+    await expect.poll(() => puts(setup).length).toBe(1)
+    const put = puts(setup)[0]
+    expect(put.path).toBe('/Music/Кино/Группа крови.jpg')
+    expect(put.headers['content-type']).toBe('image/jpeg')
+    expect(put.body?.equals(BLUE_JPEG)).toBe(true)
+    expect(setup.host.nodes.has('/Music/Кино/Группа крови.jpg')).toBe(true)
+    expect(setup.host.nodes.has('/Music/Кино/Война.jpg')).toBe(false)
+    await expectCoverColor(row, [34, 102, 237], 4)
+    await expectCoverColor(neighbour, null)
+    expect(setup.counts.invidious).toBe(1)
+    expect(setup.counts.thumbnails).toEqual(['/vi/right-video/maxresdefault.jpg'])
+    expect(setup.counts.mb).toBe(0)
+    await expect.poll(() => coverRecord(page, trackPath)).toMatchObject({ status: 'ok' })
+
+    await openTracksAfterReload(page)
+    await expectCoverColor(trackRow(page, 'Группа крови'), [34, 102, 237], 4)
+    await expectCoverColor(trackRow(page, 'Война'), null)
+    expect(puts(setup)).toHaveLength(1)
+    expect(setup.counts.invidious).toBe(1)
+    expect(setup.unexpectedExternal).toEqual([])
+  })
+
+  test('adding a mirror after a no-mirrors miss retries the current track automatically and saves the cover', async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(60_000)
+    const path = '/Music/Add Mirror/Offline.wav'
+    const thumb = solidPng([20, 180, 90])
+    const setup = await setupHostCover(page, baseURL, {
+      files: { [path]: audioFile('Offline', 'Northline') },
+      mirrors: [],
+      mbReleases: [{ id: 'release-miss' }],
+      invidiousItems: [searchVideo('added-mirror-video', 'Northline - Offline (Official Video)', 'Northline - Topic')],
+      thumbnails: { '/vi/added-mirror-video/maxresdefault.jpg': thumb },
+    })
+
+    await openTracks(page)
+    const row = await playTrack(page, 'Offline')
+    await expect
+      .poll(() => coverRecord(page, path))
+      .toMatchObject({
+        status: 'miss',
+        reason: 'no-mirrors',
+        mirrorConfig: '',
+      })
+    await expect(page.getByTestId('cover-status')).toContainText('No YouTube mirrors are configured.')
+    await expectCoverColor(row, null)
+    expect(setup.counts.mb).toBe(1)
+    expect(setup.counts.caa).toBe(1)
+    expect(setup.counts.invidious).toBe(0)
+    expect(puts(setup)).toHaveLength(0)
+
+    await openMediaSettings(page)
+    await page.getByRole('button', { name: '+ Add mirror', exact: true }).click()
+    await page.getByPlaceholder('http://192.168.1.158:3000').fill(setup.mirror)
+    await saveMediaSettings(page)
+
+    await expect.poll(() => puts(setup).length).toBe(1)
+    const put = puts(setup)[0]
+    expect(put.path).toBe('/Music/Add Mirror/Offline.png')
+    expect(put.body?.equals(thumb)).toBe(true)
+    await expect.poll(() => setup.counts.invidious).toBe(1)
+    expect(setup.counts.mb).toBe(1)
+    expect(setup.counts.thumbnails).toEqual(['/vi/added-mirror-video/maxresdefault.jpg'])
+    expect(setup.host.nodes.has('/Music/Add Mirror/Offline.png')).toBe(true)
+
+    await openTracks(page)
+    await expectCoverColor(trackRow(page, 'Offline'), [20, 180, 90])
+    await openTracksAfterReload(page)
+    await expectCoverColor(trackRow(page, 'Offline'), [20, 180, 90])
+    expect(puts(setup)).toHaveLength(1)
+    expect(setup.counts.invidious).toBe(1)
+    expect(setup.unexpectedExternal).toEqual([])
+  })
+
+  test('replacing a failing mirror after a search error retries the current track automatically', async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(60_000)
+    if (!baseURL) throw new Error('baseURL missing')
+    const origin = new URL(baseURL).origin
+    const oldMirror = `${origin}/old`
+    const newMirror = `${origin}/new`
+    const path = '/Music/Replace Mirror/Song.wav'
+    const thumb = solidPng([210, 60, 120])
+    const setup = await setupHostCover(page, baseURL, {
+      files: { [path]: audioFile('Song', 'Northline') },
+      mirrors: [oldMirror],
+      failingMirrors: [oldMirror],
+      mbReleases: [],
+      invidiousItems: [searchVideo('after-replace', 'Northline - Song (Official Video)', 'Northline - Topic')],
+      thumbnails: { '/new/vi/after-replace/maxresdefault.jpg': thumb },
+    })
+
+    await openTracks(page)
+    const row = await playTrack(page, 'Song')
+    await expect.poll(() => coverRecord(page, path)).toMatchObject({ status: 'miss', reason: 'search-failed' })
+    const miss = await coverRecord(page, path)
+    expect(typeof miss?.mirrorConfig).toBe('string')
+    expect(miss?.mirrorConfig).not.toBe('')
+    await expect(page.getByTestId('cover-status')).toContainText('The YouTube mirror could not be reached.')
+    await expectCoverColor(row, null)
+    expect(setup.counts.mb).toBe(1)
+    expect(setup.counts.invidious).toBe(1)
+    expect(puts(setup)).toHaveLength(0)
+
+    await openMediaSettings(page)
+    await page.getByPlaceholder('http://192.168.1.158:3000').fill(newMirror)
+    await saveMediaSettings(page)
+
+    await expect.poll(() => puts(setup).length).toBe(1)
+    const put = puts(setup)[0]
+    expect(put.path).toBe('/Music/Replace Mirror/Song.png')
+    expect(put.body?.equals(thumb)).toBe(true)
+    await expect.poll(() => setup.counts.invidious).toBe(2)
+    expect(setup.counts.mb).toBe(1)
+    expect(setup.counts.thumbnails).toEqual(['/new/vi/after-replace/maxresdefault.jpg'])
+    await expect.poll(() => coverRecord(page, path)).toMatchObject({ status: 'ok' })
+
+    await openTracks(page)
+    await expectCoverColor(trackRow(page, 'Song'), [210, 60, 120])
+    await openTracksAfterReload(page)
+    await expectCoverColor(trackRow(page, 'Song'), [210, 60, 120])
+    expect(puts(setup)).toHaveLength(1)
+    expect(setup.counts.invidious).toBe(2)
+    expect(setup.unexpectedExternal).toEqual([])
+  })
+
+  test('an empty search result keeps its cooldown until Find cover & lyrics forces a retry', async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(60_000)
+    const path = '/Music/Force Empty/Force.wav'
+    const thumb = solidPng([60, 140, 220])
+    const setup = await setupHostCover(page, baseURL, {
+      files: { [path]: audioFile('Force', 'Northline') },
+      mbReleases: [],
+      invidiousItems: [],
+      thumbnails: { '/vi/forced-video/maxresdefault.jpg': thumb },
+    })
+
+    await openTracks(page)
+    const row = await playTrack(page, 'Force')
+    await expect.poll(() => coverRecord(page, path)).toMatchObject({ status: 'miss', reason: 'no-results' })
+    const miss = await coverRecord(page, path)
+    expect(Date.now() - Number(miss?.at)).toBeLessThan(15 * 60 * 1000)
+    await expect(page.getByTestId('cover-status')).toContainText('YouTube returned no results for this track.')
+    await expectCoverColor(row, null)
+    expect(setup.counts.mb).toBe(1)
+    expect(setup.counts.invidious).toBe(1)
+    expect(puts(setup)).toHaveLength(0)
+
+    setup.setInvidiousItems([searchVideo('forced-video', 'Northline - Force (Official Video)', 'Northline - Topic')])
+    await chooseMenuItem(page, 'Force', 'Find cover & lyrics')
+    await expect.poll(() => puts(setup).length).toBe(1)
+    const put = puts(setup)[0]
+    expect(put.path).toBe('/Music/Force Empty/Force.png')
+    expect(put.body?.equals(thumb)).toBe(true)
+    await expect(page.getByTestId('toast')).toContainText('Cover saved beside the track.')
+    await expectCoverColor(row, [60, 140, 220])
+    expect(setup.counts.mb).toBe(2)
+    expect(setup.counts.invidious).toBe(2)
+    expect(setup.counts.thumbnails).toEqual(['/vi/forced-video/maxresdefault.jpg'])
+    await expect.poll(() => coverRecord(page, path)).toMatchObject({ status: 'ok' })
+    await expect(page.getByTestId('cover-status')).toHaveCount(0)
+    expect(setup.unexpectedExternal).toEqual([])
+  })
+
+  test('a cover uploaded during a slow search wins over the online thumbnail', async ({ page, baseURL }) => {
+    test.setTimeout(60_000)
+    const path = '/Music/Slow Upload/Slow Upload.wav'
+    const online = solidPng([220, 30, 30])
+    const uploaded = solidPng([30, 200, 80])
+    const gate = deferred()
+    const setup = await setupHostCover(page, baseURL, {
+      files: { [path]: audioFile('Slow Upload', 'Northline') },
+      mbReleases: [],
+      invidiousItems: [
+        searchVideo('slow-upload-video', 'Northline - Slow Upload (Official Video)', 'Northline - Topic'),
+      ],
+      thumbnails: { '/vi/slow-upload-video/maxresdefault.jpg': online },
+      invidiousGate: gate.promise,
+    })
+
+    await openTracks(page)
+    const row = await playTrack(page, 'Slow Upload')
+    await expect.poll(() => setup.counts.invidious).toBe(1)
+    await expectCoverColor(row, null)
+
+    await uploadCover(page, 'Slow Upload', uploaded)
+    await expect.poll(() => puts(setup).length).toBe(1)
+    expect(puts(setup)[0]?.path).toBe('/Music/Slow Upload/Slow Upload.png')
+    expect(puts(setup)[0]?.body?.equals(uploaded)).toBe(true)
+    await expectCoverColor(row, [30, 200, 80])
+
+    gate.resolve()
+    await expect.poll(() => setup.counts.thumbnails.length).toBe(1)
+    // The online result finishes by discarding itself for the local upload.
+    await page.waitForTimeout(150)
+    expect(puts(setup)).toHaveLength(1)
+    const saved = setup.host.nodes.get('/Music/Slow Upload/Slow Upload.png')
+    expect(saved?.kind === 'file' ? saved.content.equals(uploaded) : false).toBe(true)
+    await expectCoverColor(row, [30, 200, 80])
+
+    await openTracksAfterReload(page)
+    await expectCoverColor(trackRow(page, 'Slow Upload'), [30, 200, 80])
+    expect(puts(setup)).toHaveLength(1)
+    expect(setup.unexpectedExternal).toEqual([])
+  })
+
+  test('a cover removed during a slow search stays removed when the online result arrives', async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(60_000)
+    const path = '/Music/Slow Remove/Slow Remove.wav'
+    const online = solidPng([220, 30, 30])
+    const temporary = solidPng([30, 200, 80])
+    const gate = deferred()
+    const setup = await setupHostCover(page, baseURL, {
+      files: { [path]: audioFile('Slow Remove', 'Northline') },
+      mbReleases: [],
+      invidiousItems: [
+        searchVideo('slow-remove-video', 'Northline - Slow Remove (Official Video)', 'Northline - Topic'),
+      ],
+      thumbnails: { '/vi/slow-remove-video/maxresdefault.jpg': online },
+      invidiousGate: gate.promise,
+    })
+
+    await openTracks(page)
+    const row = await playTrack(page, 'Slow Remove')
+    await expect.poll(() => setup.counts.invidious).toBe(1)
+    await expectCoverColor(row, null)
+
+    await uploadCover(page, 'Slow Remove', temporary)
+    await expect.poll(() => puts(setup).length).toBe(1)
+    await expectCoverColor(row, [30, 200, 80])
+    await chooseMenuItem(page, 'Slow Remove', 'Remove cover')
+    const confirm = confirmDialog(page)
+    await expect(confirm).toContainText('Slow Remove.png')
+    await confirm.getByRole('button', { name: 'Remove cover', exact: true }).click()
+    await expect.poll(() => deletes(setup).length).toBe(1)
+    expect(deletes(setup)[0]?.path).toBe('/Music/Slow Remove/Slow Remove.png')
+    await expectCoverColor(row, null)
+    await expect.poll(() => coverRecord(page, path)).toMatchObject({ status: 'removed' })
+
+    gate.resolve()
+    await expect.poll(() => setup.counts.thumbnails.length).toBe(1)
+    await page.waitForTimeout(150)
+    expect(puts(setup)).toHaveLength(1)
+    expect(deletes(setup)).toHaveLength(1)
+    expect(setup.host.nodes.has('/Music/Slow Remove/Slow Remove.png')).toBe(false)
+    await expectCoverColor(row, null)
+    expect(await coverRecord(page, path)).toMatchObject({ status: 'removed' })
+
+    await openTracksAfterReload(page)
+    await expectCoverColor(trackRow(page, 'Slow Remove'), null)
+    await playTrack(page, 'Slow Remove')
+    await expectCoverColor(trackRow(page, 'Slow Remove'), null)
+    expect(setup.counts.invidious).toBe(1)
+    expect(puts(setup)).toHaveLength(1)
+    expect(deletes(setup)).toHaveLength(1)
     expect(setup.unexpectedExternal).toEqual([])
   })
 })

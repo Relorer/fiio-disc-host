@@ -169,21 +169,29 @@ export async function fetchCoverImage(
 ): Promise<Blob | null> {
   const unique = [...new Set(urls.map((url) => url?.trim() ?? '').filter(Boolean))]
   for (const url of unique) {
-    signal?.throwIfAborted()
+    if (signal?.aborted) throw abortReason(signal)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), COVER_TIMEOUT_MS)
+    const onParentAbort = () => controller.abort()
+    signal?.addEventListener('abort', onParentAbort, { once: true })
     try {
-      const timeout = AbortSignal.timeout(COVER_TIMEOUT_MS)
-      const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
-      const response = await withAbort(fetch(url, { signal: requestSignal }), requestSignal)
-      if (!response.ok) continue
-      const blob = await withAbort(response.blob(), requestSignal)
-      if (!blob.size || blob.size > MAX_COVER_BYTES) continue
-      const head = new Uint8Array(await withAbort(blob.slice(0, 8).arrayBuffer(), requestSignal))
-      const mime = coverImageMime(head)
-      if (mime) return blob.slice(0, blob.size, mime)
+      const response = await withAbort(fetch(url, { signal: controller.signal }), controller.signal)
+      if (response.ok) {
+        const blob = await withAbort(response.blob(), controller.signal)
+        if (blob.size && blob.size <= MAX_COVER_BYTES) {
+          const head = new Uint8Array(await withAbort(blob.slice(0, 8).arrayBuffer(), controller.signal))
+          const mime = coverImageMime(head)
+          if (mime) return blob.slice(0, blob.size, mime)
+        }
+      }
     } catch {
-      signal?.throwIfAborted()
+      if (signal?.aborted) throw abortReason(signal)
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onParentAbort)
     }
   }
+  if (signal?.aborted) throw abortReason(signal)
   return null
 }
 
@@ -222,7 +230,7 @@ export function parseYouTubeTarget(raw: string): { kind: 'video' | 'playlist'; i
 }
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number, signal?: AbortSignal): Promise<T> {
-  signal?.throwIfAborted()
+  if (signal?.aborted) throw abortReason(signal)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   const onParentAbort = () => controller.abort()
@@ -283,17 +291,17 @@ async function withMirrorFailover<T>(
   if (!clean.length) throw new Error('No Invidious mirrors configured')
   const errors: string[] = []
   for (const mirror of clean) {
-    signal?.throwIfAborted()
+    if (signal?.aborted) throw abortReason(signal)
     try {
       const data = await task(mirror)
       return { mirror, data }
     } catch (err) {
-      signal?.throwIfAborted()
+      if (signal?.aborted) throw abortReason(signal)
       const msg = err instanceof Error ? err.message : String(err)
       errors.push(`${mirror}: ${msg}`)
     }
   }
-  signal?.throwIfAborted()
+  if (signal?.aborted) throw abortReason(signal)
   throw new Error(errors.join(' · ') || 'All Invidious mirrors failed')
 }
 
@@ -355,25 +363,27 @@ export async function searchInvidious(
   if (!q) return { mirror: '', items: [] }
   const { mirror, data } = await withMirrorFailover(
     mirrors,
-    (base) => {
+    async (base) => {
       const params = new URLSearchParams({ q })
       if (type !== 'all') params.set('type', type)
-      return fetchJsonWithTimeout<(RawSearchItem | null)[]>(
+      const data: unknown = await fetchJsonWithTimeout<unknown>(
         `${base}/api/v1/search?${params.toString()}`,
         REQUEST_TIMEOUT_MS,
         signal,
       )
+      if (!Array.isArray(data)) {
+        throw new Error('Invalid search response: expected an array')
+      }
+      return data as (RawSearchItem | null)[]
     },
     signal,
   )
   const items: InvidiousSearchItem[] = []
-  if (Array.isArray(data)) {
-    for (const raw of data) {
-      if (!raw || typeof raw !== 'object') continue
-      if (type !== 'all' && raw.type && raw.type !== type) continue
-      const mapped = mapSearchItem(mirror, raw)
-      if (mapped) items.push(mapped)
-    }
+  for (const raw of data) {
+    if (!raw || typeof raw !== 'object') continue
+    if (type !== 'all' && raw.type && raw.type !== type) continue
+    const mapped = mapSearchItem(mirror, raw)
+    if (mapped) items.push(mapped)
   }
   return { mirror, items }
 }

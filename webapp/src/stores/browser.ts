@@ -51,9 +51,42 @@ export interface BrowserTrack {
   album: string | null
   /** A CUE track starts at its offset within the image (ms). */
   offsetMs: number
+  /** A CUE track's own duration (ms); null for an ordinary file, which follows the media element. */
   durationMs: number | null
+  /** An ordinary file's positive tag duration (ms); playback still follows the media element. */
+  tagDurationMs?: number
   /** A CUE track's title: the history counts an image per track. */
   cueTitle: string | null
+}
+
+/** The duration to pass to tag-based lookup: a CUE track's own length, or an ordinary file's tag length. */
+export function browserLookupDurationMs(
+  track: Pick<BrowserTrack, 'cueTitle' | 'durationMs' | 'tagDurationMs'> | null | undefined,
+): number | null {
+  if (!track) return null
+  const durationMs = track.cueTitle !== null ? track.durationMs : track.tagDurationMs
+  return positiveDurationMs(durationMs)
+}
+
+export interface BrowserLookupSnapshot {
+  path: string | null
+  title: string
+  artist: string | null
+  album: string | null
+  durationMs: number | null
+}
+
+/** The track snapshot this browser sends to cover and lyrics lookup. */
+export function browserLookupSnapshot(
+  track: Pick<BrowserTrack, 'path' | 'title' | 'artist' | 'album' | 'cueTitle' | 'durationMs' | 'tagDurationMs'>,
+): BrowserLookupSnapshot {
+  return {
+    path: track.path,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    durationMs: browserLookupDurationMs(track),
+  }
 }
 
 /** How the queue here can be played again on the player (the way back). */
@@ -705,7 +738,12 @@ function snapshotWaveFeedback(pressed: boolean): WaveFeedback | null {
   return feedback
 }
 
+function positiveDurationMs(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
 function toBrowserTrack(track: PlayableTrack | null): BrowserTrack {
+  const tagDurationMs = track && !track.cue ? positiveDurationMs(track.durationMs) : null
   return {
     podcast: !!track && isPodcastTrack(track),
     path: track?.path ?? null,
@@ -714,6 +752,7 @@ function toBrowserTrack(track: PlayableTrack | null): BrowserTrack {
     album: track?.album ?? null,
     offsetMs: track?.cue ? (track.cueOffsetMs ?? 0) : 0,
     durationMs: track?.cue ? track.durationMs : null,
+    ...(tagDurationMs !== null ? { tagDurationMs } : {}),
     cueTitle: track?.cue ? track.title : null,
   }
 }

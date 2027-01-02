@@ -18,6 +18,7 @@ const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -73,6 +74,137 @@ describe('invidious helpers', () => {
     await expect(fetchCoverImage(['https://inv.example/cover'], controller.signal)).rejects.toThrow()
   })
 
+  it('does not fetch when cancelled before the request and stops an in-flight cover download', async () => {
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        return Promise.resolve(
+          new Response(
+            new ReadableStream({
+              start() {
+                // Body never completes.
+              },
+            }),
+            { status: 200 },
+          ),
+        )
+      }),
+    )
+
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      fetchCoverImage(['https://inv.example/hang', 'https://inv.example/next'], preAborted.signal),
+    ).rejects.toThrow()
+    expect(asked).toEqual([])
+
+    const controller = new AbortController()
+    const pending = fetchCoverImage(['https://inv.example/hang', 'https://inv.example/next'], controller.signal)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(asked).toEqual(['https://inv.example/hang'])
+    controller.abort()
+    await expect(pending).rejects.toThrow()
+    expect(asked).toEqual(['https://inv.example/hang'])
+  })
+
+  it('moves to the next cover URL after a 6-second timeout while reading the body', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const asked: string[] = []
+    const signals: (AbortSignal | null | undefined)[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        signals.push(init?.signal)
+        if (url.endsWith('/hang')) {
+          return Promise.resolve(
+            new Response(
+              new ReadableStream({
+                start() {
+                  // Body never completes.
+                },
+              }),
+              { status: 200 },
+            ),
+          )
+        }
+        return Promise.resolve(new Response(JPEG, { status: 200, headers: { 'content-type': 'image/jpeg' } }))
+      }),
+    )
+
+    const pending = fetchCoverImage(['https://inv.example/hang', 'https://inv.example/ok'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toEqual(['https://inv.example/hang'])
+    await vi.advanceTimersByTimeAsync(5_999)
+    expect(asked).toEqual(['https://inv.example/hang'])
+    await vi.advanceTimersByTimeAsync(1)
+    const blob = await pending
+
+    expect(blob?.type).toBe('image/jpeg')
+    expect(asked).toEqual(['https://inv.example/hang', 'https://inv.example/ok'])
+    expect(signals[0]?.aborted).toBe(true)
+    expect(signals[1]?.aborted).toBe(false)
+  })
+
+  it('works without AbortSignal.any, AbortSignal.timeout and throwIfAborted', async () => {
+    const any = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+    const timeout = Object.getOwnPropertyDescriptor(AbortSignal, 'timeout')
+    const throwIfAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'throwIfAborted')
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        if (url.includes('/api/v1/search')) {
+          return Promise.resolve(
+            Response.json([
+              {
+                type: 'video',
+                videoId: 'vid1',
+                title: 'Night Drive',
+                author: 'Northline',
+                lengthSeconds: 200,
+                videoThumbnails: [{ quality: 'maxresdefault', url: '/vi/vid1/maxresdefault.jpg' }],
+              },
+            ]),
+          )
+        }
+        return Promise.resolve(new Response(JPEG, { status: 200 }))
+      }),
+    )
+    try {
+      Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true })
+      Object.defineProperty(AbortSignal, 'timeout', { value: undefined, configurable: true, writable: true })
+      Object.defineProperty(AbortSignal.prototype, 'throwIfAborted', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      })
+
+      const blob = await fetchCoverImage(['https://inv.example/cover'])
+      expect(blob?.type).toBe('image/jpeg')
+      const search = await searchInvidious(['https://m1.example'], 'Night Drive', 'video')
+      expect(search.items).toHaveLength(1)
+      expect(asked).toEqual(['https://inv.example/cover', 'https://m1.example/api/v1/search?q=Night+Drive&type=video'])
+
+      const aborted = new AbortController()
+      aborted.abort()
+      await expect(fetchCoverImage(['https://inv.example/cover'], aborted.signal)).rejects.toThrow()
+      await expect(searchInvidious(['https://m1.example'], 'Night Drive', 'video', aborted.signal)).rejects.toThrow()
+      expect(asked).toHaveLength(2)
+    } finally {
+      if (any) Object.defineProperty(AbortSignal, 'any', any)
+      if (timeout) Object.defineProperty(AbortSignal, 'timeout', timeout)
+      if (throwIfAborted) Object.defineProperty(AbortSignal.prototype, 'throwIfAborted', throwIfAborted)
+    }
+  })
+
   it('stops mirror failover at abort without starting the next mirror request', async () => {
     const asked: string[] = []
     vi.stubGlobal(
@@ -107,6 +239,67 @@ describe('invidious helpers', () => {
       searchInvidious(['https://m1.example', 'https://m2.example'], 'query', 'video', alreadyAborted.signal),
     ).rejects.toThrow()
     expect(asked).toEqual(['https://m1.example'])
+  })
+
+  it('fails over to the next mirror after a 503 or a non-array HTTP 200 search body', async () => {
+    const rawItem = {
+      type: 'video',
+      videoId: 'vid2',
+      title: 'Night Drive',
+      author: 'Northline',
+      lengthSeconds: 200,
+      videoThumbnails: [{ quality: 'maxresdefault', url: '/vi/vid2/maxresdefault.jpg' }],
+      liveNow: false,
+    }
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        const origin = new URL(url).origin
+        if (origin === 'https://m1.example') return Promise.resolve(new Response('busy', { status: 503 }))
+        if (origin === 'https://m2.example') return Promise.resolve(Response.json({ error: 'not an array' }))
+        return Promise.resolve(Response.json([rawItem]))
+      }),
+    )
+
+    const result = await searchInvidious(
+      ['https://m1.example', 'https://m2.example', 'https://m3.example'],
+      'Northline Night Drive',
+      'video',
+    )
+    expect(result.mirror).toBe('https://m3.example')
+    expect(result.items.map((item) => item.id)).toEqual(['vid2'])
+    expect(result.items[0]?.thumbnailUrl).toBe('https://m3.example/vi/vid2/maxresdefault.jpg')
+    expect(asked.map((url) => new URL(url).origin)).toEqual([
+      'https://m1.example',
+      'https://m2.example',
+      'https://m3.example',
+    ])
+  })
+
+  it('rejects when every mirror returns a non-array search body and accepts a valid empty array', async () => {
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        const origin = new URL(url).origin
+        if (origin === 'https://m1.example') return Promise.resolve(Response.json({ error: 'not an array' }))
+        if (origin === 'https://m2.example') return Promise.resolve(Response.json(null))
+        return Promise.resolve(Response.json([]))
+      }),
+    )
+
+    await expect(searchInvidious(['https://m1.example', 'https://m2.example'], 'Night Drive')).rejects.toThrow(
+      'Invalid search response',
+    )
+    expect(asked.map((url) => new URL(url).origin)).toEqual(['https://m1.example', 'https://m2.example'])
+
+    const empty = await searchInvidious(['https://m3.example'], 'Night Drive')
+    expect(empty).toEqual({ mirror: 'https://m3.example', items: [] })
   })
 
   it('normalizes mirror URLs and rejects invalid schemes', () => {

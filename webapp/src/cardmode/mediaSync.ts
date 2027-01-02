@@ -5,8 +5,9 @@
  * Uses LRCLIB for synced/plain lyrics and MusicBrainz + Cover Art Archive
  * for album artwork. When that yields nothing and Invidious mirrors are
  * configured, the best matching YouTube video's thumbnail is used instead.
- * Failed attempts are remembered for 3 days so tracks are not hammered on
- * every play, while retrying automatically afterwards.
+ * Failed cover attempts remember their reason and mirror configuration, so
+ * network failures retry quickly, confirmed no-match results wait longer,
+ * and changing mirrors allows an immediate attempt.
  */
 import {
   coverSidecarPath,
@@ -20,12 +21,15 @@ import { coverCacheInfo, loadEnrichment, setCustomCover, setPathCover } from '..
 import { coverVersion, withCoverPathLock } from '../lib/coverCoord'
 import {
   isCoverRemoved,
+  lookupRecord,
+  mirrorConfigId,
   recordCoverMissUnlessRemoved,
   recordLookup,
   shouldLookupMedia,
   shouldRetryCoverWithYouTube,
+  type CoverMissReason,
 } from '../lib/mediaLookup'
-import { findYouTubeCover } from '../lib/youtubeCover'
+import { findYouTubeCoverResult, type YouTubeCoverMissReason, type YouTubeCoverResult } from '../lib/youtubeCover'
 import { resolveCardCover, whenCardIndexIdle, type CardCoverResolution } from './client'
 import { basename, encodeCardPath } from './scan'
 
@@ -49,11 +53,29 @@ export interface CoverInfo {
 
 export type CoverCallback = (blob: Blob, info: CoverInfo) => void | Promise<void>
 
+export type CoverReason =
+  | 'found'
+  | 'no-mirrors'
+  | 'search-failed'
+  | 'no-results'
+  | 'no-match'
+  | 'thumbnails-failed'
+  | 'timeout'
+  | 'stale'
+  | 'unknown'
+  | 'local'
+  | 'cached'
+  | 'removed'
+  | 'skipped'
+  | 'error'
+
 export interface LookupResult {
   coverFound: boolean
   lyricsFound: boolean
   /** Whether the found cover was also written beside the track on the card. */
   coverSaved?: boolean
+  /** Why the cover branch ended this way. */
+  coverReason?: CoverReason
 }
 
 const YOUTUBE_TIMEOUT_MS = 30_000
@@ -62,6 +84,7 @@ const SHARED_COVER_STEMS = new Set(['folder', 'cover', 'poster'])
 interface CoverOutcome {
   found: boolean
   saved: boolean
+  reason: CoverReason
   blob?: Blob
   source?: CoverSource
 }
@@ -123,6 +146,38 @@ interface MbReleaseResponse {
   releases?: Array<{ id?: string; title?: string }>
 }
 
+const MB_COVER_TIMEOUT_MS = 8_000
+
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason
+  if (reason instanceof Error) return reason
+  const error = new Error(typeof reason === 'string' && reason ? reason : 'Aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+/** Reject as soon as the signal aborts, even if the body promise ignores it. */
+function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined)
+    return Promise.reject(abortReason(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      },
+    )
+  })
+}
+
 /** Fetches the first usable front cover from MusicBrainz + Cover Art Archive. */
 export async function fetchMusicBrainzCover(track: TrackLookup): Promise<Blob | null> {
   const queryParts: string[] = []
@@ -131,27 +186,43 @@ export async function fetchMusicBrainzCover(track: TrackLookup): Promise<Blob | 
   if (track.artist) queryParts.push(`artist:"${track.artist.replace(/"/g, '')}"`)
   if (!queryParts.length) return null
 
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), MB_COVER_TIMEOUT_MS)
+  const isAborted = (): boolean => controller.signal.aborted
   try {
     const mbUrl = `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(queryParts.join(' AND '))}&fmt=json&limit=3`
-    const mbRes = await fetch(mbUrl, { headers: { Accept: 'application/json' } })
+    const mbRes = await withAbort(
+      fetch(mbUrl, { headers: { Accept: 'application/json' }, signal: controller.signal }),
+      controller.signal,
+    )
     if (!mbRes.ok) return null
-    const data = (await mbRes.json()) as MbReleaseResponse
+    const data = await withAbort(mbRes.json() as Promise<MbReleaseResponse>, controller.signal)
     const releases = data.releases ?? []
 
     for (const rel of releases) {
+      if (isAborted()) return null
       if (!rel.id) continue
       try {
-        const imgRes = await fetch(`https://coverartarchive.org/release/${encodeURIComponent(rel.id)}/front-500`)
+        const imgRes = await withAbort(
+          fetch(`https://coverartarchive.org/release/${encodeURIComponent(rel.id)}/front-500`, {
+            signal: controller.signal,
+          }),
+          controller.signal,
+        )
         if (!imgRes.ok) continue
-        const blob = await imgRes.blob()
+        const blob = await withAbort(imgRes.blob(), controller.signal)
+        if (isAborted()) return null
         if (!blob.size || !blob.type.startsWith('image/')) continue
         return blob
       } catch {
+        if (isAborted()) return null
         continue
       }
     }
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
   return null
 }
@@ -189,20 +260,27 @@ async function readLocalCoverBlob(resolved: CardCoverResolution): Promise<Blob |
 /* One sequential YouTube queue, shared by automatic and manual lookups. */
 let youtubeQueue: Promise<void> = Promise.resolve()
 
+type YouTubeQueueResult =
+  | { status: 'found'; blob: Blob }
+  | { status: 'stale' }
+  | { status: 'timeout' }
+  | { status: 'not-found'; reason: YouTubeCoverMissReason }
+  | { status: 'error' }
+
 function runYouTubeQueued(
   mirrors: readonly string[],
   track: TrackLookup,
   version: number,
   path: string,
-): Promise<Blob | null | 'stale'> {
-  let settle!: (value: Blob | null | 'stale') => void
-  const result = new Promise<Blob | null | 'stale'>((resolve) => {
+): Promise<YouTubeQueueResult> {
+  let settle!: (value: YouTubeQueueResult) => void
+  const result = new Promise<YouTubeQueueResult>((resolve) => {
     settle = resolve
   })
   youtubeQueue = youtubeQueue
     .then(async () => {
       if (coverVersion(path) !== version) {
-        settle('stale')
+        settle({ status: 'stale' })
         return
       }
       const controller = new AbortController()
@@ -210,14 +288,30 @@ function runYouTubeQueued(
       try {
         // Keep the queue slot until the search has actually stopped: abort
         // makes failover reject without trying another mirror or picture.
-        const match = await findYouTubeCover(mirrors, track, controller.signal).catch(() => null)
-        if (coverVersion(path) !== version) settle('stale')
-        else settle(match?.blob ?? null)
+        let detail: YouTubeCoverResult
+        try {
+          detail = await findYouTubeCoverResult(mirrors, track, controller.signal)
+        } catch {
+          settle({ status: coverVersion(path) !== version ? 'stale' : 'error' })
+          return
+        }
+        if (coverVersion(path) !== version) {
+          settle({ status: 'stale' })
+          return
+        }
+        if (detail.status === 'found') {
+          settle({ status: 'found', blob: detail.match.blob })
+        } else if (detail.status === 'not-found') {
+          settle({ status: 'not-found', reason: detail.reason })
+        } else {
+          // The 30-second timer is the only abort of this request.
+          settle({ status: 'timeout' })
+        }
       } finally {
         clearTimeout(timer)
       }
     })
-    .catch(() => settle(null))
+    .catch(() => settle({ status: 'error' }))
   return result
 }
 
@@ -300,7 +394,7 @@ async function publishCover(
         })
         if (!persisted) return { kind: 'stale', saved: false }
       }
-      return { kind: 'local', saved: false }
+      return { kind: localBlob ? 'local' : 'unknown', saved: false }
     }
     if (saved && target) {
       await refreshCardAfterChange(new Set([target]))
@@ -320,7 +414,8 @@ async function publishCover(
       if (resolved.source === 'embedded' || resolved.source === 'sidecar') {
         const localBlob = await readLocalCoverBlob(resolved)
         if (coverVersion(path) !== version) return 'stale'
-        if (localBlob) await setCustomCover(track, localBlob)
+        if (!localBlob) return 'unknown'
+        await setCustomCover(track, localBlob)
         return 'local'
       }
     }
@@ -346,15 +441,20 @@ interface CoverContext {
   onCover?: CoverCallback
 }
 
+function publishReason(kind: PublishKind): CoverReason {
+  return kind === 'shown' ? 'found' : kind
+}
+
 async function runCoverLookup(track: TrackWithPath, context: CoverContext): Promise<CoverOutcome> {
   const path = track.path
   const { version, force, skipMusicBrainz, onCover } = context
+  const failed = (reason: CoverReason): CoverOutcome => ({ found: false, saved: false, reason })
   await loadEnrichment()
-  if (coverVersion(path) !== version) return { found: false, saved: false }
+  if (coverVersion(path) !== version) return failed('stale')
   const removed = isCoverRemoved(path)
 
   if (removed) {
-    if (!force) return { found: false, saved: false }
+    if (!force) return failed('removed')
     // Manual restore first brings back a hidden local source; only when
     // there is none does it go to the network.
     const local = await withCoverPathLock(path, async () => {
@@ -369,7 +469,7 @@ async function runCoverLookup(track: TrackWithPath, context: CoverContext): Prom
       await setCustomCover(track, localBlob)
       return { kind: 'restored' as const, blob: localBlob }
     })
-    if (local.kind === 'stale' || local.kind === 'unknown') return { found: false, saved: false }
+    if (local.kind === 'stale' || local.kind === 'unknown') return failed(local.kind)
     if (local.kind === 'restored') {
       if (!isCoverRemoved(path)) recordLookup('cover', path, 'ok')
       if (onCover) {
@@ -379,46 +479,52 @@ async function runCoverLookup(track: TrackWithPath, context: CoverContext): Prom
           // Already restored in the store.
         }
       }
-      return { found: true, saved: false, blob: local.blob, source: 'local' }
+      return { found: true, saved: false, reason: 'found', blob: local.blob, source: 'local' }
     }
-    if (coverVersion(path) !== version) return { found: false, saved: false }
+    if (coverVersion(path) !== version) return failed('stale')
   } else {
     const cached = coverCacheInfo(track)
-    if (cached.own || cached.member) return { found: false, saved: false }
+    if (cached.own || cached.member) return failed('cached')
     const resolved = await resolveCardCover(path, { fresh: true })
-    if (coverVersion(path) !== version) return { found: false, saved: false }
-    if (resolved.source === 'unknown') return { found: false, saved: false }
-    if (resolved.source === 'embedded' || resolved.source === 'sidecar') return { found: false, saved: false }
+    if (coverVersion(path) !== version) return failed('stale')
+    if (resolved.source === 'unknown') return failed('unknown')
+    if (resolved.source === 'embedded' || resolved.source === 'sidecar') return failed('local')
   }
 
-  if (coverVersion(path) !== version) return { found: false, saved: false }
+  if (coverVersion(path) !== version) return failed('stale')
   let blob: Blob | null = null
   let source: CoverSource = 'musicbrainz'
   if (!skipMusicBrainz) {
     blob = await fetchMusicBrainzCover(track)
-    if (coverVersion(path) !== version) return { found: false, saved: false }
+    if (coverVersion(path) !== version) return failed('stale')
   }
-  let youtubeAttempted = false
-  if (!blob) {
-    const mirrors = normalizedMirrors()
-    if (mirrors.length) {
-      youtubeAttempted = true
-      const youtube = await runYouTubeQueued(mirrors, track, version, path)
-      if (youtube === 'stale' || coverVersion(path) !== version) return { found: false, saved: false }
-      if (youtube) {
-        blob = youtube
-        source = 'youtube'
-      }
+  // Capture the mirror configuration of this actual attempt before searching,
+  // so settings changed meanwhile are not attributed to this record.
+  const mirrors = normalizedMirrors()
+  const mirrorConfig = mirrorConfigId(mirrors)
+  let missReason: CoverMissReason = 'no-mirrors'
+  if (!blob && mirrors.length) {
+    const youtube = await runYouTubeQueued(mirrors, track, version, path)
+    if (youtube.status === 'stale' || coverVersion(path) !== version) return failed('stale')
+    if (youtube.status === 'found') {
+      blob = youtube.blob
+      source = 'youtube'
+    } else if (youtube.status === 'timeout') {
+      missReason = 'timeout'
+    } else if (youtube.status === 'not-found') {
+      missReason = youtube.reason
+    } else {
+      missReason = 'error'
     }
   }
   if (!blob) {
-    if (coverVersion(path) === version) recordCoverMissUnlessRemoved(path, youtubeAttempted)
-    return { found: false, saved: false }
+    if (coverVersion(path) === version) recordCoverMissUnlessRemoved(path, missReason, mirrorConfig)
+    return failed(missReason)
   }
   const published = await publishCover(track, blob, source, version, onCover)
-  if (published.kind !== 'shown') return { found: false, saved: false }
+  if (published.kind !== 'shown') return failed(publishReason(published.kind))
   if (!isCoverRemoved(path)) recordLookup('cover', path, 'ok')
-  return { found: true, saved: published.saved, blob, source }
+  return { found: true, saved: published.saved, reason: 'found', blob, source }
 }
 
 /**
@@ -473,7 +579,7 @@ function shareCoverLookup(
     })
   }
   const promise = runCoverLookup(track, context)
-    .catch(() => ({ found: false, saved: false }))
+    .catch((): CoverOutcome => ({ found: false, saved: false, reason: 'error' }))
     .finally(() => {
       if (coverPending.get(path)?.promise === promise) coverPending.delete(path)
     })
@@ -504,18 +610,25 @@ function shareLyricsLookup(path: string, track: TrackLookup): Promise<boolean> {
   return promise
 }
 
-function lookupResult(coverFound: boolean, lyricsFound: boolean, coverSaved: boolean): LookupResult {
+function lookupResult(
+  coverFound: boolean,
+  lyricsFound: boolean,
+  coverSaved: boolean,
+  coverReason: CoverReason,
+): LookupResult {
   const result: LookupResult = { coverFound, lyricsFound }
   // Kept non-enumerable so existing callers comparing the two-flag result
   // stay compatible while callers can still tell shown from saved.
   Object.defineProperty(result, 'coverSaved', { value: coverSaved, enumerable: false })
+  Object.defineProperty(result, 'coverReason', { value: coverReason, enumerable: false })
   return result
 }
 
 /**
  * Automatically (or forcibly) looks up missing cover and lyrics for a track.
- * Respects the 3-day cooldown after failed attempts unless `force` is true.
- * Lyrics run independently of the cover branch.
+ * Cover retries follow the stored miss reason and mirror configuration;
+ * lyrics keep their own 3-day cooldown. Both run independently, and `force`
+ * bypasses the intervals.
  */
 export async function lookupTrackMedia(
   track: TrackLookup,
@@ -527,16 +640,23 @@ export async function lookupTrackMedia(
   } = {},
 ): Promise<LookupResult> {
   const path = track.path
-  if (!path) return lookupResult(false, false, false)
+  if (!path) return lookupResult(false, false, false, 'skipped')
   const force = Boolean(options.force)
   const mirrors = normalizedMirrors()
-  const positiveCoverHint = !force && Boolean(options.hasCover)
-  const normalCoverLookup = shouldLookupMedia('cover', path, force)
-  const youtubeRetry =
-    !positiveCoverHint && !force && !normalCoverLookup && shouldRetryCoverWithYouTube(path, mirrors.length > 0)
-  const wantCover = !positiveCoverHint && (force || normalCoverLookup || youtubeRetry)
+  const mirrorConfig = mirrorConfigId(mirrors)
+  const removedCover = isCoverRemoved(path)
+  const positiveCoverHint = !force && !removedCover && Boolean(options.hasCover)
+  const normalCoverLookup = shouldLookupMedia('cover', path, force, mirrorConfig)
+  const youtubeRetry = !positiveCoverHint && !force && shouldRetryCoverWithYouTube(path, mirrorConfig)
+  const wantCover = !positiveCoverHint && (force || normalCoverLookup || youtubeRetry || removedCover)
   const wantLyrics = !options.hasLyrics && shouldLookupMedia('lyrics', path, force)
-  if (!wantCover && !wantLyrics) return lookupResult(false, false, false)
+  // During a cover miss wait, report the remembered reason without network.
+  let waitingReason: CoverReason = 'skipped'
+  if (!wantCover && !positiveCoverHint) {
+    const entry = lookupRecord('cover', path)
+    if (entry?.status === 'miss' && entry.reason) waitingReason = entry.reason
+  }
+  if (!wantCover && !wantLyrics) return lookupResult(false, false, false, waitingReason)
 
   let coverTask: Promise<CoverOutcome> | null = null
   if (wantCover) {
@@ -555,8 +675,8 @@ export async function lookupTrackMedia(
   const lyricsTask = wantLyrics ? shareLyricsLookup(path, track) : null
 
   const [coverOutcome, lyricsFound] = await Promise.all([
-    coverTask ?? Promise.resolve({ found: false, saved: false } as CoverOutcome),
+    coverTask ?? Promise.resolve({ found: false, saved: false, reason: waitingReason } as CoverOutcome),
     lyricsTask ?? Promise.resolve(false),
   ])
-  return lookupResult(coverOutcome.found, lyricsFound, coverOutcome.found && coverOutcome.saved)
+  return lookupResult(coverOutcome.found, lyricsFound, coverOutcome.found && coverOutcome.saved, coverOutcome.reason)
 }
