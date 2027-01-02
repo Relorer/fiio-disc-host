@@ -26,6 +26,11 @@ typedef struct {
     /* The release's BitTorrent worker: transfer_size 0 when absent. */
     char transfer_digest[72];
     unsigned transfer_size;
+    /* The release's Wave classifier package: models_size 0 when absent or
+     * unusable. The package is large (~1.12 GiB), so it has its own limit and
+     * never affects the ordinary firmware update's availability. */
+    char models_digest[72];
+    unsigned models_size;
     bool available;
 } release_t;
 

@@ -153,6 +153,181 @@ int main(void)
         json_free(&releases);
     }
 
+    /* Wave model package metadata: current tag, old/foreign tags, duplicate
+     * asset, missing/unusable digest and the separate 1536 MiB limit. */
+    {
+        char good[72], other[72], nonhex[72];
+        memcpy(good, "sha256:", 7);
+        memset(good + 7, 'a', 64);
+        good[71] = '\0';
+        memcpy(other, "sha256:", 7);
+        memset(other + 7, 'b', 64);
+        other[71] = '\0';
+        memcpy(nonhex, "sha256:", 7);
+        memset(nonhex + 7, 'z', 64);
+        nonhex[71] = '\0';
+        const unsigned full_size = 1173037127u; /* ~1.12 GiB full package */
+        const unsigned max_size = 1536u * 1024u * 1024u;
+        char payload[8192], obj[2048];
+
+        /* The exact current tag is accepted from a /releases/tags object and
+         * carries its model asset without becoming an OTA update itself. */
+        snprintf(obj, sizeof(obj),
+                 "{\"tag_name\":\"v" APP_VERSION "\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]}",
+                 good, full_size, good);
+        json_val single = parse(obj, true);
+        memset(&pending, 0, sizeof(pending));
+        expect(append_tag_release(&single),
+               "current tag release fetched by tag accepted");
+        expect(pending.count == 1 && !strcmp(pending.items[0].tag, "v" APP_VERSION),
+               "current tag release kept verbatim");
+        expect(pending.items[0].models_size == full_size &&
+                   !strcmp(pending.items[0].models_digest, good),
+               "current tag model package asset kept");
+        expect(!pending.items[0].available,
+               "model asset does not make current release OTA-available");
+        json_free(&single);
+
+        /* Old and foreign tags are not accepted as the current tag. */
+        snprintf(obj, sizeof(obj),
+                 "{\"tag_name\":\"v0.0.1\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]}",
+                 full_size, good);
+        single = parse(obj, true);
+        memset(&pending, 0, sizeof(pending));
+        expect(!append_tag_release(&single), "old tag rejected by current-tag lookup");
+        expect(pending.count == 0, "old tag not appended");
+        json_free(&single);
+
+        snprintf(obj, sizeof(obj),
+                 "{\"tag_name\":\"nightly\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]}",
+                 full_size, good);
+        single = parse(obj, true);
+        memset(&pending, 0, sizeof(pending));
+        expect(!append_tag_release(&single), "foreign tag rejected");
+        expect(pending.count == 0, "foreign tag not appended");
+        json_free(&single);
+
+        /* A releases list that only retains newer releases misses the running
+         * tag; the tag lookup appends it after the list. */
+        char newer[768], current[768], old[768];
+        snprintf(newer, sizeof(newer),
+                 "{\"tag_name\":\"v9.9.9\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"%s\"}]}",
+                 good);
+        snprintf(current, sizeof(current),
+                 "{\"tag_name\":\"v" APP_VERSION "\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]}",
+                 full_size, good);
+        snprintf(old, sizeof(old),
+                 "{\"tag_name\":\"v0.5.0\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]}",
+                 full_size, other);
+        snprintf(payload, sizeof(payload), "[%s,%s]", newer, old);
+        json_val listed = parse(payload, true);
+        fill_releases(&listed);
+        json_free(&listed);
+        expect(pending.count == 2 && pending.items[0].available,
+               "newer-only list without current tag");
+        expect(find_release("v" APP_VERSION) < 0, "current tag absent from limited list");
+        expect(!strcmp(pending.items[1].models_digest, other),
+               "old release keeps only its own model metadata");
+
+        snprintf(obj, sizeof(obj), "%s", current);
+        single = parse(obj, true);
+        expect(append_tag_release(&single), "missing current tag appended from tag lookup");
+        expect(pending.count == 3 &&
+                   find_release("v" APP_VERSION) == 2 &&
+                   pending.items[2].models_size == full_size,
+               "current tag lookup adds its model metadata");
+        expect(!append_tag_release(&single), "duplicate current tag is not appended twice");
+        expect(pending.count == 3, "duplicate current release count unchanged");
+        json_free(&single);
+
+        /* The current tag in a normal list is found without a second lookup. */
+        snprintf(payload, sizeof(payload), "[%s,%s]", newer, current);
+        listed = parse(payload, true);
+        fill_releases(&listed);
+        json_free(&listed);
+        expect(find_release("v" APP_VERSION) == 1 &&
+                   pending.items[1].models_size == full_size,
+               "current tag found in releases list");
+
+        /* Duplicate model asset names fail closed for models only. */
+        snprintf(payload, sizeof(payload),
+                 "[{\"tag_name\":\"v9.9.9\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]}]",
+                 good, full_size, good, full_size, other);
+        listed = parse(payload, true);
+        fill_releases(&listed);
+        json_free(&listed);
+        expect(pending.items[0].available && pending.items[0].size == 1700000u,
+               "duplicate model asset leaves OTA asset available");
+        expect(pending.items[0].models_size == 0 &&
+                   pending.items[0].models_digest[0] == '\0',
+               "duplicate model asset disables model install only");
+
+        /* Missing digest (empty or absent) and non-hex digests are refused. */
+        snprintf(payload, sizeof(payload),
+                 "[{\"tag_name\":\"v9.9.9\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"\"}]},"
+                 "{\"tag_name\":\"v9.9.8\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u}]},"
+                 "{\"tag_name\":\"v9.9.7\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]}]",
+                 good, full_size, full_size, full_size, nonhex);
+        listed = parse(payload, true);
+        fill_releases(&listed);
+        json_free(&listed);
+        expect(pending.items[0].available && pending.items[0].models_size == 0,
+               "empty model digest refused without disabling OTA");
+        expect(pending.items[1].models_size == 0, "missing model digest refused");
+        expect(pending.items[2].models_size == 0, "non-hex model digest refused");
+
+        /* The model cap is separate from the other assets' 32 MiB cap; the
+         * range is checked before casting to unsigned. */
+        snprintf(payload, sizeof(payload),
+                 "[{\"tag_name\":\"v9.9.9\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":1700000,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]},"
+                 "{\"tag_name\":\"v9.9.8\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":5468004423,\"digest\":\"%s\"}]},"
+                 "{\"tag_name\":\"v9.9.7\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_ASSET "\",\"size\":%u,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_WEB_ASSET "\",\"size\":%u,\"digest\":\"%s\"},"
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]}]",
+                 good, max_size + 1u, good, good, 33u * 1024u * 1024u, good,
+                 33u * 1024u * 1024u, good, full_size, good);
+        listed = parse(payload, true);
+        fill_releases(&listed);
+        json_free(&listed);
+        expect(pending.items[0].available && pending.items[0].models_size == 0,
+               "model over 1536 MiB refused without disabling OTA");
+        expect(pending.items[1].models_size == 0, "huge model size refused before cast");
+        expect(!pending.items[2].available && pending.items[2].size == 0 &&
+                   pending.items[2].web_size == 0,
+               "32 MiB cap for binary and web kept");
+        expect(pending.items[2].models_size == full_size,
+               "model package still accepted beside capped assets");
+
+        /* Exactly 1536 MiB is the accepted upper boundary. */
+        snprintf(payload, sizeof(payload),
+                 "[{\"tag_name\":\"v" APP_VERSION "\",\"assets\":["
+                 "{\"name\":\"" APP_UPDATE_MODELS_ASSET "\",\"size\":%u,\"digest\":\"%s\"}]}]",
+                 max_size, good);
+        listed = parse(payload, true);
+        fill_releases(&listed);
+        json_free(&listed);
+        expect(pending.items[0].models_size == max_size,
+               "model package at 1536 MiB boundary accepted");
+    }
+
     printf("PASS=%d FAIL=%d\n", failures ? 0 : 1, failures);
     return failures ? 1 : 0;
 }

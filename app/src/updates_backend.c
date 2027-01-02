@@ -83,6 +83,13 @@ static void update_log(const char *fmt, ...)
 #ifndef APP_UPDATE_TRANSFER_ASSET
 #define APP_UPDATE_TRANSFER_ASSET "fiio-disc-host-transfer-fw273-v1.bin"
 #endif
+/* The release's Wave classifier model package. The full package is ~1.12 GiB,
+ * so it gets its own size cap instead of the 32 MiB cap for the other assets. */
+#ifndef APP_UPDATE_MODELS_ASSET
+#define APP_UPDATE_MODELS_ASSET "fiio-disc-host-models.tar"
+#endif
+#define APP_UPDATE_MODELS_MIN (1024u)
+#define APP_UPDATE_MODELS_MAX (1536u * 1024u * 1024u)
 
 /* Canonical status keys: they must match status_translations[] in
  * localization.c so localization_status() can translate them. */
@@ -376,6 +383,109 @@ static void copy_str(char *dst, size_t dst_size, const char *src)
 
 #ifdef UPDATES_HAVE_CURL
 
+/* SHA-256 digests from GitHub have the form "sha256:<64 hex digits>". */
+static bool valid_sha256_digest(const char *digest)
+{
+    if (!digest || strlen(digest) != 71 || strncmp(digest, "sha256:", 7))
+        return false;
+    for (int i = 7; i < 71; ++i) {
+        char c = digest[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F')))
+            return false;
+    }
+    return true;
+}
+
+/* Fills one release object; returns false when the entry is not a usable
+ * versioned release. Split out so the tag lookup can reuse the same rules. */
+static bool fill_release(const json_val *entry, release_t *item)
+{
+    if (entry->type != JV_OBJ)
+        return false;
+    const json_val *tag = json_get(entry, "tag_name");
+    const json_val *draft = json_get(entry, "draft");
+    const json_val *pre = json_get(entry, "prerelease");
+    const json_val *assets = json_get(entry, "assets");
+    const json_val *body = json_get(entry, "body");
+    if (!tag || tag->type != JV_STR || !tag->str)
+        return false;
+    if ((draft && draft->type == JV_BOOL && draft->boolean) ||
+        (pre && pre->type == JV_BOOL && pre->boolean) ||
+        !assets || assets->type != JV_ARR)
+        return false;
+    if (version_number(tag->str) < 0)
+        return false;
+    memset(item, 0, sizeof(*item));
+    copy_str(item->tag, sizeof(item->tag), tag->str);
+    if (body && body->type == JV_STR)
+        copy_str(item->notes, sizeof(item->notes), body->str);
+    bool models_seen = false, models_duplicate = false;
+    for (int a = 0; a < assets->count; ++a) {
+        const json_val *asset = &assets->children[a];
+        if (asset->type != JV_OBJ)
+            continue;
+        const json_val *name = json_get(asset, "name");
+        const json_val *size = json_get(asset, "size");
+        const json_val *digest = json_get(asset, "digest");
+        if (!name || name->type != JV_STR || !size || size->type != JV_NUM ||
+            !digest || digest->type != JV_STR)
+            continue;
+        bool models = !strcmp(name->str, APP_UPDATE_MODELS_ASSET);
+        if (models) {
+            /* Duplicate names cannot come from a healthy upload: fail closed
+             * for the model package only, leaving the OTA asset untouched. */
+            if (models_seen) {
+                models_duplicate = true;
+                continue;
+            }
+            models_seen = true;
+            /* Compare the JSON number against the limits before casting to
+             * unsigned, so huge or negative values cannot wrap into range. */
+            bool usable = valid_sha256_digest(digest->str) &&
+                          size->num >= (double)APP_UPDATE_MODELS_MIN &&
+                          size->num <= (double)APP_UPDATE_MODELS_MAX &&
+                          size->num == (double)(unsigned)size->num;
+            if (usable) {
+                item->models_size = (unsigned)size->num;
+                copy_str(item->models_digest, sizeof(item->models_digest), digest->str);
+            }
+            continue;
+        }
+        bool binary = !strcmp(name->str, APP_UPDATE_ASSET);
+        bool web = !strcmp(name->str, APP_UPDATE_WEB_ASSET);
+        bool transfer = !strcmp(name->str, APP_UPDATE_TRANSFER_ASSET);
+        if (!binary && !web && !transfer)
+            continue;
+        /* GitHub adds the digest only once an upload finished, so an
+         * asset without one, or outside the card's limits, is skipped. */
+        unsigned lowest = (binary || transfer) ? 4096u : 1024u;
+        unsigned highest = 32u * 1024u * 1024u;
+        bool in_range = size->num >= (double)lowest && size->num <= (double)highest;
+        unsigned bytes = in_range ? (unsigned)size->num : 0;
+        bool usable = in_range && valid_sha256_digest(digest->str);
+        if (binary) {
+            item->size = bytes;
+            if (usable) {
+                copy_str(item->digest, sizeof(item->digest), digest->str);
+                item->available =
+                    version_number(item->tag) > version_number("v" APP_VERSION);
+            }
+        } else if (usable && web) {
+            item->web_size = bytes;
+            copy_str(item->web_digest, sizeof(item->web_digest), digest->str);
+        } else if (usable && transfer) {
+            item->transfer_size = bytes;
+            copy_str(item->transfer_digest, sizeof(item->transfer_digest), digest->str);
+        }
+    }
+    if (models_duplicate) {
+        item->models_size = 0;
+        item->models_digest[0] = '\0';
+    }
+    return true;
+}
+
 /* Maps a releases payload onto `pending`. Split out of list_releases() so the
  * asset rules - which release is installable and which halves it carries -
  * can be tested against a canned payload. */
@@ -383,65 +493,62 @@ static void fill_releases(const json_val *root)
 {
     memset(&pending, 0, sizeof(pending));
     for (int i = 0; i < root->count && pending.count < 20; ++i) {
-        const json_val *entry = &root->children[i];
-        if (entry->type != JV_OBJ)
-            continue;
-        const json_val *tag = json_get(entry, "tag_name");
-        const json_val *draft = json_get(entry, "draft");
-        const json_val *pre = json_get(entry, "prerelease");
-        const json_val *assets = json_get(entry, "assets");
-        const json_val *body = json_get(entry, "body");
-        if (!tag || tag->type != JV_STR || !tag->str)
-            continue;
-        if ((draft && draft->type == JV_BOOL && draft->boolean) ||
-            (pre && pre->type == JV_BOOL && pre->boolean) ||
-            !assets || assets->type != JV_ARR)
-            continue;
-        if (version_number(tag->str) < 0)
-            continue;
-        release_t *item = &pending.items[pending.count++];
-        memset(item, 0, sizeof(*item));
-        copy_str(item->tag, sizeof(item->tag), tag->str);
-        if (body && body->type == JV_STR)
-            copy_str(item->notes, sizeof(item->notes), body->str);
-        for (int a = 0; a < assets->count; ++a) {
-            const json_val *asset = &assets->children[a];
-            if (asset->type != JV_OBJ)
-                continue;
-            const json_val *name = json_get(asset, "name");
-            const json_val *size = json_get(asset, "size");
-            const json_val *digest = json_get(asset, "digest");
-            if (!name || name->type != JV_STR || !size || size->type != JV_NUM ||
-                !digest || digest->type != JV_STR)
-                continue;
-            bool binary = !strcmp(name->str, APP_UPDATE_ASSET);
-            bool web = !strcmp(name->str, APP_UPDATE_WEB_ASSET);
-            bool transfer = !strcmp(name->str, APP_UPDATE_TRANSFER_ASSET);
-            if (!binary && !web && !transfer)
-                continue;
-            unsigned bytes = (unsigned)size->num;
-            /* GitHub adds the digest only once an upload finished, so an
-             * asset without one, or outside the card's limits, is skipped. */
-            unsigned lowest = (binary || transfer) ? 4096u : 1024u;
-            unsigned highest = 32u * 1024u * 1024u;
-            bool usable = strlen(digest->str) == 71 && !strncmp(digest->str, "sha256:", 7) &&
-                          bytes >= lowest && bytes <= highest;
-            if (binary) {
-                item->size = bytes;
-                if (usable) {
-                    copy_str(item->digest, sizeof(item->digest), digest->str);
-                    item->available =
-                        version_number(item->tag) > version_number("v" APP_VERSION);
-                }
-            } else if (usable && web) {
-                item->web_size = bytes;
-                copy_str(item->web_digest, sizeof(item->web_digest), digest->str);
-            } else if (usable && transfer) {
-                item->transfer_size = bytes;
-                copy_str(item->transfer_digest, sizeof(item->transfer_digest), digest->str);
-            }
-        }
+        release_t item;
+        if (fill_release(&root->children[i], &item))
+            pending.items[pending.count++] = item;
     }
+}
+
+static int find_release(const char *tag)
+{
+    for (int i = 0; i < pending.count; ++i)
+        if (!strcmp(pending.items[i].tag, tag))
+            return i;
+    return -1;
+}
+
+/* Parses a single /releases/tags/<current> object and appends it to the list
+ * when the exact current tag is missing from the limited releases payload. */
+static bool append_tag_release(const json_val *root)
+{
+    char tag[24];
+    snprintf(tag, sizeof(tag), "v%s", APP_VERSION);
+    if (root->type != JV_OBJ || pending.count >= 20)
+        return false;
+    release_t item;
+    if (!fill_release(root, &item) || strcmp(item.tag, tag) != 0)
+        return false;
+    if (find_release(tag) >= 0)
+        return false;
+    pending.items[pending.count++] = item;
+    return true;
+}
+
+static bool fetch_current_release(void)
+{
+    char tag[24], url[256];
+    snprintf(tag, sizeof(tag), "v%s", APP_VERSION);
+    snprintf(url, sizeof(url), "https://api.github.com/repos/%s/releases/tags/%s",
+             repo_name(), tag);
+    sink_t sink = {0};
+    bool ok = curl_fetch(url, &sink, NULL, 0, NULL);
+    if (!ok || !sink.used) {
+        free(sink.data);
+        update_log("models: cannot fetch release %s", tag);
+        return false;
+    }
+    json_val root;
+    const char *end = json_value(&root, sink.data);
+    free(sink.data);
+    if (!end || root.type != JV_OBJ) {
+        json_free(&root);
+        return false;
+    }
+    bool added = append_tag_release(&root);
+    json_free(&root);
+    if (added)
+        update_log("models: release %s fetched by tag", tag);
+    return added;
 }
 
 static bool list_releases(void)
@@ -465,6 +572,16 @@ static bool list_releases(void)
     }
     fill_releases(&root);
     json_free(&root);
+    /* The list is newest-first and may be limited (or only carry newer
+     * releases), so make sure the exact running tag is present for the model
+     * package lookup even when it falls outside that list. */
+    char current[24];
+    snprintf(current, sizeof(current), "v%s", APP_VERSION);
+    if (find_release(current) < 0)
+        fetch_current_release();
+    /* A missing optional current release must not turn a valid check into a
+     * failed one. */
+    last_check_error = NULL;
     return true;
 }
 
