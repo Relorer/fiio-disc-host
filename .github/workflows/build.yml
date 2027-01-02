@@ -10,10 +10,10 @@ name: Build
 # nothing. Every run uploads a "fiio-disc-host" build artifact (Actions page).
 # A push to main after a merge bumps the patch version, tags the commit
 # (vX.Y.Z) and - once the build and browser checks pass - publishes the GitHub
-# Release with the zip, the bare binary, the web bundle and the transfer
-# worker; manually pushed v* tags release the same way. The new binary applies
-# its bundled icon artwork when Host is reopened. The GitHub API digest of each
-# update asset is the SHA-256 check the device verifies.
+# Release with the zip, the bare binary, the web bundle, the wave model package
+# and the transfer worker; manually pushed v* tags release the same way. The
+# new binary applies its bundled icon artwork when Host is reopened. The GitHub
+# API digest of each update asset is the SHA-256 check the device verifies.
 
 on:
   pull_request:
@@ -94,6 +94,7 @@ jobs:
           bash scripts/tests/run_server_tests.sh
           bash scripts/tests/run_books_tests.sh
           bash scripts/tests/run_podcast_tests.sh
+          python3 scripts/tests/test_wave_models_package.py
 
       - name: Test HTTPS certificate and WebUSB receiver
         run: bash scripts/tests/run_secure_usb_tests.sh
@@ -136,12 +137,35 @@ jobs:
           # and in ustar: the device reader accepts plain ustar headers only.
           tar -C fiio-disc-host/web --format=ustar \
               -cf "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" .
-          tar -tf "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" | head -5
+          tar -tf "$GITHUB_WORKSPACE/fiio-disc-host-web.tar"
+          python3 "$GITHUB_WORKSPACE/scripts/ci/check_web_bundle.py" \
+              "$GITHUB_WORKSPACE/fiio-disc-host-web.tar"
           # The isolated BitTorrent worker as its own release asset so OTA
           # updates install or refresh it next to fiio-disc-host.
           cp fiio-disc-host/transfer "$GITHUB_WORKSPACE/fiio-disc-host-transfer-fw273-v1.bin"
           zip -r -X "$GITHUB_WORKSPACE/fiio-disc-host.zip" fiio-disc-host
           unzip -l "$GITHUB_WORKSPACE/fiio-disc-host.zip"
+
+      - name: Pack wave model package
+        if: github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        run: |
+          # Same prepared full directory app/Makefile copied into the ZIP:
+          # verify manifest/runtime/licenses/NOTICE/files and pack ustar with
+          # root wave-classifiers/v1/ before any release asset is published.
+          python3 "$GITHUB_WORKSPACE/scripts/ci/package_wave_models.py" \
+            --source "$GITHUB_WORKSPACE/webapp/work/wave-models/wave-classifiers/v1" \
+            --profile full \
+            --output "$GITHUB_WORKSPACE/fiio-disc-host-models.tar"
+          tar -tf "$GITHUB_WORKSPACE/fiio-disc-host-models.tar"
+          unzip -l "$GITHUB_WORKSPACE/fiio-disc-host.zip"
+          compare=$(mktemp -d)
+          trap 'rm -rf "$compare"' EXIT
+          unzip -q "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
+            'fiio-disc-host/models/wave-classifiers/v1/*' -d "$compare/zip"
+          mkdir -p "$compare/tar"
+          tar -xf "$GITHUB_WORKSPACE/fiio-disc-host-models.tar" -C "$compare/tar"
+          diff -qr "$compare/zip/fiio-disc-host/models/wave-classifiers/v1" \
+            "$compare/tar/wave-classifiers/v1"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -151,6 +175,7 @@ jobs:
             fiio-disc-host.zip
             fiio-disc-host-fw273-v1.bin
             fiio-disc-host-web.tar
+            fiio-disc-host-models.tar
             fiio-disc-host-transfer-fw273-v1.bin
           if-no-files-found: error
 
@@ -172,12 +197,14 @@ jobs:
                 "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
                 "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" \
                 "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" \
+                "$GITHUB_WORKSPACE/fiio-disc-host-models.tar" \
                 "$GITHUB_WORKSPACE/fiio-disc-host-transfer-fw273-v1.bin" --clobber
               exit 0
           fi
           gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/fiio-disc-host.zip" \
             "$GITHUB_WORKSPACE/fiio-disc-host-fw273-v1.bin" \
             "$GITHUB_WORKSPACE/fiio-disc-host-web.tar" \
+            "$GITHUB_WORKSPACE/fiio-disc-host-models.tar" \
             "$GITHUB_WORKSPACE/fiio-disc-host-transfer-fw273-v1.bin" \
             --title "fiio-disc-host $GITHUB_REF_NAME" \
             --verify-tag --notes-file "$RUNNER_TEMP/changes.md"
