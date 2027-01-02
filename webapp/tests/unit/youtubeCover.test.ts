@@ -4,6 +4,7 @@ import {
   coverThumbnailUrls,
   downloadCoverThumbnail,
   findYouTubeCover,
+  findYouTubeCoverResult,
   rankCoverVideos,
   type CoverVideoTrack,
 } from '../../src/lib/youtubeCover'
@@ -358,6 +359,131 @@ describe('YouTube cover thumbnails', () => {
     expect(asked.some((url) => url.includes('/vi/v1/'))).toBe(true)
     expect(asked.some((url) => url.includes('/vi/v2/'))).toBe(true)
     expect(asked.some((url) => url.includes('/vi/v3/'))).toBe(false)
+  })
+})
+
+describe('findYouTubeCoverResult reasons', () => {
+  it('reports a found match with the chosen item and blob', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        if (url.includes('/api/v1/search')) {
+          return Promise.resolve(
+            Response.json([rawSearchVideo('vid1', 'Northline - Night Drive (Official Video)', 'Northline')]),
+          )
+        }
+        return Promise.resolve(new Response(JPEG, { headers: { 'content-type': 'image/jpeg' } }))
+      }),
+    )
+
+    const result = await findYouTubeCoverResult(['https://inv.example'], track)
+    expect(result.status).toBe('found')
+    if (result.status !== 'found') throw new Error('expected a found result')
+    expect(result.match.id).toBe('vid1')
+    expect(result.match.blob.type).toBe('image/jpeg')
+  })
+
+  it('reports no usable mirrors without making a request', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await findYouTubeCoverResult([], track)).toEqual({ status: 'not-found', reason: 'no-mirrors' })
+    expect(await findYouTubeCoverResult(['ftp://invalid'], track)).toEqual({
+      status: 'not-found',
+      reason: 'no-mirrors',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a search failure when every mirror is down or returns invalid JSON', async () => {
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        if (new URL(url).origin === 'https://m1.example') {
+          return Promise.resolve(new Response('busy', { status: 503 }))
+        }
+        return Promise.resolve(Response.json({ error: 'not an array' }))
+      }),
+    )
+
+    const result = await findYouTubeCoverResult(['https://m1.example', 'https://m2.example'], track)
+    expect(result).toEqual({ status: 'not-found', reason: 'search-failed' })
+    expect(asked.map((url) => new URL(url).origin)).toEqual(['https://m1.example', 'https://m2.example'])
+    expect(await findYouTubeCover(['https://m1.example', 'https://m2.example'], track)).toBeNull()
+  })
+
+  it('distinguishes a valid empty search, no matching candidate and failed thumbnails', async () => {
+    let response: () => Promise<Response> = () => Promise.resolve(Response.json([]))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        if (url.includes('/api/v1/search')) return response()
+        return Promise.resolve(new Response('<html>not an image</html>', { status: 200 }))
+      }),
+    )
+
+    expect(await findYouTubeCoverResult(['https://inv.example'], track)).toEqual({
+      status: 'not-found',
+      reason: 'no-results',
+    })
+
+    response = () =>
+      Promise.resolve(Response.json([rawSearchVideo('other', 'Someone Else - Night Drive', 'Someone Else')]))
+    expect(await findYouTubeCoverResult(['https://inv.example'], track)).toEqual({
+      status: 'not-found',
+      reason: 'no-match',
+    })
+
+    response = () =>
+      Promise.resolve(Response.json([rawSearchVideo('vid1', 'Northline - Night Drive (Official Video)', 'Northline')]))
+    expect(await findYouTubeCoverResult(['https://inv.example'], track)).toEqual({
+      status: 'not-found',
+      reason: 'thumbnails-failed',
+    })
+  })
+
+  it('reports cancellation separately, both before and during a request', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const preAborted = new AbortController()
+    preAborted.abort()
+    expect(await findYouTubeCoverResult(['https://inv.example'], track, preAborted.signal)).toEqual({
+      status: 'cancelled',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const controller = new AbortController()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_: RequestInfo | URL, init?: RequestInit) =>
+        Promise.resolve(
+          new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+          }),
+        ),
+      ),
+    )
+    const pending = findYouTubeCoverResult(['https://inv.example'], track, controller.signal)
+    await Promise.resolve()
+    controller.abort()
+    expect(await pending).toEqual({ status: 'cancelled' })
+  })
+
+  it('keeps the old wrapper rethrowing cancellation and returning null for misses', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(Response.json([]))),
+    )
+    expect(await findYouTubeCover(['https://inv.example'], track)).toBeNull()
+
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(findYouTubeCover(['https://inv.example'], track, aborted.signal)).rejects.toThrow()
   })
 })
 

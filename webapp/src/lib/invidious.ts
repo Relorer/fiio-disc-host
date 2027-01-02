@@ -363,25 +363,27 @@ export async function searchInvidious(
   if (!q) return { mirror: '', items: [] }
   const { mirror, data } = await withMirrorFailover(
     mirrors,
-    (base) => {
+    async (base) => {
       const params = new URLSearchParams({ q })
       if (type !== 'all') params.set('type', type)
-      return fetchJsonWithTimeout<(RawSearchItem | null)[]>(
+      const data: unknown = await fetchJsonWithTimeout<unknown>(
         `${base}/api/v1/search?${params.toString()}`,
         REQUEST_TIMEOUT_MS,
         signal,
       )
+      if (!Array.isArray(data)) {
+        throw new Error('Invalid search response: expected an array')
+      }
+      return data as (RawSearchItem | null)[]
     },
     signal,
   )
   const items: InvidiousSearchItem[] = []
-  if (Array.isArray(data)) {
-    for (const raw of data) {
-      if (!raw || typeof raw !== 'object') continue
-      if (type !== 'all' && raw.type && raw.type !== type) continue
-      const mapped = mapSearchItem(mirror, raw)
-      if (mapped) items.push(mapped)
-    }
+  for (const raw of data) {
+    if (!raw || typeof raw !== 'object') continue
+    if (type !== 'all' && raw.type && raw.type !== type) continue
+    const mapped = mapSearchItem(mirror, raw)
+    if (mapped) items.push(mapped)
   }
   return { mirror, items }
 }

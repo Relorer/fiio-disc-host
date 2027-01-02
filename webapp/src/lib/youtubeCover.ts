@@ -627,6 +627,70 @@ export async function downloadCoverThumbnail(
   return fetchCoverImage(coverThumbnailUrls(item, mirrors), signal)
 }
 
+export type YouTubeCoverMissReason = 'no-mirrors' | 'search-failed' | 'no-results' | 'no-match' | 'thumbnails-failed'
+
+export type YouTubeCoverResult =
+  | { status: 'found'; match: YouTubeCoverMatch }
+  | { status: 'not-found'; reason: YouTubeCoverMissReason }
+  | { status: 'cancelled' }
+
+function abortedError(signal: AbortSignal | undefined): Error {
+  const reason: unknown = signal?.reason
+  if (reason instanceof Error) return reason
+  const error = new Error(typeof reason === 'string' && reason ? reason : 'Aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+/**
+ * Find the best cover video for a track and download its thumbnail, keeping
+ * why no cover was returned. At most two passing videos are tried. Missing
+ * mirrors, an all-mirror search failure, a valid empty result, no matching
+ * candidate, failed thumbnails and cancellation are reported separately.
+ */
+export async function findYouTubeCoverResult(
+  mirrors: readonly string[],
+  track: CoverVideoTrack,
+  signal?: AbortSignal,
+): Promise<YouTubeCoverResult> {
+  if (signal?.aborted) return { status: 'cancelled' }
+  const usableMirrors = mirrors.map(normalizeMirrorUrl).filter(Boolean)
+  if (!usableMirrors.length) return { status: 'not-found', reason: 'no-mirrors' }
+
+  let items: InvidiousSearchItem[]
+  try {
+    const search = await searchInvidious(usableMirrors, coverSearchQuery(track), 'video', signal)
+    items = search.items
+  } catch {
+    if (signal?.aborted) return { status: 'cancelled' }
+    return { status: 'not-found', reason: 'search-failed' }
+  }
+  if (signal?.aborted) return { status: 'cancelled' }
+  if (!items.length) return { status: 'not-found', reason: 'no-results' }
+
+  const ranked = rankCoverVideos(items, track)
+  if (!ranked.length) return { status: 'not-found', reason: 'no-match' }
+
+  for (const candidate of ranked.slice(0, COVER_VIDEO_ATTEMPTS)) {
+    if (signal?.aborted) return { status: 'cancelled' }
+    let blob: Blob | null = null
+    try {
+      blob = await downloadCoverThumbnail(usableMirrors, candidate.item, signal)
+    } catch {
+      if (signal?.aborted) return { status: 'cancelled' }
+    }
+    if (signal?.aborted) return { status: 'cancelled' }
+    if (blob) {
+      return {
+        status: 'found',
+        match: { item: candidate.item, id: candidate.id, score: candidate.score, blob },
+      }
+    }
+  }
+  if (signal?.aborted) return { status: 'cancelled' }
+  return { status: 'not-found', reason: 'thumbnails-failed' }
+}
+
 /**
  * Find the best cover video for a track and download its thumbnail. At most
  * two passing videos are tried; a search failure or failed downloads yield
@@ -637,17 +701,8 @@ export async function findYouTubeCover(
   track: CoverVideoTrack,
   signal?: AbortSignal,
 ): Promise<YouTubeCoverMatch | null> {
-  let ranked: RankedCoverVideo[]
-  try {
-    ranked = await searchCoverVideos(mirrors, track, signal)
-  } catch {
-    if (signal?.aborted) signal.throwIfAborted()
-    return null
-  }
-  for (const candidate of ranked.slice(0, COVER_VIDEO_ATTEMPTS)) {
-    signal?.throwIfAborted()
-    const blob = await downloadCoverThumbnail(mirrors, candidate.item, signal)
-    if (blob) return { item: candidate.item, id: candidate.id, score: candidate.score, blob }
-  }
+  const result = await findYouTubeCoverResult(mirrors, track, signal)
+  if (result.status === 'found') return result.match
+  if (result.status === 'cancelled') throw abortedError(signal)
   return null
 }

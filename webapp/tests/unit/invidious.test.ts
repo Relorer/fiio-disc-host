@@ -241,6 +241,67 @@ describe('invidious helpers', () => {
     expect(asked).toEqual(['https://m1.example'])
   })
 
+  it('fails over to the next mirror after a 503 or a non-array HTTP 200 search body', async () => {
+    const rawItem = {
+      type: 'video',
+      videoId: 'vid2',
+      title: 'Night Drive',
+      author: 'Northline',
+      lengthSeconds: 200,
+      videoThumbnails: [{ quality: 'maxresdefault', url: '/vi/vid2/maxresdefault.jpg' }],
+      liveNow: false,
+    }
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        const origin = new URL(url).origin
+        if (origin === 'https://m1.example') return Promise.resolve(new Response('busy', { status: 503 }))
+        if (origin === 'https://m2.example') return Promise.resolve(Response.json({ error: 'not an array' }))
+        return Promise.resolve(Response.json([rawItem]))
+      }),
+    )
+
+    const result = await searchInvidious(
+      ['https://m1.example', 'https://m2.example', 'https://m3.example'],
+      'Northline Night Drive',
+      'video',
+    )
+    expect(result.mirror).toBe('https://m3.example')
+    expect(result.items.map((item) => item.id)).toEqual(['vid2'])
+    expect(result.items[0]?.thumbnailUrl).toBe('https://m3.example/vi/vid2/maxresdefault.jpg')
+    expect(asked.map((url) => new URL(url).origin)).toEqual([
+      'https://m1.example',
+      'https://m2.example',
+      'https://m3.example',
+    ])
+  })
+
+  it('rejects when every mirror returns a non-array search body and accepts a valid empty array', async () => {
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        asked.push(url)
+        const origin = new URL(url).origin
+        if (origin === 'https://m1.example') return Promise.resolve(Response.json({ error: 'not an array' }))
+        if (origin === 'https://m2.example') return Promise.resolve(Response.json(null))
+        return Promise.resolve(Response.json([]))
+      }),
+    )
+
+    await expect(searchInvidious(['https://m1.example', 'https://m2.example'], 'Night Drive')).rejects.toThrow(
+      'Invalid search response',
+    )
+    expect(asked.map((url) => new URL(url).origin)).toEqual(['https://m1.example', 'https://m2.example'])
+
+    const empty = await searchInvidious(['https://m3.example'], 'Night Drive')
+    expect(empty).toEqual({ mirror: 'https://m3.example', items: [] })
+  })
+
   it('normalizes mirror URLs and rejects invalid schemes', () => {
     expect(normalizeMirrorUrl('http://192.168.1.158:3000/')).toBe('http://192.168.1.158:3000')
     expect(normalizeMirrorUrl('https://inv.example.com///')).toBe('https://inv.example.com')

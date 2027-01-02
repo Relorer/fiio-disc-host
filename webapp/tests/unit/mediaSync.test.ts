@@ -454,6 +454,7 @@ describe('online cover chain', () => {
     const res = await mediaSync.lookupTrackMedia(track(path))
 
     expect(res.coverFound).toBe(false)
+    expect(res.coverReason).toBe('no-mirrors')
     expect(stats.invidiousCalls).toEqual([])
     expect(host.puts()).toEqual([])
     expect(mediaLookup.lookupRecord('cover', path)?.status).toBe('miss')
@@ -477,6 +478,7 @@ describe('online cover chain', () => {
     const res = await mediaSync.lookupTrackMedia(track(path))
 
     expect(res.coverFound).toBe(false)
+    expect(res.coverReason).toBe('unknown')
     expect(res.lyricsFound).toBe(true)
     expect(stats.mbCalls).toBe(0)
     expect(stats.invidiousCalls).toEqual([])
@@ -643,6 +645,7 @@ describe('cooldown, retry and timing', () => {
     const res = await lookup
 
     expect(res.coverFound).toBe(false)
+    expect(res.coverReason).toBe('search-failed')
     expect(host.puts()).toEqual([])
     expect(stats.invidiousCalls).toHaveLength(1)
     expect(mediaLookup.lookupRecord('cover', path)?.status).toBe('miss')
@@ -735,7 +738,9 @@ describe('cooldown, retry and timing', () => {
     const [firstRes, secondRes] = await Promise.all([first, second])
 
     expect(firstRes.coverFound).toBe(false)
+    expect(firstRes.coverReason).toBe('timeout')
     expect(secondRes.coverFound).toBe(true)
+    expect(secondRes.coverReason).toBe('found')
     expect(asked).toEqual([
       'https://m1.example Northline First Song',
       'https://m2.example Northline First Song',
@@ -928,7 +933,9 @@ describe('cooldown, retry and timing', () => {
     expect(coverCoord.coverVersion(c)).toBe(versionC + 1)
     gated.release()
     await blocker
-    expect((await stale).coverFound).toBe(false)
+    const staleRes = await stale
+    expect(staleRes.coverFound).toBe(false)
+    expect(staleRes.coverReason).toBe('stale')
   })
 })
 
@@ -953,7 +960,9 @@ describe('manual force and shared work', () => {
     const [autoRes, forceRes] = await Promise.all([auto, force])
 
     expect(autoRes.coverFound).toBe(true)
+    expect(autoRes.coverReason).toBe('found')
     expect(forceRes.coverFound).toBe(true)
+    expect(forceRes.coverReason).toBe('found')
     expect(stats.mbCalls).toBe(1)
     expect(stats.invidiousCalls).toHaveLength(1)
     expect(host.puts()).toEqual(['/Music/Song.jpg'])
@@ -1063,10 +1072,172 @@ describe('manual force and shared work', () => {
     const res = await lookup
 
     expect(res.coverFound).toBe(false)
+    expect(res.coverReason).toBe('stale')
     expect(host.puts()).toEqual([])
     expect(onCover).not.toHaveBeenCalled()
     expect(enrichment.enrichment.covers[path]).toBeUndefined()
     expect(mediaLookup.isCoverRemoved(path)).toBe(true)
     expect(mediaLookup.lookupRecord('cover', path)?.status).toBe('removed')
+  })
+})
+
+describe('cover lookup reasons', () => {
+  it('fails over after a 503 from the first search mirror and succeeds on the second', async () => {
+    const path = '/Music/Song.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://m1.example', 'https://m2.example'], autoSaveOnlineMedia: true })
+    const stats = external({
+      mbReleases: [],
+      invidious: (url) =>
+        url.origin === 'https://m1.example'
+          ? Promise.resolve(new Response('busy', { status: 503 }))
+          : Promise.resolve(Response.json([video()])),
+    })
+
+    const res = await mediaSync.lookupTrackMedia(track(path))
+
+    expect(res.coverFound).toBe(true)
+    expect(res.coverReason).toBe('found')
+    expect(stats.invidiousCalls.map((url) => new URL(url).origin)).toEqual(['https://m1.example', 'https://m2.example'])
+    expect(host.puts()).toEqual(['/Music/Song.jpg'])
+  })
+
+  it('fails over after a non-array HTTP 200 search body from the first mirror and succeeds on the second', async () => {
+    const path = '/Music/Song.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://m1.example', 'https://m2.example'], autoSaveOnlineMedia: true })
+    const stats = external({
+      mbReleases: [],
+      invidious: (url) =>
+        url.origin === 'https://m1.example'
+          ? Promise.resolve(Response.json({ error: 'not an array' }))
+          : Promise.resolve(Response.json([video()])),
+    })
+
+    const res = await mediaSync.lookupTrackMedia(track(path))
+
+    expect(res.coverFound).toBe(true)
+    expect(res.coverReason).toBe('found')
+    expect(stats.invidiousCalls.map((url) => new URL(url).origin)).toEqual(['https://m1.example', 'https://m2.example'])
+    expect(host.puts()).toEqual(['/Music/Song.jpg'])
+  })
+
+  it('keeps valid empty search, no matching candidate, mirror failure and broken thumbnails distinct', async () => {
+    const emptyPath = '/Music/Empty.wav'
+    const noMatchPath = '/Music/NoMatch.wav'
+    const failedPath = '/Music/Failed.wav'
+    const brokenPath = '/Music/Broken.wav'
+    await setup({
+      [emptyPath]: wavBytes(),
+      [noMatchPath]: wavBytes(),
+      [failedPath]: wavBytes(),
+      [brokenPath]: wavBytes(),
+    })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: true })
+
+    external({ mbReleases: [], invidious: () => Promise.resolve(Response.json([])) })
+    const empty = await mediaSync.lookupTrackMedia(track(emptyPath))
+    expect(empty.coverFound).toBe(false)
+    expect(empty.coverReason).toBe('no-results')
+
+    external({
+      mbReleases: [],
+      invidious: () =>
+        Promise.resolve(
+          Response.json([{ ...video('other', 'Someone Else - Different Song'), author: 'Someone Else' }]),
+        ),
+    })
+    const noMatch = await mediaSync.lookupTrackMedia(track(noMatchPath))
+    expect(noMatch.coverFound).toBe(false)
+    expect(noMatch.coverReason).toBe('no-match')
+
+    external({ mbReleases: [], invidious: () => Promise.resolve(new Response('busy', { status: 503 })) })
+    const failed = await mediaSync.lookupTrackMedia(track(failedPath))
+    expect(failed.coverFound).toBe(false)
+    expect(failed.coverReason).toBe('search-failed')
+
+    external({
+      mbReleases: [],
+      invidious: () => Promise.resolve(Response.json([video()])),
+      thumb: () => Promise.resolve(new Response('<html>not an image</html>', { status: 200 })),
+    })
+    const broken = await mediaSync.lookupTrackMedia(track(brokenPath))
+    expect(broken.coverFound).toBe(false)
+    expect(broken.coverReason).toBe('thumbnails-failed')
+
+    expect(new Set([empty.coverReason, noMatch.coverReason, failed.coverReason, broken.coverReason]).size).toBe(4)
+    expect(host.puts()).toEqual([])
+    for (const path of [emptyPath, noMatchPath, failedPath, brokenPath]) {
+      expect(mediaLookup.lookupRecord('cover', path)?.status).toBe('miss')
+    }
+  })
+
+  it('keeps unknown when the local cover cannot be read during publication and never writes or notifies', async () => {
+    const path = '/Music/Song.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: true })
+    const gate = makeGate()
+    const stats = external({
+      mbReleases: [],
+      invidious: () => gate.gate.wait.then(() => Response.json([video()])),
+    })
+    const onCover = vi.fn()
+
+    const lookup = mediaSync.lookupTrackMedia(track(path), { onCover })
+    await flush()
+    expect(stats.invidiousCalls).toHaveLength(1)
+    host.listStatus = 500
+    gate.release()
+    const res = await lookup
+
+    expect(res.coverFound).toBe(false)
+    expect(res.coverReason).toBe('unknown')
+    expect(host.puts()).toEqual([])
+    expect(onCover).not.toHaveBeenCalled()
+    expect(enrichment.enrichment.covers[path]).toBeUndefined()
+    expect(mediaLookup.lookupRecord('cover', path)).toBeUndefined()
+  })
+
+  it('shares the same failure reason with both clients, one search and no callbacks', async () => {
+    const path = '/Music/Song.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: true })
+    const gate = makeGate()
+    const stats = external({
+      mbReleases: [],
+      invidious: () => gate.gate.wait.then(() => new Response('down', { status: 503 })),
+    })
+    const autoCover = vi.fn()
+    const forceCover = vi.fn()
+
+    const auto = mediaSync.lookupTrackMedia(track(path), { onCover: autoCover })
+    await flush()
+    const force = mediaSync.lookupTrackMedia(track(path), { force: true, onCover: forceCover })
+    await flush()
+    gate.release()
+    const [autoRes, forceRes] = await Promise.all([auto, force])
+
+    expect(autoRes.coverFound).toBe(false)
+    expect(forceRes.coverFound).toBe(false)
+    expect(autoRes.coverReason).toBe('search-failed')
+    expect(forceRes.coverReason).toBe('search-failed')
+    expect(stats.invidiousCalls).toHaveLength(1)
+    expect(host.puts()).toEqual([])
+    expect(autoCover).not.toHaveBeenCalled()
+    expect(forceCover).not.toHaveBeenCalled()
+  })
+
+  it('keeps the enumerable result shape and exposes the reason non-enumerably', async () => {
+    const path = '/Music/Shape.wav'
+    await setup({ [path]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: false })
+    external({ mbReleases: [] })
+
+    const res = await mediaSync.lookupTrackMedia(track(path))
+
+    expect(res).toEqual({ coverFound: true, lyricsFound: false })
+    expect(Object.keys(res)).toEqual(['coverFound', 'lyricsFound'])
+    expect(res.coverSaved).toBe(false)
+    expect(res.coverReason).toBe('found')
   })
 })
