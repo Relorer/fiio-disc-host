@@ -908,6 +908,8 @@ static uint64_t models_space_needed(uint64_t archive_bytes)
 static bool models_test_space_override;
 static bool models_test_space_ok;
 static uint64_t models_test_space_available;
+/* Test-only: replaces the GitHub package URL with a local fixture server. */
+static const char *models_test_package_url;
 #endif
 
 /* Checks free space on the card before the download starts. The statvfs
@@ -1223,9 +1225,14 @@ bool updates_backend_models_download_part(const release_t *release, volatile int
         return false;
     }
     char url[352];
-    snprintf(url, sizeof(url),
-             "https://github.com/%s/releases/download/%s/%s", repo_name(), release->tag,
-             APP_UPDATE_MODELS_ASSET);
+#ifdef UPDATES_TEST_HOOKS
+    if (models_test_package_url)
+        copy_str(url, sizeof(url), models_test_package_url);
+    else
+#endif
+        snprintf(url, sizeof(url),
+                 "https://github.com/%s/releases/download/%s/%s", repo_name(),
+                 release->tag, APP_UPDATE_MODELS_ASSET);
     update_log("models: start size=%u url=%s", release->models_size, url);
     return download_models_part(url, release->models_size, release->models_digest,
                                 APP_UPDATE_MODELS_PART, percent);

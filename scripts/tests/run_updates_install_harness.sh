@@ -155,6 +155,12 @@ source = twm.make_fixture(
 package = package_wave_models.verify_package(source, "full")
 good = os.path.join(out, "good.tar")
 package_wave_models.write_tar(good, package)
+with open(good, "rb") as handle:
+    good_bytes = handle.read()
+with open(os.path.join(out, "good.meta"), "w") as handle:
+    handle.write(
+        "%d\nsha256:%s\n" % (len(good_bytes), hashlib.sha256(good_bytes).hexdigest())
+    )
 
 
 def header(name, typ=b"0", size=0, prefix=b"", linkname=b""):
@@ -514,6 +520,8 @@ manifest_variant(
     ),
 )
 PY
+good_size=$(sed -n '1p' "$fixtures/pkg/good.meta")
+good_digest=$(sed -n '2p' "$fixtures/pkg/good.meta")
 
 models="$tmp/card/apps/fiio-disc-host/models/wave-classifiers/v1"
 mkdir -p "$models/runtime"
@@ -530,6 +538,7 @@ import time
 
 root, port_file = sys.argv[1], sys.argv[2]
 ok = open(os.path.join(root, "ok.tar"), "rb").read()
+good = open(os.path.join(root, "pkg", "good.tar"), "rb").read()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -540,11 +549,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
-        if path == "/ok.tar":
+        if path in ("/ok.tar", "/good.tar"):
+            body = ok if path == "/ok.tar" else good
             self.send_response(200)
-            self.send_header("Content-Length", str(len(ok)))
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(ok)
+            self.wfile.write(body)
         elif path == "/cut.tar":
             self.send_response(200)
             self.send_header("Content-Length", str(len(ok)))
@@ -914,6 +924,7 @@ static void s7_reset_hooks(void)
     models_test_state_call = 0;
     models_test_force_no_exchange = false;
     models_test_fail_verify = false;
+    models_test_package_url = NULL;
     updates_backend_models_set_swap_gate(NULL, NULL);
     s7_gate_acquires = 0;
     s7_gate_releases = 0;
@@ -1460,9 +1471,11 @@ static void s7_restart_tests(bool exchange_ok)
     }
 }
 
-static void s7_part_and_job_tests(const char *fixtures)
+static void s7_part_and_job_tests(const char *fixtures, const char *good_url,
+                                  const char *good_size_text, const char *good_digest)
 {
     char good[512], bad[512], part[512];
+    unsigned good_size = (unsigned)strtoul(good_size_text, NULL, 10);
     snprintf(good, sizeof(good), "%s/pkg/good.tar", fixtures);
     snprintf(part, sizeof(part), "%s", APP_UPDATE_MODELS_PART);
 
@@ -1512,6 +1525,49 @@ static void s7_part_and_job_tests(const char *fixtures)
     ok = install_models_release(&release);
     expect(!ok, "release with invalid model digest fails before download");
 
+    /* A release install must stop before downloading when recovery cannot
+     * restore the previous tree from an unfinished INSTALLING journal. */
+    release_t good_release;
+    memset(&good_release, 0, sizeof(good_release));
+    snprintf(good_release.tag, sizeof(good_release.tag), "v9.9.9");
+    good_release.models_size = good_size;
+    snprintf(good_release.models_digest, sizeof(good_release.models_digest), "%s",
+             good_digest);
+
+    s7_seed_scenario(false, NULL, "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    remove(part);
+    models_journal_t journal;
+    memset(&journal, 0, sizeof(journal));
+    journal.phase = MODELS_PHASE_INSTALLING;
+    journal.had_live = true;
+    expect(models_state_write(&journal), "seed unfinished INSTALLING journal");
+    models_test_package_url = good_url;
+    ok = install_models_release(&good_release);
+    expect(!ok, "release install refuses when recovery cannot restore the old tree");
+    expect(models_path_exists(APP_UPDATE_MODELS_STATE) &&
+               !models_path_exists(APP_UPDATE_MODELS_PART) &&
+               !models_path_exists(APP_UPDATE_MODELS_LIVE),
+           "unrecoverable journal stops before download or publication");
+    models_state_clear();
+
+    /* Successful install_models_release path through a local package mock. */
+    s7_seed_scenario(true, "old", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    remove(part);
+    models_test_package_url = good_url;
+    ok = install_models_release(&good_release);
+    expect(ok, "release install downloads, verifies and publishes the package");
+    expect(s7_file_has(APP_UPDATE_MODELS_LIVE "/manifest.json",
+                       "\"wave-model-package\""),
+           "release install places the real package in v1");
+    expect(!models_path_exists(APP_UPDATE_MODELS_PART) && s7_no_temp_left() &&
+               s7_keep_intact(),
+           "release install removes the part and temporary folders");
+    models_test_package_url = NULL;
+
     /* Separate Updates job validation and completion under the shared lock. */
     memset(&updates, 0, sizeof(updates));
     job_kind = JOB_NONE;
@@ -1560,11 +1616,75 @@ static void s7_part_and_job_tests(const char *fixtures)
     expect(!updates.models_installed && updates.status &&
                strcmp(updates.status, UPDATE_STATUS_FAILED) == 0,
            "failed models job reports the update failure status");
+
+    /* Failed models job through the public API keeps the old tree and
+     * reports the failure status while clearing busy. */
+    s7_seed_scenario(true, "old", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    remove(part);
+    memset(&updates, 0, sizeof(updates));
+    job_kind = JOB_NONE;
+    models_release_index = -1;
+    updates.count = 1;
+    snprintf(updates.items[0].tag, sizeof(updates.items[0].tag), "v9.9.9");
+    updates.items[0].models_size = good_size;
+    snprintf(updates.items[0].models_digest, sizeof(updates.items[0].models_digest),
+             "%s", good_digest);
+    updates.items[0].models_digest[70] =
+        updates.items[0].models_digest[70] == '0' ? '1' : '0';
+    models_test_package_url = good_url;
+    updates_backend_models_install(0);
+    expect(updates.busy && job_kind == JOB_MODELS,
+           "models job starts through the public API before a failed download");
+    for (int i = 0; i < 400 && updates_backend()->busy; ++i)
+        usleep(25 * 1000);
+    updates_backend();
+    expect(!updates.busy && !updates.models_installed && updates.status &&
+               strcmp(updates.status, UPDATE_STATUS_FAILED) == 0 &&
+               models_release_index == -1 && job_kind == JOB_NONE,
+           "failed models job clears busy and reports the failure status");
+    expect(s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") &&
+               !models_path_exists(APP_UPDATE_MODELS_PART) &&
+               s7_no_temp_left() && s7_keep_intact(),
+           "failed models job keeps the old tree and removes the part");
+
+    /* Successful models job through the public API on a local mock server. */
+    s7_seed_scenario(true, "old", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    remove(part);
+    memset(&updates, 0, sizeof(updates));
+    job_kind = JOB_NONE;
+    models_release_index = -1;
+    updates.count = 2;
+    snprintf(updates.items[0].tag, sizeof(updates.items[0].tag), "v9.9.8");
+    snprintf(updates.items[1].tag, sizeof(updates.items[1].tag), "v9.9.9");
+    updates.items[1].models_size = good_size;
+    snprintf(updates.items[1].models_digest, sizeof(updates.items[1].models_digest),
+             "%s", good_digest);
+    models_test_package_url = good_url;
+    updates_backend_models_install(1);
+    expect(updates.busy && job_kind == JOB_MODELS && models_release_index == 1,
+           "models job starts through the public API for the selected release");
+    for (int i = 0; i < 400 && updates_backend()->busy; ++i)
+        usleep(25 * 1000);
+    updates_backend();
+    expect(!updates.busy && updates.models_installed && updates.status == NULL &&
+               models_release_index == -1 && job_kind == JOB_NONE,
+           "models job installs the selected release and clears busy on success");
+    expect(s7_file_has(APP_UPDATE_MODELS_LIVE "/manifest.json",
+                       "\"wave-model-package\""),
+           "successful models job publishes the selected package");
+    expect(!models_path_exists(APP_UPDATE_MODELS_PART) && s7_no_temp_left() &&
+               s7_keep_intact(),
+           "successful models job removes the part and temporary folders");
+
+    models_test_package_url = NULL;
     memset(&updates, 0, sizeof(updates));
     job_kind = JOB_NONE;
 }
 
-static void s7_install_tests(const char *fixtures)
+static void s7_install_tests(const char *fixtures, const char *good_url,
+                             const char *good_size, const char *good_digest)
 {
     bool exchange_ok = false;
     s7_reset_hooks();
@@ -1573,16 +1693,18 @@ static void s7_install_tests(const char *fixtures)
     s7_state_failure_tests(exchange_ok);
     s7_direct_recovery_tests(exchange_ok);
     s7_restart_tests(exchange_ok);
-    s7_part_and_job_tests(fixtures);
+    s7_part_and_job_tests(fixtures, good_url, good_size, good_digest);
     s7_reset_hooks();
     s7_remove_state_dirs();
 }
 
 int main(int argc, char **argv)
 {
-    if (argc != 7) {
+    if (argc != 10) {
         fprintf(stderr,
-                "usage: %s base_url size digest wrong_digest ok_file fixtures\n", argv[0]);
+                "usage: %s base_url size digest wrong_digest ok_file fixtures "
+                "good_url good_size good_digest\n",
+                argv[0]);
         return 2;
     }
     const char *base = argv[1];
@@ -1666,13 +1788,14 @@ int main(int argc, char **argv)
     expect(v1_intact(), "active v1 untouched after slow-link timeout");
 
     package_tests(fixtures);
-    s7_install_tests(fixtures);
+    s7_install_tests(fixtures, argv[7], argv[8], argv[9]);
 
     printf("model harness: %d failures\n", failures);
     return failures ? 1 : 0;
 }
 CEOF
-"$MODEL_BIN" "http://127.0.0.1:$port" "$size" "$digest" "$wrong_digest" "$fixtures/ok.tar" "$fixtures"
+"$MODEL_BIN" "http://127.0.0.1:$port" "$size" "$digest" "$wrong_digest" "$fixtures/ok.tar" "$fixtures" \
+    "http://127.0.0.1:$port/good.tar" "$good_size" "$good_digest"
 test ! -e "$tmp/card/.fiio-disc-host/models.tar.part"
 test ! -e "$tmp/card/.fiio-disc-host/models.new"
 test ! -e "$tmp/card/.fiio-disc-host/models.bak"
