@@ -717,7 +717,9 @@ static bool validate_staging(const char *staging, const entry_list_t *seen,
         if (!parsed)
             say(why, why_len, "manifest.json is not valid JSON");
     }
-    if (ok && parsed)
+    if (!parsed)
+        ok = false;
+    else if (ok)
         ok = parse_manifest(&root, &plan, why, why_len);
     if (parsed)
         json_free(&root);

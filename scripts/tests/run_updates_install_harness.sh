@@ -316,6 +316,15 @@ write_entry_tar(
     "missing_folder.tar",
     package_entries(package, skip_dirs=("wave-classifiers/v1/licenses",)),
 )
+write_entry_tar(
+    "declared_folder.tar",
+    [
+        (name, typ, data)
+        if name != package_wave_models.ROOT + "/runtime/transformers.min.js"
+        else (name, b"5", b"")
+        for name, typ, data in package_entries(package)
+    ],
+)
 
 # Two regular files whose declared sizes pass the per-file cap (1 GiB) and the
 # octal limit but sum to more than the 1.25 GiB total cap. The first member is
@@ -375,6 +384,37 @@ write_variant("missing_manifest", remove=("manifest.json",))
 write_variant("missing_declared", remove=("runtime/transformers.min.js",))
 write_variant("extra_file", add={"runtime/extra.js": b"extra\n"})
 write_variant("bad_json", manifest_bytes=b"{not json")
+write_variant(
+    "trailing_junk",
+    manifest_bytes=(json.dumps(manifest, indent=2) + "\n").encode()
+    + b"trailing garbage\n",
+)
+
+
+def write_minimal_tar(name, manifest_bytes=None):
+    minimal = {
+        "files": {
+            "manifest.json": {"source": os.path.join(out, "manifest_%s.json" % name)},
+            "licenses/NOTICE.txt": {"source": os.path.join(out, "notice_%s.txt" % name)},
+        }
+    }
+    with open(minimal["files"]["manifest.json"]["source"], "wb") as handle:
+        handle.write(manifest_bytes)
+    with open(minimal["files"]["licenses/NOTICE.txt"]["source"], "wb") as handle:
+        handle.write(b"minimal notice\n")
+    entries = [
+        ("wave-classifiers", b"5", b""),
+        ("wave-classifiers/v1", b"5", b""),
+        ("wave-classifiers/v1/licenses", b"5", b""),
+    ]
+    for rel in sorted(minimal["files"]):
+        with open(minimal["files"][rel]["source"], "rb") as handle:
+            data = handle.read()
+        entries.append((package_wave_models.ROOT + "/" + rel, b"0", data))
+    write_entry_tar(name + ".tar", entries)
+
+
+write_minimal_tar("minimal_bad_json", manifest_bytes=b"{not json")
 manifest_variant("wrong_size", lambda m: m["runtime"]["files"][0].__setitem__("bytes", m["runtime"]["files"][0]["bytes"] + 1))
 manifest_variant("bad_format", lambda m: m.__setitem__("format", "other"))
 manifest_variant("bad_version", lambda m: m.__setitem__("version", 2))
@@ -712,7 +752,8 @@ static void package_tests(const char *fixtures)
         "partial_after_end.tar", "oversized_file.tar", "too_deep.tar",
         "entry_flood.tar", "garbage.tar", "empty.tar", "missing_notice.tar",
         "missing_manifest.tar", "missing_declared.tar", "extra_file.tar",
-        "bad_json.tar", "wrong_size.tar", "bad_format.tar", "bad_version.tar",
+        "bad_json.tar", "minimal_bad_json.tar", "trailing_junk.tar",
+        "declared_folder.tar", "wrong_size.tar", "bad_format.tar", "bad_version.tar",
         "bad_profile.tar", "bad_lid.tar", "bad_runtime.tar", "missing_model.tar",
         "unsafe_declared.tar", "duplicate_declared.tar", "bad_sha.tar",
         "bad_bytes.tar", "noncommercial.tar", "short_archive.tar",
@@ -735,12 +776,30 @@ static void package_tests(const char *fixtures)
         snprintf(what, sizeof(what), "bad package %s refused without publication", bad[i]);
         ok = unpack_package(fixtures, bad[i], why, sizeof(why));
         expect(!ok, what);
+        printf("       why: %s\n", why);
         if (ok)
             printf("       unexpectedly accepted %s\n", bad[i]);
         snprintf(what, sizeof(what), "%s leaves no staging folder", bad[i]);
         expect(!path_exists(MODELS_TEST_STAGE), what);
         snprintf(what, sizeof(what), "%s leaves active v1 untouched", bad[i]);
         expect(v1_intact(), what);
+    }
+    static const struct {
+        const char *name;
+        const char *reason;
+    } refusals[] = {
+        {"bad_json.tar", "manifest.json is not valid JSON"},
+        {"minimal_bad_json.tar", "manifest.json is not valid JSON"},
+        {"trailing_junk.tar", "manifest.json is not valid JSON"},
+        {"declared_folder.tar", "runtime/transformers.min.js must be a regular file"},
+    };
+    for (size_t i = 0; i < sizeof(refusals) / sizeof(refusals[0]); ++i) {
+        char what[192];
+        why[0] = '\0';
+        ok = unpack_package(fixtures, refusals[i].name, why, sizeof(why));
+        snprintf(what, sizeof(what), "%s refused for the expected reason: %s",
+                 refusals[i].name, refusals[i].reason);
+        expect(!ok && strstr(why, refusals[i].reason), what);
     }
     expect(!path_exists(APP_TF_ROOT "/apps/fiio-disc-host/escape.txt"),
            "no path escape file was created");
