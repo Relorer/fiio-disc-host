@@ -24,7 +24,7 @@ import { snowfall } from './stores/appearance'
 // combined-008: disliked tracks (and their skip rule) and pins follow the store once health reports it.
 import './stores/disliked'
 import './stores/pins'
-import { onCardScanState, type CardScanState } from './cardmode/client'
+import { onCardIndexApplied, onCardScanState, type CardScanState } from './cardmode/client'
 import { lookupTrackMedia } from './cardmode/mediaSync'
 import { createHostCoverAutoLookup } from './cardmode/hostCoverAutoLookup'
 import { detectPodcastsApp, importPodcastsAppSubscriptions } from './cardmode/podcasts'
@@ -62,6 +62,7 @@ const currentRoute = useRoute()
 
 const cardScan = ref<CardScanState>({ phase: 'idle', done: 0, total: 0, deviceId: '', cardId: '', revision: '' })
 let stopScanWatch: (() => void) | null = null
+let stopIndexWatch: (() => void) | null = null
 
 /** The bar shows while the player has a track, and always on this browser's side: it holds the switch back. */
 const barVisible = computed(() => playerVisible.value || output.side === 'browser')
@@ -135,6 +136,10 @@ onMounted(async () => {
       void loadCollection(true)
     }
   })
+  // Incremental card edits (uploads, SoundCloud downloads, tag writes) update
+  // the live card library without a scanning phase: refresh the open tab's
+  // collection so UI, CLAP and Wave see the new tracks without a reload.
+  stopIndexWatch = onCardIndexApplied(() => void loadCollection(true))
   void readLocalAccess()
   void loadHostState()
   startStatsTracker()
@@ -186,6 +191,7 @@ onBeforeUnmount(() => {
   clearInterval(subscriptionTimer)
   stopScanWatch?.()
   hostCoverLookup.dispose()
+  stopIndexWatch?.()
 })
 // The player's height drives the layout through --player (styles/main.css).
 watchEffect(() => {

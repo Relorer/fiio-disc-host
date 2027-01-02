@@ -753,6 +753,174 @@ describe('cover removal reactivity', () => {
   })
 })
 
+describe('path-only cover links', () => {
+  it('drops an album association left by a late wantCover when the track gets its own cover', async () => {
+    const track = '/Music/Album/Song.wav'
+    const neighbour = '/Music/Other/Other.wav'
+    await setup(
+      {
+        [track]: wavBytes(),
+        [neighbour]: wavBytes(),
+        '/Music/Album/folder.jpg': JPEG,
+      },
+      true,
+    )
+    const trackInfo = { path: track, album: 'Album', artist: 'Artist' }
+    const neighbourInfo = { path: neighbour, album: 'Album', artist: 'Artist' }
+    expect(enrichment.coverFor(trackInfo)).toBeNull()
+    await waitFor(() => Boolean(enrichment.enrichment.covers[track]))
+    expect(enrichment.enrichment.albumCovers.Album).toBe(track)
+    expect(enrichment.enrichment.scopedCovers[JSON.stringify(['Album', 'Artist'])]).toBe(track)
+
+    const own = imageBlob(new Uint8Array([...JPEG, 9, 9]))
+    await enrichment.setPathCover(track, own)
+
+    expect(enrichment.enrichment.covers[track]).toBe(own)
+    expect(enrichment.enrichment.albumCovers).toEqual({})
+    expect(enrichment.enrichment.scopedCovers).toEqual({})
+    expect(idbMock.store.get('enrichment:album-covers')).toEqual({})
+    expect(idbMock.store.get('enrichment:scoped-album-covers')).toEqual({})
+    expect(enrichment.coverFor(neighbourInfo)).toBeNull()
+
+    vi.resetModules()
+    enrichment = await import('../../src/stores/enrichment')
+    await enrichment.loadEnrichment()
+    expect(enrichment.enrichment.covers[track]).toBeDefined()
+    expect(enrichment.enrichment.albumCovers).toEqual({})
+    expect(enrichment.enrichment.scopedCovers).toEqual({})
+    expect(enrichment.coverFor(neighbourInfo)).toBeNull()
+  })
+
+  it('drops links from a wantCover that persists while setPathCover unlinks them', async () => {
+    const track = '/Music/Race/Song.wav'
+    const neighbour = '/Music/Race/Other.wav'
+    await setup(
+      {
+        [track]: wavBytes(),
+        [neighbour]: wavBytes(),
+        '/Music/Race/folder.jpg': JPEG,
+      },
+      true,
+    )
+    const trackInfo = { path: track, album: 'Race', artist: 'Artist' }
+    const neighbourInfo = { path: neighbour, album: 'Race', artist: 'Artist' }
+    const gate = makeGate()
+    let gated = false
+    const defaultSet = idbMock.cacheSet.getMockImplementation()
+    idbMock.cacheSet.mockImplementation(async (key: string, value: unknown) => {
+      if (!gated && key === 'enrichment:scoped-album-covers') {
+        gated = true
+        gate.gate.started()
+        await gate.gate.wait
+      }
+      idbMock.store.set(key, value)
+    })
+    try {
+      expect(enrichment.coverFor(trackInfo)).toBeNull()
+      await gate.started
+      expect(enrichment.enrichment.scopedCovers[JSON.stringify(['Race', 'Artist'])]).toBe(track)
+
+      const own = imageBlob(new Uint8Array([...JPEG, 7, 7]))
+      const pathCover = enrichment.setPathCover(track, own)
+      gate.release()
+      await pathCover
+      await flush(10)
+
+      expect(enrichment.enrichment.covers[track]).toBe(own)
+      expect(enrichment.enrichment.albumCovers).toEqual({})
+      expect(enrichment.enrichment.scopedCovers).toEqual({})
+      expect(idbMock.store.get('enrichment:album-covers')).toEqual({})
+      expect(idbMock.store.get('enrichment:scoped-album-covers')).toEqual({})
+      expect(enrichment.coverFor(neighbourInfo)).toBeNull()
+    } finally {
+      if (defaultSet) idbMock.cacheSet.mockImplementation(defaultSet)
+    }
+  })
+
+  it('keeps other album and scoped associations when a path-only cover unlinks the track', async () => {
+    const track = '/Music/Album/Song.wav'
+    const other = '/Music/Other/Other.wav'
+    await setup({ [track]: wavBytes(), [other]: wavBytes() }, true)
+    const trackInfo = { path: track, album: 'Album', artist: 'Artist' }
+    const otherInfo = { path: other, album: 'Other', artist: 'OtherArtist' }
+    await enrichment.setCustomCover(trackInfo, imageBlob(new Uint8Array([...JPEG, 3, 3])))
+    await enrichment.setCustomCover(otherInfo, imageBlob(new Uint8Array([...JPEG, 5, 5])))
+    const trackScope = JSON.stringify(['Album', 'Artist'])
+    const otherScope = JSON.stringify(['Other', 'OtherArtist'])
+    expect(enrichment.enrichment.albumCovers).toEqual({ Album: track, Other: other })
+    expect(enrichment.enrichment.scopedCovers).toEqual({ [trackScope]: track, [otherScope]: other })
+    expect(idbMock.store.get('enrichment:album-covers')).toEqual({ Album: track, Other: other })
+    expect(idbMock.store.get('enrichment:scoped-album-covers')).toEqual({
+      [trackScope]: track,
+      [otherScope]: other,
+    })
+
+    const own = imageBlob(new Uint8Array([...JPEG, 9, 9]))
+    await enrichment.setPathCover(track, own)
+
+    expect(enrichment.enrichment.covers[track]).toBe(own)
+    expect(enrichment.enrichment.albumCovers).toEqual({ Other: other })
+    expect(enrichment.enrichment.scopedCovers).toEqual({ [otherScope]: other })
+    expect(idbMock.store.get('enrichment:album-covers')).toEqual({ Other: other })
+    expect(idbMock.store.get('enrichment:scoped-album-covers')).toEqual({ [otherScope]: other })
+    expect(enrichment.coverFor(otherInfo)).not.toBeNull()
+  })
+
+  it('keeps a restored path-only cover from linking to its album during a cover read', async () => {
+    const track = '/Music/RestoreRace/Song.wav'
+    const neighbour = '/Music/RestoreRace/Other.wav'
+    await setup(
+      {
+        [track]: wavBytes(),
+        [neighbour]: wavBytes(),
+        '/Music/RestoreRace/Song.jpg': JPEG,
+      },
+      true,
+    )
+    const persisted = imageBlob(new Uint8Array([...JPEG, 11, 11]))
+    idbMock.store.set('enrichment:track-covers', [track])
+    idbMock.store.set(`cover:v3:${track}`, persisted)
+    const restoreGate = makeGate()
+    let restoreStarted!: () => void
+    const restoreStartedPromise = new Promise<void>((resolve) => {
+      restoreStarted = resolve
+    })
+    const defaultGet = idbMock.cacheGet.getMockImplementation()
+    idbMock.cacheGet.mockImplementation(async (key: string) => {
+      if (key === 'enrichment:track-covers') {
+        restoreStarted()
+        await restoreGate.gate.wait
+      }
+      return defaultGet?.(key)
+    })
+    const fetchGate = makeGate()
+    host.getGates.set('/Music/RestoreRace/Song.jpg', fetchGate.gate)
+    try {
+      const trackInfo = { path: track, album: 'RestoreRace', artist: 'Artist' }
+      const neighbourInfo = { path: neighbour, album: 'RestoreRace', artist: 'Artist' }
+      const loading = enrichment.loadEnrichment()
+      await restoreStartedPromise
+      expect(enrichment.coverFor(trackInfo)).toBeNull()
+      // Let the cover read finish before the stored path-only list is known.
+      fetchGate.release()
+      await flush(10)
+      restoreGate.release()
+      await loading
+      await waitFor(() => Boolean(enrichment.enrichment.covers[track]))
+      await flush(20)
+
+      expect(enrichment.enrichment.covers[track]).toBeDefined()
+      expect(enrichment.enrichment.albumCovers).toEqual({})
+      expect(enrichment.enrichment.scopedCovers).toEqual({})
+      expect(idbMock.store.get('enrichment:album-covers')).toBeUndefined()
+      expect(idbMock.store.get('enrichment:scoped-album-covers')).toBeUndefined()
+      expect(enrichment.coverFor(neighbourInfo)).toBeNull()
+    } finally {
+      if (defaultGet) idbMock.cacheGet.mockImplementation(defaultGet)
+    }
+  })
+})
+
 describe('removed status and late responses', () => {
   it('discards a late wantCover response after a removal and lets a neighbour fetch the shared file', async () => {
     const track = '/Music/Late.wav'

@@ -194,6 +194,9 @@ function wantCover(key: string, path: string, album: { title: string; key: strin
   pendingCovers.add(key)
   coverTasks.push(async () => {
     try {
+      // Restore path-only markers first: a cover read started before the
+      // stored list loaded must not link a per-track picture to its album.
+      await loadEnrichment()
       if (coverVersion(path) !== version) return
       if (isCoverRemoved(path)) return
       const blob = await mediaCover(http, path)
@@ -209,20 +212,29 @@ function wantCover(key: string, path: string, album: { title: string; key: strin
       await cacheSet(coverKey(path), blob)
       // A path-only cover (such as a YouTube thumbnail) is never linked to
       // an album, including when wantCover later reads it from the card.
+      // Link both scopes before persisting, so a concurrent setPathCover
+      // cannot leave one of them pointing at this track.
       if (!trackCovers.has(path)) {
+        let linked = false
         if (album?.key) {
           const current = state.scopedCovers[album.key]
           if (!current || !state.covers[current]) {
             state.scopedCovers[album.key] = path
-            await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+            linked = true
           }
         }
         if (album) {
           const current = state.albumCovers[album.title]
           if (!current || !state.covers[current]) {
             state.albumCovers[album.title] = path
-            await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+            linked = true
           }
+        }
+        if (linked) {
+          await Promise.all([
+            cacheSet(SCOPED_COVERS, { ...state.scopedCovers }),
+            cacheSet(ALBUM_COVERS, { ...state.albumCovers }),
+          ])
         }
       }
     } catch {
@@ -549,6 +561,24 @@ export async function forgetCover(path: string): Promise<void> {
 }
 
 /**
+ * Drops album-scope associations that point at one track. Called when the
+ * track gets a path-only cover, so an earlier wantCover link (for example one
+ * that read the freshly saved stem sidecar while the index refreshed) cannot
+ * make its album neighbours inherit that cover.
+ */
+function unlinkAlbumCovers(path: string): boolean {
+  const albumCovers = Object.fromEntries(Object.entries(state.albumCovers).filter(([, member]) => member !== path))
+  const scopedCovers = Object.fromEntries(Object.entries(state.scopedCovers).filter(([, member]) => member !== path))
+  const changed =
+    Object.keys(albumCovers).length !== Object.keys(state.albumCovers).length ||
+    Object.keys(scopedCovers).length !== Object.keys(state.scopedCovers).length
+  if (!changed) return false
+  state.albumCovers = albumCovers
+  state.scopedCovers = scopedCovers
+  return true
+}
+
+/**
  * Store a cover only for the track's own path, without linking it to an
  * album scope: the YouTube fallback thumbnail is one track's cover, not the
  * release's. Survives reloads through its own IndexedDB path list.
@@ -556,8 +586,13 @@ export async function forgetCover(path: string): Promise<void> {
 export async function setPathCover(path: string, blob: Blob): Promise<void> {
   state.covers[path] = blob
   trackCovers.add(path)
+  const unlinked = unlinkAlbumCovers(path)
   await cacheSet(coverKey(path), blob)
   await saveTrackCovers()
+  if (unlinked) {
+    await cacheSet(ALBUM_COVERS, { ...state.albumCovers })
+    await cacheSet(SCOPED_COVERS, { ...state.scopedCovers })
+  }
   noCover = Object.fromEntries(Object.entries(noCover).filter(([k]) => k !== path))
   await cacheSet(NO_COVER, { ...noCover })
   clearCoverRemoved(path)

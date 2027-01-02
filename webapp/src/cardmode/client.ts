@@ -60,6 +60,7 @@ let scanState: CardScanState = {
   revision: '',
 }
 const scanListeners = new Set<(state: CardScanState) => void>()
+const indexAppliedListeners = new Set<() => void>()
 
 function updateScanState(patch: Partial<CardScanState>): void {
   scanState = { ...scanState, ...patch }
@@ -74,6 +75,21 @@ export function onCardScanState(listener: (state: CardScanState) => void): () =>
   scanListeners.add(listener)
   listener(scanState)
   return () => scanListeners.delete(listener)
+}
+
+/**
+ * Notified after an incremental batch has changed the live card library's
+ * tracks (added, removed, moved or retagged), not on sidecar-only edits.
+ * Full scans keep announcing completion through onCardScanState
+ * (scanning -> ready with a new revision).
+ */
+export function onCardIndexApplied(listener: () => void): () => void {
+  indexAppliedListeners.add(listener)
+  return () => indexAppliedListeners.delete(listener)
+}
+
+function notifyIndexApplied(): void {
+  for (const listener of indexAppliedListeners) listener()
 }
 
 /** Bounded LRU-ish Object URL cache for covers (prevents unbounded RAM growth). */
@@ -323,9 +339,9 @@ async function processIndexBatch(batch: PendingIndexBatch): Promise<'done' | 're
     return 'done'
   }
 
-  if (result.tracks.length !== base.tracks.length || result.tracks.some((track, i) => track !== base.tracks[i])) {
-    library.setTracks(result.tracks)
-  }
+  const tracksChanged =
+    result.tracks.length !== base.tracks.length || result.tracks.some((track, i) => track !== base.tracks[i])
+  if (tracksChanged) library.setTracks(result.tracks)
   cardPaths = result.paths
   // The old manifest revision and ETag no longer describe this snapshot;
   // clear them so the next scan revalidates against /api/library/status.
@@ -351,8 +367,11 @@ async function processIndexBatch(batch: PendingIndexBatch): Promise<'done' | 're
     cardId: nextSnapshot.cardId,
     revision: scanState.revision || base.revision,
   })
-  await saveLibrarySnapshot(nextSnapshot)
   remapCoverUrls(batch.moves)
+  // Cover, lyrics and sidecar-only writes update card paths and covers, not
+  // the track list: only an actual library change asks views to reload.
+  if (tracksChanged) notifyIndexApplied()
+  await saveLibrarySnapshot(nextSnapshot)
   return 'done'
 }
 

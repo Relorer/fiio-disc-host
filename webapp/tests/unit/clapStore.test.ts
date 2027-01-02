@@ -526,6 +526,11 @@ describe('CLAP store on the v3 local store', () => {
       await vi.waitFor(() => expect(auto.clap.clapStats.value.indexed).toBe(2), { timeout: 4000 })
       expect(h.readUSBCalls).toEqual(['/Music/t1.mp3'])
       expect(auto.clap.clapState.status).toBe('done')
+
+      // A track appearing in the library later is picked up by the same watcher.
+      setTracks(auto.library, makeTracks(3))
+      await vi.waitFor(() => expect(auto.clap.clapStats.value.indexed).toBe(3), { timeout: 4000 })
+      expect(h.readUSBCalls).toEqual(['/Music/t1.mp3', '/Music/t2.mp3'])
     } finally {
       localStorage.removeItem('fiio-disc-host.clap-auto-index-new.v1')
     }
