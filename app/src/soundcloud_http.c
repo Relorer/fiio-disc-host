@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 #ifdef UPDATES_HAVE_CURL
 #include <curl/curl.h>
@@ -497,6 +498,24 @@ const sc_http_transport *sc_http_default_transport(void)
     return atomic_load(&g_default_transport);
 }
 
+typedef uint64_t (*sc_http_clock_ms_fn)(void);
+static _Atomic(sc_http_clock_ms_fn) g_http_test_clock_ms;
+
+void sc_http_set_clock_for_tests(uint64_t (*clock_ms)(void))
+{
+    atomic_store(&g_http_test_clock_ms, clock_ms);
+}
+
+static uint64_t http_now_ms(void)
+{
+    sc_http_clock_ms_fn clock_fn = atomic_load(&g_http_test_clock_ms);
+    if (clock_fn)
+        return clock_fn();
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
+}
+
 sc_http_result sc_http_get(const sc_http_transport *transport, const sc_http_request *request,
                            const sc_http_sink *sink, sc_http_response *response)
 {
@@ -527,8 +546,23 @@ sc_http_result sc_http_get(const sc_http_transport *transport, const sc_http_req
     char current[SC_HTTP_MAX_URL];
     if (copy_string(current, sizeof(current), request->url) != SC_HTTP_OK)
         return SC_HTTP_ERR_INVALID_URL;
+    long connect_budget_ms = request->connect_timeout_ms > 0
+                                 ? request->connect_timeout_ms
+                                 : SC_HTTP_DEFAULT_CONNECT_TIMEOUT_MS;
+    long transfer_budget_ms = request->transfer_timeout_ms > 0
+                                  ? request->transfer_timeout_ms
+                                  : SC_HTTP_DEFAULT_TRANSFER_TIMEOUT_MS;
+    uint64_t deadline_ms = http_now_ms() + (uint64_t)transfer_budget_ms;
     int redirects = 0;
     for (;;) {
+        uint64_t now_ms = http_now_ms();
+        if (now_ms >= deadline_ms)
+            return SC_HTTP_ERR_TIMEOUT;
+        long remaining_ms = (long)(deadline_ms - now_ms);
+        sc_http_request hop_request = *request;
+        hop_request.connect_timeout_ms =
+            connect_budget_ms < remaining_ms ? connect_budget_ms : remaining_ms;
+        hop_request.transfer_timeout_ms = remaining_ms;
         sc_url_parts parts;
         sc_http_result check =
             validate_url(current, request->purpose, transport->allow_test_hosts, &parts);
@@ -554,7 +588,8 @@ sc_http_result sc_http_get(const sc_http_transport *transport, const sc_http_req
         sc_http_transport_response tr;
         memset(&tr, 0, sizeof(tr));
         tr.content_length = -1;
-        sc_http_result res = transport->perform(transport->ctx, request, current, &guarded, &tr);
+        sc_http_result res =
+            transport->perform(transport->ctx, &hop_request, current, &guarded, &tr);
         if (guard.too_large)
             return SC_HTTP_ERR_TOO_LARGE;
         if (guard.aborted)

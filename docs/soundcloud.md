@@ -300,9 +300,12 @@ from that check is stored in the repository.
 The Host loads `https://soundcloud.com/` (`SC_HTTP_PURPOSE_WEB`), scans
 `<script src=...>` tags for `https://a-v2.sndcdn.com/assets/*.js` (or
 protocol-relative `//a-v2.sndcdn.com/assets/*.js`, normalized to `https://`),
-downloads at most 6 player scripts (`SC_CLIENT_ID_MAX_SCRIPTS`) through
-`SC_HTTP_PURPOSE_ASSET` and extracts a 32-character alphanumeric `client_id`
-without executing JavaScript. Recognized literals include
+downloads player scripts in page order through `SC_HTTP_PURPOSE_ASSET` (up to
+`SC_CLIENT_ID_MAX_SCRIPTS` = 32) and extracts a 32-character alphanumeric
+`client_id` without executing JavaScript. The literal is searched in each
+downloaded script body, never derived from the asset filename, and the search
+stops as soon as an id is found; the number and order of page assets may
+change without touching the Host. Recognized literals include
 `client_id:"..."`, `client_id:'...'`, `client_id="..."`, `client_id=...` in a
 query string and quoted object keys `"client_id":"..."`, with optional
 whitespace around `:`/`=`; longer tokens, prefixed identifiers like
@@ -310,9 +313,17 @@ whitespace around `:`/`=`; longer tokens, prefixed identifiers like
 web-player bundle shapes working if the page layout changes.
 
 Bootstrap limits: page body 1 MiB, each script 4 MiB, 10 s connect and 30 s
-transfer timeouts, at most 6 scripts. A missing candidate script or missing
-32-character literal returns the clear `client_id_unavailable` error
-(`upstream_error` in the Host error-code map) without crashing.
+transfer timeouts, at most 32 scripts, and a total 45 s bootstrap budget
+(`SC_CLIENT_ID_TOTAL_BUDGET_MS`) covering the page and all script requests.
+The page request uses the full 10 s connect / 30 s transfer timeouts (inside
+the 45 s budget); each script request timeout is clamped to the remaining
+budget and scripts are not started once it is exhausted. Redirect chains are
+bounded by the same per-request timeout: every redirect hop gets only the
+time left before the request deadline, so the total bootstrap work including
+all hops stays within 45 s. A missing candidate script, exhausted budget
+before any id is found, or missing 32-character literal returns the clear
+`client_id_unavailable` error (`upstream_error` in the Host error-code map)
+without crashing.
 
 The value is cached in Host RAM only (never `state.json`, never logged or
 returned in status/error fields). Concurrent callers share one fetch: one
@@ -1235,8 +1246,10 @@ It checks the fixture JSON and HLS shapes, HLS sums, contract
 keys/signatures (the single explicit fixture placeholder is allowed), and all
 mock transport routes (including 404/401/429/503 paths). API tests cover cold
 and cached client_id fetches, extraction variants, bounded script count,
-missing template error, concurrent single-fetch access, UTF-8/reserved
-percent-encoding, 401 invalidation + refresh + success, two 401s ->
+missing template error, script-list allocation failure (no_memory with page
+cleanup), per-hop redirect deadline clamping, concurrent single-fetch access,
+UTF-8/reserved percent-encoding, 401 invalidation + refresh + success, two
+401s ->
 `service_unavailable`, 429 with `Retry-After`, 404/503, timeout and absence of
 `state.json` writes or client_id leakage. S4 search/resolve tests add:
 Cyrillic and reserved-character percent-encoding, trimmed/empty/too-long/

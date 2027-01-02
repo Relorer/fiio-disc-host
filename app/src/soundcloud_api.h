@@ -14,9 +14,10 @@ extern "C" {
 #define SC_API_BASE_URL "https://api-v2.soundcloud.com"
 #define SC_CLIENT_ID_LEN 32
 #define SC_CLIENT_ID_PAGE_URL "https://soundcloud.com/"
-#define SC_CLIENT_ID_MAX_SCRIPTS 6
+#define SC_CLIENT_ID_MAX_SCRIPTS 32
 #define SC_CLIENT_ID_PAGE_MAX_BYTES (1024u * 1024u)
 #define SC_CLIENT_ID_SCRIPT_MAX_BYTES (4u * 1024u * 1024u)
+#define SC_CLIENT_ID_TOTAL_BUDGET_MS 45000L
 #define SC_API_DEFAULT_MAX_BYTES (2u * 1024u * 1024u)
 
 #define SC_SEARCH_LIMIT 20u
@@ -63,10 +64,23 @@ typedef struct {
  * called concurrently with sc_get_client_id(). */
 void sc_client_id_cache_reset(void);
 
+/* Offline test hook: overrides the monotonic millisecond clock used by the
+ * client_id bootstrap deadline. Passing NULL restores CLOCK_MONOTONIC. Set it
+ * before starting requests. */
+void sc_client_id_set_clock_for_tests(uint64_t (*clock_ms)(void));
+
+/* Offline test hook: overrides the allocator used for the client_id script
+ * list so tests can simulate allocation failure and observe page cleanup.
+ * Passing NULL for both callbacks restores calloc()/free(). Set it before
+ * starting requests and restore it afterwards. */
+void sc_client_id_set_allocator_for_tests(void *(*calloc_fn)(size_t, size_t),
+                                          void (*free_fn)(void *));
+
 /* Returns the public anonymous web client_id. The value is cached in Host RAM
  * only (never written to disk and never included in status/errors). The first
  * call fetches https://soundcloud.com/ and at most SC_CLIENT_ID_MAX_SCRIPTS
- * player scripts; concurrent callers wait for that single fetch. On success
+ * player scripts within SC_CLIENT_ID_TOTAL_BUDGET_MS, stopping as soon as the
+ * id is found; concurrent callers wait for that single fetch. On success
  * `out` receives 32 alphanumeric characters plus NUL. */
 sc_api_result sc_get_client_id(const sc_http_transport *transport, const char *root,
                                char out[SC_CLIENT_ID_LEN + 1]);

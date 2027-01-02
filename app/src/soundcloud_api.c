@@ -6,9 +6,11 @@
 
 #include <ctype.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define SC_CLIENT_ID_CONNECT_TIMEOUT_MS SC_HTTP_DEFAULT_CONNECT_TIMEOUT_MS
 #define SC_CLIENT_ID_TRANSFER_TIMEOUT_MS 30000L
@@ -25,6 +27,62 @@ static uint64_t g_cache_version;
 static bool g_cache_fetching;
 static uint64_t g_cache_fetch_seq;
 static sc_api_result g_cache_last_fetch_result = SC_API_OK;
+
+typedef uint64_t (*sc_clock_ms_fn)(void);
+static _Atomic(sc_clock_ms_fn) g_test_clock_ms;
+typedef void *(*sc_calloc_fn)(size_t, size_t);
+typedef void (*sc_free_fn)(void *);
+static _Atomic(sc_calloc_fn) g_test_calloc;
+static _Atomic(sc_free_fn) g_test_free;
+
+void sc_client_id_set_clock_for_tests(uint64_t (*clock_ms)(void))
+{
+    atomic_store(&g_test_clock_ms, clock_ms);
+}
+
+void sc_client_id_set_allocator_for_tests(void *(*calloc_fn)(size_t, size_t),
+                                          void (*free_fn)(void *))
+{
+    atomic_store(&g_test_calloc, calloc_fn);
+    atomic_store(&g_test_free, free_fn);
+}
+
+static void *client_id_calloc(size_t count, size_t size)
+{
+    sc_calloc_fn fn = atomic_load(&g_test_calloc);
+    return fn ? fn(count, size) : calloc(count, size);
+}
+
+static void client_id_free(void *ptr)
+{
+    sc_free_fn fn = atomic_load(&g_test_free);
+    if (fn)
+        fn(ptr);
+    else
+        free(ptr);
+}
+
+static uint64_t client_id_now_ms(void)
+{
+    sc_clock_ms_fn clock_fn = atomic_load(&g_test_clock_ms);
+    if (clock_fn)
+        return clock_fn();
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
+}
+
+/* Milliseconds left before deadline, clamped to timeout_ms (0 when expired). */
+static long budget_timeout_ms(long timeout_ms, uint64_t deadline_ms)
+{
+    uint64_t now = client_id_now_ms();
+    if (now >= deadline_ms)
+        return 0;
+    uint64_t remaining = deadline_ms - now;
+    if (remaining >= (uint64_t)timeout_ms)
+        return timeout_ms;
+    return (long)remaining;
+}
 
 void sc_client_id_cache_reset(void)
 {
@@ -412,6 +470,7 @@ static sc_api_result map_http_failure(sc_http_result result, const sc_http_respo
 static sc_api_result fetch_client_id(const sc_http_transport *transport, const char *root,
                                      char out[SC_CLIENT_ID_LEN + 1])
 {
+    uint64_t deadline_ms = client_id_now_ms() + (uint64_t)SC_CLIENT_ID_TOTAL_BUDGET_MS;
     sc_http_request request;
     memset(&request, 0, sizeof(request));
     request.url = SC_CLIENT_ID_PAGE_URL;
@@ -427,29 +486,41 @@ static sc_api_result fetch_client_id(const sc_http_transport *transport, const c
     memset(&response, 0, sizeof(response));
     sc_http_result hr = sc_http_get_text(transport, &request, &page, &page_len, &response);
     if (hr != SC_HTTP_OK) {
-        free(page);
+        client_id_free(page);
         sc_api_result mapped = map_http_failure(hr, &response, NULL);
         if (mapped == SC_API_ERR_ARGUMENT)
             mapped = SC_API_ERR_CLIENT_ID;
         return mapped;
     }
 
-    sc_script_list scripts;
-    collect_script_urls(page, page_len, &scripts);
-    free(page);
+    sc_script_list *scripts = client_id_calloc(1, sizeof(*scripts));
+    if (!scripts) {
+        client_id_free(page);
+        return SC_API_ERR_NO_MEMORY;
+    }
+    collect_script_urls(page, page_len, scripts);
+    client_id_free(page);
     page = NULL;
-    if (scripts.count == 0)
+    if (scripts->count == 0) {
+        client_id_free(scripts);
         return SC_API_ERR_CLIENT_ID;
+    }
 
     sc_api_result last_failure = SC_API_OK;
     bool fetched_any = false;
-    for (size_t i = 0; i < scripts.count; ++i) {
+    for (size_t i = 0; i < scripts->count; ++i) {
+        long script_budget_ms =
+            budget_timeout_ms(SC_CLIENT_ID_TRANSFER_TIMEOUT_MS, deadline_ms);
+        if (script_budget_ms <= 0)
+            break;
         memset(&request, 0, sizeof(request));
-        request.url = scripts.urls[i];
+        request.url = scripts->urls[i];
         request.purpose = SC_HTTP_PURPOSE_ASSET;
         request.max_bytes = SC_CLIENT_ID_SCRIPT_MAX_BYTES;
-        request.connect_timeout_ms = SC_CLIENT_ID_CONNECT_TIMEOUT_MS;
-        request.transfer_timeout_ms = SC_CLIENT_ID_TRANSFER_TIMEOUT_MS;
+        request.connect_timeout_ms = script_budget_ms < SC_CLIENT_ID_CONNECT_TIMEOUT_MS
+                                         ? script_budget_ms
+                                         : SC_CLIENT_ID_CONNECT_TIMEOUT_MS;
+        request.transfer_timeout_ms = script_budget_ms;
         request.root = root;
 
         char *script = NULL;
@@ -457,7 +528,7 @@ static sc_api_result fetch_client_id(const sc_http_transport *transport, const c
         memset(&response, 0, sizeof(response));
         hr = sc_http_get_text(transport, &request, &script, &script_len, &response);
         if (hr != SC_HTTP_OK) {
-            free(script);
+            client_id_free(script);
             sc_api_result mapped = map_http_failure(hr, &response, NULL);
             if (mapped != SC_API_ERR_ARGUMENT)
                 last_failure = mapped;
@@ -465,10 +536,13 @@ static sc_api_result fetch_client_id(const sc_http_transport *transport, const c
         }
         fetched_any = true;
         bool found = find_client_id(script, script_len, out);
-        free(script);
-        if (found)
+        client_id_free(script);
+        if (found) {
+            client_id_free(scripts);
             return SC_API_OK;
+        }
     }
+    client_id_free(scripts);
     if (!fetched_any && last_failure != SC_API_OK)
         return last_failure;
     return SC_API_ERR_CLIENT_ID;

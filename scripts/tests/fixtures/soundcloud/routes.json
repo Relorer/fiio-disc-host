@@ -9,8 +9,64 @@
       "contentType": "text/html; charset=utf-8"
     },
     {
-      "name": "web_player",
+      "name": "web_player_0",
       "url": "https://a-v2.sndcdn.com/assets/0-player-fixture.js",
+      "status": 200,
+      "file": "web_player_empty.js",
+      "contentType": "application/javascript"
+    },
+    {
+      "name": "web_player_1",
+      "url": "https://a-v2.sndcdn.com/assets/1-player-fixture.js",
+      "status": 200,
+      "file": "web_player_empty.js",
+      "contentType": "application/javascript"
+    },
+    {
+      "name": "web_player_2",
+      "url": "https://a-v2.sndcdn.com/assets/2-player-fixture.js",
+      "status": 200,
+      "file": "web_player_empty.js",
+      "contentType": "application/javascript"
+    },
+    {
+      "name": "web_player_3",
+      "url": "https://a-v2.sndcdn.com/assets/3-player-fixture.js",
+      "status": 200,
+      "file": "web_player_empty.js",
+      "contentType": "application/javascript"
+    },
+    {
+      "name": "web_player_4",
+      "url": "https://a-v2.sndcdn.com/assets/4-player-fixture.js",
+      "status": 200,
+      "file": "web_player_empty.js",
+      "contentType": "application/javascript"
+    },
+    {
+      "name": "web_player_5",
+      "url": "https://a-v2.sndcdn.com/assets/5-player-fixture.js",
+      "status": 200,
+      "file": "web_player_empty.js",
+      "contentType": "application/javascript"
+    },
+    {
+      "name": "web_player_6",
+      "url": "https://a-v2.sndcdn.com/assets/6-player-fixture.js",
+      "status": 200,
+      "file": "web_player_empty.js",
+      "contentType": "application/javascript"
+    },
+    {
+      "name": "web_player_7",
+      "url": "https://a-v2.sndcdn.com/assets/7-player-fixture.js",
+      "status": 200,
+      "file": "web_player_empty.js",
+      "contentType": "application/javascript"
+    },
+    {
+      "name": "web_player_8",
+      "url": "https://a-v2.sndcdn.com/assets/8-player-fixture.js",
       "status": 200,
       "file": "web_player.js",
       "contentType": "application/javascript"

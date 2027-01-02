@@ -623,6 +623,7 @@ static void test_no_live_secrets(void)
         "routes.json",
         "web_home.html",
         "web_player.js",
+        "web_player_empty.js",
         "search_page1.json",
         "search_page2.json",
         "resolve_track.json",
@@ -707,8 +708,15 @@ static void test_mock_transport(void)
         return;
 
     expect_fetch(mock, "https://soundcloud.com/", 200, "web_home.html", "mock web page");
-    expect_fetch(mock, "https://a-v2.sndcdn.com/assets/0-player-fixture.js", 200,
-                 "web_player.js", "mock web player asset");
+    for (int i = 0; i < 8; ++i) {
+        char asset_url[128];
+        snprintf(asset_url, sizeof(asset_url),
+                 "https://a-v2.sndcdn.com/assets/%d-player-fixture.js", i);
+        expect_fetch(mock, asset_url, 200, "web_player_empty.js",
+                     "mock early web player asset without client_id");
+    }
+    expect_fetch(mock, "https://a-v2.sndcdn.com/assets/8-player-fixture.js", 200,
+                 "web_player.js", "mock ninth web player asset with client_id");
     expect_fetch(mock,
                  "https://api-v2.soundcloud.com/search/tracks?q=%D1%82%D0%B5%D1%81%D1%82%20"
                  "%D0%BC%D0%B8%D1%80&offset=0&limit=20&linked_partitioning=1"
@@ -921,9 +929,10 @@ static void test_mock_transport(void)
             expect_fetch(mock, part_urls[i], 200, part_files[i], "mock 160k part");
     }
 
-    /* The calls above cover every route in routes.json exactly once; the
-     * unmatched request must not be counted as a served fixture. */
-    expect(sc_mock_transport_requests(mock) == 41, "mock served all 41 routes exactly once");
+    /* The calls above cover every unique route in routes.json exactly once;
+     * the unmatched request must not be counted as a served fixture. */
+    expect(sc_mock_transport_requests(mock) == 49,
+           "mock served all 49 unique routes exactly once");
     sc_mock_transport_free(mock);
 }
 
@@ -1024,33 +1033,52 @@ typedef struct {
     long retry_after;
 } script_step;
 
+#define SCRIPT_CTX_MAX_STEPS (SC_CLIENT_ID_MAX_SCRIPTS + 4)
+
 typedef struct {
-    script_step steps[8];
+    script_step steps[SCRIPT_CTX_MAX_STEPS];
     int count;
     int calls;
-    char urls[8][SC_HTTP_MAX_URL];
+    char urls[SCRIPT_CTX_MAX_STEPS][SC_HTTP_MAX_URL];
     bool last_has_range;
     uint64_t last_range_offset;
     uint64_t last_range_length;
+    long last_connect_timeout_ms;
+    long last_transfer_timeout_ms;
+    long connect_timeouts_ms[SCRIPT_CTX_MAX_STEPS];
+    long transfer_timeouts_ms[SCRIPT_CTX_MAX_STEPS];
+    uint64_t *fake_clock;
+    bool step_sets_clock[SCRIPT_CTX_MAX_STEPS];
+    uint64_t step_clock_after[SCRIPT_CTX_MAX_STEPS];
 } script_ctx;
 
 static sc_http_result script_perform(void *ctx, const sc_http_request *request, const char *url,
                                      const sc_http_sink *sink, sc_http_transport_response *out)
 {
-    (void)request;
     script_ctx *script = ctx;
     memset(out, 0, sizeof(*out));
     out->content_length = -1;
     script->last_has_range = request ? request->has_range : false;
     script->last_range_offset = request ? request->range_offset : 0;
     script->last_range_length = request ? request->range_length : 0;
-    if (script->calls < 8)
+    script->last_connect_timeout_ms = request ? request->connect_timeout_ms : 0;
+    script->last_transfer_timeout_ms = request ? request->transfer_timeout_ms : 0;
+    if (script->calls < SCRIPT_CTX_MAX_STEPS) {
+        script->connect_timeouts_ms[script->calls] =
+            request ? request->connect_timeout_ms : 0;
+        script->transfer_timeouts_ms[script->calls] =
+            request ? request->transfer_timeout_ms : 0;
         snprintf(script->urls[script->calls], sizeof(script->urls[0]), "%s", url);
+    }
     if (script->calls >= script->count) {
         script->calls++;
         return SC_HTTP_ERR_TRANSPORT;
     }
-    const script_step *step = &script->steps[script->calls++];
+    int index = script->calls++;
+    if (script->fake_clock && index < SCRIPT_CTX_MAX_STEPS &&
+        script->step_sets_clock[index])
+        *script->fake_clock = script->step_clock_after[index];
+    const script_step *step = &script->steps[index];
     if (step->result != SC_HTTP_OK)
         return step->result;
     out->status = step->status;
@@ -1069,6 +1097,40 @@ static sc_http_result script_perform(void *ctx, const sc_http_request *request, 
         out->bytes = step->body_len;
     }
     return SC_HTTP_OK;
+}
+
+static uint64_t g_bootstrap_fake_now_ms;
+
+static uint64_t bootstrap_fake_clock_ms(void)
+{
+    return g_bootstrap_fake_now_ms;
+}
+
+static int g_alloc_free_calls;
+static void *g_alloc_last_freed;
+
+static void *failing_calloc(size_t count, size_t size)
+{
+    (void)count;
+    (void)size;
+    return NULL;
+}
+
+static void tracking_free(void *ptr)
+{
+    if (ptr) {
+        g_alloc_free_calls++;
+        g_alloc_last_freed = ptr;
+    }
+    free(ptr);
+}
+
+static void script_step_clock_after(script_ctx *script, int index, uint64_t *clock,
+                                    uint64_t value)
+{
+    script->fake_clock = clock;
+    script->step_sets_clock[index] = true;
+    script->step_clock_after[index] = value;
 }
 
 static sc_http_request make_request(const char *url, sc_http_purpose purpose, size_t max_bytes)
@@ -1369,6 +1431,96 @@ static void test_http_transport(void)
     res = sc_http_get(&script_transport, &request, &sink, &response);
     expect(res == SC_HTTP_ERR_TOO_MANY_REDIRECTS && script.calls == 4 && collect.calls == 0,
            "redirect limit rejects the fourth redirect");
+
+    /* Redirect hops share one transfer-timeout deadline. Each hop receives
+     * only the time remaining before that deadline. */
+    g_bootstrap_fake_now_ms = 1000;
+    sc_http_set_clock_for_tests(bootstrap_fake_clock_ms);
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 2;
+    script.steps[0].result = SC_HTTP_OK;
+    script.steps[0].status = 302;
+    script.steps[0].location = "/resolve";
+    script.steps[0].content_length = -1;
+    script.steps[1].result = SC_HTTP_OK;
+    script.steps[1].status = 302;
+    script.steps[1].location = "/resolve";
+    script.steps[1].content_length = -1;
+    script_step_clock_after(&script, 0, &g_bootstrap_fake_now_ms, 6000);
+    script_step_clock_after(&script, 1, &g_bootstrap_fake_now_ms, 11000);
+    request = make_request("https://api-v2.soundcloud.com/tracks/1000001",
+                           SC_HTTP_PURPOSE_API, 4096);
+    request.connect_timeout_ms = 4000;
+    request.transfer_timeout_ms = 10000;
+    memset(&collect, 0, sizeof(collect));
+    res = sc_http_get(&script_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_TIMEOUT && script.calls == 2 && collect.calls == 0 &&
+               script.connect_timeouts_ms[0] == 4000 &&
+               script.transfer_timeouts_ms[0] == 10000 &&
+               script.connect_timeouts_ms[1] == 4000 &&
+               script.transfer_timeouts_ms[1] == 5000,
+           "redirect hops share the request transfer deadline");
+
+    /* Once the deadline is reached no further hop is attempted, even if the
+     * previous hop returned another redirect. */
+    g_bootstrap_fake_now_ms = 1000;
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 4;
+    for (int i = 0; i < 4; ++i) {
+        script.steps[i].result = SC_HTTP_OK;
+        script.steps[i].status = 302;
+        script.steps[i].location = "/resolve";
+        script.steps[i].content_length = -1;
+    }
+    script_step_clock_after(&script, 0, &g_bootstrap_fake_now_ms, 3000);
+    script_step_clock_after(&script, 1, &g_bootstrap_fake_now_ms, 9000);
+    script_step_clock_after(&script, 2, &g_bootstrap_fake_now_ms, 12000);
+    request = make_request("https://api-v2.soundcloud.com/tracks/1000001",
+                           SC_HTTP_PURPOSE_API, 4096);
+    request.connect_timeout_ms = 4000;
+    request.transfer_timeout_ms = 10000;
+    memset(&collect, 0, sizeof(collect));
+    res = sc_http_get(&script_transport, &request, &sink, &response);
+    expect(res == SC_HTTP_ERR_TIMEOUT && script.calls == 3 && collect.calls == 0 &&
+               script.connect_timeouts_ms[0] == 4000 &&
+               script.transfer_timeouts_ms[0] == 10000 &&
+               script.connect_timeouts_ms[1] == 4000 &&
+               script.transfer_timeouts_ms[1] == 8000 &&
+               script.connect_timeouts_ms[2] == 2000 &&
+               script.transfer_timeouts_ms[2] == 2000,
+           "redirect chain stops when the shared deadline expires");
+
+    /* The redirect hop clamps the connect timeout to the remaining budget. */
+    g_bootstrap_fake_now_ms = 1000;
+    memset(&script, 0, sizeof(script));
+    script_transport.ctx = &script;
+    script.count = 2;
+    script.steps[0].result = SC_HTTP_OK;
+    script.steps[0].status = 302;
+    script.steps[0].location = "/resolve";
+    script.steps[0].content_length = -1;
+    script.steps[1].result = SC_HTTP_OK;
+    script.steps[1].status = 200;
+    script.steps[1].body = "{\"ok\":true}";
+    script.steps[1].body_len = strlen("{\"ok\":true}");
+    script.steps[1].content_length = -2;
+    script_step_clock_after(&script, 0, &g_bootstrap_fake_now_ms, 9000);
+    request = make_request("https://api-v2.soundcloud.com/tracks/1000001",
+                           SC_HTTP_PURPOSE_API, 4096);
+    request.connect_timeout_ms = 4000;
+    request.transfer_timeout_ms = 10000;
+    body = NULL;
+    body_len = 0;
+    res = sc_http_get_text(&script_transport, &request, &body, &body_len, &response);
+    expect(res == SC_HTTP_OK && body && !strcmp(body, "{\"ok\":true}") &&
+               script.calls == 2 && script.connect_timeouts_ms[1] == 2000 &&
+               script.transfer_timeouts_ms[1] == 2000,
+           "redirect hop clamps connect and transfer timeout to remaining budget");
+    free(body);
+    body = NULL;
+    sc_http_set_clock_for_tests(NULL);
 
     /* Timeout and TLS errors propagate; body is not delivered. */
     memset(&script, 0, sizeof(script));
@@ -1671,24 +1823,209 @@ static void test_client_id_bootstrap(void)
     expect(res == SC_API_ERR_CLIENT_ID && script.calls == 1,
            "page without player scripts yields client_id error");
 
-    /* Script count is bounded: 8 tags, only first SC_CLIENT_ID_MAX_SCRIPTS fetched. */
-    char page[4096];
+    /* Script count is bounded: extra tags beyond SC_CLIENT_ID_MAX_SCRIPTS are
+     * not fetched and no client_id still yields the clear error. */
+    char page[16384];
     size_t used = 0;
     page[0] = '\0';
-    for (int i = 0; i < 8 && used + 128 < sizeof(page); ++i)
+    const int extra_scripts = 3;
+    for (int i = 0; i < SC_CLIENT_ID_MAX_SCRIPTS + extra_scripts &&
+                    used + 128 < sizeof(page);
+         ++i)
         used += (size_t)snprintf(page + used, sizeof(page) - used,
                                  "<script src=\"https://a-v2.sndcdn.com/assets/%d.js\"></script>",
                                  i);
     sc_client_id_cache_reset();
     memset(&script, 0, sizeof(script));
-    script.count = 1 + SC_CLIENT_ID_MAX_SCRIPTS;
+    script.count = 1 + SC_CLIENT_ID_MAX_SCRIPTS + extra_scripts;
     script_step_set(&script, 0, 200, page, "text/html", 0);
-    for (int i = 1; i <= SC_CLIENT_ID_MAX_SCRIPTS; ++i)
+    for (int i = 1; i < script.count; ++i)
         script_step_set(&script, i, 200, "var a = 1;", "application/javascript", 0);
     transport = script_transport(&script);
     res = sc_get_client_id(&transport, NULL, id);
     expect(res == SC_API_ERR_CLIENT_ID && script.calls == 1 + SC_CLIENT_ID_MAX_SCRIPTS,
            "client_id script fetch count is bounded");
+
+    /* Early exit: when an early script contains the id, later scripts are not
+     * downloaded. */
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1 + 3;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-early.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/1-later.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/2-more.js\"></script>",
+                    "text/html", 0);
+    script_step_set(&script, 1, 200, "var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    script_step_set(&script, 2, 200, "var b = {client_id:\"" TEST_CLIENT_ID_B "\"};",
+                    "application/javascript", 0);
+    script_step_set(&script, 3, 200, "var c = {client_id:\"" TEST_CLIENT_ID_B "\"};",
+                    "application/javascript", 0);
+    transport = script_transport(&script);
+    memset(id, 0, sizeof(id));
+    res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, TEST_CLIENT_ID_A) && script.calls == 2 &&
+               !strcmp(script.urls[1], "https://a-v2.sndcdn.com/assets/0-early.js"),
+           "client_id search stops downloading after early find");
+
+    /* A failed asset download does not stop the scan of later scripts. */
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1 + 2;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-broken.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/1-good.js\"></script>",
+                    "text/html", 0);
+    script_step_fail(&script, 1, SC_HTTP_ERR_TIMEOUT);
+    script_step_set(&script, 2, 200, "var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    transport = script_transport(&script);
+    memset(id, 0, sizeof(id));
+    res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, TEST_CLIENT_ID_A) && script.calls == 3 &&
+               !strcmp(script.urls[2], "https://a-v2.sndcdn.com/assets/1-good.js"),
+           "failed script download continues to later scripts");
+
+    /* Allocation failure for the script list returns no_memory and frees the
+     * already downloaded page body. */
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 2;
+    script_step_set(&script, 0, 200, CLIENT_PAGE_HTML, "text/html", 0);
+    script_step_set(&script, 1, 200, "var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    transport = script_transport(&script);
+    g_alloc_free_calls = 0;
+    g_alloc_last_freed = NULL;
+    sc_client_id_set_allocator_for_tests(failing_calloc, tracking_free);
+    memset(id, 0, sizeof(id));
+    res = sc_get_client_id(&transport, NULL, id);
+    sc_client_id_set_allocator_for_tests(NULL, NULL);
+    expect(res == SC_API_ERR_NO_MEMORY && !strcmp(sc_api_result_name(res), "no_memory") &&
+               !strcmp(sc_api_error_code(res), "upstream_error") &&
+               script.calls == 1 && g_alloc_free_calls == 1 && g_alloc_last_freed != NULL,
+           "client_id script list allocation failure returns no_memory and frees page");
+    sc_client_id_cache_reset();
+
+    /* Total bootstrap deadline: request timeouts are clamped to the remaining
+     * budget and remaining scripts are skipped after it expires. */
+    g_bootstrap_fake_now_ms = 1000;
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1 + 3;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-a.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/1-b.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/2-c.js\"></script>",
+                    "text/html", 0);
+    for (int i = 1; i <= 3; ++i)
+        script_step_set(&script, i, 200, "var a = 1;", "application/javascript", 0);
+    /* The page uses its full 30 s transfer timeout (leaving 15 s of the 45 s
+     * budget); the first script uses 10 s, so the second script is clamped to
+     * 5 s and consumes the rest before the third script would start. */
+    script_step_clock_after(&script, 0, &g_bootstrap_fake_now_ms, 1000 + 30000);
+    script_step_clock_after(&script, 1, &g_bootstrap_fake_now_ms, 1000 + 40000);
+    script_step_clock_after(&script, 2, &g_bootstrap_fake_now_ms,
+                            1000 + SC_CLIENT_ID_TOTAL_BUDGET_MS);
+    sc_client_id_set_clock_for_tests(bootstrap_fake_clock_ms);
+    sc_http_set_clock_for_tests(bootstrap_fake_clock_ms);
+    transport = script_transport(&script);
+    res = sc_get_client_id(&transport, NULL, id);
+    sc_client_id_set_clock_for_tests(NULL);
+    sc_http_set_clock_for_tests(NULL);
+    expect(res == SC_API_ERR_CLIENT_ID && script.calls == 3 &&
+               script.connect_timeouts_ms[0] == 10000 &&
+               script.transfer_timeouts_ms[0] == 30000 &&
+               script.connect_timeouts_ms[1] == 10000 &&
+               script.transfer_timeouts_ms[1] == 15000 &&
+               script.connect_timeouts_ms[2] == 5000 &&
+               script.transfer_timeouts_ms[2] == 5000,
+           "client_id bootstrap clamps request timeouts and stops at total deadline");
+
+    /* Redirect hops within one bootstrap request also share the remaining
+     * 45 s budget: each hop gets only what is left at that point. */
+    g_bootstrap_fake_now_ms = 1000;
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 3;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-redirect.js\"></script>",
+                    "text/html", 0);
+    script_step_set(&script, 1, 0, NULL, NULL, 0);
+    script.steps[1].status = 302;
+    script.steps[1].location = "/assets/0-final.js";
+    script_step_set(&script, 2, 200, "var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    script_step_clock_after(&script, 0, &g_bootstrap_fake_now_ms, 1000 + 30000);
+    script_step_clock_after(&script, 1, &g_bootstrap_fake_now_ms, 1000 + 40000);
+    sc_client_id_set_clock_for_tests(bootstrap_fake_clock_ms);
+    sc_http_set_clock_for_tests(bootstrap_fake_clock_ms);
+    transport = script_transport(&script);
+    memset(id, 0, sizeof(id));
+    res = sc_get_client_id(&transport, NULL, id);
+    sc_client_id_set_clock_for_tests(NULL);
+    sc_http_set_clock_for_tests(NULL);
+    expect(res == SC_API_OK && !strcmp(id, TEST_CLIENT_ID_A) && script.calls == 3 &&
+               !strcmp(script.urls[1], "https://a-v2.sndcdn.com/assets/0-redirect.js") &&
+               !strcmp(script.urls[2], "https://a-v2.sndcdn.com/assets/0-final.js") &&
+               script.connect_timeouts_ms[1] == 10000 &&
+               script.transfer_timeouts_ms[1] == 15000 &&
+               script.connect_timeouts_ms[2] == 5000 &&
+               script.transfer_timeouts_ms[2] == 5000,
+           "client_id bootstrap redirect hops use the remaining 45 s budget");
+
+    /* A redirect chain that uses up the remaining bootstrap budget stops
+     * without performing another hop. */
+    g_bootstrap_fake_now_ms = 1000;
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 5;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-loop.js\"></script>",
+                    "text/html", 0);
+    for (int i = 1; i < script.count; ++i) {
+        script_step_set(&script, i, 0, NULL, NULL, 0);
+        script.steps[i].status = 302;
+        script.steps[i].location = "/assets/0-loop.js";
+    }
+    script_step_clock_after(&script, 0, &g_bootstrap_fake_now_ms, 1000 + 30000);
+    script_step_clock_after(&script, 1, &g_bootstrap_fake_now_ms, 1000 + 40000);
+    script_step_clock_after(&script, 2, &g_bootstrap_fake_now_ms,
+                            1000 + SC_CLIENT_ID_TOTAL_BUDGET_MS);
+    sc_client_id_set_clock_for_tests(bootstrap_fake_clock_ms);
+    sc_http_set_clock_for_tests(bootstrap_fake_clock_ms);
+    transport = script_transport(&script);
+    memset(id, 0, sizeof(id));
+    res = sc_get_client_id(&transport, NULL, id);
+    sc_client_id_set_clock_for_tests(NULL);
+    sc_http_set_clock_for_tests(NULL);
+    expect(res == SC_API_ERR_SERVICE_UNAVAILABLE && script.calls == 3 &&
+               script.transfer_timeouts_ms[1] == 15000 &&
+               script.transfer_timeouts_ms[2] == 5000 && id[0] == '\0',
+           "client_id bootstrap redirect chain stops at the 45 s deadline");
+
+    /* Defensive: if a transport reports time past the deadline after the page,
+     * no script is requested. */
+    g_bootstrap_fake_now_ms = 1000;
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1 + 1;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-a.js\"></script>",
+                    "text/html", 0);
+    script_step_set(&script, 1, 200, "var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    script_step_clock_after(&script, 0, &g_bootstrap_fake_now_ms,
+                            1000 + SC_CLIENT_ID_TOTAL_BUDGET_MS);
+    sc_client_id_set_clock_for_tests(bootstrap_fake_clock_ms);
+    sc_http_set_clock_for_tests(bootstrap_fake_clock_ms);
+    transport = script_transport(&script);
+    res = sc_get_client_id(&transport, NULL, id);
+    sc_client_id_set_clock_for_tests(NULL);
+    sc_http_set_clock_for_tests(NULL);
+    expect(res == SC_API_ERR_CLIENT_ID && script.calls == 1,
+           "client_id bootstrap stops before scripts when total budget is spent");
 
     /* Page transport failure propagates as service unavailable. */
     sc_client_id_cache_reset();
@@ -1718,9 +2055,11 @@ static void test_client_id_bootstrap(void)
         char cached[SC_CLIENT_ID_LEN + 1];
         memset(cached, 0, sizeof(cached));
         res = sc_get_client_id(&mock_transport, NULL, cached);
-        expect(res == SC_API_OK && !strcmp(cached, FIXTURE_CLIENT_ID) && mctx.calls == 2 &&
-                   !strcmp(mctx.last_url, "https://a-v2.sndcdn.com/assets/0-player-fixture.js"),
-               "cold client_id fetch reads public page and player script fixture");
+        expect(res == SC_API_OK && !strcmp(cached, FIXTURE_CLIENT_ID) &&
+                   mctx.calls == 10 &&
+                   !strcmp(mctx.last_url,
+                           "https://a-v2.sndcdn.com/assets/8-player-fixture.js"),
+               "cold client_id fetch scans page assets through the ninth script fixture");
         int calls_after_cold = mctx.calls;
         char again[SC_CLIENT_ID_LEN + 1];
         memset(again, 0, sizeof(again));
