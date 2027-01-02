@@ -49,4 +49,12 @@ void updates_backend_boot(void);
 void updates_backend_check(void);
 void updates_backend_install(int index);
 
+/* Internal: downloads the release's Wave classifier package into a private
+ * .part file on the card, outside the HTTP roots. The verified .part stays
+ * for the unpack/publish step; any refusal removes it. Not a UI entry point
+ * and does not touch the installed models tree. */
+#if defined(UPDATES_HAVE_CURL) && !defined(_WIN32)
+bool updates_backend_models_download_part(const release_t *release, volatile int *percent);
+#endif
+
 #endif

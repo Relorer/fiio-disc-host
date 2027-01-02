@@ -90,6 +90,24 @@ static void update_log(const char *fmt, ...)
 #endif
 #define APP_UPDATE_MODELS_MIN (1024u)
 #define APP_UPDATE_MODELS_MAX (1536u * 1024u * 1024u)
+/* The part file lives in the app's hidden card directory, outside both the
+ * web root and the /models root and blocked from /files like the other app
+ * state files. The big package also uses its own timeout values: a 1.12 GiB
+ * transfer on a slow Wi-Fi link must not be judged by the small-asset limits. */
+#define APP_UPDATE_MODELS_PRIVATE_DIR APP_TF_ROOT "/.fiio-disc-host"
+#define APP_UPDATE_MODELS_PART APP_UPDATE_MODELS_PRIVATE_DIR "/models.tar.part"
+#ifndef APP_UPDATE_MODELS_LOW_SPEED_LIMIT
+#define APP_UPDATE_MODELS_LOW_SPEED_LIMIT 128L
+#endif
+#ifndef APP_UPDATE_MODELS_LOW_SPEED_TIME
+#define APP_UPDATE_MODELS_LOW_SPEED_TIME 60L
+#endif
+#ifndef APP_UPDATE_MODELS_TIMEOUT
+#define APP_UPDATE_MODELS_TIMEOUT (6L * 3600L)
+#endif
+/* Archive + unpacked tree (a tar is never smaller than its files) + reserve,
+ * counted while the currently installed models tree stays on the card. */
+#define APP_UPDATE_MODELS_RESERVE (128ull * 1024ull * 1024ull)
 
 /* Canonical status keys: they must match status_translations[] in
  * localization.c so localization_status() can translate them. */
@@ -623,10 +641,35 @@ static bool list_releases(void)
  * the offsets read here exist. */
 enum asset_kind { ASSET_BINARY, ASSET_ARCHIVE };
 
+/* The firmware ships OpenSSL 1.1; the other sonames are tried too so the
+ * digest check never depends on one exact library name. On macOS the host
+ * harness uses Homebrew's libcrypto (the system LibreSSL refuses dlopen).
+ * The handle stays loaded for the process lifetime: unloading libcrypto
+ * leaves its pthread key destructor dangling and crashes on thread exit. */
+static void *open_libcrypto(void)
+{
+    static void *cached;
+    if (cached)
+        return cached;
+#ifdef __APPLE__
+    static const char *sonames[] = {"/opt/homebrew/lib/libcrypto.dylib",
+                                    "/usr/local/lib/libcrypto.dylib"};
+#else
+    static const char *sonames[] = {"libcrypto.so.1.1", "libcrypto.so.3",
+                                    "libcrypto.so.1.0.0", "libcrypto.so"};
+#endif
+    for (size_t i = 0; i < sizeof(sonames) / sizeof(sonames[0]); ++i) {
+        void *lib = dlopen(sonames[i], RTLD_NOW);
+        if (lib) {
+            cached = lib;
+            return lib;
+        }
+    }
+    return NULL;
+}
+
 /* Maps the downloaded file, checks it starts the way its asset type must and
- * compares its SHA-256 with the digest GitHub reports for the asset. The
- * firmware ships OpenSSL 1.1; the other sonames are tried too so the digest
- * check never depends on one exact library name. */
+ * compares its SHA-256 with the digest GitHub reports for the asset. */
 static bool verify_download(FILE *file, unsigned size, const char *digest, int kind)
 {
     struct stat info;
@@ -635,11 +678,7 @@ static bool verify_download(FILE *file, unsigned size, const char *digest, int k
         update_log("verify: size mismatch or sync error");
         return false;
     }
-    static const char *sonames[] = {"libcrypto.so.1.1", "libcrypto.so.3",
-                                    "libcrypto.so.1.0.0", "libcrypto.so"};
-    void *lib = NULL;
-    for (size_t i = 0; i < sizeof(sonames) / sizeof(sonames[0]) && !lib; ++i)
-        lib = dlopen(sonames[i], RTLD_NOW);
+    void *lib = open_libcrypto();
     if (!lib) {
         update_log("verify: no libcrypto");
         return false;
@@ -669,7 +708,6 @@ static bool verify_download(FILE *file, unsigned size, const char *digest, int k
         }
         munmap(map, size);
     }
-    dlclose(lib);
     return ok;
 }
 
@@ -843,6 +881,349 @@ static bool install_release(void)
     }
     remove(part);
     return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Wave model package download                                          */
+/* ------------------------------------------------------------------ */
+
+/* 64-bit card-space plan: the .part archive plus the unpacked tree (a tar is
+ * never smaller than the files it carries) plus a reserve, while the models
+ * tree already installed stays on the card during the swap. */
+static uint64_t models_space_needed(uint64_t archive_bytes)
+{
+    if (archive_bytes > (UINT64_MAX - APP_UPDATE_MODELS_RESERVE) / 2u)
+        return UINT64_MAX;
+    return archive_bytes * 2u + APP_UPDATE_MODELS_RESERVE;
+}
+
+#ifdef UPDATES_TEST_HOOKS
+/* Test-only: lets the harness force the statvfs preflight result without
+ * filling a real filesystem. */
+static bool models_test_space_override;
+static bool models_test_space_ok;
+static uint64_t models_test_space_available;
+#endif
+
+/* Checks free space on the card before the download starts. The statvfs
+ * multiplication and the archive calculation are kept in uint64_t: a 32-bit
+ * MIPS device would otherwise wrap a multi-gigabyte requirement. */
+static bool models_space_preflight(const char *root, uint64_t archive_bytes)
+{
+    uint64_t available = 0;
+    bool ok = false;
+#ifdef UPDATES_TEST_HOOKS
+    if (models_test_space_override) {
+        available = models_test_space_available;
+        ok = models_test_space_ok;
+    } else
+#endif
+    {
+        struct statvfs space;
+        if (statvfs(root, &space) == 0) {
+            uint64_t unit = space.f_frsize ? (uint64_t)space.f_frsize
+                                           : (uint64_t)space.f_bsize;
+            uint64_t blocks = (uint64_t)space.f_bavail;
+            available = unit && blocks > UINT64_MAX / unit ? UINT64_MAX
+                                                           : blocks * unit;
+            ok = true;
+        }
+    }
+    if (!ok) {
+        update_log("models: statvfs failed for %s", root);
+        return false;
+    }
+    uint64_t needed = models_space_needed(archive_bytes);
+    update_log("models: card free=%llu need=%llu archive=%llu",
+               (unsigned long long)available, (unsigned long long)needed,
+               (unsigned long long)archive_bytes);
+    if (available < needed) {
+        update_log("models: not enough card space free=%llu need=%llu",
+                   (unsigned long long)available, (unsigned long long)needed);
+        return false;
+    }
+    return true;
+}
+
+typedef struct {
+    FILE *file;
+    uint64_t expected, written;
+    volatile int *percent;
+    bool overflow, write_error;
+} models_sink_t;
+
+static void models_report_progress(models_sink_t *sink, uint64_t done)
+{
+    if (!sink->percent || !sink->expected)
+        return;
+    int percent = done >= sink->expected ? 99 : (int)(done * 100u / sink->expected);
+    if (percent > 99)
+        percent = 99;
+    __atomic_store_n(sink->percent, percent, __ATOMIC_RELAXED);
+}
+
+/* Writes only up to the expected asset size: a server that sends extra bytes
+ * aborts the transfer instead of growing the .part past the manifest size. */
+static size_t models_write(void *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    models_sink_t *sink = userdata;
+#ifdef DISC_USB
+    if (size && nmemb)
+        power_network_activity();
+#endif
+    if (!size || !nmemb)
+        return 0;
+    if (nmemb > SIZE_MAX / size) {
+        sink->overflow = true;
+        return 0;
+    }
+    size_t chunk = size * nmemb;
+    if (sink->written > sink->expected ||
+        (uint64_t)chunk > sink->expected - sink->written) {
+        sink->overflow = true;
+        return 0;
+    }
+    if (fwrite(ptr, 1, chunk, sink->file) != chunk || ferror(sink->file)) {
+        sink->write_error = true;
+        return 0;
+    }
+    sink->written += (uint64_t)chunk;
+    models_report_progress(sink, sink->written);
+    return chunk;
+}
+
+static int models_progress(void *userdata, curl_off_t dltotal, curl_off_t downloaded,
+                           curl_off_t ultotal, curl_off_t nxml)
+{
+    models_sink_t *sink = userdata;
+    (void)dltotal;
+    (void)ultotal;
+    (void)nxml;
+    if (downloaded > 0)
+        models_report_progress(sink, (uint64_t)downloaded);
+    return 0;
+}
+
+/* Model-specific fetch: the package is over a gigabyte, so it has its own
+ * slow-link timeout instead of the small-asset values used by the web/binary
+ * download, and it always writes through models_sink_t with the byte cap. */
+static bool models_curl_fetch(const char *url, models_sink_t *sink)
+{
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        update_log("models: curl init failed");
+        return false;
+    }
+    char ca_path[160];
+    snprintf(ca_path, sizeof(ca_path), APP_TF_ROOT "/apps/fiio-disc-host/ca-certificates.crt");
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Host/" APP_VERSION);
+    if (access(ca_path, R_OK) == 0)
+        curl_easy_setopt(curl, CURLOPT_CAINFO, ca_path);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, (long)APP_UPDATE_MODELS_TIMEOUT);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, (long)APP_UPDATE_MODELS_LOW_SPEED_LIMIT);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, (long)APP_UPDATE_MODELS_LOW_SPEED_TIME);
+    curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)sink->expected);
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
+#endif
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, models_progress);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, sink);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, models_write);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, sink);
+#ifdef DISC_USB
+    power_network_activity();
+#endif
+    CURLcode code = curl_easy_perform(curl);
+    long http = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+    if (code != CURLE_OK)
+        update_log("models: fetch failed: %s (curl=%d http=%ld)", url,
+                   curl_easy_strerror(code), (int)code, http);
+    curl_easy_cleanup(curl);
+    return code == CURLE_OK;
+}
+
+static bool models_digest_matches(const unsigned char out[32], const char *digest)
+{
+    static const char hexdigits[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        char hi = hexdigits[out[i] >> 4];
+        char lo = hexdigits[out[i] & 15];
+        char want_hi = digest[7 + 2 * i];
+        char want_lo = digest[7 + 2 * i + 1];
+        if (want_hi >= 'A' && want_hi <= 'F')
+            want_hi = (char)(want_hi - 'A' + 'a');
+        if (want_lo >= 'A' && want_lo <= 'F')
+            want_lo = (char)(want_lo - 'A' + 'a');
+        if (hi != want_hi || lo != want_lo)
+            return false;
+    }
+    return true;
+}
+
+/* Streams the .part through SHA-256 in bounded chunks: the model archive is
+ * ~1.12 GiB, so it is never mapped whole into memory. The file size is
+ * checked again while reading. */
+static bool verify_models_part(FILE *file, unsigned size, const char *digest)
+{
+    void *lib = open_libcrypto();
+    if (!lib) {
+        update_log("models: verify: no libcrypto");
+        return false;
+    }
+    int (*init)(void *) = dlsym(lib, "SHA256_Init");
+    int (*update)(void *, const void *, size_t) = dlsym(lib, "SHA256_Update");
+    int (*final)(unsigned char *, void *) = dlsym(lib, "SHA256_Final");
+    if (!init || !update || !final) {
+        update_log("models: verify: no streaming SHA256");
+        return false;
+    }
+    union {
+        uint64_t align[32];
+        unsigned char bytes[256];
+    } ctx;
+    unsigned char out[32];
+    const size_t chunk = 64u * 1024u;
+    unsigned char *buffer = malloc(chunk);
+    uint64_t total = 0;
+    bool ok = false;
+    if (!buffer) {
+        update_log("models: verify: out of memory");
+    } else if (fseek(file, 0, SEEK_SET) != 0) {
+        update_log("models: verify: seek failed");
+    } else if (!init(&ctx)) {
+        update_log("models: verify: SHA256_Init failed");
+    } else {
+        size_t n;
+        while ((n = fread(buffer, 1, chunk, file)) > 0) {
+            if (!update(&ctx, buffer, n)) {
+                update_log("models: verify: SHA256_Update failed");
+                break;
+            }
+            total += n;
+            if (total > (uint64_t)size) {
+                update_log("models: verify: size mismatch (extra bytes)");
+                break;
+            }
+        }
+        if (ferror(file)) {
+            update_log("models: verify: read failed");
+        } else if (total != (uint64_t)size) {
+            update_log("models: verify: size mismatch (%llu != %u)",
+                       (unsigned long long)total, size);
+        } else if (!final(out, &ctx)) {
+            update_log("models: verify: SHA256_Final failed");
+        } else {
+            ok = models_digest_matches(out, digest);
+            if (!ok)
+                update_log("models: verify: digest mismatch");
+        }
+    }
+    free(buffer);
+    return ok;
+}
+
+/* Downloads one model package URL into the given part file, verifies exact
+ * size and streaming SHA-256 before returning, and removes the part on any
+ * failure. Success leaves the verified .part for the unpack/publish stage. */
+static bool download_models_part(const char *url, unsigned size, const char *digest,
+                                 const char *part, volatile int *percent)
+{
+    if (!valid_sha256_digest(digest) || size < APP_UPDATE_MODELS_MIN ||
+        size > APP_UPDATE_MODELS_MAX) {
+        update_log("models: invalid package metadata");
+        remove(part);
+        return false;
+    }
+    if (percent)
+        __atomic_store_n(percent, 0, __ATOMIC_RELAXED);
+    if (mkdir(APP_UPDATE_MODELS_PRIVATE_DIR, 0755) != 0 && errno != EEXIST) {
+        update_log("models: cannot create %s (%s)", APP_UPDATE_MODELS_PRIVATE_DIR,
+                   strerror(errno));
+        remove(part);
+        return false;
+    }
+    if (!models_space_preflight(APP_TF_ROOT, size)) {
+        remove(part);
+        update_log("models: part removed");
+        return false;
+    }
+    FILE *file = fopen(part, "w+b");
+    if (!file) {
+        update_log("models: cannot create %s (%s)", part, strerror(errno));
+        remove(part);
+        return false;
+    }
+    models_sink_t sink = {.file = file, .expected = size, .percent = percent};
+    bool ok = models_curl_fetch(url, &sink);
+    if (sink.overflow) {
+        update_log("models: server sent more than %u bytes", size);
+        ok = false;
+    } else if (sink.write_error) {
+        update_log("models: write failed (%s)", strerror(errno));
+        ok = false;
+    } else if (ok && sink.written != (uint64_t)size) {
+        update_log("models: size mismatch after download (%llu != %u)",
+                   (unsigned long long)sink.written, size);
+        ok = false;
+    }
+    if (ok && (fflush(file) || ferror(file))) {
+        update_log("models: flush failed (%s)", strerror(errno));
+        ok = false;
+    }
+    if (ok && fsync(fileno(file)) != 0) {
+        update_log("models: fsync failed (%s)", strerror(errno));
+        ok = false;
+    }
+    if (ok) {
+        struct stat info;
+        if (fstat(fileno(file), &info) != 0 || !S_ISREG(info.st_mode) ||
+            (uint64_t)info.st_size != (uint64_t)size) {
+            update_log("models: size check failed");
+            ok = false;
+        }
+    }
+    if (ok)
+        ok = verify_models_part(file, size, digest);
+    if (fclose(file) != 0) {
+        update_log("models: close failed (%s)", strerror(errno));
+        ok = false;
+    }
+    if (!ok) {
+        remove(part);
+        update_log("models: part removed");
+        return false;
+    }
+    if (percent)
+        __atomic_store_n(percent, 100, __ATOMIC_RELAXED);
+    update_log("models: part ready size=%u path=%s", size, part);
+    return true;
+}
+
+bool updates_backend_models_download_part(const release_t *release, volatile int *percent)
+{
+    if (!release || !release->models_size ||
+        !valid_sha256_digest(release->models_digest)) {
+        update_log("models: release has no usable model package");
+        remove(APP_UPDATE_MODELS_PART);
+        return false;
+    }
+    char url[352];
+    snprintf(url, sizeof(url),
+             "https://github.com/%s/releases/download/%s/%s", repo_name(), release->tag,
+             APP_UPDATE_MODELS_ASSET);
+    update_log("models: start size=%u url=%s", release->models_size, url);
+    return download_models_part(url, release->models_size, release->models_digest,
+                                APP_UPDATE_MODELS_PART, percent);
 }
 #endif /* UPDATES_HAVE_CURL && !_WIN32 */
 
