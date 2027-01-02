@@ -4,6 +4,7 @@
  * confirmation target, cancellation/busy/error handling, host-only visibility,
  * localized copy and truthful cover result toasts.
  */
+import { readFileSync } from 'node:fs'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CoverRemovalPlan } from '../../../src/cardmode/coverActions'
@@ -83,7 +84,8 @@ vi.mock('../../../src/stores/ui', async () => {
         play,
         playlist,
         x: Math.max(12, Math.min(innerWidth - 332, rect.right - 320)),
-        y: Math.max(12, Math.min(innerHeight - 370, rect.bottom + 6)),
+        y: rect.bottom + 6,
+        anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
       }
     },
     closeTrackMenu() {
@@ -498,5 +500,471 @@ describe('track menu lookup and upload feedback', () => {
     expect(clearCoverRemoved).toHaveBeenCalledWith('/Music/Album/Song.wav')
     expect(toast).toHaveBeenCalledWith('cover_lookup_found')
     expect(toast).not.toHaveBeenCalledWith('lyrics_saved')
+  })
+})
+
+describe('track menu viewport positioning', () => {
+  const originalWidth = window.innerWidth
+  const originalHeight = window.innerHeight
+
+  function setViewport(width: number, height: number): void {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+  }
+
+  function stubDialogSize(component: VueWrapper, width: number, height: number): void {
+    const element = component.find('dialog').element as HTMLDialogElement
+    element.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: width,
+      bottom: height,
+      width,
+      height,
+      toJSON: () => ({}),
+    })
+  }
+
+  function anchorAt(at: { top: number; bottom: number; left: number; right: number }): HTMLElement {
+    const element = document.createElement('button')
+    element.getBoundingClientRect = () => ({
+      ...at,
+      width: at.right - at.left,
+      height: at.bottom - at.top,
+      x: at.left,
+      y: at.top,
+      toJSON: () => ({}),
+    })
+    return element
+  }
+
+  function dialogStyle(component: VueWrapper, property: string): string {
+    return component.find('dialog').element.style.getPropertyValue(property)
+  }
+
+  function menuScopedStyle(): string {
+    const source = readFileSync('src/layout/TrackMenuDialog.vue', 'utf8')
+    const start = source.indexOf('<style scoped>')
+    return source.slice(start, source.indexOf('</style>', start))
+  }
+
+  function listenerAdded(calls: readonly (readonly unknown[])[], type: string): unknown {
+    return calls.find((call) => call[0] === type)?.[1]
+  }
+
+  const visualViewportRestores: (() => void)[] = []
+  let sheetMode = false
+
+  function stubVisualViewport(initial: { width: number; height: number; left?: number; top?: number }) {
+    const viewport = Object.assign(new EventTarget(), {
+      offsetLeft: initial.left ?? 0,
+      offsetTop: initial.top ?? 0,
+      width: initial.width,
+      height: initial.height,
+      scale: 1,
+      pageLeft: 0,
+      pageTop: 0,
+    })
+    const previous = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+    visualViewportRestores.push(() => {
+      if (previous) Object.defineProperty(window, 'visualViewport', previous)
+      else Reflect.deleteProperty(window, 'visualViewport')
+    })
+    return {
+      viewport,
+      update(patch: Partial<{ left: number; top: number; width: number; height: number }>) {
+        if (patch.left !== undefined) viewport.offsetLeft = patch.left
+        if (patch.top !== undefined) viewport.offsetTop = patch.top
+        if (patch.width !== undefined) viewport.width = patch.width
+        if (patch.height !== undefined) viewport.height = patch.height
+      },
+    }
+  }
+
+  beforeEach(() => {
+    sheetMode = false
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: sheetMode && query === '(max-width: 700px)',
+      media: query,
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    }))
+    setViewport(1024, 768)
+  })
+
+  afterEach(() => {
+    while (visualViewportRestores.length) visualViewportRestores.pop()?.()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    setViewport(originalWidth, originalHeight)
+  })
+
+  it('limits the menu height and scrolls only the item list', async () => {
+    const component = await mountMenu()
+    await openMenu(component, track('/Music/Album/Song.wav'))
+    const dialog = component.find('dialog')
+    expect(dialog.classes()).toContain('track-menu')
+    const element = dialog.element as HTMLElement
+    expect(element.style.maxHeight).toContain('100dvh')
+    expect(element.style.maxHeight).toContain('safe-area-inset-top')
+    expect(element.style.maxHeight).toContain('safe-area-inset-bottom')
+    const list = component.find('[role="menu"]')
+    expect(list.classes()).toContain('track-menu__scroll')
+    expect(list.classes()).toContain('min-h-0')
+    expect(list.classes()).toContain('flex-1')
+    const header = dialog.find('div')
+    expect(header.classes()).toContain('shrink-0')
+  })
+
+  it('flips above the anchor when there is not enough room below', async () => {
+    setViewport(1024, 800)
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    expect(dialogStyle(component, '--menu-x')).toBe('680px')
+  })
+
+  it('clamps the menu inside the viewport when neither side fits', async () => {
+    setViewport(1024, 600)
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 500)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 400, bottom: 420, left: 1300, right: 1400 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('12px')
+    expect(dialogStyle(component, '--menu-x')).toBe('692px')
+  })
+
+  it('repositions on window resize', async () => {
+    setViewport(1024, 800)
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    setViewport(1024, 1200)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('526px')
+  })
+
+  it('keeps the sheet free of JS positioning and pins it to the bottom with safe area', async () => {
+    sheetMode = true
+    setViewport(600, 800)
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 500, right: 560 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-x')).toBe('240px')
+    expect(dialogStyle(component, '--menu-y')).toBe('526px')
+    expect((component.find('dialog').element as HTMLElement).style.maxHeight).toContain('safe-area-inset-top')
+    setViewport(900, 400)
+    window.dispatchEvent(new Event('resize'))
+    window.dispatchEvent(new Event('orientationchange'))
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-x')).toBe('240px')
+    expect(dialogStyle(component, '--menu-y')).toBe('526px')
+    expect(component.find('dialog').classes()).toContain('sheet:w-[calc(100%-20px)]')
+    expect(menuScopedStyle()).toMatch(
+      /@media \(max-width: 700px\)\s*\{\s*\.track-menu\s*\{[^}]*inset:\s*auto 10px calc\(12px \+ env\(safe-area-inset-bottom(?:,\s*0px)?\)\) 10px;/,
+    )
+  })
+
+  it('repositions on orientationchange', async () => {
+    setViewport(1024, 800)
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    setViewport(1024, 1200)
+    window.dispatchEvent(new Event('orientationchange'))
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('526px')
+  })
+
+  it('repositions on visual viewport resize and scroll', async () => {
+    setViewport(1024, 800)
+    const visual = stubVisualViewport({ width: 1024, height: 800 })
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-x')).toBe('680px')
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    visual.update({ height: 1200 })
+    visual.viewport.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-x')).toBe('680px')
+    expect(dialogStyle(component, '--menu-y')).toBe('526px')
+    visual.update({ left: -100, top: 300, height: 400 })
+    visual.viewport.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-x')).toBe('592px')
+    expect(dialogStyle(component, '--menu-y')).toBe('312px')
+  })
+
+  it('repositions when the observed dialog resizes', async () => {
+    const callbacks: ResizeObserverCallback[] = []
+    const observed: Element[] = []
+    const disconnectSpy = vi.fn()
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        callbacks.push(callback)
+      }
+      observe(element: Element): void {
+        observed.push(element)
+      }
+      unobserve(): void {}
+      disconnect = disconnectSpy
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    setViewport(1024, 800)
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    expect(observed).toEqual([component.find('dialog').element])
+    setViewport(1024, 1200)
+    for (const callback of callbacks) callback([], {} as ResizeObserver)
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('526px')
+  })
+
+  it('clamps to safe-area insets and visual viewport offsets', async () => {
+    const originalGetComputedStyle = window.getComputedStyle.bind(window)
+    vi.stubGlobal('getComputedStyle', (element: Element, pseudoElt?: string | null) => {
+      const html = element as HTMLElement
+      if (
+        html.getAttribute('aria-hidden') === 'true' &&
+        html.style.position === 'fixed' &&
+        html.style.pointerEvents === 'none'
+      ) {
+        return {
+          paddingTop: '30px',
+          paddingRight: '20px',
+          paddingBottom: '40px',
+          paddingLeft: '10px',
+        } as CSSStyleDeclaration
+      }
+      return originalGetComputedStyle(element, pseudoElt)
+    })
+    setViewport(1024, 800)
+    const visual = stubVisualViewport({ left: 0, top: 0, width: 1024, height: 800 })
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-x')).toBe('672px')
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 250, right: 300 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-x')).toBe('22px')
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    stubDialogSize(component, 320, 200)
+    setViewport(1024, 420)
+    visual.update({ height: 420 })
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 190, bottom: 210, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('168px')
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 240, bottom: 260, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('42px')
+  })
+
+  it('detaches viewport listeners and the resize observer when the menu closes', async () => {
+    setViewport(1024, 800)
+    const visual = stubVisualViewport({ width: 1024, height: 800 })
+    const callbacks: ResizeObserverCallback[] = []
+    const disconnectSpy = vi.fn()
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        callbacks.push(callback)
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect = disconnectSpy
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const windowAdded = vi.spyOn(window, 'addEventListener')
+    const windowRemoved = vi.spyOn(window, 'removeEventListener')
+    const visualAdded = vi.spyOn(visual.viewport, 'addEventListener')
+    const visualRemoved = vi.spyOn(visual.viewport, 'removeEventListener')
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    expect(dialogStyle(component, '--menu-y')).toBe('94px')
+    const resizeHandler = listenerAdded(windowAdded.mock.calls, 'resize')
+    const orientationHandler = listenerAdded(windowAdded.mock.calls, 'orientationchange')
+    const visualResizeHandler = listenerAdded(visualAdded.mock.calls, 'resize')
+    const visualScrollHandler = listenerAdded(visualAdded.mock.calls, 'scroll')
+    expect(resizeHandler).toBeTypeOf('function')
+    expect(orientationHandler).toBeTypeOf('function')
+    expect(visualResizeHandler).toBeTypeOf('function')
+    expect(visualScrollHandler).toBeTypeOf('function')
+    closeTrackMenu()
+    await flushPromises()
+    expect(windowRemoved).toHaveBeenCalledWith('resize', resizeHandler)
+    expect(windowRemoved).toHaveBeenCalledWith('orientationchange', orientationHandler)
+    expect(visualRemoved).toHaveBeenCalledWith('resize', visualResizeHandler)
+    expect(visualRemoved).toHaveBeenCalledWith('scroll', visualScrollHandler)
+    expect(disconnectSpy).toHaveBeenCalledTimes(1)
+    const dialog = component.find('dialog').element as HTMLElement
+    const closedX = dialog.style.getPropertyValue('--menu-x')
+    const closedY = dialog.style.getPropertyValue('--menu-y')
+    setViewport(1024, 1200)
+    visual.update({ left: 50, top: 100, width: 500, height: 400 })
+    window.dispatchEvent(new Event('resize'))
+    window.dispatchEvent(new Event('orientationchange'))
+    visual.viewport.dispatchEvent(new Event('resize'))
+    visual.viewport.dispatchEvent(new Event('scroll'))
+    for (const callback of callbacks) callback([], {} as ResizeObserver)
+    await flushPromises()
+    expect(dialog.style.getPropertyValue('--menu-x')).toBe(closedX)
+    expect(dialog.style.getPropertyValue('--menu-y')).toBe(closedY)
+  })
+
+  it('detaches viewport listeners and the resize observer on unmount', async () => {
+    setViewport(1024, 800)
+    const visual = stubVisualViewport({ width: 1024, height: 800 })
+    const callbacks: ResizeObserverCallback[] = []
+    const disconnectSpy = vi.fn()
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        callbacks.push(callback)
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect = disconnectSpy
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const windowAdded = vi.spyOn(window, 'addEventListener')
+    const windowRemoved = vi.spyOn(window, 'removeEventListener')
+    const visualAdded = vi.spyOn(visual.viewport, 'addEventListener')
+    const visualRemoved = vi.spyOn(visual.viewport, 'removeEventListener')
+    const component = await mountMenu()
+    stubDialogSize(component, 320, 400)
+    openTrackMenu(
+      track('/Music/Album/Song.wav'),
+      null,
+      anchorAt({ top: 500, bottom: 520, left: 960, right: 1000 }),
+      null,
+    )
+    await flushPromises()
+    const resizeHandler = listenerAdded(windowAdded.mock.calls, 'resize')
+    const orientationHandler = listenerAdded(windowAdded.mock.calls, 'orientationchange')
+    const visualResizeHandler = listenerAdded(visualAdded.mock.calls, 'resize')
+    const visualScrollHandler = listenerAdded(visualAdded.mock.calls, 'scroll')
+    const dialog = component.find('dialog').element as HTMLElement
+    const openY = dialog.style.getPropertyValue('--menu-y')
+    wrapper = null
+    component.unmount()
+    expect(windowRemoved).toHaveBeenCalledWith('resize', resizeHandler)
+    expect(windowRemoved).toHaveBeenCalledWith('orientationchange', orientationHandler)
+    expect(visualRemoved).toHaveBeenCalledWith('resize', visualResizeHandler)
+    expect(visualRemoved).toHaveBeenCalledWith('scroll', visualScrollHandler)
+    expect(disconnectSpy).toHaveBeenCalledTimes(1)
+    setViewport(1024, 1200)
+    visual.update({ left: 50, top: 100, width: 500, height: 400 })
+    window.dispatchEvent(new Event('resize'))
+    window.dispatchEvent(new Event('orientationchange'))
+    visual.viewport.dispatchEvent(new Event('resize'))
+    visual.viewport.dispatchEvent(new Event('scroll'))
+    for (const callback of callbacks) callback([], {} as ResizeObserver)
+    await flushPromises()
+    expect(dialog.style.getPropertyValue('--menu-y')).toBe(openY)
+  })
+
+  it('scrolls the edit artist and album form inside the fixed header', async () => {
+    const component = await mountMenu()
+    await openMenu(component, track('/Music/Album/Song.wav'))
+    await menuItem(component, 'Edit artist / album')?.trigger('click')
+    await flushPromises()
+    const dialog = component.find('dialog')
+    const header = dialog.find('div')
+    const form = dialog.find('form')
+    expect(dialog.find('[role="menu"]').exists()).toBe(false)
+    expect(form.exists()).toBe(true)
+    expect(form.classes()).toEqual(expect.arrayContaining(['track-menu__scroll', 'min-h-0', 'flex-1']))
+    expect(form.findAll('input[type="text"]')).toHaveLength(2)
+    expect(header.classes()).toContain('shrink-0')
+    expect(header.classes()).not.toContain('track-menu__scroll')
+    expect(form.element.contains(header.element)).toBe(false)
+    expect(form.element.previousElementSibling).toBe(header.element)
+    const style = menuScopedStyle()
+    expect(style).toMatch(/\.track-menu\[open\]\s*\{[^}]*display:\s*flex/)
+    expect(style).toMatch(/\.track-menu\[open\]\s*\{[^}]*overflow:\s*hidden/)
+    expect(style).toMatch(/\.track-menu__scroll\s*\{[^}]*overflow-y:\s*auto/)
+    expect(style).toMatch(/\.track-menu__scroll\s*\{[^}]*overscroll-behavior:\s*contain/)
   })
 })
