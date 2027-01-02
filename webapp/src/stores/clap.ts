@@ -948,7 +948,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** Manually load the model and start gentle background indexing for the active profile. */
-export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh'): Promise<void> {
+export async function startClapIndexing(mode: 'missing' | 'continue' | 'refresh' = 'continue'): Promise<void> {
   await hydrateClapIndex()
   if (loopRunning) return
   if (mode === 'missing') {
@@ -978,6 +978,20 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
   const runKey = clapProfileKey(runProfile)
   if (baseState.activeProfileKey !== runKey && isValidClapProfile(runProfile)) {
     commitState(selectClapLocalProfile(baseState, runKey), true)
+  }
+  if (mode === 'continue') {
+    // Continue/Retry retries previously failed tracks; only missing entries are picked.
+    const before = sync.getState() ?? baseState
+    const failed = before.profiles.get(runKey)?.failed
+    if (failed?.size) {
+      const generation = clapLocalGeneration(before, runKey)
+      const now = Date.now()
+      let nextState = before
+      for (const path of failed) {
+        nextState = setClapLocalFailed(nextState, { profileKey: runKey, path, failed: false, generation, now })
+      }
+      if (nextState !== before) commitState(nextState)
+    }
   }
   const stateForRun = sync.getState() ?? baseState
   const runGeneration = clapLocalGeneration(stateForRun, runKey)
@@ -1033,7 +1047,7 @@ export async function startClapIndexing(mode: 'missing' | 'refresh' = 'refresh')
         const p = t.path
         if (!p || inFlightPaths.has(p)) return false
         const existing = bucket?.entries.get(p)
-        if (existing && (mode === 'missing' || existing.sig === trackSignature(t))) return false
+        if (existing && (mode !== 'refresh' || existing.sig === trackSignature(t))) return false
         if (bucket?.failed.has(p)) return false
         return true
       })
@@ -1195,6 +1209,7 @@ export async function retryFailedClapTracks(): Promise<void> {
   }
   if (next !== state) commitState(next)
   await scheduleLocalPersist(true)
+  await startClapIndexing('continue')
 }
 
 /** Clear only the currently selected profile index, leaving other profiles intact. */
