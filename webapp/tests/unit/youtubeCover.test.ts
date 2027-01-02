@@ -485,6 +485,128 @@ describe('findYouTubeCoverResult reasons', () => {
     aborted.abort()
     await expect(findYouTubeCover(['https://inv.example'], track, aborted.signal)).rejects.toThrow()
   })
+
+  it('reports cancellation when aborted during a hung thumbnail download', async () => {
+    const controller = new AbortController()
+    let thumbStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      thumbStarted = resolve
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        if (url.includes('/api/v1/search')) {
+          return Promise.resolve(
+            Response.json([rawSearchVideo('vid1', 'Northline - Night Drive (Official Video)', 'Northline')]),
+          )
+        }
+        thumbStarted()
+        return new Promise<Response>((_, reject) => {
+          const fail = () => reject(new DOMException('Aborted', 'AbortError'))
+          if (init?.signal?.aborted) fail()
+          else init?.signal?.addEventListener('abort', fail, { once: true })
+        })
+      }),
+    )
+
+    const pending = findYouTubeCoverResult(['https://inv.example'], track, controller.signal)
+    await started
+    controller.abort()
+    expect(await pending).toEqual({ status: 'cancelled' })
+  })
+
+  it('reports cancellation when aborted right after a successful search', async () => {
+    const controller = new AbortController()
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes('/api/v1/search')) {
+        const body = Promise.resolve([rawSearchVideo('vid1', 'Northline - Night Drive (Official Video)', 'Northline')])
+        void body.then(() => {
+          queueMicrotask(() => controller.abort())
+        })
+        return Promise.resolve({ ok: true, status: 200, json: () => body } as unknown as Response)
+      }
+      return Promise.resolve(new Response(JPEG, { headers: { 'content-type': 'image/jpeg' } }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await findYouTubeCoverResult(['https://inv.example'], track, controller.signal)).toEqual({
+      status: 'cancelled',
+    })
+    expect(
+      fetchMock.mock.calls.some(([input]) => {
+        const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input
+        return /\/vi\//.test(url)
+      }),
+    ).toBe(false)
+  })
+
+  it('reports cancellation when aborted after the thumbnail download resolves', async () => {
+    const controller = new AbortController()
+    const real = new Blob([JPEG], { type: 'image/jpeg' })
+    const fakeBlob = {
+      size: real.size,
+      slice: (start?: number, end?: number, type?: string) => {
+        if (start === 0 && end === 8) {
+          return {
+            arrayBuffer: () => {
+              const head = real.slice(0, 8).arrayBuffer()
+              void head.then(() => {
+                queueMicrotask(() => controller.abort())
+              })
+              return head
+            },
+          }
+        }
+        return real.slice(start, end, type)
+      },
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        if (url.includes('/api/v1/search')) {
+          return Promise.resolve(
+            Response.json([rawSearchVideo('vid1', 'Northline - Night Drive (Official Video)', 'Northline')]),
+          )
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          blob: () => Promise.resolve(fakeBlob),
+        } as unknown as Response)
+      }),
+    )
+
+    expect(await findYouTubeCoverResult(['https://inv.example'], track, controller.signal)).toEqual({
+      status: 'cancelled',
+    })
+  })
+
+  it('preserves the abort reason in the wrapper for error, string and empty reasons', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const reason = new Error('stopped')
+    const errorAbort = new AbortController()
+    errorAbort.abort(reason)
+    await expect(findYouTubeCover(['https://inv.example'], track, errorAbort.signal)).rejects.toBe(reason)
+
+    const stringAbort = new AbortController()
+    stringAbort.abort('stopped')
+    await expect(findYouTubeCover(['https://inv.example'], track, stringAbort.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+      message: 'stopped',
+    })
+
+    const emptyAbort = new AbortController()
+    emptyAbort.abort('')
+    await expect(findYouTubeCover(['https://inv.example'], track, emptyAbort.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+      message: 'Aborted',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 })
 
 function rawSearchVideo(id: string, title: string, author = 'Кино', lengthSeconds = 200): Record<string, unknown> {

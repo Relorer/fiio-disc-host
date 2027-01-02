@@ -57,7 +57,6 @@ export type CoverReason =
   | 'no-match'
   | 'thumbnails-failed'
   | 'timeout'
-  | 'cancelled'
   | 'stale'
   | 'unknown'
   | 'local'
@@ -261,7 +260,6 @@ type YouTubeQueueResult =
   | { status: 'found'; blob: Blob }
   | { status: 'stale' }
   | { status: 'timeout' }
-  | { status: 'cancelled' }
   | { status: 'not-found'; reason: YouTubeCoverMissReason }
   | { status: 'error' }
 
@@ -282,11 +280,7 @@ function runYouTubeQueued(
         return
       }
       const controller = new AbortController()
-      const timeoutState = { timedOut: false }
-      const timer = setTimeout(() => {
-        timeoutState.timedOut = true
-        controller.abort()
-      }, YOUTUBE_TIMEOUT_MS)
+      const timer = setTimeout(() => controller.abort(), YOUTUBE_TIMEOUT_MS)
       try {
         // Keep the queue slot until the search has actually stopped: abort
         // makes failover reject without trying another mirror or picture.
@@ -303,10 +297,11 @@ function runYouTubeQueued(
         }
         if (detail.status === 'found') {
           settle({ status: 'found', blob: detail.match.blob })
-        } else if (detail.status === 'cancelled') {
-          settle({ status: timeoutState.timedOut ? 'timeout' : 'cancelled' })
-        } else {
+        } else if (detail.status === 'not-found') {
           settle({ status: 'not-found', reason: detail.reason })
+        } else {
+          // The 30-second timer is the only abort of this request.
+          settle({ status: 'timeout' })
         }
       } finally {
         clearTimeout(timer)
@@ -512,8 +507,6 @@ async function runCoverLookup(track: TrackWithPath, context: CoverContext): Prom
         source = 'youtube'
       } else if (youtube.status === 'timeout') {
         youtubeReason = 'timeout'
-      } else if (youtube.status === 'cancelled') {
-        youtubeReason = 'cancelled'
       } else if (youtube.status === 'not-found') {
         youtubeReason = youtube.reason
       } else {
@@ -646,11 +639,12 @@ export async function lookupTrackMedia(
   if (!path) return lookupResult(false, false, false, 'skipped')
   const force = Boolean(options.force)
   const mirrors = normalizedMirrors()
-  const positiveCoverHint = !force && Boolean(options.hasCover)
+  const removedCover = isCoverRemoved(path)
+  const positiveCoverHint = !force && !removedCover && Boolean(options.hasCover)
   const normalCoverLookup = shouldLookupMedia('cover', path, force)
   const youtubeRetry =
     !positiveCoverHint && !force && !normalCoverLookup && shouldRetryCoverWithYouTube(path, mirrors.length > 0)
-  const wantCover = !positiveCoverHint && (force || normalCoverLookup || youtubeRetry)
+  const wantCover = !positiveCoverHint && (force || normalCoverLookup || youtubeRetry || removedCover)
   const wantLyrics = !options.hasLyrics && shouldLookupMedia('lyrics', path, force)
   if (!wantCover && !wantLyrics) return lookupResult(false, false, false, 'skipped')
 

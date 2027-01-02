@@ -672,7 +672,6 @@ export async function findYouTubeCoverResult(
   if (!ranked.length) return { status: 'not-found', reason: 'no-match' }
 
   for (const candidate of ranked.slice(0, COVER_VIDEO_ATTEMPTS)) {
-    if (signal?.aborted) return { status: 'cancelled' }
     let blob: Blob | null = null
     try {
       blob = await downloadCoverThumbnail(usableMirrors, candidate.item, signal)
@@ -687,7 +686,6 @@ export async function findYouTubeCoverResult(
       }
     }
   }
-  if (signal?.aborted) return { status: 'cancelled' }
   return { status: 'not-found', reason: 'thumbnails-failed' }
 }
 
