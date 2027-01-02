@@ -4,6 +4,7 @@
  * as native radio chips. Changes apply at once, Reset restores the defaults.
  */
 import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   ACTIVITIES,
   FAMILIARITIES,
@@ -21,6 +22,7 @@ import { autoWaveLanguage, resetWavePreferences, setWavePreference, wavePreferen
 import UiIcon from '../ui/UiIcon.vue'
 import UiPillButton from '../ui/UiPillButton.vue'
 
+const router = useRouter()
 const covered = computed(() => waveIndexingState.complete)
 const total = computed(() => waveIndexingState.total)
 const coverageNote = computed(() =>
@@ -101,11 +103,13 @@ function chooseActivity(value: WaveActivity): void {
         {{ t('wave_pref_coverage', { complete: covered, total }) }}
       </span>
       <span class="text-muted">{{ t(coverageNote) }}</span>
-      <RouterLink to="/clap" class="text-accent underline-offset-2 hover:underline">
+      <button type="button" class="text-accent underline-offset-2 hover:underline" @click="router.push('/clap')">
         {{ t('wave_pref_coverage_manage') }}
-      </RouterLink>
+      </button>
     </div>
-    <div class="mt-8 grid grid-cols-4 gap-x-24 gap-y-10 compact:grid-cols-2 sheet:grid-cols-1">
+    <div
+      class="mt-8 grid grid-cols-[minmax(0,1.25fr)_minmax(0,1.65fr)_minmax(0,1.15fr)_minmax(0,1fr)] gap-x-16 gap-y-10 compact:grid-cols-2 sheet:grid-cols-1"
+    >
       <fieldset class="min-w-0">
         <legend class="mb-6 p-0 text-footnote font-medium text-secondary">{{ t('wave_pref_mood') }}</legend>
         <div class="flex flex-wrap gap-6">
