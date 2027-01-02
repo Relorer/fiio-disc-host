@@ -38,6 +38,7 @@ typedef struct {
     release_t items[20];
     int count, percent;
     bool busy, installed;
+    bool models_installed;
     const char *status; /* canonical key; translate with localization_status() */
 } updates_t;
 
@@ -48,6 +49,24 @@ const updates_t *updates_backend(void);
 void updates_backend_boot(void);
 void updates_backend_check(void);
 void updates_backend_install(int index);
+
+/* Separate Updates job for the release's Wave classifier package: downloads,
+ * unpacks into a private staging folder, verifies and publishes
+ * MODELS_ROOT/wave-classifiers/v1 with a backup and an on-disk journal. It
+ * shares the Updates busy lock with firmware checks/installs, so only one
+ * update job runs at a time. */
+void updates_backend_models_install(int index);
+
+/* Restores the last verified models tree (or removes an uncommitted first
+ * install) if a previous publish stopped at any rename/journal boundary, and
+ * removes stale staging/backup folders. Call once at startup before the HTTP
+ * server starts. Returns true when no unfinished journal is left behind. */
+bool updates_backend_models_recover(void);
+
+/* Optional HTTP gate used around the non-atomic two-rename fallback swap on
+ * cards without directory exchange: acquire blocks new /models requests and
+ * release reopens them. The HTTP server registers its own lock here. */
+void updates_backend_models_set_swap_gate(void (*acquire)(void), void (*release)(void));
 
 /* Internal: downloads the release's Wave classifier package into a private
  * .part file on the card, outside the HTTP roots. The verified .part stays

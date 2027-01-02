@@ -21,4 +21,9 @@ http_server *http_server_start(const char *root, int port, char *error, size_t e
 http_server *http_server_start_secure(const char *root);
 void http_server_stop(http_server *server);
 
+/* Gate used by the update backend around the two-rename model package swap:
+ * acquire blocks new /models requests, release reopens them. */
+void http_server_models_swap_lock(void);
+void http_server_models_swap_unlock(void);
+
 #endif

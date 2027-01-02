@@ -30,7 +30,8 @@ echo before-update > "$web/keep.txt"
 printf 'the icon that came off the zip\n' > "$icon"
 BIN="$tmp/test"
 gcc -O2 -g -Wall -Wextra -I "$tmp" -I "$ROOT_DIR/app/src" -DUPDATES_HAVE_CURL \
-    -x c - "app/src/json_util.c" "$tmp/updates_backend.c" "$tmp/web_bundle.c" -o "$BIN" -lcurl -pthread -ldl <<'CEOF'
+    -x c - "app/src/json_util.c" "$tmp/updates_backend.c" "$tmp/web_bundle.c" \
+    "$tmp/models_bundle.c" -o "$BIN" -lcurl -pthread -ldl <<'CEOF'
 #include "updates_backend.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -605,6 +606,7 @@ gcc -O2 -g -Wall -Wextra -Werror -I "$tmp" -I "$ROOT_DIR/app/src" \
 #include "models_bundle.h"
 
 #include <stdio.h>
+#include <sys/wait.h>
 
 #define V1_MANIFEST APP_TF_ROOT "/apps/fiio-disc-host/models/wave-classifiers/v1/manifest.json"
 #define V1_WEIGHTS APP_TF_ROOT "/apps/fiio-disc-host/models/wave-classifiers/v1/runtime/weights.onnx"
@@ -805,6 +807,777 @@ static void package_tests(const char *fixtures)
            "no path escape file was created");
 }
 
+
+/* ------------------------------------------------------------------ */
+/* S7: publish with backup, rename/restart recovery, first install     */
+/* ------------------------------------------------------------------ */
+
+#define S7_KEEP APP_TF_ROOT "/apps/fiio-disc-host/models/keep.txt"
+
+static int s7_gate_acquires;
+static int s7_gate_releases;
+
+static void s7_gate_acquire(void)
+{
+    ++s7_gate_acquires;
+}
+
+static void s7_gate_release(void)
+{
+    ++s7_gate_releases;
+}
+
+static void s7_write_file(const char *path, const char *text)
+{
+    FILE *file = fopen(path, "wb");
+    if (file) {
+        fputs(text, file);
+        fclose(file);
+    }
+}
+
+static bool s7_file_has(const char *path, const char *needle)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return false;
+    char buffer[1024];
+    size_t n = fread(buffer, 1, sizeof(buffer) - 1, file);
+    fclose(file);
+    buffer[n] = '\0';
+    return strstr(buffer, needle) != NULL;
+}
+
+static bool s7_copy_file(const char *dst, const char *src)
+{
+    FILE *in = fopen(src, "rb");
+    if (!in)
+        return false;
+    FILE *out = fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        return false;
+    }
+    char buffer[8192];
+    bool ok = true;
+    size_t n;
+    while ((n = fread(buffer, 1, sizeof(buffer), in)) > 0)
+        if (fwrite(buffer, 1, n, out) != n) {
+            ok = false;
+            break;
+        }
+    if (ferror(in))
+        ok = false;
+    fclose(in);
+    if (fclose(out))
+        ok = false;
+    return ok;
+}
+
+static void s7_seed_tree(const char *v1, const char *tag)
+{
+    char dir[512], path[512], manifest[192], weight[192];
+    models_remove_tree(v1, 0);
+    snprintf(dir, sizeof(dir), "%s/runtime", v1);
+    models_mkdir_p(v1);
+    models_mkdir_p(dir);
+    snprintf(manifest, sizeof(manifest),
+             "{\"format\":\"wave-model-package\",\"version\":1,\"tag\":\"%s\"}\n", tag);
+    snprintf(path, sizeof(path), "%s/manifest.json", v1);
+    s7_write_file(path, manifest);
+    snprintf(weight, sizeof(weight), "weights:%s\n", tag);
+    snprintf(path, sizeof(path), "%s/runtime/weights.onnx", v1);
+    s7_write_file(path, weight);
+}
+
+static bool s7_tree_is(const char *v1, const char *tag)
+{
+    char manifest[512], weight[512], need_manifest[96], need_weight[128];
+    struct stat info;
+    snprintf(manifest, sizeof(manifest), "%s/manifest.json", v1);
+    snprintf(weight, sizeof(weight), "%s/runtime/weights.onnx", v1);
+    snprintf(need_manifest, sizeof(need_manifest), "\"tag\":\"%s\"", tag);
+    snprintf(need_weight, sizeof(need_weight), "weights:%s\n", tag);
+    if (stat(manifest, &info) != 0 || !S_ISREG(info.st_mode))
+        return false;
+    if (!s7_file_has(manifest, need_manifest))
+        return false;
+    return file_is(weight, need_weight);
+}
+
+static void s7_reset_hooks(void)
+{
+    models_test_crash_at = MODELS_TEST_CRASH_NONE;
+    models_test_fail_rename_mask = 0;
+    models_test_rename_call = 0;
+    models_test_fail_state_mask = 0;
+    models_test_state_call = 0;
+    models_test_force_no_exchange = false;
+    models_test_fail_verify = false;
+    updates_backend_models_set_swap_gate(NULL, NULL);
+    s7_gate_acquires = 0;
+    s7_gate_releases = 0;
+}
+
+static void s7_remove_state_dirs(void)
+{
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    remove(APP_UPDATE_MODELS_STATE);
+    remove(APP_UPDATE_MODELS_STATE_TMP);
+}
+
+static void s7_seed_scenario(bool had_live, const char *old_tag, const char *new_tag)
+{
+    s7_reset_hooks();
+    s7_remove_state_dirs();
+    models_mkdir_p(MODELS_ROOT);
+    s7_write_file(S7_KEEP, "keep\n");
+    if (had_live)
+        s7_seed_tree(APP_UPDATE_MODELS_LIVE, old_tag);
+    else
+        models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+    s7_seed_tree(APP_UPDATE_MODELS_STAGE_V1, new_tag);
+}
+
+static bool s7_no_temp_left(void)
+{
+    return !models_path_exists(APP_UPDATE_MODELS_STAGE_ROOT) &&
+           !models_path_exists(APP_UPDATE_MODELS_BACKUP_ROOT) &&
+           !models_path_exists(APP_UPDATE_MODELS_STATE) &&
+           !models_path_exists(APP_UPDATE_MODELS_STATE_TMP);
+}
+
+static bool s7_keep_intact(void)
+{
+    return file_is(S7_KEEP, "keep\n");
+}
+
+static bool s7_exchange_supported(void)
+{
+    char left[512], right[512];
+    snprintf(left, sizeof(left), "%s/probe-swap-a", APP_UPDATE_MODELS_PRIVATE_DIR);
+    snprintf(right, sizeof(right), "%s/probe-swap-b", APP_UPDATE_MODELS_PRIVATE_DIR);
+    models_remove_tree(left, 0);
+    models_remove_tree(right, 0);
+    models_mkdir_p(left);
+    models_mkdir_p(right);
+    bool ok = models_exchange_dirs(left, right);
+    if (ok)
+        models_exchange_dirs(left, right);
+    models_remove_tree(left, 0);
+    models_remove_tree(right, 0);
+    return ok;
+}
+
+static int s7_child_publish(int crash_at, bool no_exchange)
+{
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        models_test_crash_at = crash_at;
+        models_test_force_no_exchange = no_exchange;
+        models_test_fail_rename_mask = 0;
+        models_test_fail_verify = false;
+        bool ok = models_publish_staged();
+        fflush(NULL);
+        exit(ok ? 0 : 3);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+        return -1;
+    return WEXITSTATUS(status);
+}
+
+static int s7_child_recover(void)
+{
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        models_test_crash_at = MODELS_TEST_CRASH_NONE;
+        models_test_force_no_exchange = false;
+        models_test_fail_rename_mask = 0;
+        models_test_fail_verify = false;
+        bool ok = updates_backend_models_recover();
+        fflush(NULL);
+        exit(ok ? 0 : 1);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+        return -1;
+    return WEXITSTATUS(status);
+}
+
+static void s7_publish_tests(void)
+{
+    /* First install: no old v1 and no backup folder. */
+    s7_seed_scenario(false, NULL, "first");
+    bool ok = models_publish_staged();
+    expect(ok, "first model install without backup succeeds");
+    expect(s7_tree_is(APP_UPDATE_MODELS_LIVE, "first"),
+           "first model install published the staged tree");
+    expect(s7_no_temp_left(), "first model install leaves no staging, backup or journal");
+    expect(s7_keep_intact(), "first model install leaves sibling models files alone");
+
+    /* Repeat install with automatic exchange (or fallback when unsupported). */
+    s7_seed_scenario(true, "old", "second");
+    updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+    ok = models_publish_staged();
+    expect(ok, "repeat model install succeeds");
+    expect(s7_tree_is(APP_UPDATE_MODELS_LIVE, "second"),
+           "repeat install replaced only v1 with the new tree");
+    expect(s7_no_temp_left(), "repeat install prunes backup after verification");
+    expect(s7_keep_intact(), "repeat install leaves sibling models files alone");
+
+    /* Forced fallback: two gated renames and immediate backup cleanup. */
+    s7_seed_scenario(true, "old", "fallback");
+    models_test_force_no_exchange = true;
+    updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+    ok = models_publish_staged();
+    expect(ok, "fallback two-rename install succeeds");
+    expect(s7_tree_is(APP_UPDATE_MODELS_LIVE, "fallback"),
+           "fallback install published the new tree");
+    expect(s7_gate_acquires == 1 && s7_gate_releases == 1,
+           "fallback install closes and reopens the HTTP gate once");
+    expect(s7_no_temp_left(), "fallback install cleans staging, backup and journal");
+    expect(s7_keep_intact(), "fallback install leaves sibling models files alone");
+
+    /* Verification failure rolls the old tree back (fallback path). */
+    s7_seed_scenario(true, "old", "badverify");
+    models_test_force_no_exchange = true;
+    models_test_fail_verify = true;
+    updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+    ok = models_publish_staged();
+    expect(!ok, "fallback verification failure refuses publication");
+    expect(s7_tree_is(APP_UPDATE_MODELS_LIVE, "old"),
+           "fallback verification failure restored the old tree");
+    expect(s7_gate_acquires == 1 && s7_gate_releases == 1,
+           "fallback verification failure reopened the HTTP gate");
+    expect(s7_no_temp_left(), "fallback verification failure clears temp folders");
+
+    /* Verification failure on exchange path too, when the filesystem has it. */
+    if (s7_exchange_supported()) {
+        s7_seed_scenario(true, "old", "badverify-ex");
+        models_test_fail_verify = true;
+        updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+        ok = models_publish_staged();
+        expect(!ok, "exchange verification failure refuses publication");
+        expect(s7_tree_is(APP_UPDATE_MODELS_LIVE, "old"),
+               "exchange verification failure restored the old tree");
+        expect(s7_gate_acquires == 0 && s7_gate_releases == 0,
+               "exchange path needs no HTTP gate");
+        expect(s7_no_temp_left(), "exchange verification failure clears temp folders");
+    }
+
+    /* Missing or invalid staging never touches the live tree. */
+    s7_seed_scenario(true, "old", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    ok = models_publish_staged();
+    expect(!ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_keep_intact(),
+           "missing staging leaves the live tree untouched");
+
+    s7_seed_scenario(true, "old", "badstage");
+    {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/manifest.json", APP_UPDATE_MODELS_STAGE_V1);
+        s7_write_file(path, "{}\n");
+    }
+    ok = models_publish_staged();
+    expect(!ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old"),
+           "invalid staging manifest is refused before swapping");
+    expect(s7_no_temp_left(), "invalid staging is removed");
+
+    /* Every rename can fail: backup rename, install rename, immediate restore. */
+    s7_seed_scenario(true, "old", "new");
+    models_test_force_no_exchange = true;
+    models_test_fail_rename_mask = 1ULL << 0; /* live -> backup */
+    updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+    ok = models_publish_staged();
+    expect(!ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old"),
+           "failed backup rename keeps the live tree");
+    expect(s7_gate_acquires == 1 && s7_gate_releases == 1 && s7_no_temp_left(),
+           "failed backup rename reopens the gate and cleans up");
+
+    s7_seed_scenario(true, "old", "new");
+    models_test_force_no_exchange = true;
+    models_test_fail_rename_mask = 1ULL << 1; /* staging -> live */
+    updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+    ok = models_publish_staged();
+    expect(!ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old"),
+           "failed install rename immediately restores the backup");
+    expect(s7_gate_acquires == 1 && s7_gate_releases == 1 && s7_no_temp_left(),
+           "failed install rename reopens the gate and cleans up");
+
+    s7_seed_scenario(true, "old", "new");
+    models_test_force_no_exchange = true;
+    models_test_fail_rename_mask = (1ULL << 1) | (1ULL << 2); /* install + restore */
+    updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+    ok = models_publish_staged();
+    expect(!ok && !models_path_exists(APP_UPDATE_MODELS_LIVE) &&
+               s7_tree_is(APP_UPDATE_MODELS_BACKUP_V1, "old") &&
+               s7_tree_is(APP_UPDATE_MODELS_STAGE_V1, "new") &&
+               models_path_exists(APP_UPDATE_MODELS_STATE),
+           "failed restore keeps backup and journal for restart recovery");
+    s7_reset_hooks();
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "restart recovery restores the old tree after failed immediate restore");
+
+    /* First install rename failure leaves nothing published. */
+    s7_seed_scenario(false, NULL, "new");
+    models_test_fail_rename_mask = 1ULL << 0;
+    ok = models_publish_staged();
+    expect(!ok && !models_path_exists(APP_UPDATE_MODELS_LIVE) && s7_no_temp_left(),
+           "failed first install rename leaves no live tree or journal");
+
+    /* Stale staging/backup without a journal, and a corrupt journal. */
+    s7_seed_scenario(true, "old", "stale");
+    remove(APP_UPDATE_MODELS_STATE);
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "startup recovery removes orphan staging and backup");
+
+    s7_seed_scenario(false, NULL, "stale");
+    s7_write_file(APP_UPDATE_MODELS_STATE, "not a journal\n");
+    models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+    s7_seed_tree(APP_UPDATE_MODELS_BACKUP_V1, "old");
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "unreadable journal still restores backup when live is missing");
+
+    /* Live parent that cannot be created leaves the staged tree unpublished. */
+    s7_seed_scenario(false, NULL, "parentfail");
+    models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+    models_remove_tree(MODELS_ROOT "/wave-classifiers", 0);
+    s7_write_file(MODELS_ROOT "/wave-classifiers", "not a folder\n");
+    ok = models_publish_staged();
+    expect(!ok && !models_path_exists(APP_UPDATE_MODELS_LIVE) && s7_no_temp_left(),
+           "uncreatable live parent folder fails cleanly");
+    models_remove_tree(MODELS_ROOT "/wave-classifiers", 0);
+
+    /* First install verification failure removes the uncommitted new tree. */
+    s7_seed_scenario(false, NULL, "firstbadverify");
+    models_test_fail_verify = true;
+    ok = models_publish_staged();
+    expect(!ok && !models_path_exists(APP_UPDATE_MODELS_LIVE) && s7_no_temp_left(),
+           "first install verification failure removes the new tree");
+}
+
+static void s7_state_failure_tests(bool exchange_ok)
+{
+    bool ok;
+    char what[128];
+    for (unsigned mask = 1; mask <= 16; mask <<= 1) {
+        s7_seed_scenario(true, "old", "new");
+        models_test_force_no_exchange = true;
+        models_test_fail_state_mask = mask;
+        updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+        ok = models_publish_staged();
+        snprintf(what, sizeof(what),
+                 "fallback state write %u failure restores/cleans safely", mask);
+        expect(!ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left() &&
+                   s7_keep_intact() && s7_gate_acquires == s7_gate_releases, what);
+    }
+    for (unsigned mask = 1; mask <= 8; mask <<= 1) {
+        s7_seed_scenario(false, NULL, "new");
+        models_test_fail_state_mask = mask;
+        ok = models_publish_staged();
+        snprintf(what, sizeof(what),
+                 "first install state write %u failure leaves no live tree", mask);
+        expect(!ok && !models_path_exists(APP_UPDATE_MODELS_LIVE) && s7_no_temp_left(),
+               what);
+    }
+    if (exchange_ok) {
+        for (unsigned mask = 2; mask <= 8; mask <<= 1) {
+            s7_seed_scenario(true, "old", "new");
+            models_test_fail_state_mask = mask;
+            updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+            ok = models_publish_staged();
+            snprintf(what, sizeof(what),
+                     "exchange state write %u failure restores/cleans safely", mask);
+            expect(!ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+                   what);
+        }
+    }
+}
+
+static void s7_direct_recovery_tests(bool exchange_ok)
+{
+    models_journal_t journal;
+    bool ok;
+    /* Stale backup without a journal is cleaned while live stays. */
+    s7_seed_scenario(true, "old", "unused");
+    remove(APP_UPDATE_MODELS_STATE);
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    s7_seed_tree(APP_UPDATE_MODELS_BACKUP_V1, "stale");
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "orphan backup without journal is removed");
+
+    /* BACKING_UP with both folders: matching live inode keeps live; a
+     * different live tree is discarded and the backup restored. */
+    s7_seed_scenario(true, "old", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    s7_seed_tree(APP_UPDATE_MODELS_BACKUP_V1, "old");
+    struct stat info;
+    memset(&journal, 0, sizeof(journal));
+    journal.phase = MODELS_PHASE_BACKING_UP;
+    journal.had_live = true;
+    stat(APP_UPDATE_MODELS_LIVE, &info);
+    journal.live_ino = (unsigned long long)info.st_ino;
+    ok = models_state_write(&journal);
+    expect(ok, "prepare BACKING_UP recovery journal");
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "BACKING_UP with matching live removes duplicate backup");
+
+    s7_seed_scenario(true, "newer", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    s7_seed_tree(APP_UPDATE_MODELS_BACKUP_V1, "old");
+    memset(&journal, 0, sizeof(journal));
+    journal.phase = MODELS_PHASE_BACKING_UP;
+    journal.had_live = true;
+    journal.live_ino = (unsigned long long)info.st_ino + 12345ULL;
+    models_state_write(&journal);
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "BACKING_UP with unexpected live restores backup");
+
+    /* BACKING_UP with neither live nor backup fails and keeps the journal. */
+    s7_seed_scenario(false, NULL, "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    memset(&journal, 0, sizeof(journal));
+    journal.phase = MODELS_PHASE_BACKING_UP;
+    journal.had_live = true;
+    models_state_write(&journal);
+    ok = updates_backend_models_recover();
+    expect(!ok && models_path_exists(APP_UPDATE_MODELS_STATE),
+           "recovery with lost old tree reports failure and keeps journal");
+    models_state_clear();
+
+    /* EXCHANGING after exchange: inode check swaps the verified old tree back. */
+    s7_seed_scenario(true, "new", "old");
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+    s7_seed_tree(APP_UPDATE_MODELS_LIVE, "new");
+    s7_seed_tree(APP_UPDATE_MODELS_STAGE_V1, "old");
+    struct stat live_info, stage_info;
+    stat(APP_UPDATE_MODELS_LIVE, &live_info);
+    stat(APP_UPDATE_MODELS_STAGE_V1, &stage_info);
+    memset(&journal, 0, sizeof(journal));
+    journal.phase = MODELS_PHASE_EXCHANGING;
+    journal.had_live = true;
+    journal.live_ino = (unsigned long long)stage_info.st_ino;
+    journal.stage_ino = (unsigned long long)live_info.st_ino;
+    models_state_write(&journal);
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "EXCHANGING recovery swaps the old tree back by inode");
+
+    if (exchange_ok) {
+        s7_seed_scenario(true, "new", "unused");
+        models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+        models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+        s7_seed_tree(APP_UPDATE_MODELS_LIVE, "new");
+        s7_seed_tree(APP_UPDATE_MODELS_STAGE_V1, "old");
+        stat(APP_UPDATE_MODELS_LIVE, &live_info);
+        stat(APP_UPDATE_MODELS_STAGE_V1, &stage_info);
+        memset(&journal, 0, sizeof(journal));
+        journal.phase = MODELS_PHASE_EXCHANGING;
+        journal.had_live = true;
+        journal.live_ino = (unsigned long long)stage_info.st_ino;
+        journal.stage_ino = (unsigned long long)live_info.st_ino;
+        models_state_write(&journal);
+        models_test_force_no_exchange = true;
+        ok = updates_backend_models_recover();
+        models_test_force_no_exchange = false;
+        expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+               "EXCHANGING recovery falls back to renames when swap is unavailable");
+    }
+
+    /* INSTALLING / INSTALLED fallback states. */
+    s7_seed_scenario(true, "old", "new");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    s7_seed_tree(APP_UPDATE_MODELS_LIVE, "new");
+    s7_seed_tree(APP_UPDATE_MODELS_BACKUP_V1, "old");
+    memset(&journal, 0, sizeof(journal));
+    journal.phase = MODELS_PHASE_INSTALLED;
+    journal.had_live = true;
+    models_state_write(&journal);
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "INSTALLED recovery restores backup over new live");
+
+    s7_seed_scenario(true, "old", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    memset(&journal, 0, sizeof(journal));
+    journal.phase = MODELS_PHASE_INSTALLING;
+    journal.had_live = true;
+    models_state_write(&journal);
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "INSTALLING without backup keeps the live tree");
+
+    s7_seed_scenario(true, "old", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+    models_remove_tree(APP_UPDATE_MODELS_LIVE, 0);
+    memset(&journal, 0, sizeof(journal));
+    journal.phase = MODELS_PHASE_INSTALLING;
+    journal.had_live = true;
+    models_state_write(&journal);
+    ok = updates_backend_models_recover();
+    expect(!ok && models_path_exists(APP_UPDATE_MODELS_STATE),
+           "INSTALLING without backup or live reports failure");
+    models_state_clear();
+
+    if (exchange_ok) {
+        s7_seed_scenario(true, "old", "new");
+        models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+        models_remove_tree(APP_UPDATE_MODELS_BACKUP_ROOT, 0);
+        s7_seed_tree(APP_UPDATE_MODELS_STAGE_V1, "old");
+        memset(&journal, 0, sizeof(journal));
+        journal.phase = MODELS_PHASE_INSTALLED;
+        journal.had_live = true;
+        journal.backup_in_stage = true;
+        models_state_write(&journal);
+        ok = updates_backend_models_recover();
+        expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+               "INSTALLED exchange recovery restores old tree from staging");
+    }
+
+    /* INSTALLED first install without backup removes uncommitted new tree. */
+    s7_seed_scenario(false, NULL, "new");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_state_write(&journal);
+    journal.phase = MODELS_PHASE_INSTALLED;
+    journal.had_live = false;
+    models_state_write(&journal);
+    ok = updates_backend_models_recover();
+    expect(ok && !models_path_exists(APP_UPDATE_MODELS_LIVE) && s7_no_temp_left(),
+           "INSTALLED first install recovery removes the new tree");
+
+    /* Corrupt state with live present keeps live and drops stale backup. */
+    s7_seed_scenario(true, "old", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    s7_seed_tree(APP_UPDATE_MODELS_BACKUP_V1, "old");
+    s7_write_file(APP_UPDATE_MODELS_STATE, "broken\n");
+    ok = updates_backend_models_recover();
+    expect(ok && s7_tree_is(APP_UPDATE_MODELS_LIVE, "old") && s7_no_temp_left(),
+           "corrupt journal with live present keeps live and cleans backup");
+}
+
+static void s7_crash_test(int event, bool had_live, bool no_exchange, bool keep_new,
+                          const char *label, bool exchange_ok)
+{
+    char what[192], tag[16];
+    s7_seed_scenario(had_live, "old", "new");
+    updates_backend_models_set_swap_gate(s7_gate_acquire, s7_gate_release);
+    int code = s7_child_publish(event, no_exchange);
+    snprintf(what, sizeof(what), "crash at %s stops before cleanup", label);
+    expect(code == 77, what);
+    code = s7_child_recover();
+    snprintf(what, sizeof(what), "restart recovery succeeds at %s", label);
+    expect(code == 0, what);
+    if (keep_new) {
+        snprintf(tag, sizeof(tag), "new");
+        snprintf(what, sizeof(what), "committed new tree survives restart at %s", label);
+        expect(s7_tree_is(APP_UPDATE_MODELS_LIVE, tag), what);
+    } else if (had_live) {
+        snprintf(tag, sizeof(tag), "old");
+        snprintf(what, sizeof(what), "old verified tree restored after crash at %s", label);
+        expect(s7_tree_is(APP_UPDATE_MODELS_LIVE, tag), what);
+    } else {
+        snprintf(what, sizeof(what), "uncommitted first install removed after crash at %s", label);
+        expect(!models_path_exists(APP_UPDATE_MODELS_LIVE), what);
+    }
+    snprintf(what, sizeof(what), "no temp folders left after restart at %s", label);
+    expect(s7_no_temp_left(), what);
+    snprintf(what, sizeof(what), "sibling models files intact after restart at %s", label);
+    expect(s7_keep_intact(), what);
+    (void)exchange_ok;
+}
+
+static void s7_restart_tests(bool exchange_ok)
+{
+    static const struct {
+        int event;
+        const char *name;
+        bool keep_new;
+    } fallback[] = {
+        {MODELS_TEST_CRASH_AFTER_PREPARED, "prepared journal", false},
+        {MODELS_TEST_CRASH_AFTER_BACKING_UP_INTENT, "backing-up intent", false},
+        {MODELS_TEST_CRASH_AFTER_LIVE_BACKUP, "live moved to backup", false},
+        {MODELS_TEST_CRASH_AFTER_INSTALLING_INTENT, "installing intent", false},
+        {MODELS_TEST_CRASH_AFTER_LIVE_INSTALL, "new live installed", false},
+        {MODELS_TEST_CRASH_AFTER_INSTALLED, "installed journal", false},
+        {MODELS_TEST_CRASH_AFTER_VERIFY, "verified before commit", false},
+        {MODELS_TEST_CRASH_AFTER_COMMITTED, "committed journal", true},
+        {MODELS_TEST_CRASH_AFTER_BACKUP_REMOVED, "backup removed", true},
+    };
+    for (size_t i = 0; i < sizeof(fallback) / sizeof(fallback[0]); ++i)
+        s7_crash_test(fallback[i].event, true, true, fallback[i].keep_new,
+                      fallback[i].name, false);
+
+    static const struct {
+        int event;
+        const char *name;
+    } first[] = {
+        {MODELS_TEST_CRASH_AFTER_PREPARED, "first prepared"},
+        {MODELS_TEST_CRASH_AFTER_INSTALLING_INTENT, "first installing intent"},
+        {MODELS_TEST_CRASH_AFTER_LIVE_INSTALL, "first live installed"},
+        {MODELS_TEST_CRASH_AFTER_INSTALLED, "first installed journal"},
+        {MODELS_TEST_CRASH_AFTER_VERIFY, "first verified before commit"},
+    };
+    for (size_t i = 0; i < sizeof(first) / sizeof(first[0]); ++i)
+        s7_crash_test(first[i].event, false, false, false, first[i].name, false);
+    s7_crash_test(MODELS_TEST_CRASH_AFTER_COMMITTED, false, false, true,
+                  "first committed journal", false);
+    s7_crash_test(MODELS_TEST_CRASH_AFTER_BACKUP_REMOVED, false, false, true,
+                  "first cleanup complete", false);
+
+    if (exchange_ok) {
+        static const struct {
+            int event;
+            const char *name;
+            bool keep_new;
+        } exchange[] = {
+            {MODELS_TEST_CRASH_AFTER_PREPARED, "exchange prepared", false},
+            {MODELS_TEST_CRASH_AFTER_EXCHANGING_INTENT, "exchanging intent", false},
+            {MODELS_TEST_CRASH_AFTER_EXCHANGE, "folders exchanged", false},
+            {MODELS_TEST_CRASH_AFTER_INSTALLED, "exchange installed journal", false},
+            {MODELS_TEST_CRASH_AFTER_VERIFY, "exchange verified before commit", false},
+            {MODELS_TEST_CRASH_AFTER_COMMITTED, "exchange committed journal", true},
+            {MODELS_TEST_CRASH_AFTER_BACKUP_REMOVED, "exchange backup removed", true},
+        };
+        for (size_t i = 0; i < sizeof(exchange) / sizeof(exchange[0]); ++i)
+            s7_crash_test(exchange[i].event, true, false, exchange[i].keep_new,
+                          exchange[i].name, true);
+    }
+}
+
+static void s7_part_and_job_tests(const char *fixtures)
+{
+    char good[512], bad[512], part[512];
+    snprintf(good, sizeof(good), "%s/pkg/good.tar", fixtures);
+    snprintf(part, sizeof(part), "%s", APP_UPDATE_MODELS_PART);
+
+    s7_seed_scenario(true, "old", "unused");
+    models_remove_tree(APP_UPDATE_MODELS_STAGE_ROOT, 0);
+    models_mkdir_p(APP_UPDATE_MODELS_PRIVATE_DIR);
+    bool ok = s7_copy_file(part, good);
+    expect(ok, "real package copied to the private .part file");
+    ok = install_models_from_part(part);
+    expect(ok, "install from verified part unpacks and publishes");
+    expect(!models_path_exists(part), "successful install removes the .part file");
+    expect(models_path_is_dir(APP_UPDATE_MODELS_LIVE), "real package is installed in v1");
+    {
+        char big[512];
+        struct stat info;
+        snprintf(big, sizeof(big), "%s%s",
+                 APP_UPDATE_MODELS_LIVE,
+                 "/weights/Xenova/mms-lid-126/onnx/model_quantized.onnx");
+        expect(stat(big, &info) == 0 && info.st_size > 4 * 1024 * 1024,
+               "published real package keeps the >4 MiB weights file");
+    }
+    expect(s7_no_temp_left() && s7_keep_intact(),
+           "real install cleans temp folders and keeps sibling files");
+
+    snprintf(bad, sizeof(bad), "%s/pkg/garbage.tar", fixtures);
+    models_mkdir_p(APP_UPDATE_MODELS_PRIVATE_DIR);
+    ok = s7_copy_file(part, bad);
+    expect(ok, "bad package copied to .part");
+    ok = install_models_from_part(part);
+    expect(!ok && !models_path_exists(part),
+           "bad package part is refused and removed");
+    expect(models_path_is_dir(APP_UPDATE_MODELS_LIVE),
+           "bad package leaves the installed tree untouched");
+
+    char missing[512];
+    snprintf(missing, sizeof(missing), "%s/does-not-exist.part", APP_UPDATE_MODELS_PRIVATE_DIR);
+    ok = install_models_from_part(missing);
+    expect(!ok, "missing part is refused without touching live");
+
+    release_t release;
+    memset(&release, 0, sizeof(release));
+    ok = install_models_release(NULL);
+    expect(!ok, "null release cannot start models install");
+    snprintf(release.tag, sizeof(release.tag), "v9.9.9");
+    release.models_size = 1234;
+    snprintf(release.models_digest, sizeof(release.models_digest), "sha256:zzzz");
+    ok = install_models_release(&release);
+    expect(!ok, "release with invalid model digest fails before download");
+
+    /* Separate Updates job validation and completion under the shared lock. */
+    memset(&updates, 0, sizeof(updates));
+    job_kind = JOB_NONE;
+    finished = 0;
+    updates_backend_models_install(-1);
+    expect(!updates.busy && job_kind == JOB_NONE,
+           "models job rejects negative release index");
+    updates_backend_models_install(0);
+    expect(!updates.busy && job_kind == JOB_NONE,
+           "models job rejects empty release list");
+    updates.count = 1;
+    updates.items[0].models_size = 1234;
+    snprintf(updates.items[0].models_digest, sizeof(updates.items[0].models_digest),
+             "sha256:bad");
+    updates_backend_models_install(0);
+    expect(!updates.busy && job_kind == JOB_NONE,
+           "models job rejects unusable model digest");
+    memset(updates.items[0].models_digest, 'a', 64);
+    updates.items[0].models_digest[0] = '\0';
+    memcpy(updates.items[0].models_digest, "sha256:", 7);
+    memset(updates.items[0].models_digest + 7, 'a', 64);
+    updates.items[0].models_digest[71] = '\0';
+    updates.busy = true;
+    updates_backend_models_install(0);
+    expect(updates.busy && job_kind == JOB_NONE,
+           "models job respects the shared Updates busy lock");
+    updates.busy = false;
+    updates.items[0].models_size = 0;
+    updates_backend_models_install(0);
+    expect(!updates.busy && job_kind == JOB_NONE,
+           "models job ignores a release without model package");
+    memset(&updates, 0, sizeof(updates));
+    updates.busy = true;
+    job_kind = JOB_MODELS;
+    job_ok = true;
+    models_release_index = 0;
+    updates.status = UPDATE_STATUS_FAILED;
+    finish_job();
+    expect(updates.models_installed && !updates.busy && updates.status == NULL &&
+               models_release_index == -1,
+           "successful models job reports completion and clears busy");
+    updates.busy = true;
+    job_kind = JOB_MODELS;
+    job_ok = false;
+    finish_job();
+    expect(!updates.models_installed && updates.status &&
+               strcmp(updates.status, UPDATE_STATUS_FAILED) == 0,
+           "failed models job reports the update failure status");
+    memset(&updates, 0, sizeof(updates));
+    job_kind = JOB_NONE;
+}
+
+static void s7_install_tests(const char *fixtures)
+{
+    bool exchange_ok = false;
+    s7_reset_hooks();
+    exchange_ok = s7_exchange_supported();
+    s7_publish_tests();
+    s7_state_failure_tests(exchange_ok);
+    s7_direct_recovery_tests(exchange_ok);
+    s7_restart_tests(exchange_ok);
+    s7_part_and_job_tests(fixtures);
+    s7_reset_hooks();
+    s7_remove_state_dirs();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 7) {
@@ -893,6 +1666,7 @@ int main(int argc, char **argv)
     expect(v1_intact(), "active v1 untouched after slow-link timeout");
 
     package_tests(fixtures);
+    s7_install_tests(fixtures);
 
     printf("model harness: %d failures\n", failures);
     return failures ? 1 : 0;
@@ -900,8 +1674,11 @@ int main(int argc, char **argv)
 CEOF
 "$MODEL_BIN" "http://127.0.0.1:$port" "$size" "$digest" "$wrong_digest" "$fixtures/ok.tar" "$fixtures"
 test ! -e "$tmp/card/.fiio-disc-host/models.tar.part"
+test ! -e "$tmp/card/.fiio-disc-host/models.new"
+test ! -e "$tmp/card/.fiio-disc-host/models.bak"
+test ! -e "$tmp/card/.fiio-disc-host/models.state"
 test ! -e "$tmp/card/apps/fiio-disc-host/models.new"
 test ! -e "$tmp/card/apps/fiio-disc-host/escape.txt"
-test "$(cat "$models/manifest.json")" = "v1 manifest"
-test "$(cat "$models/runtime/weights.onnx")" = "v1 weights"
-echo "update harness: model package .part download and safe unpack"
+grep -q '"wave-model-package"' "$models/manifest.json"
+test -s "$models/weights/Xenova/mms-lid-126/onnx/model_quantized.onnx"
+echo "update harness: model package download, safe unpack and publish"

@@ -14,6 +14,8 @@ SHARE=$(mktemp -d /tmp/fiio-share-XXXXXX)
 WEB=/tmp/sdcard/apps/fiio-disc-host/web
 MODELS=/tmp/sdcard/apps/fiio-disc-host/models
 DATA=/tmp/sdcard/apps/fiio-disc-host/data
+HIDDEN=/tmp/sdcard/.fiio-disc-host
+WEIGHTS_EXPECTED=$(mktemp)
 BIN=$ROOT_DIR/build/test_servers
 LOG=$ROOT_DIR/build/test_servers.log
 
@@ -26,7 +28,8 @@ bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 cleanup() {
     [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null
     wait "$SERVER_PID" 2>/dev/null
-    rm -rf "$SHARE" "$WEB" "$MODELS" "$DATA" "${WEB}.stale"
+    rm -rf "$SHARE" "$WEB" "$MODELS" "$DATA" "${WEB}.stale" "$HIDDEN"
+    rm -f "$WEIGHTS_EXPECTED"
 }
 trap cleanup EXIT
 
@@ -58,7 +61,7 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
 echo "== fixtures =="
-mkdir -p "$SHARE/Music/Sub" "$DATA" "$WEB/assets" "$MODELS/wave-classifiers/v1/runtime"
+mkdir -p "$SHARE/Music/Sub" "$DATA" "$WEB/assets"
 # The access password stays off for the main phase; the auth phase below
 # switches it on and restarts the server.
 printf 'http=1\nmdns=0\npin_on=0\n' > "$DATA/link_settings"
@@ -67,8 +70,18 @@ printf '<!doctype html><html><head><title>Disc Player</title></head>' \
     > "$WEB/index.html"
 printf 'console.log("spa asset");\n' > "$WEB/assets/app.js"
 printf 'old build only\n'             > "$WEB/old-only.js"
-printf '\0asm\1\0\0\0'                 > "$MODELS/wave-classifiers/v1/runtime/test.wasm"
-printf '{"format":"wave-model-package"}\n' > "$MODELS/wave-classifiers/v1/manifest.json"
+# The model package is not installed yet: the packed staging tree, backup,
+# .part and journal live in the private hidden folder outside HTTP access.
+mkdir -p "$HIDDEN/models.new/wave-classifiers/v1/runtime" \
+         "$HIDDEN/models.bak/wave-classifiers/v1/runtime"
+printf '{"format":"wave-model-package","version":1}\n' \
+    > "$HIDDEN/models.new/wave-classifiers/v1/manifest.json"
+printf '\0asm\1\0\0\0'                 > "$HIDDEN/models.new/wave-classifiers/v1/runtime/test.wasm"
+printf 'fresh weights bytes\n'         > "$HIDDEN/models.new/wave-classifiers/v1/runtime/weights.onnx"
+cp "$HIDDEN/models.new/wave-classifiers/v1/runtime/weights.onnx" "$WEIGHTS_EXPECTED"
+printf '{"old":true}\n'                > "$HIDDEN/models.bak/wave-classifiers/v1/manifest.json"
+printf 'partial package\n'             > "$HIDDEN/models.tar.part"
+printf 'phase=1\n'                     > "$HIDDEN/models.state"
 printf 'hello fiio disc\n'            > "$SHARE/hello.txt"
 head -c 1048576 /dev/urandom          > "$SHARE/big.bin"
 printf 'sub file\n'                   > "$SHARE/Music/Sub/track.txt"
@@ -127,13 +140,52 @@ BODY=$(curl -s "$H/index.html")
 echo "$BODY" | grep -q "Disc Player"      && ok "GET /index.html serves the SPA" || bad "GET /index.html serves the SPA"
 curl -s "$H/assets/app.js" | grep -q "spa asset" && ok "static asset served"     || bad "static asset served"
 curl -sI "$H/" | grep -qi "X-Fio-Disc-Host: 1"  && ok "SPA shell carries the host marker" || bad "SPA shell carries the host marker"
-curl -s "$H/models/wave-classifiers/v1/runtime/test.wasm" | cmp -s - "$MODELS/wave-classifiers/v1/runtime/test.wasm" && ok "model package file served" || bad "model package file served"
+echo "== http: model package before install =="
+for model_path in manifest.json runtime/test.wasm runtime/weights.onnx; do
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/models/wave-classifiers/v1/$model_path")
+    [ "$CODE" = "404" ] && ok "model $model_path is 404 before install" \
+        || bad "model $model_path before install (got $CODE)"
+done
+for temp_path in \
+    "/models/../.fiio-disc-host/models.new/wave-classifiers/v1/manifest.json" \
+    "/models/wave-classifiers/v1/../../../../.fiio-disc-host/models.bak/wave-classifiers/v1/manifest.json" \
+    "/files/.fiio-disc-host/models.new/wave-classifiers/v1/manifest.json" \
+    "/files/.fiio-disc-host/models.bak/wave-classifiers/v1/manifest.json" \
+    "/files/.fiio-disc-host/models.tar.part" \
+    "/files/.fiio-disc-host/models.state" \
+    "/files/%2efiio-disc-host/models.new/wave-classifiers/v1/manifest.json"; do
+    CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H$temp_path")
+    { [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } \
+        && ok "temp model file is closed over HTTP: $temp_path ($CODE)" \
+        || bad "temp model file exposed: $temp_path (got $CODE)"
+done
+
+# Publish the staged v1 folder exactly as the update backend does (rename into
+# MODELS_ROOT/wave-classifiers/v1) while the server is running.
+mkdir -p "$MODELS/wave-classifiers"
+mv "$HIDDEN/models.new/wave-classifiers/v1" "$MODELS/wave-classifiers/v1"
+echo "== http: model package after install =="
+curl -s "$H/models/wave-classifiers/v1/manifest.json" | grep -q '"wave-model-package"' \
+    && ok "model manifest served after install" || bad "model manifest after install"
 curl -sI "$H/models/wave-classifiers/v1/manifest.json" | tr -d '\r' | grep -qi '^content-type: application/json' && ok "model manifest JSON MIME" || bad "model manifest JSON MIME"
+curl -s "$H/models/wave-classifiers/v1/runtime/test.wasm" \
+    | cmp -s - "$MODELS/wave-classifiers/v1/runtime/test.wasm" \
+    && ok "model package file served" || bad "model package file served"
 curl -sI "$H/models/wave-classifiers/v1/runtime/test.wasm" | tr -d '\r' | grep -qi '^content-type: application/wasm' && ok "model wasm MIME" || bad "model wasm MIME"
+curl -s "$H/models/wave-classifiers/v1/runtime/weights.onnx" \
+    | cmp -s - "$WEIGHTS_EXPECTED" \
+    && ok "model weights served after install" || bad "model weights after install"
 CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H/models/../../etc/passwd")
 { [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } && ok "model path cannot escape its root ($CODE)" || bad "model path escape (got $CODE)"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary x "$H/models/wave-classifiers/v1/runtime/test.wasm")
 [ "$CODE" = "405" ] && ok "model package is read-only" || bad "model package PUT (got $CODE)"
+for temp_path in "/files/.fiio-disc-host/models.bak/wave-classifiers/v1/manifest.json" \
+                 "/files/.fiio-disc-host/models.tar.part"; do
+    CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H$temp_path")
+    { [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } \
+        && ok "temp model file stays closed after install: $temp_path ($CODE)" \
+        || bad "temp model file exposed after install: $temp_path (got $CODE)"
+done
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/no-such-asset.js")
 [ "$CODE" = "404" ] && ok "404 for missing asset" || bad "missing asset (got $CODE)"
 
