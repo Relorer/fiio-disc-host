@@ -85,14 +85,24 @@ export async function mediaInfo(http: GatewayHttp, path: string): Promise<MediaI
   }
 }
 
+export interface MediaCover {
+  blob: Blob
+  /** The route reports a solo track sidecar rather than a folder/album cover. */
+  trackOnly: boolean
+}
+
 /** The file's embedded or folder cover, checked as JPEG or PNG. */
-export async function mediaCover(http: GatewayHttp, path: string): Promise<Blob | null> {
+export async function mediaCover(http: GatewayHttp, path: string): Promise<MediaCover | null> {
   const response = await http.media(`/cover${mediaPath(path)}`)
   if (!response) return null
   const bytes = new Uint8Array(await response.arrayBuffer())
   if (!bytes.length || bytes.length > MAX_COVER_BYTES) return null
   const type = coverType(bytes)
-  return type ? new Blob([bytes], { type }) : null
+  if (!type) return null
+  return {
+    blob: new Blob([bytes], { type }),
+    trackOnly: response.headers.get('x-cover-scope') === 'track',
+  }
 }
 
 /**

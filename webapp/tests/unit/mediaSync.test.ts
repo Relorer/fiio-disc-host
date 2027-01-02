@@ -254,6 +254,14 @@ const flush = async (ticks = 6): Promise<void> => {
   for (let i = 0; i < ticks; i++) await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+async function waitFor(check: () => boolean, tries = 80): Promise<void> {
+  for (let i = 0; i < tries; i++) {
+    if (check()) return
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  throw new Error('timed out waiting for condition')
+}
+
 function track(path = '/Music/Song.wav', extra: { album?: string | null } = {}) {
   return {
     path,
@@ -584,6 +592,47 @@ describe('auto-save and playable cache', () => {
     expect(restored).not.toBeNull()
     expect(enrichment.enrichment.albumCovers).toEqual({})
     expect(enrichment.enrichment.scopedCovers).toEqual({})
+  })
+
+  it('keeps a saved per-track sidecar private after a reload that lost the track-covers index', async () => {
+    const path = '/Music/Song.wav'
+    const neighbour = '/Music/Other.wav'
+    await setup({ [path]: wavBytes(), [neighbour]: wavBytes() })
+    await configure({ invidiousMirrors: ['https://inv.example'], autoSaveOnlineMedia: true })
+    external({ mbReleases: [] })
+    const trackInfo = track(path, { album: 'Album' })
+    const otherInfo = track(neighbour, { album: 'Album' })
+    expect((await mediaSync.lookupTrackMedia(trackInfo)).coverFound).toBe(true)
+    expect(host.puts()).toEqual(['/Music/Song.jpg'])
+
+    // The page reloaded before the IndexedDB track-covers write committed:
+    // the sidecar is on the card, but the browser has forgotten it is private.
+    idbMock.store.delete('enrichment:track-covers')
+    vi.resetModules()
+    address = await import('../../src/gateway/address')
+    client = await import('../../src/cardmode/client')
+    enrichment = await import('../../src/stores/enrichment')
+    const connection = await import('../../src/stores/connection')
+    address.installCardTransport({
+      fetch: client.cardFetch,
+      audioUrl: client.cardAudioUrl,
+      coverUrl: client.cardCoverUrl,
+    })
+    await connection.probeGateway()
+    await client.ensureScan(true)
+    await enrichment.loadEnrichment()
+
+    expect(enrichment.coverFor(trackInfo)).toBeNull()
+    await waitFor(() => Boolean(enrichment.enrichment.covers[path]))
+    expect(enrichment.enrichment.albumCovers).toEqual({})
+    expect(enrichment.enrichment.scopedCovers).toEqual({})
+    expect(enrichment.enrichment.covers[neighbour]).toBeUndefined()
+    expect(enrichment.coverFor(otherInfo)).toBeNull()
+    await flush(10)
+    expect(enrichment.enrichment.covers[neighbour]).toBeUndefined()
+    expect(enrichment.enrichment.albumCovers).toEqual({})
+    expect(enrichment.enrichment.scopedCovers).toEqual({})
+    expect(enrichment.enrichment.coverMisses).toBeGreaterThanOrEqual(0)
   })
 })
 

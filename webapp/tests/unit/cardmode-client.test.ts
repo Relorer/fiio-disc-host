@@ -17,6 +17,7 @@ import {
   onCardScanState,
   refreshCardIndex,
   resolveCardCover,
+  restoreCardCover,
 } from '../../src/cardmode/client'
 import { clearCoverRemoved, markCoverRemoved } from '../../src/lib/mediaLookup'
 import type { DataResult } from '../../src/gateway/http'
@@ -368,6 +369,45 @@ describe('card-mode client transport', () => {
       path: '/Music/Cover/cover.jpg',
       shared: true,
     })
+    const sharedCover = await cardFetch('/api/media/cover/Music/Same/Song.ogg')
+    expect(sharedCover.status).toBe(200)
+    expect(sharedCover.headers.get('X-Cover-Scope')).toBeNull()
+    const soloCover = await cardFetch('/api/media/cover/Music/Solo/Song.ogg')
+    expect(soloCover.status).toBe(200)
+    expect(soloCover.headers.get('X-Cover-Scope')).toBe('track')
+  })
+
+  it('restoreCardCover reports embedded art as album-scope and a solo stem sidecar as track-only', async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 0xff, 0xd9])
+    const mp3 = mp3WithCover(jpeg)
+    const sidecar = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 7, 7, 0xff, 0xd9])
+    const embedded = '/Music/Embedded.mp3'
+    const solo = '/Music/Solo/Song.ogg'
+    stubCard({
+      entries: [
+        { name: 'Music', path: '/Music', is_dir: 1, size: 0, mtime: 100 },
+        entry(embedded, mp3.length),
+        { name: 'Solo', path: '/Music/Solo', is_dir: 1, size: 0, mtime: 100 },
+        entry(solo, 32),
+        entry('/Music/Solo/Song.jpg', sidecar.length),
+      ],
+      files: {
+        [`/files${embedded}`]: mp3,
+        [`/files${solo}`]: new Uint8Array(32),
+        '/files/Music/Solo/Song.jpg': sidecar,
+      },
+    })
+    await ensureScan(true)
+
+    const fromEmbedded = await restoreCardCover(embedded)
+    if (!fromEmbedded) throw new Error('expected embedded art')
+    expect(fromEmbedded.trackOnly).toBe(false)
+    expect(new Uint8Array(await fromEmbedded.blob.arrayBuffer())).toEqual(jpeg)
+
+    const fromSolo = await restoreCardCover(solo)
+    if (!fromSolo) throw new Error('expected solo sidecar art')
+    expect(fromSolo.trackOnly).toBe(true)
+    expect(new Uint8Array(await fromSolo.blob.arrayBuffer())).toEqual(sidecar)
   })
 
   it('reads a fresh folder listing for mutations and stays unknown when it fails', async () => {
