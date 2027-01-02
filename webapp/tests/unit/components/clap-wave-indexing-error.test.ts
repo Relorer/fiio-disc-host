@@ -154,6 +154,12 @@ describe('ClapView wave indexing error', () => {
 
     const error = wrapper.get('[data-testid="wave-indexing-error"]')
     expect(error.text()).toContain(`The Wave model package manifest was not found (HTTP 404): ${MANIFEST_404_URL}`)
+    const devicePath = wrapper.get('[data-testid="wave-indexing-recovery-device"]')
+    expect(devicePath.text()).toContain('Updates → Wave models → Install / restore models')
+    expect(devicePath.text()).toContain('current version')
+    const zipFallback = wrapper.get('[data-testid="wave-indexing-recovery-zip"]')
+    expect(zipFallback.text()).toContain('release ZIP')
+    expect(zipFallback.text()).toContain('apps/fiio-disc-host/models/wave-classifiers/v1')
     expect(error.text()).toContain('Restore the package from the release ZIP')
     expect(error.text()).toContain('apps/fiio-disc-host/models/wave-classifiers/v1')
     expect(error.text()).toContain('For local development, from the webapp folder:')
@@ -166,6 +172,10 @@ describe('ClapView wave indexing error', () => {
       await flushPromises()
       const russian = wrapper.get('[data-testid="wave-indexing-error"]')
       expect(russian.text()).toContain(`Манифест пакета Wave-моделей не найден (HTTP 404): ${MANIFEST_404_URL}`)
+      expect(wrapper.get('[data-testid="wave-indexing-recovery-device"]').text()).toContain(
+        'Обновления» → «Модели Wave» → «Установить / восстановить модели»',
+      )
+      expect(wrapper.get('[data-testid="wave-indexing-recovery-zip"]').text()).toContain('из ZIP релиза')
     })
     wrapper.unmount()
   })
@@ -198,6 +208,7 @@ describe('ClapView wave indexing error', () => {
 
     const error = wrapper.get('[data-testid="wave-indexing-error"]')
     expect(error.text()).toContain(`The Wave model package manifest was not found (HTTP 404): ${MANIFEST_404_URL}`)
+    expect(error.text()).toContain('Updates → Wave models → Install / restore models')
     expect(error.text()).toContain('Restore the package from the release ZIP')
     expect(error.text()).not.toContain('For local development, from the webapp folder:')
     expect(error.text()).not.toContain('npm run prepare:wave-models')

@@ -54,8 +54,52 @@ void updates_backend_install(int index);
  * unpacks into a private staging folder, verifies and publishes
  * MODELS_ROOT/wave-classifiers/v1 with a backup and an on-disk journal. It
  * shares the Updates busy lock with firmware checks/installs, so only one
- * update job runs at a time. */
-void updates_backend_models_install(int index);
+ * update job runs at a time. Returns true when the job was accepted. */
+bool updates_backend_models_install(int index);
+
+/* The current version's model package as offered by the Updates screen's
+ * separate install/restore action. Independent of whether a newer firmware
+ * release is available; an old current release without the asset reports
+ * found=true, has_package=false so the UI can show the manual ZIP path. */
+typedef struct {
+    bool found, has_package;
+    int index;
+    unsigned size;
+    uint64_t space;
+} models_offer_t;
+
+models_offer_t updates_backend_models_offer(const updates_t *u);
+
+/* Free card space required for a model package of archive_bytes: the archive
+ * plus its unpacked tree plus the reserve. Saturates at UINT64_MAX. */
+uint64_t updates_backend_models_space_needed(uint64_t archive_bytes);
+
+/* Pure state machine of the models action on the Updates screen. Events:
+ * OPEN enters CONFIRM when the package exists, otherwise the manual path;
+ * CONFIRM/RETRY set *start_install and enter RUNNING only when the backend
+ * accepts the start; CANCEL never starts an install and leaves a running job
+ * alone; TICK observes the backend busy/models_installed result. */
+typedef enum {
+    MODELS_FLOW_NONE = 0,
+    MODELS_FLOW_CONFIRM,
+    MODELS_FLOW_MANUAL,
+    MODELS_FLOW_RUNNING,
+    MODELS_FLOW_SUCCESS,
+    MODELS_FLOW_ERROR
+} models_flow_t;
+
+typedef enum {
+    MODELS_EVENT_OPEN = 0,
+    MODELS_EVENT_CONFIRM,
+    MODELS_EVENT_CANCEL,
+    MODELS_EVENT_RETRY,
+    MODELS_EVENT_CLOSE,
+    MODELS_EVENT_TICK
+} models_event_t;
+
+models_flow_t updates_models_flow_step(models_flow_t flow, models_event_t event,
+                                       const models_offer_t *offer,
+                                       const updates_t *u, bool *start_install);
 
 /* Restores the last verified models tree (or removes an uncommitted first
  * install) if a previous publish stopped at any rename/journal boundary, and
@@ -67,6 +111,14 @@ bool updates_backend_models_recover(void);
  * cards without directory exchange: acquire blocks new /models requests and
  * release reopens them. The HTTP server registers its own lock here. */
 void updates_backend_models_set_swap_gate(void (*acquire)(void), void (*release)(void));
+
+#ifdef PREVIEW
+/* Preview-only demo switches: hide the current demo release's model package
+ * to inspect the manual ZIP path, and make the synchronous demo job fail to
+ * inspect the error/retry screens. Not compiled into the firmware build. */
+void updates_backend_preview_models_asset(bool present);
+void updates_backend_preview_models_fail(bool fail);
+#endif
 
 /* Internal: downloads the release's Wave classifier package into a private
  * .part file on the card, outside the HTTP roots. The verified .part stays

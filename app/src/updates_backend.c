@@ -401,8 +401,6 @@ static void copy_str(char *dst, size_t dst_size, const char *src)
     snprintf(dst, dst_size, "%s", src && *src ? src : "");
 }
 
-#ifdef UPDATES_HAVE_CURL
-
 /* SHA-256 digests from GitHub have the form "sha256:<64 hex digits>". */
 static bool valid_sha256_digest(const char *digest)
 {
@@ -416,6 +414,30 @@ static bool valid_sha256_digest(const char *digest)
     }
     return true;
 }
+
+uint64_t updates_backend_models_space_needed(uint64_t archive_bytes)
+{
+    if (archive_bytes > (UINT64_MAX - APP_UPDATE_MODELS_RESERVE) / 2u)
+        return UINT64_MAX;
+    return archive_bytes * 2u + APP_UPDATE_MODELS_RESERVE;
+}
+
+#ifdef PREVIEW
+static bool preview_models_asset = true;
+static bool preview_models_fail;
+
+void updates_backend_preview_models_asset(bool present)
+{
+    preview_models_asset = present;
+}
+
+void updates_backend_preview_models_fail(bool fail)
+{
+    preview_models_fail = fail;
+}
+#endif
+
+#ifdef UPDATES_HAVE_CURL
 
 /* Fills one release object; returns false when the entry is not a usable
  * versioned release. Split out so the tag lookup can reuse the same rules. */
@@ -610,7 +632,9 @@ static bool list_releases(void)
 static bool list_releases(void)
 {
     int current = version_number("v" APP_VERSION);
-    const char *tags[3] = {"v9.9.9", "v0.0.3", "v0.0.2"};
+    char current_tag[24];
+    snprintf(current_tag, sizeof(current_tag), "v%s", APP_VERSION);
+    const char *tags[3] = {"v9.9.9", current_tag, "v0.0.2"};
     memset(&pending, 0, sizeof(pending));
     for (int i = 0; i < 3; ++i) {
         release_t *item = &pending.items[pending.count++];
@@ -621,6 +645,11 @@ static bool list_releases(void)
         copy_str(item->digest, sizeof(item->digest),
                  "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
         item->available = version_number(tags[i]) > current;
+        if (!strcmp(tags[i], current_tag)) {
+            item->models_size = 1173037127u;
+            copy_str(item->models_digest, sizeof(item->models_digest),
+                     "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+        }
     }
     return true;
 }
@@ -897,9 +926,7 @@ static bool install_release(void)
  * tree already installed stays on the card during the swap. */
 static uint64_t models_space_needed(uint64_t archive_bytes)
 {
-    if (archive_bytes > (UINT64_MAX - APP_UPDATE_MODELS_RESERVE) / 2u)
-        return UINT64_MAX;
-    return archive_bytes * 2u + APP_UPDATE_MODELS_RESERVE;
+    return updates_backend_models_space_needed(archive_bytes);
 }
 
 #ifdef UPDATES_TEST_HOOKS
@@ -2070,7 +2097,11 @@ static void run_job(void)
         job_ok = models_release_index >= 0 && models_release_index < updates.count &&
                  install_models_release(&updates.items[models_release_index]);
 #else
+#ifdef PREVIEW
+        job_ok = !preview_models_fail;
+#else
         job_ok = true;
+#endif
 #endif
     }
 }
@@ -2162,19 +2193,91 @@ void updates_backend_install(int index)
     start_job(JOB_INSTALL);
 }
 
-void updates_backend_models_install(int index)
+bool updates_backend_models_install(int index)
 {
     if (updates_backend()->busy || index < 0 || index >= updates.count)
-        return;
+        return false;
     const release_t *release = &updates.items[index];
     if (!release->models_size)
-        return;
+        return false;
 #if defined(UPDATES_HAVE_CURL) && !defined(_WIN32)
     if (!valid_sha256_digest(release->models_digest))
-        return;
+        return false;
 #else
     (void)release;
 #endif
     models_release_index = index;
     start_job(JOB_MODELS);
+    return true;
+}
+
+models_offer_t updates_backend_models_offer(const updates_t *u)
+{
+    models_offer_t offer = {.found = false, .has_package = false, .index = -1,
+                            .size = 0, .space = 0};
+    if (!u)
+        return offer;
+    char current[24];
+    snprintf(current, sizeof(current), "v%s", APP_VERSION);
+    for (int i = 0; i < u->count; ++i) {
+        const release_t *item = &u->items[i];
+        if (strcmp(item->tag, current) != 0)
+            continue;
+        offer.found = true;
+        if (!item->models_size || !valid_sha256_digest(item->models_digest))
+            break;
+#ifdef PREVIEW
+        if (!preview_models_asset)
+            break;
+#endif
+        offer.has_package = true;
+        offer.index = i;
+        offer.size = item->models_size;
+        offer.space = updates_backend_models_space_needed(item->models_size);
+        break;
+    }
+    return offer;
+}
+
+models_flow_t updates_models_flow_step(models_flow_t flow, models_event_t event,
+                                       const models_offer_t *offer,
+                                       const updates_t *u, bool *start_install)
+{
+    if (start_install)
+        *start_install = false;
+    switch (event) {
+    case MODELS_EVENT_OPEN:
+        return offer && offer->has_package ? MODELS_FLOW_CONFIRM : MODELS_FLOW_MANUAL;
+    case MODELS_EVENT_CONFIRM:
+        if (flow != MODELS_FLOW_CONFIRM)
+            return flow;
+        if (!offer || !offer->has_package)
+            return MODELS_FLOW_MANUAL;
+        if (!u || u->busy)
+            return flow;
+        if (start_install)
+            *start_install = true;
+        return MODELS_FLOW_RUNNING;
+    case MODELS_EVENT_RETRY:
+        if (flow != MODELS_FLOW_ERROR)
+            return flow;
+        if (!offer || !offer->has_package || !u || u->busy)
+            return flow;
+        if (start_install)
+            *start_install = true;
+        return MODELS_FLOW_RUNNING;
+    case MODELS_EVENT_CANCEL:
+    case MODELS_EVENT_CLOSE:
+        return flow == MODELS_FLOW_RUNNING ? flow : MODELS_FLOW_NONE;
+    case MODELS_EVENT_TICK:
+        if (flow != MODELS_FLOW_RUNNING)
+            return flow;
+        if (!u)
+            return MODELS_FLOW_ERROR;
+        if (u->busy)
+            return MODELS_FLOW_RUNNING;
+        return u->models_installed ? MODELS_FLOW_SUCCESS : MODELS_FLOW_ERROR;
+    default:
+        return flow;
+    }
 }

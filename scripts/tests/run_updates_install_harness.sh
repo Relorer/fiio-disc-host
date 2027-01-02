@@ -1572,18 +1572,15 @@ static void s7_part_and_job_tests(const char *fixtures, const char *good_url,
     memset(&updates, 0, sizeof(updates));
     job_kind = JOB_NONE;
     finished = 0;
-    updates_backend_models_install(-1);
-    expect(!updates.busy && job_kind == JOB_NONE,
+    expect(!updates_backend_models_install(-1) && !updates.busy && job_kind == JOB_NONE,
            "models job rejects negative release index");
-    updates_backend_models_install(0);
-    expect(!updates.busy && job_kind == JOB_NONE,
+    expect(!updates_backend_models_install(0) && !updates.busy && job_kind == JOB_NONE,
            "models job rejects empty release list");
     updates.count = 1;
     updates.items[0].models_size = 1234;
     snprintf(updates.items[0].models_digest, sizeof(updates.items[0].models_digest),
              "sha256:bad");
-    updates_backend_models_install(0);
-    expect(!updates.busy && job_kind == JOB_NONE,
+    expect(!updates_backend_models_install(0) && !updates.busy && job_kind == JOB_NONE,
            "models job rejects unusable model digest");
     memset(updates.items[0].models_digest, 'a', 64);
     updates.items[0].models_digest[0] = '\0';
@@ -1591,13 +1588,11 @@ static void s7_part_and_job_tests(const char *fixtures, const char *good_url,
     memset(updates.items[0].models_digest + 7, 'a', 64);
     updates.items[0].models_digest[71] = '\0';
     updates.busy = true;
-    updates_backend_models_install(0);
-    expect(updates.busy && job_kind == JOB_NONE,
+    expect(!updates_backend_models_install(0) && updates.busy && job_kind == JOB_NONE,
            "models job respects the shared Updates busy lock");
     updates.busy = false;
     updates.items[0].models_size = 0;
-    updates_backend_models_install(0);
-    expect(!updates.busy && job_kind == JOB_NONE,
+    expect(!updates_backend_models_install(0) && !updates.busy && job_kind == JOB_NONE,
            "models job ignores a release without model package");
     memset(&updates, 0, sizeof(updates));
     updates.busy = true;
@@ -1606,9 +1601,9 @@ static void s7_part_and_job_tests(const char *fixtures, const char *good_url,
     models_release_index = 0;
     updates.status = UPDATE_STATUS_FAILED;
     finish_job();
-    expect(updates.models_installed && !updates.busy && updates.status == NULL &&
-               models_release_index == -1,
-           "successful models job reports completion and clears busy");
+    expect(updates.models_installed && !updates.installed && !updates.busy &&
+               updates.status == NULL && models_release_index == -1,
+           "successful models job reports completion without the OTA restart flag");
     updates.busy = true;
     job_kind = JOB_MODELS;
     job_ok = false;
@@ -1662,15 +1657,16 @@ static void s7_part_and_job_tests(const char *fixtures, const char *good_url,
     snprintf(updates.items[1].models_digest, sizeof(updates.items[1].models_digest),
              "%s", good_digest);
     models_test_package_url = good_url;
-    updates_backend_models_install(1);
-    expect(updates.busy && job_kind == JOB_MODELS && models_release_index == 1,
-           "models job starts through the public API for the selected release");
+    expect(updates_backend_models_install(1) && updates.busy && job_kind == JOB_MODELS &&
+               models_release_index == 1 && !updates.items[1].available,
+           "models job starts through the public API for the current release without newer OTA");
     for (int i = 0; i < 400 && updates_backend()->busy; ++i)
         usleep(25 * 1000);
     updates_backend();
-    expect(!updates.busy && updates.models_installed && updates.status == NULL &&
-               models_release_index == -1 && job_kind == JOB_NONE,
-           "models job installs the selected release and clears busy on success");
+    expect(!updates.busy && updates.models_installed && !updates.installed &&
+               updates.status == NULL && models_release_index == -1 &&
+               job_kind == JOB_NONE,
+           "models job installs the selected release without setting the OTA restart flag");
     expect(s7_file_has(APP_UPDATE_MODELS_LIVE "/manifest.json",
                        "\"wave-model-package\""),
            "successful models job publishes the selected package");

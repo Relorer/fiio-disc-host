@@ -50,6 +50,9 @@ def main():
     lib.preview_set_ip.argtypes = [ctypes.c_char_p]
     lib.preview_push_speed.argtypes = [ctypes.c_int, ctypes.c_int]
     lib.preview_updates.argtypes = [ctypes.c_int, ctypes.c_int]
+    lib.preview_updates_models.argtypes = [ctypes.c_int]
+    lib.preview_updates_models_asset.argtypes = [ctypes.c_int]
+    lib.preview_updates_models_fail.argtypes = [ctypes.c_int]
     lib.preview_set_access.argtypes = [ctypes.c_int, ctypes.c_char_p]
     lib.preview_init()
     # Deterministic access state: the main shots show the credential hint
@@ -308,6 +311,44 @@ def main():
     for _ in range(8):
         frame = step(60) or frame
     save("13-updates", frame)
+
+    # Separate install/restore models action: confirmation (size, card
+    # space, MMS CC-BY-NC), manual path when the current release has no
+    # asset, error screen and retry result. The preview demo backend is
+    # synchronous, so the progress screen is exercised by the backend tests.
+    lib.preview_updates_models(0)
+    for _ in range(4):
+        frame = step(60) or frame
+    save("13a-updates-models-confirm", frame)
+
+    lib.preview_updates_models(2)
+    for _ in range(2):
+        frame = step(60) or frame
+    lib.preview_updates_models_asset(0)
+    lib.preview_updates_models(0)
+    for _ in range(4):
+        frame = step(60) or frame
+    save("13b-updates-models-manual", frame)
+
+    lib.preview_updates_models(2)
+    lib.preview_updates_models_asset(1)
+    lib.preview_updates_models_fail(1)
+    lib.preview_updates_models(0)
+    for _ in range(2):
+        frame = step(60) or frame
+    lib.preview_updates_models(1)
+    for _ in range(4):
+        frame = step(60) or frame
+    save("13c-updates-models-error", frame)
+
+    lib.preview_updates_models_fail(0)
+    lib.preview_updates_models(1)
+    for _ in range(4):
+        frame = step(60) or frame
+    save("13d-updates-models-done", frame)
+    lib.preview_updates_models(3)
+    for _ in range(2):
+        frame = step(60) or frame
 
     lib.preview_updates(1, 0)
     for _ in range(8):

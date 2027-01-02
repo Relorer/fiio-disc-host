@@ -826,7 +826,12 @@ async function onImportFile(event: Event): Promise<void> {
         </button>
       </div>
       <template v-if="wavePackageError">
-        <p class="mt-6 mb-0 break-words">{{ t('wave_indexing_error_recovery_zip') }}</p>
+        <p class="mt-6 mb-0 break-words" data-testid="wave-indexing-recovery-device">
+          {{ t('wave_indexing_error_recovery_device') }}
+        </p>
+        <p class="mt-6 mb-0 break-words" data-testid="wave-indexing-recovery-zip">
+          {{ t('wave_indexing_error_recovery_zip') }}
+        </p>
         <p v-if="isDev" class="mt-6 mb-0 break-words">
           {{ t('wave_indexing_error_recovery_dev') }}
           <code class="mt-4 block overflow-x-auto rounded-6 bg-black/10 px-8 py-6 font-mono text-caption"
