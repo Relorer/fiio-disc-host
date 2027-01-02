@@ -623,6 +623,7 @@ static void test_no_live_secrets(void)
         "routes.json",
         "web_home.html",
         "web_player.js",
+        "web_player_empty.js",
         "search_page1.json",
         "search_page2.json",
         "resolve_track.json",
@@ -707,8 +708,15 @@ static void test_mock_transport(void)
         return;
 
     expect_fetch(mock, "https://soundcloud.com/", 200, "web_home.html", "mock web page");
-    expect_fetch(mock, "https://a-v2.sndcdn.com/assets/0-player-fixture.js", 200,
-                 "web_player.js", "mock web player asset");
+    for (int i = 0; i < 8; ++i) {
+        char asset_url[128];
+        snprintf(asset_url, sizeof(asset_url),
+                 "https://a-v2.sndcdn.com/assets/%d-player-fixture.js", i);
+        expect_fetch(mock, asset_url, 200, "web_player_empty.js",
+                     "mock early web player asset without client_id");
+    }
+    expect_fetch(mock, "https://a-v2.sndcdn.com/assets/8-player-fixture.js", 200,
+                 "web_player.js", "mock ninth web player asset with client_id");
     expect_fetch(mock,
                  "https://api-v2.soundcloud.com/search/tracks?q=%D1%82%D0%B5%D1%81%D1%82%20"
                  "%D0%BC%D0%B8%D1%80&offset=0&limit=20&linked_partitioning=1"
@@ -921,9 +929,10 @@ static void test_mock_transport(void)
             expect_fetch(mock, part_urls[i], 200, part_files[i], "mock 160k part");
     }
 
-    /* The calls above cover every route in routes.json exactly once; the
-     * unmatched request must not be counted as a served fixture. */
-    expect(sc_mock_transport_requests(mock) == 41, "mock served all 41 routes exactly once");
+    /* The calls above cover every unique route in routes.json exactly once;
+     * the unmatched request must not be counted as a served fixture. */
+    expect(sc_mock_transport_requests(mock) == 49,
+           "mock served all 49 unique routes exactly once");
     sc_mock_transport_free(mock);
 }
 
@@ -1024,33 +1033,45 @@ typedef struct {
     long retry_after;
 } script_step;
 
+#define SCRIPT_CTX_MAX_STEPS (SC_CLIENT_ID_MAX_SCRIPTS + 4)
+
 typedef struct {
-    script_step steps[8];
+    script_step steps[SCRIPT_CTX_MAX_STEPS];
     int count;
     int calls;
-    char urls[8][SC_HTTP_MAX_URL];
+    char urls[SCRIPT_CTX_MAX_STEPS][SC_HTTP_MAX_URL];
     bool last_has_range;
     uint64_t last_range_offset;
     uint64_t last_range_length;
+    long last_connect_timeout_ms;
+    long last_transfer_timeout_ms;
+    uint64_t *fake_clock;
+    bool step_sets_clock[SCRIPT_CTX_MAX_STEPS];
+    uint64_t step_clock_after[SCRIPT_CTX_MAX_STEPS];
 } script_ctx;
 
 static sc_http_result script_perform(void *ctx, const sc_http_request *request, const char *url,
                                      const sc_http_sink *sink, sc_http_transport_response *out)
 {
-    (void)request;
     script_ctx *script = ctx;
     memset(out, 0, sizeof(*out));
     out->content_length = -1;
     script->last_has_range = request ? request->has_range : false;
     script->last_range_offset = request ? request->range_offset : 0;
     script->last_range_length = request ? request->range_length : 0;
-    if (script->calls < 8)
+    script->last_connect_timeout_ms = request ? request->connect_timeout_ms : 0;
+    script->last_transfer_timeout_ms = request ? request->transfer_timeout_ms : 0;
+    if (script->calls < SCRIPT_CTX_MAX_STEPS)
         snprintf(script->urls[script->calls], sizeof(script->urls[0]), "%s", url);
     if (script->calls >= script->count) {
         script->calls++;
         return SC_HTTP_ERR_TRANSPORT;
     }
-    const script_step *step = &script->steps[script->calls++];
+    int index = script->calls++;
+    if (script->fake_clock && index < SCRIPT_CTX_MAX_STEPS &&
+        script->step_sets_clock[index])
+        *script->fake_clock = script->step_clock_after[index];
+    const script_step *step = &script->steps[index];
     if (step->result != SC_HTTP_OK)
         return step->result;
     out->status = step->status;
@@ -1502,6 +1523,14 @@ static void script_step_fail(script_ctx *script, int index, sc_http_result resul
     step->content_length = -1;
 }
 
+static void script_step_clock_after(script_ctx *script, int index, uint64_t *clock,
+                                    uint64_t value)
+{
+    script->fake_clock = clock;
+    script->step_sets_clock[index] = true;
+    script->step_clock_after[index] = value;
+}
+
 static sc_http_transport script_transport(script_ctx *script)
 {
     sc_http_transport transport;
@@ -1596,6 +1625,13 @@ static void *parallel_worker_main(void *arg)
     return NULL;
 }
 
+static uint64_t g_bootstrap_fake_now_ms;
+
+static uint64_t bootstrap_fake_clock_ms(void)
+{
+    return g_bootstrap_fake_now_ms;
+}
+
 static void test_client_id_bootstrap(void)
 {
     expect(strlen(FIXTURE_CLIENT_ID) == SC_CLIENT_ID_LEN,
@@ -1671,24 +1707,116 @@ static void test_client_id_bootstrap(void)
     expect(res == SC_API_ERR_CLIENT_ID && script.calls == 1,
            "page without player scripts yields client_id error");
 
-    /* Script count is bounded: 8 tags, only first SC_CLIENT_ID_MAX_SCRIPTS fetched. */
-    char page[4096];
+    /* Script count is bounded: extra tags beyond SC_CLIENT_ID_MAX_SCRIPTS are
+     * not fetched and no client_id still yields the clear error. */
+    char page[16384];
     size_t used = 0;
     page[0] = '\0';
-    for (int i = 0; i < 8 && used + 128 < sizeof(page); ++i)
+    const int extra_scripts = 3;
+    for (int i = 0; i < SC_CLIENT_ID_MAX_SCRIPTS + extra_scripts &&
+                    used + 128 < sizeof(page);
+         ++i)
         used += (size_t)snprintf(page + used, sizeof(page) - used,
                                  "<script src=\"https://a-v2.sndcdn.com/assets/%d.js\"></script>",
                                  i);
     sc_client_id_cache_reset();
     memset(&script, 0, sizeof(script));
-    script.count = 1 + SC_CLIENT_ID_MAX_SCRIPTS;
+    script.count = 1 + SC_CLIENT_ID_MAX_SCRIPTS + extra_scripts;
     script_step_set(&script, 0, 200, page, "text/html", 0);
-    for (int i = 1; i <= SC_CLIENT_ID_MAX_SCRIPTS; ++i)
+    for (int i = 1; i < script.count; ++i)
         script_step_set(&script, i, 200, "var a = 1;", "application/javascript", 0);
     transport = script_transport(&script);
     res = sc_get_client_id(&transport, NULL, id);
     expect(res == SC_API_ERR_CLIENT_ID && script.calls == 1 + SC_CLIENT_ID_MAX_SCRIPTS,
            "client_id script fetch count is bounded");
+
+    /* Early exit: when an early script contains the id, later scripts are not
+     * downloaded. */
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1 + 3;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-early.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/1-later.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/2-more.js\"></script>",
+                    "text/html", 0);
+    script_step_set(&script, 1, 200, "var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    script_step_set(&script, 2, 200, "var b = {client_id:\"" TEST_CLIENT_ID_B "\"};",
+                    "application/javascript", 0);
+    script_step_set(&script, 3, 200, "var c = {client_id:\"" TEST_CLIENT_ID_B "\"};",
+                    "application/javascript", 0);
+    transport = script_transport(&script);
+    memset(id, 0, sizeof(id));
+    res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, TEST_CLIENT_ID_A) && script.calls == 2 &&
+               !strcmp(script.urls[1], "https://a-v2.sndcdn.com/assets/0-early.js"),
+           "client_id search stops downloading after early find");
+
+    /* A failed asset download does not stop the scan of later scripts. */
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1 + 2;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-broken.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/1-good.js\"></script>",
+                    "text/html", 0);
+    script_step_fail(&script, 1, SC_HTTP_ERR_TIMEOUT);
+    script_step_set(&script, 2, 200, "var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    transport = script_transport(&script);
+    memset(id, 0, sizeof(id));
+    res = sc_get_client_id(&transport, NULL, id);
+    expect(res == SC_API_OK && !strcmp(id, TEST_CLIENT_ID_A) && script.calls == 3 &&
+               !strcmp(script.urls[2], "https://a-v2.sndcdn.com/assets/1-good.js"),
+           "failed script download continues to later scripts");
+
+    /* Total bootstrap deadline: request timeouts are clamped to the remaining
+     * budget and remaining scripts are skipped after it expires. */
+    g_bootstrap_fake_now_ms = 1000;
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1 + 3;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-a.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/1-b.js\"></script>"
+                    "<script src=\"https://a-v2.sndcdn.com/assets/2-c.js\"></script>",
+                    "text/html", 0);
+    for (int i = 1; i <= 3; ++i)
+        script_step_set(&script, i, 200, "var a = 1;", "application/javascript", 0);
+    /* Page fetch finishes with 6 s left in the 45 s budget; the first script
+     * fetch consumes the rest. */
+    script_step_clock_after(&script, 0, &g_bootstrap_fake_now_ms,
+                            1000 + SC_CLIENT_ID_TOTAL_BUDGET_MS - 6000);
+    script_step_clock_after(&script, 1, &g_bootstrap_fake_now_ms,
+                            1000 + SC_CLIENT_ID_TOTAL_BUDGET_MS);
+    sc_client_id_set_clock_for_tests(bootstrap_fake_clock_ms);
+    transport = script_transport(&script);
+    res = sc_get_client_id(&transport, NULL, id);
+    sc_client_id_set_clock_for_tests(NULL);
+    expect(res == SC_API_ERR_CLIENT_ID && script.calls == 2 &&
+               script.last_connect_timeout_ms == 6000 &&
+               script.last_transfer_timeout_ms == 6000,
+           "client_id bootstrap clamps request timeouts and stops at total deadline");
+
+    /* Deadline already exhausted after the page: no script is requested. */
+    g_bootstrap_fake_now_ms = 1000;
+    sc_client_id_cache_reset();
+    memset(&script, 0, sizeof(script));
+    script.count = 1 + 1;
+    script_step_set(&script, 0, 200,
+                    "<script src=\"https://a-v2.sndcdn.com/assets/0-a.js\"></script>",
+                    "text/html", 0);
+    script_step_set(&script, 1, 200, "var a = {client_id:\"" TEST_CLIENT_ID_A "\"};",
+                    "application/javascript", 0);
+    script_step_clock_after(&script, 0, &g_bootstrap_fake_now_ms,
+                            1000 + SC_CLIENT_ID_TOTAL_BUDGET_MS);
+    sc_client_id_set_clock_for_tests(bootstrap_fake_clock_ms);
+    transport = script_transport(&script);
+    res = sc_get_client_id(&transport, NULL, id);
+    sc_client_id_set_clock_for_tests(NULL);
+    expect(res == SC_API_ERR_CLIENT_ID && script.calls == 1,
+           "client_id bootstrap stops before scripts when total budget is spent");
 
     /* Page transport failure propagates as service unavailable. */
     sc_client_id_cache_reset();
@@ -1718,9 +1846,11 @@ static void test_client_id_bootstrap(void)
         char cached[SC_CLIENT_ID_LEN + 1];
         memset(cached, 0, sizeof(cached));
         res = sc_get_client_id(&mock_transport, NULL, cached);
-        expect(res == SC_API_OK && !strcmp(cached, FIXTURE_CLIENT_ID) && mctx.calls == 2 &&
-                   !strcmp(mctx.last_url, "https://a-v2.sndcdn.com/assets/0-player-fixture.js"),
-               "cold client_id fetch reads public page and player script fixture");
+        expect(res == SC_API_OK && !strcmp(cached, FIXTURE_CLIENT_ID) &&
+                   mctx.calls == 10 &&
+                   !strcmp(mctx.last_url,
+                           "https://a-v2.sndcdn.com/assets/8-player-fixture.js"),
+               "cold client_id fetch scans page assets through the ninth script fixture");
         int calls_after_cold = mctx.calls;
         char again[SC_CLIENT_ID_LEN + 1];
         memset(again, 0, sizeof(again));

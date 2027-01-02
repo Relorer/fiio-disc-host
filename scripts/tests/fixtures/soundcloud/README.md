@@ -9,9 +9,11 @@ reserved `.test` TLD and signatures are replaced by `fixture=unsigned` or
   (URL path + required query subset, HTTP status, response body file,
   content type, optional `retryAfter`).
 - Client-id bootstrap fixtures: `web_home.html` (synthetic page with one
-  ignored script and one `a-v2.sndcdn.com/assets/*.js` tag) and
-  `web_player.js` (contains only the explicitly reserved 32-character
-  placeholder `fixtureclientid00000000000000000`, not a live key).
+  ignored script and nine `a-v2.sndcdn.com/assets/*.js` tags, matching the
+  live page shape where the client_id is only in the ninth bundle),
+  `web_player_empty.js` (first eight assets without a client_id) and
+  `web_player.js` (ninth asset; contains only the explicitly reserved
+  32-character placeholder `fixtureclientid00000000000000000`, not a live key).
 - Upstream response fixtures: `search_page1.json`, `search_page2.json`,
   `resolve_track.json`, `resolve_playlist.json`, `track_details.json`,
   `track_details_blocked.json`, `transcoding_aac_160k.json`,
