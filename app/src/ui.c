@@ -2687,6 +2687,7 @@ static void render_updates(void)
         render_updates_models(u, &offer, status, &progress_label);
         return;
     }
+    lv_obj_set_style_pad_top(updates_list, 0, 0);
     lv_obj_set_style_pad_bottom(updates_list, 75, 0);
     lv_obj_set_scrollbar_mode(updates_list, LV_SCROLLBAR_MODE_AUTO);
     bool in_release = updates_release_index >= 0 && updates_release_index < u->count;

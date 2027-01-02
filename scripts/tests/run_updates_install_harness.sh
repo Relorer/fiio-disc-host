@@ -536,7 +536,7 @@ import socketserver
 import sys
 import time
 
-root, port_file = sys.argv[1], sys.argv[2]
+root, port_file, installed_root = sys.argv[1], sys.argv[2], sys.argv[3]
 ok = open(os.path.join(root, "ok.tar"), "rb").read()
 good = open(os.path.join(root, "pkg", "good.tar"), "rb").read()
 
@@ -582,6 +582,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(4.0)
             self.close_connection = True
+        elif path.startswith("/models/"):
+            # The installed package read back over HTTP at the same URL the
+            # app's Host server exposes (/models/wave-classifiers/v1/...).
+            base = os.path.realpath(installed_root)
+            full = os.path.realpath(os.path.join(base, path[len("/models/"):]))
+            if (full == base or not full.startswith(base + os.sep) or
+                    not os.path.isfile(full)):
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            with open(full, "rb") as handle:
+                body = handle.read()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            if full.endswith(".json"):
+                self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self.send_response(404)
             self.send_header("Content-Length", "0")
@@ -598,7 +617,8 @@ with open(port_file, "w") as handle:
     handle.write(str(server.server_address[1]))
 server.serve_forever()
 PY
-python3 "$tmp/models_server.py" "$fixtures" "$tmp/models_port" > "$tmp/models_server.log" 2>&1 &
+python3 "$tmp/models_server.py" "$fixtures" "$tmp/models_port" \
+    "$tmp/card/apps/fiio-disc-host/models" > "$tmp/models_server.log" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 100); do
     [ -s "$tmp/models_port" ] && break
@@ -1800,4 +1820,22 @@ test ! -e "$tmp/card/apps/fiio-disc-host/models.new"
 test ! -e "$tmp/card/apps/fiio-disc-host/escape.txt"
 grep -q '"wave-model-package"' "$models/manifest.json"
 test -s "$models/weights/Xenova/mms-lid-126/onnx/model_quantized.onnx"
-echo "update harness: model package download, safe unpack and publish"
+# The published tree is readable over HTTP at /models/wave-classifiers/v1/:
+# the manifest and the pinned runtime module come back from the real install.
+curl -fsS "http://127.0.0.1:$port/models/wave-classifiers/v1/manifest.json" \
+    -o "$tmp/http_manifest.json"
+python3 - "$tmp/http_manifest.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    manifest = json.load(handle)
+assert manifest["format"] == "wave-model-package" and manifest["version"] == 1
+assert manifest["profile"] == "full" and manifest["defaultLidAdapter"] == "mms-lid"
+assert "runtime/transformers.min.js" in [f["path"] for f in manifest["runtime"]["files"]]
+PY
+curl -fsS "http://127.0.0.1:$port/models/wave-classifiers/v1/runtime/transformers.min.js" \
+    | cmp -s - "$fixtures/pkg/src/wave-classifiers/v1/runtime/transformers.min.js"
+curl -fsS "http://127.0.0.1:$port/models/wave-classifiers/v1/runtime/onnxruntime-wasm.mjs" \
+    | cmp -s - "$fixtures/pkg/src/wave-classifiers/v1/runtime/onnxruntime-wasm.mjs"
+echo "update harness: model package download, safe unpack, publish and HTTP serve"

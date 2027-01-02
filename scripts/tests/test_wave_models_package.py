@@ -608,6 +608,38 @@ class WavePackageTests(unittest.TestCase):
         with self.assertRaises(check_web_bundle.BundleError):
             check_web_bundle.verify_web_bundle(truncated)
 
+    def test_host_install_docs_and_updates_list_reset_cover_wave_models(self):
+        with open(
+            os.path.join(ROOT, "webapp", "docs", "wave-classifiers.md"),
+            "r",
+            encoding="utf-8",
+        ) as handle:
+            docs = handle.read()
+        for needle in (
+            "Transition from an old OTA",
+            "Manual install from the ZIP",
+            "Local dev",
+            "Free card space",
+            "Failure, recovery and retry",
+            "fiio-disc-host-models.tar",
+            "Install / restore models",
+            "apps/fiio-disc-host/models/wave-classifiers/v1",
+            "2.31 GiB",
+            "Retry",
+        ):
+            self.assertIn(needle, docs)
+        with open(os.path.join(ROOT, "app", "src", "ui.c"), "r", encoding="utf-8") as handle:
+            ui = handle.read()
+        # Returning from the manual/error screens to the normal Updates list
+        # must clear the manual screen's 12 px top padding as well as restore
+        # the bottom padding, while the manual screen keeps its own padding.
+        self.assertIn(
+            "    lv_obj_set_style_pad_top(updates_list, 0, 0);\n"
+            "    lv_obj_set_style_pad_bottom(updates_list, 75, 0);\n",
+            ui,
+        )
+        self.assertIn("lv_obj_set_style_pad_top(updates_list, 12, 0);", ui)
+
     def test_release_wiring_covers_asset_upload_artifact_and_branches(self):
         with open(os.path.join(ROOT, ".github", "workflows", "build.yml"), "r", encoding="utf-8") as handle:
             workflow = handle.read()

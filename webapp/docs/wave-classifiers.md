@@ -156,6 +156,61 @@ not `script-src`, and a Hugging Face origin redirects downloads and releases
 model assets; the runtime and weights are therefore served locally from the
 page's own origin. CLAP is untouched.
 
+### Host install, OTA transition, manual ZIP and retry
+
+A Host release carries the same package twice: `fiio-disc-host-models.tar`
+as a GitHub release asset, and the folder
+`fiio-disc-host/models/wave-classifiers/v1/` inside the release ZIP. An
+in-app OTA replaces only the binary and `web/`; `models/` sits beside `web/`
+and is never touched by `web.tar` or the binary rename.
+
+- **Transition from an old OTA.** After an OTA from a build whose release had
+  no model asset, `/models/wave-classifiers/v1/manifest.json` is still 404 —
+  the reported missing-manifest state, not a lost card. Open Updates →
+  Install / restore models: the current release's
+  `fiio-disc-host-models.tar` is downloaded to the hidden
+  `.fiio-disc-host/models.tar.part` (outside both HTTP roots), checked for
+  exact size and SHA-256, unpacked into a private staging tree whose
+  `manifest.json` schema and file list are verified, and published to
+  `apps/fiio-disc-host/models/wave-classifiers/v1` with a backup and an
+  on-disk journal. No app restart is needed; reloading the page makes Wave
+  indexing read the new manifest and runtime. If the current release has no
+  package asset (for example an older published release), the same action
+  opens the manual ZIP path instead of a download.
+- **Manual install from the ZIP.** Extract
+  `fiio-disc-host/models/wave-classifiers/v1/` from the release ZIP to
+  `apps/fiio-disc-host/models/wave-classifiers/v1/` on the card (player in
+  USB storage mode or a card reader), keeping `manifest.json`, `runtime/`,
+  `weights/` and `licenses/NOTICE.txt` together. The Host server resolves
+  `/models/...` from that folder on every request, so no app update or
+  restart is needed; reload the page and confirm
+  `GET /models/wave-classifiers/v1/manifest.json` returns 200 before
+  reindexing. Do not copy a half-extracted folder over a working one: the
+  manual path has no backup/restore.
+- **Local dev.** Use the Vite dev middleware described above
+  (`npm run prepare:wave-models ... --profile lite`, then `npm run dev`),
+  which maps `/models/` to `work/wave-models/`; the same manifest URL is 404
+  until a package is prepared there. The Host card copy is separate and is
+  not used by Vite.
+- **Free card space.** `updates_backend_models_space_needed(bytes)` reserves
+  the archive plus the unpacked tree (a tar is never smaller than its files)
+  plus 128 MiB while the installed package stays on the card:
+  `2 * archive + 128 MiB`. The full package (1,173,037,127 bytes) therefore
+  needs about 2.31 GiB free. The confirmation screen shows "Card space
+  needed"; `statvfs` on the card root is checked with 64-bit saturating math
+  before the download starts. A refusal removes the `.part` and leaves any
+  installed package untouched — free space, then retry.
+- **Failure, recovery and retry.** A truncated or oversized download, wrong
+  digest, slow-link timeout, low space, damaged archive/manifest or failed
+  publish leaves the previous `v1` package working (or keeps a first install
+  empty), removes the `.part` and staging tree, and shows the failure screen
+  with Back and Retry. Retry starts again only when a package is available
+  and no other Updates job is busy. A publish interrupted between renames is
+  recovered by `updates_backend_models_recover()` on startup and before the
+  next install: the verified backup is restored (or an uncommitted first
+  install removed), and staging, backup, `.part` and journal stay hidden from
+  `/models/` and `/files/` throughout.
+
 ## CSP, WebAssembly, WebGPU and workers
 
 `tests/e2e/mock-gateway.mjs` and the service gateway send

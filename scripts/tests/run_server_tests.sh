@@ -15,8 +15,9 @@ WEB=/tmp/sdcard/apps/fiio-disc-host/web
 MODELS=/tmp/sdcard/apps/fiio-disc-host/models
 DATA=/tmp/sdcard/apps/fiio-disc-host/data
 HIDDEN=/tmp/sdcard/.fiio-disc-host
-WEIGHTS_EXPECTED=$(mktemp)
+PKG_TMP=$(mktemp -d /tmp/fiio-models-pkg-XXXXXX)
 BIN=$ROOT_DIR/build/test_servers
+INSTALL_BIN=$ROOT_DIR/build/test_models_install
 LOG=$ROOT_DIR/build/test_servers.log
 
 PASS=0
@@ -28,8 +29,7 @@ bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 cleanup() {
     [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null
     wait "$SERVER_PID" 2>/dev/null
-    rm -rf "$SHARE" "$WEB" "$MODELS" "$DATA" "${WEB}.stale" "$HIDDEN"
-    rm -f "$WEIGHTS_EXPECTED"
+    rm -rf "$SHARE" "$WEB" "$MODELS" "$DATA" "${WEB}.stale" "$HIDDEN" "$PKG_TMP"
 }
 trap cleanup EXIT
 
@@ -60,6 +60,27 @@ gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
     -ldl -lm \
     -o "$BIN" || { echo "compile failed"; exit 1; }
 
+# Installer side of the model package: the same real unpack, manifest check
+# and publish code the app's Updates backend runs, compiled with the test
+# hooks but without the HTTP server so the server can keep running across
+# an install (and a failed corrupted update).
+gcc -O1 -g -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
+    -I "$ROOT_DIR/app/src" -DUPDATES_HAVE_CURL -DUPDATES_TEST_HOOKS \
+    -x c - "$ROOT_DIR/app/src/json_util.c" "$ROOT_DIR/app/src/web_bundle.c" \
+    "$ROOT_DIR/app/src/models_bundle.c" \
+    -o "$INSTALL_BIN" -lcurl -pthread -ldl <<'CEOF' || { echo "installer compile failed"; exit 1; }
+#include "updates_backend.c"
+#include <stdio.h>
+
+int main(void)
+{
+    bool recovered = updates_backend_models_recover();
+    bool installed = recovered && install_models_from_part(APP_UPDATE_MODELS_PART);
+    printf("models install: recovered=%d installed=%d\n", recovered, installed);
+    return installed ? 0 : 1;
+}
+CEOF
+
 echo "== fixtures =="
 mkdir -p "$SHARE/Music/Sub" "$DATA" "$WEB/assets"
 # The access password stays off for the main phase; the auth phase below
@@ -70,6 +91,39 @@ printf '<!doctype html><html><head><title>Disc Player</title></head>' \
     > "$WEB/index.html"
 printf 'console.log("spa asset");\n' > "$WEB/assets/app.js"
 printf 'old build only\n'             > "$WEB/old-only.js"
+# A small release package tar in the same ustar shape as
+# fiio-disc-host-models.tar, packed by the real release packaging script.
+# The second tar keeps the ustar shape but damages manifest.json so the
+# unpacker refuses it as a corrupted update.
+python3 - "$PKG_TMP" <<'PY'
+import os
+import sys
+
+root = os.getcwd()
+sys.path.insert(0, os.path.join(root, "scripts", "ci"))
+sys.path.insert(0, os.path.join(root, "scripts", "tests"))
+import package_wave_models
+import test_wave_models_package as twm
+
+out = sys.argv[1]
+manifest, files = twm.base_fixture()
+source = twm.make_fixture(
+    os.path.join(out, "source"), name="wave-classifiers/v1", manifest=manifest, files=files
+)
+package = package_wave_models.verify_package(source, "full")
+archive = os.path.join(out, "fiio-disc-host-models.tar")
+package_wave_models.write_tar(archive, package)
+with open(archive, "rb") as handle:
+    data = handle.read()
+needle = b'"format": "wave-model-package"'
+if needle not in data:
+    raise SystemExit("fixture manifest format marker missing")
+corrupt = data.replace(needle, b'"format": "wave-model-packagX"', 1)
+if len(corrupt) != len(data):
+    raise SystemExit("corrupted tar changed length")
+with open(os.path.join(out, "corrupt-models.tar"), "wb") as handle:
+    handle.write(corrupt)
+PY
 # The model package is not installed yet: the packed staging tree, backup,
 # .part and journal live in the private hidden folder outside HTTP access.
 mkdir -p "$HIDDEN/models.new/wave-classifiers/v1/runtime" \
@@ -78,7 +132,6 @@ printf '{"format":"wave-model-package","version":1}\n' \
     > "$HIDDEN/models.new/wave-classifiers/v1/manifest.json"
 printf '\0asm\1\0\0\0'                 > "$HIDDEN/models.new/wave-classifiers/v1/runtime/test.wasm"
 printf 'fresh weights bytes\n'         > "$HIDDEN/models.new/wave-classifiers/v1/runtime/weights.onnx"
-cp "$HIDDEN/models.new/wave-classifiers/v1/runtime/weights.onnx" "$WEIGHTS_EXPECTED"
 printf '{"old":true}\n'                > "$HIDDEN/models.bak/wave-classifiers/v1/manifest.json"
 printf 'partial package\n'             > "$HIDDEN/models.tar.part"
 printf 'phase=1\n'                     > "$HIDDEN/models.state"
@@ -141,7 +194,7 @@ echo "$BODY" | grep -q "Disc Player"      && ok "GET /index.html serves the SPA"
 curl -s "$H/assets/app.js" | grep -q "spa asset" && ok "static asset served"     || bad "static asset served"
 curl -sI "$H/" | grep -qi "X-Fio-Disc-Host: 1"  && ok "SPA shell carries the host marker" || bad "SPA shell carries the host marker"
 echo "== http: model package before install =="
-for model_path in manifest.json runtime/test.wasm runtime/weights.onnx; do
+for model_path in manifest.json runtime/transformers.min.js runtime/onnxruntime-wasm.mjs; do
     CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/models/wave-classifiers/v1/$model_path")
     [ "$CODE" = "404" ] && ok "model $model_path is 404 before install" \
         || bad "model $model_path before install (got $CODE)"
@@ -160,24 +213,55 @@ for temp_path in \
         || bad "temp model file exposed: $temp_path (got $CODE)"
 done
 
-# Publish the staged v1 folder exactly as the update backend does (rename into
-# MODELS_ROOT/wave-classifiers/v1) while the server is running.
-mkdir -p "$MODELS/wave-classifiers"
-mv "$HIDDEN/models.new/wave-classifiers/v1" "$MODELS/wave-classifiers/v1"
+# Install the small release tar through the real backend unpack/publish code
+# while the server is running: an empty card goes from 404 to a working
+# manifest and runtime exactly as after an OTA app update plus model install.
+rm -rf "$HIDDEN"
+mkdir -p "$HIDDEN"
+cp "$PKG_TMP/fiio-disc-host-models.tar" "$HIDDEN/models.tar.part"
+if "$INSTALL_BIN"; then
+    ok "small release package installed by the real backend"
+else
+    bad "small release package install failed"
+fi
+for leftover in models.tar.part models.new models.bak models.state; do
+    [ ! -e "$HIDDEN/$leftover" ] && ok "install leaves no hidden $leftover" \
+        || bad "install left hidden $leftover"
+done
 echo "== http: model package after install =="
-curl -s "$H/models/wave-classifiers/v1/manifest.json" | grep -q '"wave-model-package"' \
-    && ok "model manifest served after install" || bad "model manifest after install"
+if curl -fsS "$H/models/wave-classifiers/v1/manifest.json" -o "$PKG_TMP/served-manifest.json" &&
+   cmp -s "$PKG_TMP/served-manifest.json" \
+       "$PKG_TMP/source/wave-classifiers/v1/manifest.json"; then
+    ok "model manifest matches the installed release package"
+else
+    bad "model manifest matches the installed release package"
+fi
+python3 - "$PKG_TMP/served-manifest.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    manifest = json.load(handle)
+assert manifest["format"] == "wave-model-package" and manifest["version"] == 1
+assert manifest["profile"] == "full" and manifest["defaultLidAdapter"] == "mms-lid"
+assert "runtime/transformers.min.js" in [f["path"] for f in manifest["runtime"]["files"]]
+PY
+[ $? -eq 0 ] && ok "installed manifest declares the full package and runtime" || bad "installed manifest declares the full package and runtime"
 curl -sI "$H/models/wave-classifiers/v1/manifest.json" | tr -d '\r' | grep -qi '^content-type: application/json' && ok "model manifest JSON MIME" || bad "model manifest JSON MIME"
-curl -s "$H/models/wave-classifiers/v1/runtime/test.wasm" \
-    | cmp -s - "$MODELS/wave-classifiers/v1/runtime/test.wasm" \
-    && ok "model package file served" || bad "model package file served"
-curl -sI "$H/models/wave-classifiers/v1/runtime/test.wasm" | tr -d '\r' | grep -qi '^content-type: application/wasm' && ok "model wasm MIME" || bad "model wasm MIME"
-curl -s "$H/models/wave-classifiers/v1/runtime/weights.onnx" \
-    | cmp -s - "$WEIGHTS_EXPECTED" \
-    && ok "model weights served after install" || bad "model weights after install"
+for runtime_path in runtime/transformers.min.js runtime/onnxruntime-wasm.mjs; do
+    if curl -fsS "$H/models/wave-classifiers/v1/$runtime_path" \
+        | cmp -s - "$PKG_TMP/source/wave-classifiers/v1/$runtime_path"; then
+        ok "model $runtime_path served after install"
+    else
+        bad "model $runtime_path served after install"
+    fi
+done
+curl -s "$H/models/wave-classifiers/v1/weights/Xenova/ast-finetuned-audioset-10-10-0.4593/config.json" \
+    | cmp -s - "$PKG_TMP/source/wave-classifiers/v1/weights/Xenova/ast-finetuned-audioset-10-10-0.4593/config.json" \
+    && ok "model weights served after install" || bad "model weights served after install"
 CODE=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$H/models/../../etc/passwd")
 { [ "$CODE" = "403" ] || [ "$CODE" = "404" ]; } && ok "model path cannot escape its root ($CODE)" || bad "model path escape (got $CODE)"
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary x "$H/models/wave-classifiers/v1/runtime/test.wasm")
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary x "$H/models/wave-classifiers/v1/runtime/transformers.min.js")
 [ "$CODE" = "405" ] && ok "model package is read-only" || bad "model package PUT (got $CODE)"
 for temp_path in "/files/.fiio-disc-host/models.bak/wave-classifiers/v1/manifest.json" \
                  "/files/.fiio-disc-host/models.tar.part"; do
@@ -186,6 +270,28 @@ for temp_path in "/files/.fiio-disc-host/models.bak/wave-classifiers/v1/manifest
         && ok "temp model file stays closed after install: $temp_path ($CODE)" \
         || bad "temp model file exposed after install: $temp_path (got $CODE)"
 done
+
+# A corrupted update (valid ustar, damaged manifest) must be refused and
+# keep the working package available over HTTP without losing the old tree.
+mkdir -p "$HIDDEN"
+cp "$PKG_TMP/corrupt-models.tar" "$HIDDEN/models.tar.part"
+if "$INSTALL_BIN"; then
+    bad "corrupted model update refused"
+else
+    ok "corrupted model update refused"
+fi
+for leftover in models.tar.part models.new models.bak models.state; do
+    [ ! -e "$HIDDEN/$leftover" ] && ok "corrupted update leaves no hidden $leftover" \
+        || bad "corrupted update left hidden $leftover"
+done
+if curl -fsS "$H/models/wave-classifiers/v1/manifest.json" \
+       | cmp -s - "$PKG_TMP/source/wave-classifiers/v1/manifest.json" &&
+   curl -fsS "$H/models/wave-classifiers/v1/runtime/transformers.min.js" \
+       | cmp -s - "$PKG_TMP/source/wave-classifiers/v1/runtime/transformers.min.js"; then
+    ok "corrupted update keeps the working package served over HTTP"
+else
+    bad "corrupted update keeps the working package served over HTTP"
+fi
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$H/no-such-asset.js")
 [ "$CODE" = "404" ] && ok "404 for missing asset" || bad "missing asset (got $CODE)"
 
