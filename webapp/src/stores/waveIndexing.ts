@@ -1415,7 +1415,9 @@ export function hydrateWaveIndexing(): Promise<boolean> {
       }
       localState = result.state
       recomputeStats()
-      notifyWaveIndexChanged()
+      // An empty local record carries no classifier data: skip the revision
+      // bump so My Wave does not re-roll its preview or queued tail for nothing.
+      if (localState.card.snapshot.tracks.size > 0 || localState.pending.size > 0) notifyWaveIndexChanged()
       return true
     })().then((ok) => {
       if (!ok && hydratePromise === attempt) hydratePromise = null

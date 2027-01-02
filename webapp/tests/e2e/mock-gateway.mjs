@@ -1431,4 +1431,22 @@ server.on('upgrade', (request, socket, head) => {
   })
 })
 
-server.listen(PORT, '127.0.0.1', () => console.log(`mock gateway on http://127.0.0.1:${PORT}`))
+server.listen(PORT, '127.0.0.1', () => {
+  const address = server.address()
+  const port = address && typeof address === 'object' ? address.port : PORT
+  const url = `http://127.0.0.1:${port}`
+  console.log(`mock gateway on ${url}`)
+  process.send?.({ type: 'listening', port, url })
+})
+
+// A forked test gateway shuts down with its parent: when the IPC channel
+// closes (or the worker is stopped), close the server and exit.
+const shutdown = () => {
+  for (const client of sockets.clients) client.terminate()
+  server.close(() => process.exit(0))
+  server.closeAllConnections?.()
+  setTimeout(() => process.exit(0), 1000).unref()
+}
+process.on('disconnect', shutdown)
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)
