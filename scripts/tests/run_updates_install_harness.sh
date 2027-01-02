@@ -17,7 +17,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cp app/src/{app.h,json_util.h,updates_backend.c,updates_backend.h,localization.h,localization_strings.inc} "$tmp/"
-cp app/src/{web_bundle.c,web_bundle.h,thread_label.h,power_manager.h} "$tmp/"
+cp app/src/{web_bundle.c,web_bundle.h,models_bundle.c,models_bundle.h,thread_label.h,power_manager.h} "$tmp/"
 sed "s|/tmp/sdcard|$tmp/card|;s/^#define APP_VERSION .*/#define APP_VERSION \"0.0.0\"/" \
     "$tmp/app.h" > "$tmp/app.h.new"
 mv "$tmp/app.h.new" "$tmp/app.h"
@@ -116,6 +116,199 @@ size=$(sed -n '1p' "$fixtures/meta")
 digest=$(sed -n '2p' "$fixtures/meta")
 wrong_digest=$(sed -n '3p' "$fixtures/meta")
 
+# ------------------------------------------------------------------
+# Safe model package unpack: a real package-shaped ustar with a file
+# over 4 MiB plus negative archives (path escape, links, special
+# entries, duplicates, corrupt/truncated records, wrong manifest).
+# ------------------------------------------------------------------
+python3 - "$fixtures/pkg" <<'PY'
+import copy
+import hashlib
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.getcwd(), "scripts", "ci"))
+sys.path.insert(0, os.path.join(os.getcwd(), "scripts", "tests"))
+import package_wave_models
+import test_wave_models_package as twm
+
+out = sys.argv[1]
+os.makedirs(out, exist_ok=True)
+
+# Good fixture: the real release packer writes a full-profile package whose
+# MMS weights file is >4 MiB (the device's web cap must not apply to models).
+manifest, files = twm.base_fixture()
+big_rel = "weights/Xenova/mms-lid-126/onnx/model_quantized.onnx"
+big = (bytes(range(256)) * ((5 * 1024 * 1024) // 256 + 2))[: 5 * 1024 * 1024 + 123]
+files[big_rel] = big
+for model in manifest["models"]:
+    if model["id"] == "mms-lid":
+        model["files"] = [
+            twm.file_entry(big_rel, big) if entry["path"] == big_rel else entry
+            for entry in model["files"]
+        ]
+source = twm.make_fixture(
+    os.path.join(out, "src"), name="wave-classifiers/v1", manifest=manifest, files=files
+)
+package = package_wave_models.verify_package(source, "full")
+good = os.path.join(out, "good.tar")
+package_wave_models.write_tar(good, package)
+
+
+def header(name, typ=b"0", size=0, prefix=b"", linkname=b""):
+    record = bytearray(512)
+    nb = name.encode() if isinstance(name, str) else name
+    pb = prefix.encode() if isinstance(prefix, str) else prefix
+    lb = linkname.encode() if isinstance(linkname, str) else linkname
+    record[0 : min(100, len(nb))] = nb[:100]
+    record[100:108] = ("%07o\0" % 0o644).encode()
+    record[108:116] = ("%07o\0" % 0).encode()
+    record[116:124] = ("%07o\0" % 0).encode()
+    record[124:136] = ("%011o\0" % size).encode()
+    record[136:148] = ("%011o\0" % 0).encode()
+    record[148:156] = b"        "
+    record[156:157] = typ
+    record[157 : 157 + min(100, len(lb))] = lb[:100]
+    record[257:265] = b"ustar\x0000"
+    if pb:
+        record[345 : 345 + min(155, len(pb))] = pb[:155]
+    total = sum(record)
+    record[148:156] = ("%06o\0 " % total).encode()
+    return bytes(record)
+
+
+def pad(data):
+    return data + b"\0" * ((512 - len(data) % 512) % 512)
+
+
+def entry_bytes(name, typ=b"0", data=b"", size=None, prefix=b"", linkname=b"", pad_data=True):
+    declared = len(data) if size is None else size
+    out_bytes = header(name, typ, declared, prefix, linkname)
+    if data:
+        out_bytes += pad(data) if pad_data else data
+    return out_bytes
+
+
+def raw_tar(name, chunks, end=b"\0" * 1024):
+    with open(os.path.join(out, name + ".tar"), "wb") as handle:
+        for chunk in chunks:
+            handle.write(chunk)
+        handle.write(end)
+
+
+raw_tar("traversal", [entry_bytes("../escape.txt", data=b"x")])
+raw_tar("traversal_inside", [entry_bytes("wave-classifiers/v1/../../escape.txt", data=b"x")])
+raw_tar("absolute", [entry_bytes("/tmp/escape.txt", data=b"x")])
+raw_tar("backslash", [entry_bytes("wave-classifiers/v1\\evil", data=b"x")])
+raw_tar("outside_root", [entry_bytes("wave-classifiers/v2/", b"5")])
+raw_tar("root_as_file", [entry_bytes("wave-classifiers/v1", b"0")])
+raw_tar("symlink", [entry_bytes("wave-classifiers/v1/weights/link.onnx", b"2", linkname=b"manifest.json")])
+raw_tar("hardlink", [entry_bytes("wave-classifiers/v1/weights/link.onnx", b"1", linkname=b"wave-classifiers/v1/manifest.json")])
+raw_tar("device", [entry_bytes("wave-classifiers/v1/weights/dev", b"3")])
+raw_tar("fifo", [entry_bytes("wave-classifiers/v1/weights/fifo", b"6")])
+raw_tar("pax_header", [entry_bytes("wave-classifiers/v1/pax", b"x")])
+raw_tar(
+    "duplicate_file",
+    [
+        entry_bytes("wave-classifiers/v1/manifest.json", data=b""),
+        entry_bytes("wave-classifiers/v1/manifest.json", data=b""),
+    ],
+)
+raw_tar(
+    "duplicate_dir",
+    [
+        entry_bytes("wave-classifiers/v1/", b"5"),
+        entry_bytes("wave-classifiers/v1/", b"5"),
+    ],
+)
+raw_tar("truncated_payload", [entry_bytes("wave-classifiers/v1/manifest.json", data=b"abcd", size=10, pad_data=False)], end=b"")
+raw_tar("no_end_marker", [entry_bytes("wave-classifiers/", b"5")], end=b"")
+raw_tar("cut_end_marker", [entry_bytes("wave-classifiers/", b"5")], end=b"\0" * 512)
+raw_tar(
+    "data_after_end",
+    [entry_bytes("wave-classifiers/", b"5")],
+    end=b"\0" * 1024 + b"X" * 512,
+)
+raw_tar(
+    "partial_after_end",
+    [entry_bytes("wave-classifiers/", b"5")],
+    end=b"\0" * 1024 + b"\0" * 10,
+)
+raw_tar(
+    "oversized_file",
+    [header("wave-classifiers/v1/weights/big.onnx", b"0", 1024 * 1024 * 1024 + 1)],
+)
+raw_tar(
+    "too_deep",
+    [entry_bytes("wave-classifiers/v1/weights/a/b/c/d/e/file.onnx", data=b"x")],
+)
+raw_tar(
+    "entry_flood",
+    [entry_bytes("wave-classifiers/v1/d%02d" % i, b"5") for i in range(65)],
+)
+raw_tar("garbage", [b"not a tar archive at all" + b"\0" * 491])
+raw_tar("empty", [], end=b"")
+
+with open(good, "rb") as handle:
+    good_bytes = handle.read()
+corrupt = bytearray(good_bytes)
+corrupt[5] ^= 0xFF
+with open(os.path.join(out, "corrupt_header.tar"), "wb") as handle:
+    handle.write(corrupt)
+
+
+def write_variant(name, manifest_bytes=None, remove=(), add=None):
+    pkg = copy.deepcopy(package)
+    if manifest_bytes is not None:
+        mpath = os.path.join(out, "manifest_%s.json" % name)
+        with open(mpath, "wb") as handle:
+            handle.write(manifest_bytes)
+        pkg["files"]["manifest.json"] = {
+            "source": mpath,
+            "bytes": len(manifest_bytes),
+            "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+        }
+    for rel in remove:
+        pkg["files"].pop(rel, None)
+    if add:
+        for rel, data in add.items():
+            apath = os.path.join(out, "extra_%s_%s" % (name, rel.replace("/", "_")))
+            with open(apath, "wb") as handle:
+                handle.write(data)
+            pkg["files"][rel] = {
+                "source": apath,
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+    package_wave_models.write_tar(os.path.join(out, name + ".tar"), pkg)
+
+
+def manifest_variant(name, mutate):
+    changed = copy.deepcopy(manifest)
+    mutate(changed)
+    write_variant(name, manifest_bytes=(json.dumps(changed, indent=2) + "\n").encode())
+
+
+write_variant("missing_notice", remove=("licenses/NOTICE.txt",))
+write_variant("missing_manifest", remove=("manifest.json",))
+write_variant("missing_declared", remove=("runtime/transformers.min.js",))
+write_variant("extra_file", add={"runtime/extra.js": b"extra\n"})
+write_variant("bad_json", manifest_bytes=b"{not json")
+manifest_variant("wrong_size", lambda m: m["runtime"]["files"][0].__setitem__("bytes", m["runtime"]["files"][0]["bytes"] + 1))
+manifest_variant("bad_format", lambda m: m.__setitem__("format", "other"))
+manifest_variant("bad_version", lambda m: m.__setitem__("version", 2))
+manifest_variant("bad_profile", lambda m: m.__setitem__("profile", "lite"))
+manifest_variant("bad_lid", lambda m: m.__setitem__("defaultLidAdapter", "voxlingua-lid"))
+manifest_variant("bad_runtime", lambda m: m["runtime"].__setitem__("version", "3.5.1"))
+manifest_variant("missing_model", lambda m: m["models"].pop(1))
+manifest_variant("unsafe_declared", lambda m: m["models"][0]["files"][0].__setitem__("path", "../escape"))
+manifest_variant("duplicate_declared", lambda m: m["runtime"]["files"].append(copy.deepcopy(m["runtime"]["files"][0])))
+manifest_variant("bad_sha", lambda m: m["runtime"]["files"][0].__setitem__("sha256", "xyz"))
+manifest_variant("bad_bytes", lambda m: m["runtime"]["files"][0].__setitem__("bytes", 0))
+manifest_variant("noncommercial", lambda m: m["models"][1]["license"].pop("nonCommercial"))
+PY
+
 models="$tmp/card/apps/fiio-disc-host/models/wave-classifiers/v1"
 mkdir -p "$models/runtime"
 printf 'v1 manifest\n' > "$models/manifest.json"
@@ -201,13 +394,20 @@ test -n "$port"
 MODEL_BIN="$tmp/models_test"
 gcc -O2 -g -Wall -Wextra -Werror -I "$tmp" -I "$ROOT_DIR/app/src" \
     -DUPDATES_HAVE_CURL -DUPDATES_TEST_HOOKS -DAPP_UPDATE_MODELS_LOW_SPEED_TIME=1L \
-    -x c - "app/src/json_util.c" "$tmp/web_bundle.c" -o "$MODEL_BIN" -lcurl -pthread -ldl <<'CEOF'
+    -x c - "app/src/json_util.c" "$tmp/web_bundle.c" "$tmp/models_bundle.c" \
+    -o "$MODEL_BIN" -lcurl -pthread -ldl <<'CEOF'
 #include "updates_backend.c"
+#include "models_bundle.h"
 
 #include <stdio.h>
 
 #define V1_MANIFEST APP_TF_ROOT "/apps/fiio-disc-host/models/wave-classifiers/v1/manifest.json"
 #define V1_WEIGHTS APP_TF_ROOT "/apps/fiio-disc-host/models/wave-classifiers/v1/runtime/weights.onnx"
+#define MODELS_TEST_ROOT APP_TF_ROOT "/apps/fiio-disc-host/models"
+#define MODELS_TEST_STAGE MODELS_TEST_ROOT ".new"
+#define PACKAGE_BIG_FILE MODELS_TEST_STAGE \
+    "/wave-classifiers/v1/weights/Xenova/mms-lid-126/onnx/model_quantized.onnx"
+#define PACKAGE_BIG_SOURCE "pkg/src/wave-classifiers/v1/weights/Xenova/mms-lid-126/onnx/model_quantized.onnx"
 
 static int failures;
 
@@ -284,10 +484,85 @@ static void make_url(char *out, size_t out_size, const char *base, const char *p
     snprintf(out, out_size, "%s/%s", base, path);
 }
 
+static bool unpack_package(const char *fixtures, const char *name, char *why,
+                           size_t why_len)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/pkg/%s", fixtures, name);
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        snprintf(why, why_len, "missing fixture %s", path);
+        return false;
+    }
+    bool ok = models_bundle_unpack(file, MODELS_TEST_ROOT, why, why_len);
+    fclose(file);
+    return ok;
+}
+
+static void package_tests(const char *fixtures)
+{
+    char why[256] = {0};
+    char source[512];
+    snprintf(source, sizeof(source), "%s/%s", fixtures, PACKAGE_BIG_SOURCE);
+
+    /* A stale staging tree must be replaced, and the good package with a
+     * >4 MiB weights member must be unpacked intact into a private folder. */
+    mkdir(MODELS_TEST_STAGE, 0755);
+    mkdir(MODELS_TEST_STAGE "/stale", 0755);
+    FILE *stale = fopen(MODELS_TEST_STAGE "/stale/junk", "wb");
+    if (stale) {
+        fputs("stale", stale);
+        fclose(stale);
+    }
+    bool ok = unpack_package(fixtures, "good.tar", why, sizeof(why));
+    expect(ok, "good package with a >4 MiB file unpacked into staging");
+    if (!ok)
+        printf("       why: %s\n", why);
+    expect(!path_exists(MODELS_TEST_STAGE "/stale"),
+           "stale staging content replaced by the new package");
+    expect(files_equal(PACKAGE_BIG_FILE, source),
+           "the >4 MiB weights file matches the package source");
+    struct stat stage_info;
+    expect(stat(MODELS_TEST_STAGE, &stage_info) == 0 &&
+               S_ISDIR(stage_info.st_mode) && !(stage_info.st_mode & 0077),
+           "staging folder is private");
+    expect(v1_intact(), "active v1 untouched after unpacking a good package");
+
+    static const char *bad[] = {
+        "traversal.tar", "traversal_inside.tar", "absolute.tar", "backslash.tar",
+        "outside_root.tar", "root_as_file.tar", "symlink.tar", "hardlink.tar",
+        "device.tar", "fifo.tar", "pax_header.tar", "duplicate_file.tar",
+        "duplicate_dir.tar", "corrupt_header.tar", "truncated_payload.tar",
+        "no_end_marker.tar", "cut_end_marker.tar", "data_after_end.tar",
+        "partial_after_end.tar", "oversized_file.tar", "too_deep.tar",
+        "entry_flood.tar", "garbage.tar", "empty.tar", "missing_notice.tar",
+        "missing_manifest.tar", "missing_declared.tar", "extra_file.tar",
+        "bad_json.tar", "wrong_size.tar", "bad_format.tar", "bad_version.tar",
+        "bad_profile.tar", "bad_lid.tar", "bad_runtime.tar", "missing_model.tar",
+        "unsafe_declared.tar", "duplicate_declared.tar", "bad_sha.tar",
+        "bad_bytes.tar", "noncommercial.tar",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        char what[128];
+        snprintf(what, sizeof(what), "bad package %s refused without publication", bad[i]);
+        ok = unpack_package(fixtures, bad[i], why, sizeof(why));
+        expect(!ok, what);
+        if (ok)
+            printf("       unexpectedly accepted %s\n", bad[i]);
+        snprintf(what, sizeof(what), "%s leaves no staging folder", bad[i]);
+        expect(!path_exists(MODELS_TEST_STAGE), what);
+        snprintf(what, sizeof(what), "%s leaves active v1 untouched", bad[i]);
+        expect(v1_intact(), what);
+    }
+    expect(!path_exists(APP_TF_ROOT "/apps/fiio-disc-host/escape.txt"),
+           "no path escape file was created");
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 6) {
-        fprintf(stderr, "usage: %s base_url size digest wrong_digest ok_file\n", argv[0]);
+    if (argc != 7) {
+        fprintf(stderr,
+                "usage: %s base_url size digest wrong_digest ok_file fixtures\n", argv[0]);
         return 2;
     }
     const char *base = argv[1];
@@ -295,6 +570,7 @@ int main(int argc, char **argv)
     const char *digest = argv[3];
     const char *wrong_digest = argv[4];
     const char *ok_file = argv[5];
+    const char *fixtures = argv[6];
     char url[512];
     int percent = -1;
 
@@ -369,12 +645,16 @@ int main(int argc, char **argv)
     expect(!path_exists(APP_UPDATE_MODELS_PART), ".part removed after slow-link timeout");
     expect(v1_intact(), "active v1 untouched after slow-link timeout");
 
+    package_tests(fixtures);
+
     printf("model harness: %d failures\n", failures);
     return failures ? 1 : 0;
 }
 CEOF
-"$MODEL_BIN" "http://127.0.0.1:$port" "$size" "$digest" "$wrong_digest" "$fixtures/ok.tar"
+"$MODEL_BIN" "http://127.0.0.1:$port" "$size" "$digest" "$wrong_digest" "$fixtures/ok.tar" "$fixtures"
 test ! -e "$tmp/card/.fiio-disc-host/models.tar.part"
+test ! -e "$tmp/card/apps/fiio-disc-host/models.new"
+test ! -e "$tmp/card/apps/fiio-disc-host/escape.txt"
 test "$(cat "$models/manifest.json")" = "v1 manifest"
 test "$(cat "$models/runtime/weights.onnx")" = "v1 weights"
-echo "update harness: model package .part download"
+echo "update harness: model package .part download and safe unpack"

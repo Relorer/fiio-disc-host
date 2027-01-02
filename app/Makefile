@@ -78,7 +78,7 @@ OBJECTS := build/main.o build/app.o build/ui.o build/net_info.o build/transfer_s
            build/soundcloud_api.o build/soundcloud_hls.o build/soundcloud_session.o \
            build/servers.o build/http_server.o build/ws_server.o \
            build/dlna_server.o build/smb_server.o build/sftp_server.o \
-           build/pathutil.o build/web_bundle.o \
+           build/pathutil.o build/web_bundle.o build/models_bundle.o \
            build/book_inflate.o build/book_archive.o build/book_meta.o build/books.o \
            build/qr.o build/key_input.o build/screen_control.o build/status_bar.o \
            build/text_keyboard.o build/radio_ui.o build/fbdev.o build/evdev.o
