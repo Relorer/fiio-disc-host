@@ -249,6 +249,86 @@ raw_tar(
 )
 raw_tar("garbage", [b"not a tar archive at all" + b"\0" * 491])
 raw_tar("empty", [], end=b"")
+raw_tar("short_archive", [b"x" * 100], end=b"")
+raw_tar(
+    "partial_header",
+    [entry_bytes("wave-classifiers/", b"5"), b"x" * 100],
+    end=b"",
+)
+raw_tar(
+    "prefix_dotdot",
+    [entry_bytes("escape.txt", data=b"x", prefix=b"wave-classifiers/v1/..")],
+)
+raw_tar(
+    "prefix_absolute",
+    [entry_bytes("escape.txt", data=b"x", prefix=b"/tmp")],
+)
+raw_tar(
+    "prefix_outside",
+    [entry_bytes("escape.txt", data=b"x", prefix=b"wave-classifiers/v2")],
+)
+raw_tar(
+    "folder_data",
+    [entry_bytes("wave-classifiers/v1/extra/", b"5", size=1, data=b"x")],
+)
+
+
+def package_entries(pkg, extra_dirs=(), skip_dirs=()):
+    entries = []
+    for name in package_wave_models.tar_dir_names(pkg["files"]):
+        if name not in skip_dirs:
+            entries.append((name, b"5", b""))
+    for name in extra_dirs:
+        entries.append((name, b"5", b""))
+    for rel in sorted(pkg["files"]):
+        item = pkg["files"][rel]
+        with open(item["source"], "rb") as handle:
+            data = handle.read()
+        entries.append((package_wave_models.ROOT + "/" + rel, b"0", data))
+    return entries
+
+
+def write_entry_tar(filename, entries, prefix_split=False, end=b"\0" * 1024):
+    with open(os.path.join(out, filename), "wb") as handle:
+        for name, typ, data in entries:
+            if prefix_split and name != "wave-classifiers":
+                if name == "wave-classifiers/v1":
+                    prefix, base = b"wave-classifiers", b"v1"
+                else:
+                    prefix = package_wave_models.ROOT.encode()
+                    base = name[len(package_wave_models.ROOT) + 1 :].encode()
+            else:
+                prefix, base = b"", name.encode()
+            if typ == b"5":
+                base = base.rstrip(b"/") + b"/"
+            handle.write(header(base, typ, len(data), prefix=prefix))
+            if data:
+                handle.write(pad(data))
+        handle.write(end)
+
+
+write_entry_tar("prefixed.tar", package_entries(package), prefix_split=True)
+write_entry_tar(
+    "extra_folder.tar",
+    package_entries(package, extra_dirs=("wave-classifiers/v1/extra",)),
+)
+write_entry_tar(
+    "missing_folder.tar",
+    package_entries(package, skip_dirs=("wave-classifiers/v1/licenses",)),
+)
+
+# Two regular files whose declared sizes pass the per-file cap (1 GiB) and the
+# octal limit but sum to more than the 1.25 GiB total cap. The first member is
+# sparse so only its 256 MiB+1 bytes are actually read before the second
+# member's header is refused.
+with open(os.path.join(out, "total_too_big.tar"), "wb") as handle:
+    first_size = 256 * 1024 * 1024 + 1
+    second_size = 1024 * 1024 * 1024
+    handle.write(header("wave-classifiers/v1/weights/a.bin", b"0", first_size))
+    handle.seek(first_size, os.SEEK_CUR)
+    handle.write(b"\0" * ((512 - first_size % 512) % 512))
+    handle.write(header("wave-classifiers/v1/weights/b.bin", b"0", second_size))
+    handle.write(b"\0" * 1024)
 
 with open(good, "rb") as handle:
     good_bytes = handle.read()
@@ -307,6 +387,91 @@ manifest_variant("duplicate_declared", lambda m: m["runtime"]["files"].append(co
 manifest_variant("bad_sha", lambda m: m["runtime"]["files"][0].__setitem__("sha256", "xyz"))
 manifest_variant("bad_bytes", lambda m: m["runtime"]["files"][0].__setitem__("bytes", 0))
 manifest_variant("noncommercial", lambda m: m["models"][1]["license"].pop("nonCommercial"))
+write_variant("empty_notice", add={"licenses/NOTICE.txt": b""})
+write_variant(
+    "manifest_too_large",
+    manifest_bytes=b'{"pad":"' + b"x" * (1024 * 1024) + b'"}\n',
+)
+write_variant("manifest_not_object", manifest_bytes=b"[]\n")
+manifest_variant("empty_warnings", lambda m: m.__setitem__("warnings", []))
+manifest_variant(
+    "bad_warnings_type", lambda m: m.__setitem__("warnings", ["ok", 1])
+)
+manifest_variant(
+    "bad_onnx_version",
+    lambda m: m["runtime"]["onnx"].__setitem__("version", "1.0.0"),
+)
+manifest_variant(
+    "bad_onnx_license",
+    lambda m: m["runtime"]["onnx"].__setitem__("license", "Apache-2.0"),
+)
+manifest_variant("missing_runtime", lambda m: m.pop("runtime"))
+manifest_variant(
+    "missing_runtime_license", lambda m: m["runtime"].pop("license")
+)
+manifest_variant(
+    "empty_runtime_files", lambda m: m["runtime"].__setitem__("files", [])
+)
+manifest_variant(
+    "too_many_runtime_files",
+    lambda m: m["runtime"].__setitem__(
+        "files", [copy.deepcopy(m["runtime"]["files"][0]) for _ in range(65)]
+    ),
+)
+manifest_variant(
+    "nonobject_file_entry",
+    lambda m: m["runtime"]["files"].append("not-an-object"),
+)
+manifest_variant(
+    "notice_declared",
+    lambda m: m["runtime"]["licenses"].append(
+        {"path": "licenses/NOTICE.txt", "bytes": 10, "sha256": "0" * 64}
+    ),
+)
+manifest_variant("empty_models", lambda m: m.__setitem__("models", []))
+manifest_variant(
+    "too_many_models",
+    lambda m: m.__setitem__(
+        "models", [copy.deepcopy(m["models"][0]) for _ in range(9)]
+    ),
+)
+manifest_variant("model_not_object", lambda m: m["models"].append("not-an-object"))
+manifest_variant("model_no_id", lambda m: m["models"][0].pop("id"))
+manifest_variant(
+    "duplicate_model",
+    lambda m: m["models"].append(copy.deepcopy(m["models"][0])),
+)
+manifest_variant(
+    "unknown_model", lambda m: m["models"][0].__setitem__("id", "unknown-model")
+)
+manifest_variant(
+    "unsupported_model_runtime",
+    lambda m: m["models"][0].__setitem__("runtime", "webgpu"),
+)
+manifest_variant(
+    "incomplete_model", lambda m: m["models"][0].pop("repository")
+)
+manifest_variant(
+    "missing_processor", lambda m: m["models"][0].pop("processorRepository")
+)
+manifest_variant(
+    "missing_model_license", lambda m: m["models"][0].pop("license")
+)
+manifest_variant(
+    "incomplete_license",
+    lambda m: m["models"][0]["license"].pop("sourceUrl"),
+)
+manifest_variant(
+    "onnx_without_labels",
+    lambda m: m["models"][2].__setitem__(
+        "files",
+        [
+            entry
+            for entry in m["models"][2]["files"]
+            if not entry["path"].endswith("/labels.json")
+        ],
+    ),
+)
 PY
 
 models="$tmp/card/apps/fiio-disc-host/models/wave-classifiers/v1"
@@ -528,6 +693,16 @@ static void package_tests(const char *fixtures)
            "staging folder is private");
     expect(v1_intact(), "active v1 untouched after unpacking a good package");
 
+    /* A package that spells every member as ustar prefix + name must resolve
+     * to the same tree as the plain release archive. */
+    ok = unpack_package(fixtures, "prefixed.tar", why, sizeof(why));
+    expect(ok, "package with ustar prefix + name unpacked");
+    if (!ok)
+        printf("       why: %s\n", why);
+    expect(files_equal(PACKAGE_BIG_FILE, source),
+           "prefix + name package weights match the package source");
+    expect(v1_intact(), "active v1 untouched after prefixed package");
+
     static const char *bad[] = {
         "traversal.tar", "traversal_inside.tar", "absolute.tar", "backslash.tar",
         "outside_root.tar", "root_as_file.tar", "symlink.tar", "hardlink.tar",
@@ -540,7 +715,20 @@ static void package_tests(const char *fixtures)
         "bad_json.tar", "wrong_size.tar", "bad_format.tar", "bad_version.tar",
         "bad_profile.tar", "bad_lid.tar", "bad_runtime.tar", "missing_model.tar",
         "unsafe_declared.tar", "duplicate_declared.tar", "bad_sha.tar",
-        "bad_bytes.tar", "noncommercial.tar",
+        "bad_bytes.tar", "noncommercial.tar", "short_archive.tar",
+        "partial_header.tar", "prefix_dotdot.tar", "prefix_absolute.tar",
+        "prefix_outside.tar", "folder_data.tar", "extra_folder.tar",
+        "missing_folder.tar", "total_too_big.tar", "manifest_too_large.tar",
+        "empty_notice.tar", "empty_warnings.tar", "bad_warnings_type.tar",
+        "bad_onnx_version.tar", "bad_onnx_license.tar", "manifest_not_object.tar",
+        "missing_runtime.tar", "missing_runtime_license.tar",
+        "empty_runtime_files.tar", "too_many_runtime_files.tar",
+        "nonobject_file_entry.tar", "notice_declared.tar", "empty_models.tar",
+        "too_many_models.tar", "model_not_object.tar", "model_no_id.tar",
+        "duplicate_model.tar", "unknown_model.tar",
+        "unsupported_model_runtime.tar", "incomplete_model.tar",
+        "missing_processor.tar", "missing_model_license.tar",
+        "incomplete_license.tar", "onnx_without_labels.tar",
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
         char what[128];
