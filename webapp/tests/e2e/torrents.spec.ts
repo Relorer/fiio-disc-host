@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { test } from './fixtures'
 
 test('Transfers opens Torrents and keeps the queues separate', async ({ page }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Mock only')

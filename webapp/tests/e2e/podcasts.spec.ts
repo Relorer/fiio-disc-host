@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { test } from './fixtures'
 import { english } from './helpers'
 
 test('podcasts merge RSS and local audio, resume playback and queue only new episodes', async ({

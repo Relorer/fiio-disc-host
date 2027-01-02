@@ -214,14 +214,15 @@ jobs:
       - name: Run browser tests against the mock gateway
         working-directory: webapp
         run: |
-          # Each suite owns a fresh gateway. Keep stateful tests serial within it.
+          # Each suite owns a fresh gateway. Keep stateful tests serial within it;
+          # the ui suite runs on two workers, player/controls stay on one.
           case "${{ matrix.suite }}" in
-            ui)       args=(--grep-invert ' player\.spec\.ts ') ;;
-            player)   args=('/player\.spec\.ts$' --grep-invert @player-controls) ;;
-            controls) args=('/player\.spec\.ts$' --grep @player-controls) ;;
+            ui)       workers=2; args=(--grep-invert ' player\.spec\.ts ') ;;
+            player)   workers=1; args=('/player\.spec\.ts$' --grep-invert @player-controls) ;;
+            controls) workers=1; args=('/player\.spec\.ts$' --grep @player-controls) ;;
             *) exit 1 ;;
           esac
-          npm run e2e -- --project=${{ matrix.project }} --workers=1 --add-reporter=list "${args[@]}"
+          npm run e2e -- --project=${{ matrix.project }} --workers="$workers" --add-reporter=list "${args[@]}"
       - name: Upload Playwright traces on failure
         if: failure()
         uses: actions/upload-artifact@v4

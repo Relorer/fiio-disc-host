@@ -7,7 +7,8 @@
  * buttons among them; the two conveniences of the right block — the
  * visualizer and the mini player — give way below 600px, as on a phone.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { test } from './fixtures'
 import { connectAndPair, disconnect, english, external, SERIAL, switchSide, watchErrors } from './helpers'
 
 test.describe.configure({ mode: 'serial' })

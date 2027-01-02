@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { test } from './fixtures'
 import { external } from './helpers'
 
 test.skip(() => external, 'Generated mixes need the mock gateway without external lists')

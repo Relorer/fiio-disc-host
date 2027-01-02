@@ -11,7 +11,8 @@
  * uploads a file, so it refuses to run without E2E_ACCEPTANCE=emulator: never
  * point it at a real player.
  */
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
+import { test } from './fixtures'
 import {
   chooseSources,
   command,

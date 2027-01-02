@@ -8,9 +8,11 @@
  * embedded cover on a cold start, auto-save off, a CAA hit and disabled
  * mirrors. Every network source is mocked; no live external request is made.
  */
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { deflateSync } from 'node:zlib'
+
+import { test } from './fixtures'
 
 import { MockHost, decodeUrlPath } from './fixtures/hostFiles'
 import { taggedWav } from './fixtures/synthetic'

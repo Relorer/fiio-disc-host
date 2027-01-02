@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
+import { test } from './fixtures'
 import { readFileSync } from 'node:fs'
 
 import { MockHost, decodeUrlPath } from './fixtures/hostFiles'
