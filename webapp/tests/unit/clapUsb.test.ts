@@ -172,10 +172,7 @@ function stubUsbReads(failing: string[] = []): void {
   )
 }
 
-function seedIndex(
-  entries: Record<string, { sig?: string; fill: number }>,
-  failed: string[] = [],
-): void {
+function seedIndex(entries: Record<string, { sig?: string; fill: number }>, failed: string[] = []): void {
   const stored: Record<string, { sig: string; vector: Float32Array; at: number }> = {}
   for (const [path, item] of Object.entries(entries)) {
     stored[path] = {
